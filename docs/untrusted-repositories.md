@@ -2908,53 +2908,51 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the agent, skill and command readers and `parseOption`, at levels 6 to 8 against an alias-free control; the
   `ParsedSize.within` and `ConfigMarkdown` rows), the rule rows named in "Where each surface is gated", and the alias rows of
   `packages/flow/test/load.test.ts`.
-- Match a pattern a repository writes in time linear in the path it is tested against, never with a backtracking
-  regular expression, since a check runs on the event loop. A native Read or Edit rule (`PathRules`), capped at 1,024
-  characters: `Gitignore` writes the expression the `ignore` library writes, each of its replacers in one pass (the
-  library's own take seconds for a list of long patterns), and runs it as an automaton. Adjacent repeats of one loop are
-  one loop, a place a later live loop can stand in for is dropped, plain characters run as the bits of one number, a
-  pattern that needs more characters or `/` than the path has is not run, and the states a pattern meets are kept with
-  it (at most 128 a pattern, at most 16 new ones per check, and at most `Gitignore.HELD` units for every pattern
-  together, past which every pattern lets its states go). What a character of the expression reads is worked out once,
-  when the pattern is compiled: each set (a character, an escape, a class, `.`) is read as the engine reads it without
-  its `u` flag, folded as its `i` flag folds case (from the engine's own tables), and the code units no set of the
-  pattern tells apart are one class. Each run then has, for each class, the bits that read it, in a table of at most
-  4,096 entries (`Gitignore.ENTRIES`), so a check never asks the engine: a character's class is one look-up, whatever
-  code it is. What a check works out is a pattern's next state for a character, and `Gitignore.work` counts that work
-  (the live runs read and reached); a state already kept costs one look-up and counts nothing, so the first check of a
-  subject can work more than a later one, and the counted rows below bound both per character. A pattern whose sets
-  need a larger table is over the budget too. Those reductions do not reach a choice or a loop that a person writes
-  with an escaped backslash before `|`, `(`, `)`, `*` or `+`, or with a `*` after a `[` that is not closed before it:
-  each choice of the whole expression starts again at every character, so its work grows with the path times the
-  choices. A pattern that holds one is over the budget (`PathRules.over`): it is never run, lint reports it at its
-  source, and its rule takes an outcome that never widens what its list allows. An allow is not applied; a deny or an
-  ask asks for every path of its tool, unless the rules before it deny; a `!` allow takes back every path the allows
-  before it match; a `!` deny or ask takes back nothing. The compiled form is kept with each rule, so a list is compiled
-  once, when lint reads it. A legacy rule (`Wildcard.match`) places each part between two `*`s at its first fit. A
-  list's `!` path rules are read only once one of its rules matches, and each is tested once per subject, so they add to
-  the cost of a check instead of multiplying it (`PathRules.list`, which `PermissionMatch.last` uses). The bound is the
-  counted work, which does not depend on how loaded the machine is; a row that times a check holds it to a deadline
-  measured under load, which catches only a check that has lost its bound.
-  Proof: `packages/core/test/permission/rules-deadline.test.ts`. Counted (`Gitignore.work` and `Gitignore.cached`):
-  the work per character of the subject for each long shape, on a first check and on a second check of the same
-  subject; no work for 1,000 rules of top-level choices; six names of 197 characters no check met, against 160 classes
-  of a CJK range, at most 12 a character on the first and less on each later one, which goes through the states the
-  first kept; the classes of a pattern; at most 16 new states a check and 128 a pattern; the units every pattern keeps
-  staying under `HELD`; and a table over 4,096 entries putting a pattern over the budget. Timed, in Workers or child
-  processes with a deadline: the backtracking shapes of a native rule; 1,000 rules with 1,000 `!` rules; a legacy deny
-  of six `*` parts against a 400-character path; 1,000 rules of up to 1,024 characters of each long shape and of
-  top-level choices, linted and then checked against 200- and 4,096-character paths; the lists of characters outside
-  ASCII against names and paths of `é`, `文` and different CJK characters; patterns of 128 KB written and compiled;
-  eight lists of 1,000 rules of character classes, the 160 classes of a CJK range among them, each in a process of its
-  own and checked from nothing kept against six names of characters no check met, the heap growing by no more than
-  20 MB over the six; and 50 seeded lists of 1,000 rules that mix every syntax feature and characters from the whole
-  range (Latin-1, CJK, astral pairs and lone halves, a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign) among
-  their tokens and paths, each in a child process that times each check once from nothing kept, the heap growing by no
-  more than 20 MB. Also `packages/core/test/permission/rules-units.test.ts` (each kind of set, and the folding, against
-  the engine over every code unit; what a rule over the budget does, by effect and `!`, with `rules.test.ts`),
-  `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result, against the library's)
-  and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular expression it
-  replaced).
+- Bound the work of matching a pattern a repository writes, and never test one with a backtracking regular expression,
+  since a check runs on the event loop. A native Read or Edit rule (`PathRules`) is run only when its pattern is at
+  most 256 characters long and holds at most 8 wildcards (each `*` or run of them, `?`, or class). A pattern past
+  either cap, or one whose expression holds a choice, a group or a repeat that a person wrote with an escaped
+  backslash before `|`, `(`, `)`, `*` or `+` or a `*` after a `[` that is not closed before it, is over the budget
+  (`PathRules.over`): it is never run, lint reports it once at its source, and its rule takes an outcome that never
+  widens what its list allows. An allow is not applied; a deny or an ask asks for every path of its tool, unless the
+  rules before it deny; a `!` allow takes back every path the allows before it match; a `!` deny or ask takes back
+  nothing. A pattern under the caps runs in `Gitignore`, which writes the expression the `ignore` library writes, each
+  of its replacers in one pass, and runs it as an automaton that keeps one set of places per character: runs of one
+  loop side by side are one loop, a place a later live loop stands in for is dropped, plain characters run as the bits
+  of one number, a pattern that needs more characters or `/` than the path has is not run, and the states a pattern
+  meets are kept with it (at most 128 a pattern, at most 16 new ones a check, and at most `Gitignore.HELD` units for
+  every pattern together). What each character of the expression reads is worked out when the pattern is compiled, by
+  class of code unit, so a check never asks the engine. `Gitignore.work` counts every step a check takes: each
+  character scanned and looked up, each place read, each way followed, each live loop tested against each place, each
+  state hashed and compared, and each code unit a literal folds and compares. The bound is that count: at most `K`
+  (256) a character of the path for each rule of the list, which does not depend on how loaded the machine is. A
+  search over patterns at the caps found at most about 100. A saved path rule (`PathRules.exact`) is a literal, `=` and
+  the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a trailing `/` for a folder and what is in it),
+  compared with the path code unit by code unit with case folded as the engine folds it, so no character of a name
+  makes it match another place and it costs a step a character. A legacy rule (`Wildcard.match`) places each part
+  between two `*`s at its first fit. A list's `!` path rules are read only once one of its rules matches, and each is
+  tested once per subject (`PathRules.list`, which `PermissionMatch.last` uses). Each row that times a check runs it in
+  a Worker or a child process with a deadline set at least twice the worst time measured under load, rounded up to
+  5 s, which stops only a check that has lost its bound.
+  Proof: `packages/core/test/permission/rules-deadline.test.ts`. Counted: the exact count of one check, which changes
+  when any step is left out; 1,000 rules of each shape at the caps (runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`,
+  `*a`, `?`, a long name, mixed parts, the costliest found, names outside ASCII and literals) checked through
+  `PermissionMatch.last` against 200- and 4,096-character paths, each within `K`; the same lists past the caps
+  (`**/*a` and `**/a*` 60 and 200 times, `**/a/` forty times, top-level choices) reported by lint and counting nothing
+  past the deny before them; ten shapes of character classes, at the caps within `K` and past them counting nothing,
+  each in a process of its own from nothing kept with the heap growing by no more than 20 MB; 50 seeded lists of 1,000
+  rules that mix every syntax feature and characters from the whole range (Latin-1, CJK, astral pairs and lone halves,
+  a combining mark, `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign), each check within `K` from nothing kept and the heap
+  growing by no more than 20 MB; and the work per character of each long shape the engine runs. Timed: the
+  backtracking shapes; 1,000 rules with 1,000 `!` rules; a legacy deny of six `*` parts against a 400-character path;
+  patterns of 128 KB written and compiled. Also `packages/core/test/permission/rules-units.test.ts` (the caps by one
+  character and one wildcard; each kind of set, and the folding, against the engine over every code unit; what a rule
+  over the budget does), `packages/core/test/permission/rules-lint.test.ts` (the wildcards counted as the library reads
+  them; a literal that names no place), `packages/core/test/permission/rules.test.ts` (test 8: `exact` of a name
+  with each special character and whitespace at its start, middle and end, and 1,000 generated names with 20
+  neighbours each), `packages/core/test/permission/rules-differential.test.ts` (each expression, and each result,
+  against the library's) and `packages/core/test/util/wildcard.test.ts` (the legacy wildcard agrees with the regular
+  expression it replaced).
 
 **How to test:**
 

@@ -40,11 +40,11 @@ self.onmessage = () => {
       rules: [...keep, ...thousand((n) => `!src/**/[o${n}]ther.txt`)],
       subject: deep("keep.txt"),
     },
-    // `!` rules of about 900 characters each against a 4,000-character path that the one rule before them does not
-    // match: what they would take back is never asked, so none of them is tested against the path.
+    // `!` rules of `**/` eight times, the wildcard cap, against a 4,000-character path that the one rule before them does
+    // not match: what they would take back is never asked, so none of them is tested against the path.
     {
       name: "1,000 long ! rules after a rule that does not match",
-      rules: [native("src/none.txt"), ...thousand((n) => `!${"**/".repeat(300)}x${n}`)],
+      rules: [native("src/none.txt"), ...thousand((n) => `!${"**/".repeat(8)}x${n}`)],
       subject: path.join(folders.directory, "src", ...Array.from({ length: 2_000 }, () => "a"), "x1"),
     },
     // A legacy deny, which a project document of a folder that is not trusted keeps, against a 400-character path.

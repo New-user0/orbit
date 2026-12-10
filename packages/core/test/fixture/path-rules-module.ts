@@ -16,7 +16,7 @@ export interface PathRules {
   ) => boolean
   /** The problems of one native path rule (§2.5); none for a rule that applies. */
   readonly lint: (rule: Permission.Rule) => ReadonlyArray<unknown>
-  /** A `//` pattern that matches the one absolute path given and nothing else (§2.6). */
+  /** A literal rule (`=`) that matches the one absolute path given and nothing else (§2.6). */
   readonly exact: (place: string) => string
 }
 

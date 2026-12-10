@@ -1286,12 +1286,53 @@ function transfer(node: Node, kind: Kind): Transfer {
 // --- Running the automaton ---
 
 /**
- * How many live runs the machine has read and reached, over every character it worked out a state for, since it
- * started: the work that a check costs beyond one look-up per character, and beyond the runs of a match that starts
- * again, which are the same at every character. `test/permission/rules-deadline.test.ts` bounds it per character for
- * each long shape (class 7).
+ * How many steps checks have taken since the process started: every pass of every loop a check runs, each character
+ * looked up in a kept state or worked out (each place of the list read, each way followed from a place, each live loop
+ * tested against each place, each place hashed and compared when a state is kept), each code unit of the subject
+ * scanned and marked, and each code unit a literal folds and compares (`fold`, `literal`). Nothing a check does is left
+ * out, so a bound on it bounds the check. `test/permission/rules-deadline.test.ts` bounds it per character of the subject
+ * and per rule of a list (class 7).
  */
 export const work = () => room.work
+
+/**
+ * `text` with each code unit written as the first code unit that folds as it does (`folded`), so two texts are equal
+ * once folded exactly when the engine's `i` flag reads each character of one as the character of the other. Each code
+ * unit is a step of `work`.
+ */
+export function fold(text: string) {
+  const table = folds()
+  room.work += text.length
+  return Array.from({ length: text.length }, (_, at) => {
+    const group = table.group[text.charCodeAt(at)]!
+    return group === -1 ? text[at]! : String.fromCharCode(table.members[table.start[group]!]!)
+  }).join("")
+}
+
+/**
+ * For each folder above `subject` and then for `subject` itself (as `hits` lists them), whether it is the place `key`
+ * names, both folded (`fold`) and relative to one root. A key that ends in `/` names a folder: the level that is that
+ * folder, and the subject when it is the folder itself. Any other key names the subject alone. Only the one level as long
+ * as the key is compared, so a check costs a step per level and per code unit of the key (`work`).
+ */
+export function literal(key: string, subject: string) {
+  const ends = levels(subject)
+  room.work += subject.length + ends.length + key.length
+  // A level above the subject ends in `/`, so only a folder's key can be one.
+  return ends.map((end) =>
+    end === subject.length
+      ? subject === (key.endsWith("/") ? key.slice(0, -1) : key)
+      : end === key.length && subject.slice(0, end) === key,
+  )
+}
+
+// Where each level of `subject` ends: after each `/`, and at its end.
+function levels(subject: string) {
+  const ends: number[] = []
+  for (let at = subject.indexOf("/"); at !== -1; at = subject.indexOf("/", at + 1)) ends.push(at + 1)
+  ends.push(subject.length)
+  return ends
+}
 
 /**
  * The units every pattern's kept states hold together: a state counts two and two per run live in it, a way from one
@@ -1311,6 +1352,7 @@ const held = { units: 0, caches: [] as Cache[] }
 
 function hold(cache: Cache, units: number) {
   if (held.units + units > HELD) {
+    room.work += held.caches.length
     held.caches.forEach((each) => {
       each.states = new Map()
       each.kept = 0
@@ -1338,9 +1380,9 @@ export function hits(pattern: Pattern, subject: string) {
   // part of the subject that ends before character `at`.
   const free = new Uint8Array(subject.length + 1)
   const bound = new Uint8Array(subject.length + 1)
-  const ends: number[] = []
-  for (let at = subject.indexOf("/"); at !== -1; at = subject.indexOf("/", at + 1)) ends.push(at + 1)
-  ends.push(subject.length)
+  const ends = levels(subject)
+  // The scan for `/`, the two marks cleared and searched, and the levels.
+  room.work += subject.length + 4 * (subject.length + 1) + ends.length
   // A pattern that needs more characters, or more `/`, than the subject has matches none of it.
   if (subject.length >= pattern.min && ends.length > pattern.slashes) {
     pattern.program.table ??= pattern.program.later!()
@@ -1366,6 +1408,7 @@ function walk(program: Program, subject: string, free: Uint8Array, bound: Uint8A
   let state = program.cache.first ?? start(program)
   let fresh = 0
   for (let at = 0; ; at++) {
+    room.work++
     if (state.free) free[at] = 1
     if (state.bound) bound[at] = 1
     if (at === subject.length || (state.runs.length === 0 && !program.restarts)) return
@@ -1443,6 +1486,7 @@ function read(
   let steadyEnds = 0
   let work = 0
   for (let at = from; at < to && (at === -1 || length > 0 || program.restarts); at++) {
+    work++
     const id = at === -1 ? -1 : classOf(program.alphabet, subject.charCodeAt(at))
     if (id === steady && id !== -1) {
       if ((steadyEnds & 1) !== 0) free[at + 1] = 1
@@ -1457,6 +1501,7 @@ function read(
     // holds them too.
     const again = at === -1 ? 0 : restart
     for (let index = 0; index <= again + length; index++) {
+      work++
       // Past the list, the expression's start: at the first character the places it reaches, and at any other whether a
       // choice ends where a match starts again.
       if (index === again + length && at !== -1) {
@@ -1485,6 +1530,7 @@ function read(
       // What `source` reaches without reading a character (`Program.follow`).
       met |= ends[source]!
       const last = followStart[source + 1]!
+      work += last - followStart[source]!
       for (let place = followStart[source]!; place < last; place++) {
         const next = follow[place]!
         if (marks[next] === stamp) placed[next] = placed[next]! | followBits[place]!
@@ -1498,6 +1544,8 @@ function read(
     // The loops live in the list written: a loop's characters each begin a run, so a loop is live once the first place
     // of each of its runs is.
     let alive = 0
+    // This pass, and the next one over the list written.
+    work += 2 * count
     for (let index = 0; index < count; index++) {
       const run = list[index]!
       const mark = key[run]!
@@ -1518,6 +1566,7 @@ function read(
         const first = runStart[run]!
         const skip = head[run]!
         for (let each = 0; each < alive && left !== 0; each++) {
+          work++
           const loop = loops[live[each]!]!
           const lower = Math.max(loop.low - first - skip, skip)
           const upper = Math.min(loop.start - first - skip, runLength[run]!)
@@ -1532,7 +1581,6 @@ function read(
       listBits[kept++] = left
     }
     if (at !== -1) {
-      work += length + kept
       if ((met & 1) !== 0) free[at + 1] = 1
       if ((met & 2) !== 0) bound[at + 1] = 1
     }
@@ -1609,11 +1657,15 @@ function keep(program: Program, count: number) {
   // list (`room.marks`) with the same bits. The bits are in the hash, so the states of one long name after a `*`, which
   // differ only in their bits, do not share a bucket; checking them again only guards against two lists that collide.
   let hash = (free ? 1 : 0) | (bound ? 2 : 0) | (count << 2)
+  // The hash, and the copy kept when no state is the list.
+  room.work += 2 * count
   for (let index = 0; index < count; index++)
     hash = (hash + Math.imul(Math.imul(list[index]! + 1, 0x9e3779b1) ^ bits[index]!, 0x85ebca6b)) | 0
   const cache = program.cache
   for (const state of cache.states.get(hash) ?? []) {
+    room.work++
     if (state.free !== free || state.bound !== bound || state.runs.length !== count) continue
+    room.work += count
     let index = 0
     while (
       index < count &&

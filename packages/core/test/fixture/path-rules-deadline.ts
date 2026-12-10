@@ -29,9 +29,10 @@ const rule = (pattern: string) => ({
 })
 
 self.onmessage = () => {
-  // 1,024 characters: `//`, 340 parts of `**`, and the name `xy`.
-  const capped = `//${"**/".repeat(340)}xy`
-  // Over the cap, and it would match `y`: the cap, not the time it takes, decides it.
+  // At the wildcard cap: `//`, 8 parts of `**`, and the name `xy`.
+  const capped = `//${"**/".repeat(8)}xy`
+  // Over the cap, so a deny of it matches every path, as an ask (`PathRules.over`): the cap, not the time it takes,
+  // decides it, and it matches a path that it would not match if it were run.
   const over = `//${"**/".repeat(700)}y`
   // 17 characters that lint passes: eight `*` parts in one name. A regular expression tries every way of placing the
   // eight dots among a long name's dots before it gives up.
@@ -42,7 +43,7 @@ self.onmessage = () => {
   const rows = [
     { name: "capped, no match", pattern: capped, subject: subject("xz") },
     { name: "capped, a match", pattern: capped, subject: subject("xy") },
-    { name: "over the cap", pattern: over, subject: subject("y") },
+    { name: "over the cap", pattern: over, subject: subject("xz") },
     {
       name: "*. parts, one long name, no match",
       pattern: dots,

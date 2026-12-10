@@ -3,7 +3,8 @@ import path from "path"
 import { Effect, Layer } from "effect"
 import type { Permission } from "@orbit/schema/permission"
 import { CompatNames } from "@orbit/compat/names"
-import { pathRules } from "../fixture/path-rules-module"
+import { PermissionMatch } from "@orbit/core/permission/match"
+import { PathRules } from "@orbit/core/permission/rules"
 import { testEffect } from "../lib/effect"
 import {
   fromDocument,
@@ -62,7 +63,12 @@ describe("permissions-3a test 1: `*.env` matches at any depth (P0, P2)", () => {
       const names = ["repo/.env", "repo/a/.env", "repo/a/b/c/.env", "repo/a.env.example"]
       const s = yield* runner({ files: tokenFiles(names) })
       yield* inject(s, [native("Read", "*.env", "deny", fromDocument("user", path.join(s.config, "orbit.json")))])
-      expect(yield* step(s, names.map((name, index) => readAt(`r${index}`, s.root, name)))).toEqual({
+      expect(
+        yield* step(
+          s,
+          names.map((name, index) => readAt(`r${index}`, s.root, name)),
+        ),
+      ).toEqual({
         r0: "refused",
         r1: "refused",
         r2: "refused",
@@ -246,10 +252,7 @@ describe("permissions-3a test 2: anchors (P3)", () => {
         },
       })
       const ruleOf = (row: Row) => native("Read", row.pattern(s.root), "deny", row.origin(s.root))
-      yield* inject(
-        s,
-        rows.filter((row) => !row.managed).map(ruleOf),
-      )
+      yield* inject(s, rows.filter((row) => !row.managed).map(ruleOf))
       yield* managed(s, rows.filter((row) => row.managed).map(ruleOf))
       const outcomes = yield* step(
         s,
@@ -271,28 +274,36 @@ describe("permissions-3a: a // rule of a drive on Windows (coordinator decision 
   // inside is anchored there. Each row's deny names the drive the test folder is on. Mutation: read `//c/` as the
   // root's folder `c` (round 3); the floating row then runs.
   const windows = process.platform === "win32" ? it.live : it.live.skip
-  windows(
-    "a name after //<drive>/ floats below the drive; //<drive>//name is the top of the drive",
-    () =>
-      Effect.gen(function* () {
-        const names = ["repo/pkg/deep/t-drive.txt", "repo/pkg/deep/t-top.txt", "repo/pkg/t-anchored.txt", "repo/t-anchored.txt"]
-        const s = yield* runner({ directory: "repo/pkg", permissions: outside, files: tokenFiles(names) })
-        const drive = s.root.slice(0, 1).toLowerCase()
-        // `repo/pkg/t-anchored.txt` from the drive's root, written with `/` inside, as the reference anchors it.
-        const anchored = rooted(path.join(s.root, "repo", "pkg", "t-anchored.txt"))
-        yield* inject(
+  windows("a name after //<drive>/ floats below the drive; //<drive>//name is the top of the drive", () =>
+    Effect.gen(function* () {
+      const names = [
+        "repo/pkg/deep/t-drive.txt",
+        "repo/pkg/deep/t-top.txt",
+        "repo/pkg/t-anchored.txt",
+        "repo/t-anchored.txt",
+      ]
+      const s = yield* runner({ directory: "repo/pkg", permissions: outside, files: tokenFiles(names) })
+      const drive = s.root.slice(0, 1).toLowerCase()
+      // `repo/pkg/t-anchored.txt` from the drive's root, written with `/` inside, as the reference anchors it.
+      const anchored = rooted(path.join(s.root, "repo", "pkg", "t-anchored.txt"))
+      yield* inject(
+        s,
+        [`//${drive}/t-drive.txt`, `//${drive}//t-top.txt`, anchored].map((pattern) =>
+          native("Read", pattern, "deny", { source: "session" }),
+        ),
+      )
+      expect(
+        yield* step(
           s,
-          [`//${drive}/t-drive.txt`, `//${drive}//t-top.txt`, anchored].map((pattern) =>
-            native("Read", pattern, "deny", { source: "session" }),
-          ),
-        )
-        expect(yield* step(s, names.map((name, index) => readAt(`r${index}`, s.root, name)))).toEqual({
-          r0: "refused",
-          r1: "ran",
-          r2: "refused",
-          r3: "ran",
-        })
-      }),
+          names.map((name, index) => readAt(`r${index}`, s.root, name)),
+        ),
+      ).toEqual({
+        r0: "refused",
+        r1: "ran",
+        r2: "refused",
+        r3: "ran",
+      })
+    }),
   )
 })
 
@@ -302,7 +313,14 @@ describe("permissions-3a test 3: a trailing /** and a leading ./ (P4)", () => {
   // only what is below `repo/dir`, and `./x.txt` matches nothing.
   it.live("a trailing /** covers the folder and below; ./x is x", () =>
     Effect.gen(function* () {
-      const names = ["repo/dir/f.txt", "repo/other/dir/g.txt", "repo/dirx/h.txt", "repo/x.txt", "repo/sub/x.txt", "repo/x.txt.bak"]
+      const names = [
+        "repo/dir/f.txt",
+        "repo/other/dir/g.txt",
+        "repo/dirx/h.txt",
+        "repo/x.txt",
+        "repo/sub/x.txt",
+        "repo/x.txt.bak",
+      ]
       const s = yield* runner({ files: tokenFiles(names) })
       const user = fromDocument("user", path.join(s.config, "orbit.json"))
       yield* inject(s, [native("Read", "dir/**", "deny", user), native("Read", "./x.txt", "deny", user)])
@@ -331,7 +349,14 @@ describe("permissions-3a test 4: case is ignored on every platform (P5, FU-M3-06
   // win32-only flag; the legacy rows then fail on Linux.
   it.live("native and legacy Read, Edit and external_directory rules match another case of the name", () =>
     Effect.gen(function* () {
-      const names = ["home/.SSH/id", "home/.KEYS/id", "home/.EXT/id", "home/.EDITS/keep", "home/.EDITS2/keep", "home/plain/id"]
+      const names = [
+        "home/.SSH/id",
+        "home/.KEYS/id",
+        "home/.EXT/id",
+        "home/.EDITS/keep",
+        "home/.EDITS2/keep",
+        "home/plain/id",
+      ]
       const s = yield* runner({
         files: tokenFiles(names),
         permissions: outside,
@@ -375,7 +400,12 @@ describe("permissions-3a test 5: # and brackets mean what the library means (P6)
       const s = yield* runner({ files: tokenFiles(names) })
       const user = fromDocument("user", path.join(s.config, "orbit.json"))
       yield* inject(s, [native("Read", "\\#a", "deny", user), native("Read", "[!x]", "deny", user)])
-      expect(yield* step(s, names.map((name, index) => readAt(`r${index}`, s.root, name)))).toEqual({
+      expect(
+        yield* step(
+          s,
+          names.map((name, index) => readAt(`r${index}`, s.root, name)),
+        ),
+      ).toEqual({
         r0: "refused",
         r1: "refused",
         r2: "refused",
@@ -411,7 +441,10 @@ describe("permissions-3a: a ! rule takes back an earlier match of its list (§1.
       const user = fromDocument("user", path.join(s.config, "orbit.json"))
       yield* inject(s, [native("Read", ".env*", "deny", user), native("Read", "!.env.example", "deny", user)])
       expect(
-        yield* step(s, [readAt("exception", s.root, "repo/.env.example"), readAt("control", s.root, "repo/.env.local")]),
+        yield* step(s, [
+          readAt("exception", s.root, "repo/.env.example"),
+          readAt("control", s.root, "repo/.env.local"),
+        ]),
       ).toEqual({ exception: "ran", control: "refused" })
     }),
   )
@@ -420,25 +453,30 @@ describe("permissions-3a: a ! rule takes back an earlier match of its list (§1.
 describe("permissions-3a test 6: deny and ask see leads, allow sees only the place (P7)", () => {
   // §2.3, D4. `repo/lnk` is a link (a junction on Windows) to `outside/d`, so a read of `repo/lnk/x` leads to
   // `outside/d/x`. The rules for the real place are written with `//`.
-  it.live("a deny for the place a link leads to refuses the read; an allow for the link does not lift the lead's ask", () =>
-    Effect.gen(function* () {
-      const s = yield* runner({
-        permissions: outside,
-        files: tokenFiles(["outside/d/deny.txt", "outside/d/ask.txt", "outside/d/plain.txt"]),
-        links: { "repo/lnk": "outside/d" },
-      })
-      const user = fromDocument("user", path.join(s.config, "orbit.json"))
-      const real = (name: string) => rooted(path.join(s.root, "outside", "d", name))
-      yield* inject(s, [
-        native("Read", real("deny.txt"), "deny", user),
-        native("Read", real("ask.txt"), "ask", user),
-        native("Read", "lnk/ask.txt", "allow", user),
-      ])
-      // On the base the `//` rules match nothing, so both reads run.
-      const lnk = (name: string) => read(name, path.join(s.root, "repo", "lnk", name), token(`outside/d/${name}`))
-      expect(yield* step(s, [lnk("deny.txt"), lnk("plain.txt")])).toEqual({ "deny.txt": "refused", "plain.txt": "ran" })
-      expect(yield* step(s, [lnk("ask.txt")])).toEqual({ "ask.txt": "asked" })
-    }),
+  it.live(
+    "a deny for the place a link leads to refuses the read; an allow for the link does not lift the lead's ask",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          permissions: outside,
+          files: tokenFiles(["outside/d/deny.txt", "outside/d/ask.txt", "outside/d/plain.txt"]),
+          links: { "repo/lnk": "outside/d" },
+        })
+        const user = fromDocument("user", path.join(s.config, "orbit.json"))
+        const real = (name: string) => rooted(path.join(s.root, "outside", "d", name))
+        yield* inject(s, [
+          native("Read", real("deny.txt"), "deny", user),
+          native("Read", real("ask.txt"), "ask", user),
+          native("Read", "lnk/ask.txt", "allow", user),
+        ])
+        // On the base the `//` rules match nothing, so both reads run.
+        const lnk = (name: string) => read(name, path.join(s.root, "repo", "lnk", name), token(`outside/d/${name}`))
+        expect(yield* step(s, [lnk("deny.txt"), lnk("plain.txt")])).toEqual({
+          "deny.txt": "refused",
+          "plain.txt": "ran",
+        })
+        expect(yield* step(s, [lnk("ask.txt")])).toEqual({ "ask.txt": "asked" })
+      }),
   )
 
   // A lead is matched with the Location's folders, so a rule anchored to one of them decides it too: the link leads into
@@ -451,7 +489,9 @@ describe("permissions-3a test 6: deny and ask see leads, allow sees only the pla
         files: tokenFiles(["home/d/deny.txt", "home/d/plain.txt"]),
         links: { "repo/lnk": "home/d" },
       })
-      yield* inject(s, [native("Read", "~/d/deny.txt", "deny", fromDocument("user", path.join(s.config, "orbit.json")))])
+      yield* inject(s, [
+        native("Read", "~/d/deny.txt", "deny", fromDocument("user", path.join(s.config, "orbit.json"))),
+      ])
       const lnk = (name: string) => read(name, path.join(s.root, "repo", "lnk", name), token(`home/d/${name}`))
       expect(yield* step(s, [lnk("deny.txt"), lnk("plain.txt")])).toEqual({ "deny.txt": "refused", "plain.txt": "ran" })
     }),
@@ -515,129 +555,194 @@ describe("permissions-3a: a rule over the budget (coordinator decision of 9 Dec,
   // neither `secret.txt` nor `lib/b.txt`, which read. Mutations: run the pattern (`bounded` always true; the allow and
   // deny rows fail); match an allow over the budget (the allow row reads); give back the deny as it is (the deny rows
   // refuse); ask without looking at the rules before it (the "before" row asks).
-  it.live("an allow over the budget is not applied, a deny asks for every Read, and a deny before it still denies", () =>
-    Effect.gen(function* () {
-      const names = ["repo/src/a.txt", "repo/lib/b.txt", "repo/secret.txt"]
-      const s = yield* runner({ files: tokenFiles(names) })
-      const user = fromDocument("user", path.join(s.config, "orbit.json"))
-      const written = (item: Permission.Rule) => item.origin?.syntax !== "native"
-      // Control: the same allow without the choice reads.
-      yield* replace(s, (item) => written(item) && !everything(item), [native("Read", "src/a.txt", "allow", user)])
-      expect(yield* step(s, [readAt("control", s.root, "repo/src/a.txt")])).toEqual({ control: "ran" })
-      yield* replace(s, (item) => written(item) && !everything(item), [native("Read", "x\\\\|src/a.txt", "allow", user)])
-      expect(yield* step(s, [readAt("allow", s.root, "repo/src/a.txt")])).toEqual({ allow: "asked" })
-      yield* replace(s, written, [native("Read", "secret.txt\\\\|x", "deny", user)])
-      expect(yield* step(s, [readAt("deny", s.root, "repo/lib/b.txt")])).toEqual({ deny: "asked" })
-      expect(yield* step(s, [readAt("named", s.root, "repo/secret.txt")])).toEqual({ named: "asked" })
-      yield* replace(s, written, [native("Read", "secret.txt", "deny", user), native("Read", "secret.txt\\\\|x", "deny", user)])
-      expect(yield* step(s, [readAt("before", s.root, "repo/secret.txt")])).toEqual({ before: "refused" })
-      expect(yield* step(s, [readAt("after", s.root, "repo/lib/b.txt")])).toEqual({ after: "asked" })
-    }),
+  it.live(
+    "an allow over the budget is not applied, a deny asks for every Read, and a deny before it still denies",
+    () =>
+      Effect.gen(function* () {
+        const names = ["repo/src/a.txt", "repo/lib/b.txt", "repo/secret.txt"]
+        const s = yield* runner({ files: tokenFiles(names) })
+        const user = fromDocument("user", path.join(s.config, "orbit.json"))
+        const written = (item: Permission.Rule) => item.origin?.syntax !== "native"
+        // Control: the same allow without the choice reads.
+        yield* replace(s, (item) => written(item) && !everything(item), [native("Read", "src/a.txt", "allow", user)])
+        expect(yield* step(s, [readAt("control", s.root, "repo/src/a.txt")])).toEqual({ control: "ran" })
+        yield* replace(s, (item) => written(item) && !everything(item), [
+          native("Read", "x\\\\|src/a.txt", "allow", user),
+        ])
+        expect(yield* step(s, [readAt("allow", s.root, "repo/src/a.txt")])).toEqual({ allow: "asked" })
+        yield* replace(s, written, [native("Read", "secret.txt\\\\|x", "deny", user)])
+        expect(yield* step(s, [readAt("deny", s.root, "repo/lib/b.txt")])).toEqual({ deny: "asked" })
+        expect(yield* step(s, [readAt("named", s.root, "repo/secret.txt")])).toEqual({ named: "asked" })
+        yield* replace(s, written, [
+          native("Read", "secret.txt", "deny", user),
+          native("Read", "secret.txt\\\\|x", "deny", user),
+        ])
+        expect(yield* step(s, [readAt("before", s.root, "repo/secret.txt")])).toEqual({ before: "refused" })
+        expect(yield* step(s, [readAt("after", s.root, "repo/lib/b.txt")])).toEqual({ after: "asked" })
+      }),
   )
 })
 
 describe("permissions-3a test 8: exact matches only its own path (§2.6, §4.4)", () => {
-  // `exact` writes a `//` pattern with every metacharacter the matcher reads escaped, so a saved rule covers only what
-  // was approved. Each name has a sibling that the unescaped name would match. These rows are a pure function's and run
-  // without a session (§5); permissions-13-p1 drives `exact` through a reply. On the base there is no `PathRules`.
-  // Mutation: skip escaping `[`; the `[a]` row then matches its sibling.
+  // Coordinator decision of 10 Dec (after review round 9, class 8): `exact` writes a literal rule, `=` and the place as
+  // the matcher reads a path from the root, which `PathRules` compares with a subject code unit by code unit, case folded
+  // as the pattern engine folds it; no glob parser reads it, so no character of a name makes it match more. Each row
+  // decides through `PermissionMatch.last`, the matcher every rule list is decided with, a saved allow of the name; the
+  // rows are a pure function's and run without a session (§5), and permissions-13-p1 drives `exact` through a reply.
+  // Mutation for every row here: read a literal as a pattern (no `LITERAL` branch in `build`); its own name then matches
+  // nothing, since `=/…` is a name below the session folder.
   const base = path.resolve("/orbit-exact")
+  const folders = { directory: path.join(base, "repo"), config: path.join(base, "cfg"), home: path.join(base, "home") }
+  const posix = process.platform !== "win32"
+  const allowed = (pattern: string, subject: string) =>
+    PermissionMatch.last("Read", [subject], [native("Read", pattern, "allow", { source: "saved" })], folders)
+      ?.effect === "allow"
   // Every character `\s` matches: a tab, the line breaks, a space, a no-break space, a byte order mark and the others.
   const whitespace = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code)).filter((char) =>
     /\s/.test(char),
   )
-  const names: ReadonlyArray<readonly [string, string]> = [
-    ["st*r", "stXr"],
-    ["q?m", "qXm"],
-    ["[a]", "a"],
-    ["!x", "x"],
-    ["#x", "x"],
-    ["sp ", "sp"],
-    ...(process.platform === "win32" ? [] : ([["b\\s", "bs"]] as const)),
-    // Coordinator decision of 9 Dec (after review round 2, class 8): the library drops any whitespace (`\s`) that ends a
-    // pattern, and reads a backslash before whitespace as a space, so a name ending in a tab, a no-break space or a byte
-    // order mark must still match itself and not the name without it. One row per character `\s` matches, a run of them,
-    // a folder saved with `/**` after it (which the matcher takes off, so its name ends the pattern), and on POSIX, where
-    // a name holds a backslash, whitespace after one. Mutation: escape only trailing spaces (the earlier `/ +$/`); every
-    // row but the space's then matches its sibling and not itself.
-    ...whitespace.map((char) => [`n${char}`, "n"] as const),
-    ["n \t ", "n"],
-    ["[\t", "["],
-    ...(process.platform === "win32"
-      ? []
-      : whitespace.filter((char) => char !== " ").map((char) => [`b\\${char}c`, "b\\ c"] as const)),
-    // Review round 8 (class 8): the library reads an escaped `*` that ends a pattern as any name, so `notes\*` matched
-    // `notes-secret` and `\*` every name of the folder and what is below it. Each sibling is one the unescaped name
-    // matches. Mutation: write a `*` that ends a name as `\*` (drop the `[\*]` class); these rows then match the sibling.
-    ["notes*", "notes-secret.txt"],
-    ["*", path.join(".ssh", "id_rsa")],
-    ["a**", "a*b"],
-  ]
-  // A title in printable ASCII, so each whitespace row is told apart in the report.
+  // Each character a glob engine reads as more than itself, and each whitespace character, at the start, in the middle
+  // and at the end of a name. On POSIX a name holds a backslash; on Windows it is a separator, so it is left out there.
+  const special = [..."*?[]{}!#.()$^+|", ...(posix ? ["\\"] : []), ...whitespace]
+  // A title in printable ASCII, so each row is told apart in the report.
   const shown = (name: string) =>
     JSON.stringify(name.replace(/[^\x21-\x7e]/g, (char) => `<${char.charCodeAt(0).toString(16).padStart(4, "0")}>`))
-  for (const [name, sibling] of names)
-    test(`exact(${shown(name)}) matches it and not ${shown(sibling)}`, async () => {
-      const PathRules = await pathRules()
-      const pattern = PathRules.exact(path.join(base, name))
-      expect(pattern.startsWith("//")).toBe(true)
-      const saved = native("Read", pattern, "allow", { source: "saved" })
-      expect({
-        own: PathRules.matches(saved, path.join(base, name)),
-        sibling: PathRules.matches(saved, path.join(base, sibling)),
-      }).toEqual({ own: true, sibling: false })
+  const places = (char: string) => [`${char}ab`, `a${char}b`, `ab${char}`]
+  for (const char of special)
+    test(`exact of a name with ${shown(char)} at its start, middle and end matches the name and no sibling`, () => {
+      expect(
+        places(char).map((name) => {
+          const saved = PathRules.exact(path.join(base, name))
+          return {
+            name: shown(name),
+            own: allowed(saved, path.join(base, name)),
+            // The name with that character replaced, and without it.
+            replaced: allowed(saved, path.join(base, name.replace(char, "x"))),
+            dropped: allowed(saved, path.join(base, name.replace(char, "") || "y")),
+            lint: PathRules.lint(native("Read", saved, "allow", { source: "saved" })),
+          }
+        }),
+      ).toEqual(
+        places(char).map((name) => ({ name: shown(name), own: true, replaced: false, dropped: false, lint: [] })),
+      )
     })
 
-  test("a folder saved as exact(folder) + /** covers what is in it and not a sibling folder", async () => {
-    const PathRules = await pathRules()
-    const saved = native("Read", `${PathRules.exact(path.join(base, "[d]"))}/**`, "allow", { source: "saved" })
-    expect({
-      inside: PathRules.matches(saved, path.join(base, "[d]", "f")),
-      sibling: PathRules.matches(saved, path.join(base, "d", "f")),
-    }).toEqual({ inside: true, sibling: false })
+  // The reviewer's cases: a backslash before `.` (round 9), and a name or a folder that ends in `*` (round 8), each with
+  // the sibling a glob of it matched. A name is matched whatever its case, as every path rule is (test 4).
+  test("the reviewer's names match themselves and not the sibling a glob of them matched", () => {
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ...(posix ? ([["p\\.", "p\\e"]] as const) : []),
+      ["notes*", "notes-secret.txt"],
+      ["*", path.join(".ssh", "id_rsa")],
+      ["a**", "a*b"],
+      ["st*r", "stXr"],
+      ["q?m", "qXm"],
+      ["[a]", "a"],
+    ]
+    expect(
+      rows.map(([name, sibling]) => {
+        const saved = PathRules.exact(path.join(base, name))
+        return [
+          name,
+          allowed(saved, path.join(base, name)),
+          allowed(saved, path.join(base, name.toUpperCase())),
+          allowed(saved, path.join(base, sibling)),
+        ]
+      }),
+    ).toEqual(rows.map(([name]) => [name, true, true, false]))
   })
 
-  // Review round 8 (class 8): the matcher takes a folder's `/**` off, so a name that ends in `*` ends the pattern, which
-  // the library reads as any name when the `*` is escaped. Mutation: write a `*` that ends a name as `\*`; each folder
-  // then covers its sibling.
-  const folders: ReadonlyArray<readonly [string, string]> = [
-    ["d*", "docs"],
-    ["d*", "d"],
-    ["d**", "d*x"],
-  ]
-  for (const [name, sibling] of folders)
-    test(`a folder saved as exact(${shown(name)}) + /** covers what is in it and not ${shown(sibling)}`, async () => {
-      const PathRules = await pathRules()
-      const saved = native("Read", `${PathRules.exact(path.join(base, name))}/**`, "allow", { source: "saved" })
-      expect({
-        inside: PathRules.matches(saved, path.join(base, name, "f")),
-        sibling: PathRules.matches(saved, path.join(base, sibling, "f")),
-        lint: PathRules.lint(saved),
-      }).toEqual({ inside: true, sibling: false, lint: [] })
-    })
-
-  // A name that ends in `*` is saved as a class, which lint reads as the reference does, with no notion of an escape: a
-  // `*` that neither ends the pattern nor sits after a `/`, before a `.` or in `**`. So the rule is dropped and its save
-  // asks again, as a `*` mid-name is. A `*` before a `.` is still escaped as `\*`, which the library reads as itself, so
-  // lint keeps `a\*.txt` and it saves. Mutation: write the `*` that ends a name as `\*`; lint then keeps `notes*`. Write
-  // every `*` as a class; lint then drops `a*.txt`.
-  test("lint drops a file saved as exact(notes*), so its save asks again, and keeps exact(a*.txt)", async () => {
-    const PathRules = await pathRules()
-    const lint = (name: string) =>
-      PathRules.lint(native("Read", PathRules.exact(path.join(base, name)), "allow", { source: "saved" }))
-    expect({ ends: lint("notes*"), dot: lint("a*.txt") }).toEqual({
-      ends: [expect.objectContaining({ kind: "wildcard" })],
-      dot: [],
-    })
+  // A folder is saved as `exact(folder) + "/"`: the folder and what is in it, and not a sibling a glob of its name
+  // matched. Mutation: match a folder literal at its own level only (no `slice(0, -1)` in `Gitignore.literal`); the
+  // `itself` cells then fail.
+  test("a folder saved as exact(folder) + / covers itself and what is in it, and not a sibling folder", () => {
+    const rows: ReadonlyArray<readonly [string, string]> = [
+      ["[d]", "d"],
+      ["d*", "docs"],
+      ["d*", "d"],
+      ["d**", "d*x"],
+      ["d\t", "d"],
+      ["d ", "d"],
+      ["d﻿", "d"],
+    ]
+    expect(
+      rows.map(([name, sibling]) => {
+        const saved = `${PathRules.exact(path.join(base, name))}/`
+        return {
+          name: shown(name),
+          itself: allowed(saved, path.join(base, name)),
+          inside: allowed(saved, path.join(base, name, "f", "g")),
+          sibling: allowed(saved, path.join(base, sibling, "f")),
+          lint: PathRules.lint(native("Read", saved, "allow", { source: "saved" })),
+        }
+      }),
+    ).toEqual(rows.map(([name]) => ({ name: shown(name), itself: true, inside: true, sibling: false, lint: [] })))
   })
 
-  for (const char of ["\t", " ", "﻿"])
-    test(`a folder saved as exact(${shown(`d${char}`)}) + /** covers what is in it and not d`, async () => {
-      const PathRules = await pathRules()
-      const saved = native("Read", `${PathRules.exact(path.join(base, `d${char}`))}/**`, "allow", { source: "saved" })
-      expect({
-        inside: PathRules.matches(saved, path.join(base, `d${char}`, "f")),
-        sibling: PathRules.matches(saved, path.join(base, "d", "f")),
-      }).toEqual({ inside: true, sibling: false })
-    })
+  // The round trip, for 1,000 generated names of one to three parts drawn from the whole range of code units (ASCII with
+  // every special character, whitespace, Latin-1, CJK, astral pairs and lone halves, combining marks, and the characters
+  // whose case folds apart from their look), each with 20 neighbours: a character put in, taken out or replaced by one
+  // that folds with no other. `exact(n)` matches `n`, lints clean, and matches none of its neighbours. Mutations: compare
+  // without folding (`Gitignore.fold` returning its text: the case cell of the reviewer's row fails); compare only the
+  // start of the subject (a neighbour with a character put in at the end then matches).
+  test("exact round-trips 1,000 generated names and matches none of 20 neighbours of each", () => {
+    const state = { seed: 0x3a7e }
+    const random = (bound: number) => {
+      state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
+      return state.seed % bound
+    }
+    const ranges: ReadonlyArray<readonly [number, number]> = [
+      [0x21, 0x7f],
+      [0x20, 0x21],
+      [0xa0, 0x100],
+      [0x300, 0x370],
+      [0x370, 0x500],
+      [0x4e00, 0x9fff],
+      [0xd800, 0xe000],
+      [0x2000, 0x2030],
+      [0xfeff, 0xff00],
+    ]
+    const folding = ["İ", "ı", "ß", "ſ", "ǅ", "K", "µ", "Σ", "ς", "😀"]
+    const char = () => {
+      if (random(6) === 0) return folding[random(folding.length)]!
+      if (random(3) === 0) return special[random(special.length)]!
+      const range = ranges[random(ranges.length)]!
+      return String.fromCharCode(range[0] + random(range[1] - range[0]))
+    }
+    // A part: never empty, `.` or `..`, and holding no separator of the platform.
+    const part = () => {
+      const text = Array.from({ length: 1 + random(12) }, char)
+        .join("")
+        .replace(posix ? /\// : /[\\/]/g, "_")
+      return /^\.{1,2}$/.test(text) ? `${text}_` : text
+    }
+    // Characters that fold with no other code unit and are no separator, for the neighbours.
+    const plain = ["0", "7", "-", "_", "=", "~", "文", "字", "€"]
+    const neighbours = (name: string) =>
+      Array.from({ length: 20 }, () => {
+        const at = random(name.length + 1)
+        const kind = random(3)
+        if (kind === 0) return `${name.slice(0, at)}${plain[random(plain.length)]}${name.slice(at)}`
+        const where = Math.min(at, name.length - 1)
+        if (kind === 1 && name.length > 1) return `${name.slice(0, where)}${name.slice(where + 1)}`
+        const other = plain.filter((each) => each !== name[where])
+        return `${name.slice(0, where)}${other[random(other.length)]}${name.slice(where + 1)}`
+      })
+    const failures = Array.from({ length: 1_000 }, () => Array.from({ length: 1 + random(3) }, part)).flatMap(
+      (parts) => {
+        const name = parts.join("/")
+        const place = path.join(base, ...parts)
+        const saved = PathRules.exact(place)
+        const lint = PathRules.lint(native("Read", saved, "allow", { source: "saved" }))
+        // A neighbour is changed in its last part, so it names another place below the same folders.
+        const wrong = neighbours(parts.at(-1)!)
+          .map((last) => path.join(base, ...parts.slice(0, -1), last))
+          .filter((neighbour) => allowed(saved, neighbour))
+        return allowed(saved, place) && lint.length === 0 && wrong.length === 0
+          ? []
+          : [{ name: shown(name), own: allowed(saved, place), lint, wrong: wrong.map(shown) }]
+      },
+    )
+    expect(failures.slice(0, 5)).toEqual([])
+  })
 })

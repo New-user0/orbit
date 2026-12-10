@@ -32,7 +32,6 @@ const bad: ReadonlyArray<{
 }> = [
   // Mutation: drop the empty check; the library makes no rule of it, so it is then reported as unreadable instead.
   { problem: "an empty pattern", action: "Read", pattern: "", says: "empty" },
-  { problem: "a pattern longer than 1,024 characters", action: "Read", pattern: `${"a/".repeat(512)}b` },
   { problem: ":* in the pattern", action: "Read", pattern: "src:*" },
   { problem: "a * the reference calls misplaced", action: "Read", pattern: "a*b" },
   // Coordinator decision of 9 Dec (after review round 2): a pattern is skipped only when none of its `*`s starts or
@@ -92,7 +91,11 @@ const good: ReadonlyArray<readonly [string, string]> = [
   ["Read", "/docs/*.md"],
   ["Read", "\\#a"],
   ["Read", "[!x]"],
-  ["Read", `${"a".repeat(1_024)}`],
+  // At the caps: 256 characters, and 8 wildcards (a run of `*` is one, an escaped `*` none, a class one). Mutations:
+  // count each `*` of a run, or an escaped `*`; the last row then reports the budget.
+  ["Read", `${"a".repeat(256)}`],
+  ["Read", `${"*a".repeat(8)}`],
+  ["Read", "**/***/x\\*?[.][ab]*.?/*"],
   // One `*` in a place a path pattern takes keeps the pattern, whatever its other `*`s (coordinator decision of 9 Dec,
   // after review round 2). Mutation: test each `*` on its own (the earlier rule); these three rows then report a problem.
   ["Read", "docs/*draft*v2"],
@@ -125,9 +128,9 @@ const over: ReadonlyArray<{
 }> = [
   { problem: "a choice after an escaped backslash", action: "Read", pattern: "a\\\\|b", says: "every Read path" },
   {
-    problem: "top-level choices of 1,022 characters",
+    problem: "top-level choices of 227 characters",
     action: "Read",
-    pattern: `${Array.from({ length: 102 }, (_, k) => `${k.toString(2).padStart(7, "0").replace(/0/g, "a").replace(/1/g, "b")}\\\\|`).join("")}x0`,
+    pattern: `${Array.from({ length: 25 }, (_, k) => `${k.toString(2).padStart(7, "0").replace(/0/g, "a").replace(/1/g, "b")}\\\\|`).join("")}x0`,
     says: "a choice, a group or a repeat",
   },
   { problem: "a group with a choice", action: "Read", pattern: "x\\\\(a\\\\|b\\\\)y" },
@@ -140,6 +143,20 @@ const over: ReadonlyArray<{
   { problem: "a + after an escaped backslash", action: "Read", pattern: "a\\\\+b" },
   { problem: "a * after an escaped backslash", action: "Read", pattern: "a\\\\*.txt" },
   { problem: "a * after a [ that is not closed before it", action: "Read", pattern: "x[a-z*.md" },
+  // Coordinator decision of 10 Dec (after review round 9, class 7): a pattern over 256 characters or 8 wildcards is over
+  // the budget. Among them the reviewer's `**/*a` 60 and 200 times, which took 745 ms and 61 s a check, and round 5's
+  // top-level choices of 1,022 characters. Mutations: `LENGTH` of 257, or `WILDCARDS` of 9; the first or second row then
+  // has no problem.
+  { problem: "a pattern of 257 characters", action: "Read", pattern: "a".repeat(257), says: "longer than 256" },
+  { problem: "a pattern of 9 wildcards", action: "Read", pattern: "*a".repeat(9), says: "more than 8 wildcards" },
+  { problem: "**/*a 60 times", action: "Read", pattern: `${"**/*a".repeat(60)}x0`, says: "every Read path" },
+  { problem: "**/*a 200 times", action: "Edit", pattern: `${"**/*a".repeat(200)}x0`, says: "every Edit path" },
+  {
+    problem: "top-level choices of 1,022 characters",
+    action: "Read",
+    pattern: `${Array.from({ length: 102 }, (_, k) => `${k.toString(2).padStart(7, "0").replace(/0/g, "a").replace(/1/g, "b")}\\\\|`).join("")}x0`,
+    says: "longer than 256",
+  },
 ]
 
 describe("permissions-3a test 9: each bad path rule is reported once and costs only itself (P10)", () => {
@@ -201,25 +218,94 @@ describe("PathRules.lint: what a rule over the budget does instead", () => {
       expect(problems.map((problem) => [problem.kind, problem.message.endsWith(says)])).toEqual([["budget", true]])
     })
 
-  // Review round 7 (class 7): a pattern whose sets tell apart more than a table of 4,096 entries holds (170 ranges that
-  // end apart, each after a `*` of its own) is over the budget, and the report names that cause. Mutation: report a
+  // Coordinator decision of 10 Dec (after review round 9, class 7): a pattern over a cap is reported with the caps, and
+  // review round 7's 170 ranges each after a `*` of its own (a table past 4,096 entries) is over them. Mutation: report a
   // choice's cause for every pattern over the budget (`own.over` unread in `lint`).
-  test("a pattern over the table's cap says so", () => {
+  test("a pattern over a cap says so", () => {
     const ranges = `*${Array.from({ length: 170 }, (_, k) => `*[一-${String.fromCharCode(0x4e00 + k * 100 + 99)}]`).join("")}x`
     const problems = PathRules.lint(native("Read", ranges, "deny", fromDocument("user", document)))
     expect(problems.map((problem) => [problem.kind, problem.message])).toEqual([
       [
         "budget",
-        "the pattern's characters and classes tell apart more than a path rule's table of 4,096 entries holds, so it asks for every Read path instead of denying, unless the rules before it deny",
+        "the pattern is longer than 256 characters or holds more than 8 wildcards (each * or run of them, ?, or class), which a path rule does not run, so it asks for every Read path instead of denying, unless the rules before it deny",
       ],
     ])
   })
+
+  // How many wildcards a pattern holds, as the library reads it (`PathRules.wildcards`). A reading that counted fewer than
+  // the library runs would let a pattern past the cap; one that counts more only asks sooner. Mutations: count each `*`
+  // of a run (`\*` for `\*+`); count an escaped character (no filter); read a class as its characters (no class
+  // alternative); each fails a row.
+  test("wildcards are counted as the library reads them", () => {
+    const rows: ReadonlyArray<readonly [string, number]> = [
+      ["*", 1],
+      ["**", 1],
+      ["***/a", 1],
+      ["**/*a", 2],
+      ["a/**/b", 1],
+      ["?", 1],
+      ["??", 2],
+      ["\\*", 0],
+      ["\\?", 0],
+      ["\\[a]", 0],
+      ["\\\\*", 1],
+      ["[*]", 1],
+      ["[?*]", 1],
+      ["[a\\]*]", 1],
+      ["[ab][!c]", 2],
+      ["x[a-z*.md", 2],
+      ["[", 1],
+      ["~/.ssh/**", 1],
+      ["!//c/x/*.env", 1],
+    ]
+    expect(rows.map((row): readonly [string, number] => [row[0], PathRules.wildcards(row[0])])).toEqual([...rows])
+  })
+})
+
+// Coordinator decision of 10 Dec (after review round 9, class 8): a literal rule (`=`, as `exact` writes it) names one
+// place from the root. One that names none would match nothing, so it is reported and skipped, never kept as a deny that
+// never applies; no glob problem is asked of a literal, whose characters are a name's. Mutations: accept every literal
+// (no `literal` check in `build`); read a literal as a glob in lint (the `*` rows then report a misplaced `*`).
+describe("PathRules.lint: a literal names one place", () => {
+  const windows = process.platform === "win32"
+  const rows: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+    [windows ? "=/c/Users/me/x" : "=/home/me/x", []],
+    [windows ? "=/c/Users/me/" : "=/home/me/", []],
+    [windows ? "!=/c/Users/me/x" : "!=/home/me/x", []],
+    [windows ? "=/c/a*b/notes*" : "=/home/a*b/notes*", []],
+    [windows ? "=/c/x:*/#y" : "=/x:*/#y\\.", []],
+    [windows ? "=/C/x" : "=/C/x", []],
+    ["=", ["literal"]],
+    ["=x", ["literal"]],
+    ["=ab/c", ["literal"]],
+    ["=./x", ["literal"]],
+    ["=/", ["literal"]],
+    ["=//x", ["literal"]],
+    ["=/x//y", ["literal"]],
+    ["=/x/./y", ["literal"]],
+    ["=/x/../y", ["literal"]],
+    ["=/x/..", ["literal"]],
+    ["=/x//", ["literal"]],
+    ["!=x", ["literal"]],
+    // On Windows the first part is a drive's letter, and a `\` is a separator, which the place never holds.
+    ["=/home/x", windows ? ["literal"] : []],
+    ["=/c/a\\b", windows ? ["literal"] : []],
+    ["=C:/x", ["literal"]],
+  ]
+  for (const [pattern, kinds] of rows)
+    test(pattern, () => {
+      expect(
+        PathRules.lint(native("Read", pattern, "deny", fromDocument("user", document))).map(
+          (problem): string => problem.kind,
+        ),
+      ).toEqual([...kinds])
+    })
 })
 
 // Coordinator decision of 9 Dec (after review round 5, class 8): what the report of a drive path says to write matches
 // the place the person wrote and what is below it, and not the same name deeper on the drive. On Windows `//c/<rest>`
-// names `<rest>` at any depth of the drive when it is one part, so one part is written after `//c//`, as `exact` writes a
-// place at the top of a drive; a longer rest is anchored already. A folder (`C:/x/`) matches what is below it and not a
+// names `<rest>` at any depth of the drive when it is one part, so one part is written after `//c//`; a longer rest is
+// anchored already. A folder (`C:/x/`) matches what is below it and not a
 // file of its name, and the drive alone matches everything on it (the root is no path below it). Mutation: write `//c/<name>` for one part (round 4's
 // advice); the one-part rows then match `C:\Users\x\<name>`.
 describe("PathRules.lint: the spelling a drive path's report gives covers only the place written", () => {

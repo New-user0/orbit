@@ -51,9 +51,10 @@ const throws = (pattern: string) => {
   }
 }
 
-// `PathRules` never runs a pattern over the budget (a choice, a group or a repeat after an escaped backslash), and what
-// it does instead is the over-budget rows' (rules-lint.test.ts, rules.test.ts). A list of one such pattern is compared
-// through the automaton itself (`Gitignore.hits`), and a longer list that holds one is left out.
+// `PathRules` never runs a pattern over the budget (past the caps of 256 characters and 8 wildcards, or a choice, a group
+// or a repeat after an escaped backslash), and what it does instead is the over-budget rows' (rules-lint.test.ts,
+// rules.test.ts). A list of one such pattern is compared through the automaton itself (`Gitignore.hits`), and a longer
+// list that holds one is left out; the generated lists below keep to the caps.
 const differences = (cases: ReadonlyArray<{ readonly patterns: ReadonlyArray<string>; readonly subject: string }>) =>
   cases.flatMap((item) => {
     const over = item.patterns.some((pattern) => PathRules.over(native("Read", pattern, "deny", session)))
@@ -234,7 +235,10 @@ describe("Gitignore means what the library means", () => {
         { length: 1 + random(3) },
         () =>
           `${random(5) === 0 ? "!" : ""}${Array.from({ length: 1 + random(14) }, () => tokens[random(tokens.length)]).join("")}`,
-      ).filter((text) => !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text)),
+      ).filter(
+        (text) =>
+          !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text) && PathRules.wildcards(text) <= PathRules.WILDCARDS,
+      ),
     ).filter((patterns) => patterns.length > 0)
     const found = lists.flatMap((patterns) => {
       const rules = patterns.map((pattern) => native("Read", pattern, "deny", session))
@@ -270,7 +274,10 @@ describe("Gitignore means what the library means", () => {
         { length: 1 + random(2) },
         () =>
           `${random(6) === 0 ? "!" : ""}${Array.from({ length: 2 + random(12) }, () => tokens[random(tokens.length)]).join("")}`,
-      ).filter((text) => !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text)),
+      ).filter(
+        (text) =>
+          !/^!?(?:\/|\.\/|~\/)|\/\*\*$/.test(text) && !throws(text) && PathRules.wildcards(text) <= PathRules.WILDCARDS,
+      ),
     ).filter((patterns) => patterns.length > 0)
     const found = lists.flatMap((patterns) => {
       const rules = patterns.map((pattern) => native("Read", pattern, "deny", session))

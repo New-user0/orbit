@@ -16,6 +16,10 @@ import { Gitignore } from "./gitignore.js"
 // names a `.env` at any depth of the drive, and `//c//x` the one `C:\x`. A subject outside the anchor's folder never
 // matches. A `!` rule takes back what the earlier rules of its list with the same action, effect and anchor matched, as a
 // later `!` line of one `.gitignore` file does.
+// A rule that starts with `=`, after a leading `!`, is a literal (`exact` writes one): no pattern, but one place in the
+// form the matcher reads a path from the filesystem root, which matches the subject of that place alone, compared code
+// unit by code unit with case folded as the pattern engine folds it. A literal that ends in `/` is a folder and what is in
+// it. No glob parser reads a literal, so no character of a name can make it match more.
 
 /** The folders of the Location a request is decided in, which the anchors of a native path rule stand for. */
 export interface Folders {
@@ -26,8 +30,17 @@ export interface Folders {
   readonly home: string
 }
 
-/** The longest pattern a native path rule may have, in characters. A longer one matches nothing. */
-export const LENGTH = 1_024
+/**
+ * The longest pattern a native path rule runs, in characters, and the most wildcards it may hold: each `*` or run of
+ * them (`**`), each `?` and each class (`[…]`). A pattern over either is over the budget (`over`) and never run. Under
+ * them a pattern's automaton has a bounded number of runs and loops, so the work of a check is at most a constant per
+ * character of the subject for each rule (class 7). A literal (`exact`) has neither cap: it is compared, not run.
+ */
+export const LENGTH = 256
+export const WILDCARDS = 8
+
+/** What starts a literal rule, after a leading `!` (`exact`). */
+export const LITERAL = "="
 
 type Anchor = "root" | "drive" | "home" | "origin" | "session"
 
@@ -36,18 +49,20 @@ interface Compiled {
   /** For a `drive` anchor, the drive's letter in lower case. */
   readonly drive?: string
   readonly negative: boolean
-  /** The automaton, or nothing for a pattern over the budget (`over`), which is never run. */
+  /** The automaton of a pattern, nothing for a literal and for a pattern over the budget (`over`), which is never run. */
   readonly pattern?: Gitignore.Pattern
-  /** Why a pattern is over the budget (`Gitignore.Pattern.over`). */
-  readonly over?: "choice" | "table"
+  /** A literal's place from the root, folded (`Gitignore.fold`), with `/` at its end for a folder. */
+  readonly literal?: string
+  /** Why a pattern is over the budget (`over`): past a cap (`LENGTH`, `WILDCARDS`), or `Gitignore.Pattern.over`. */
+  readonly over?: "cap" | "choice" | "table"
 }
 
 /**
- * A native rule's pattern compiled: its anchor and the automaton for the path below that anchor, which a pattern over the
- * budget (`over`) is compiled without. Nothing for a pattern
- * longer than `LENGTH` and for one that is no rule (a comment), which match nothing. The compiled form is kept with the
- * rule itself, so a list's rules are compiled once for as long as the list holds them, however many patterns the lists
- * hold together (class 7).
+ * A native rule compiled: its anchor and, for a pattern, the automaton for the path below that anchor, which a pattern
+ * over the budget (`over`) is compiled without; for a literal, its place. Nothing for a pattern that is no rule (a
+ * comment) and for a literal that names no place (`lint`), which match nothing. The compiled form is kept with the rule
+ * itself, so a list's rules are compiled once for as long as the list holds them, however many patterns the lists hold
+ * together (class 7).
  */
 export function compile(rule: Permission.Rule): Compiled | undefined {
   const known = compiled.get(rule)
@@ -60,9 +75,17 @@ export function compile(rule: Permission.Rule): Compiled | undefined {
 const compiled = new WeakMap<Permission.Rule, Compiled | null>()
 
 function build(pattern: string): Compiled | undefined {
-  if (pattern.length > LENGTH) return undefined
   const negative = pattern.startsWith("!")
   const rest = negative ? pattern.slice(1) : pattern
+  if (rest.startsWith(LITERAL)) {
+    const place = rest.slice(LITERAL.length)
+    if (!literal(place)) return undefined
+    const key = Gitignore.fold(place.slice(1).replaceAll("?", QUESTION))
+    if (process.platform !== "win32") return { anchor: "root", negative, literal: key }
+    // On Windows the first part is the drive, which a `//c/` rule is anchored at too, so a `!` literal takes back what
+    // one of those matched, as it does a `//` rule's elsewhere.
+    return { anchor: "drive", drive: place[1]!.toLowerCase(), negative, literal: key.slice(2) }
+  }
   const drive = process.platform === "win32" ? /^\/\/([a-z])\//i.exec(rest) : null
   const [anchor, body]: readonly [Anchor, string] =
     drive !== null
@@ -74,6 +97,9 @@ function build(pattern: string): Compiled | undefined {
           : rest.startsWith("/")
             ? ["origin", rest]
             : ["session", rest.startsWith("./") ? rest.slice(2) : rest]
+  const placed = { anchor, ...(drive === null ? {} : { drive: drive[1]!.toLowerCase() }), negative }
+  // Over a cap, the pattern is never written as an expression, compiled or run.
+  if (pattern.length > LENGTH || wildcards(pattern) > WILDCARDS) return { ...placed, over: "cap" }
   // A folder pattern already covers what is below it, so a trailing `/**` goes, unless nothing is before it.
   const text = body
     .replace(/(?<=.)\/\*\*$/, "")
@@ -83,26 +109,46 @@ function build(pattern: string): Compiled | undefined {
   const result = Gitignore.compile(`${negative ? "!" : ""}${text}`)
   if (result === undefined) return undefined
   // A pattern over the budget keeps no automaton, since it is never run.
-  return {
-    anchor,
-    ...(drive === null ? {} : { drive: drive[1]!.toLowerCase() }),
-    negative,
-    ...(result.over === undefined ? { pattern: result } : { over: result.over }),
-  }
+  return { ...placed, ...(result.over === undefined ? { pattern: result } : { over: result.over }) }
 }
 
 /**
- * Whether the native rule's pattern is over the budget: its expression holds a choice, a group or a repeat that the
- * person wrote, whose work per character no reduction of the machine bounds, or its sets tell apart more than a table of
- * `Gitignore.ENTRIES` entries holds (`Gitignore.Pattern.over`), so it is never run (class 7). Lint reports it at its source, and the rule stays in its list with an outcome that never widens what the
- * list allows: an allow is not applied; a deny or an ask asks for every path of its tool, unless the rules before it deny
+ * The wildcards of a pattern (`WILDCARDS`), as the library reads them: a backslash makes the character after it itself,
+ * a run of `*` is one, and a class runs from its `[` to the first `]` after it that no backslash escapes. A `[` that no
+ * `]` closes counts as well, so a reading that differs from the library's can only count more.
+ */
+export function wildcards(pattern: string) {
+  return (pattern.match(WILDCARD) ?? []).filter((token) => !token.startsWith("\\")).length
+}
+
+// The pattern is at most `LENGTH` characters long when this runs, so a `[` that tries to close at each place costs at
+// most their square: 65,536 steps.
+const WILDCARD = /\\[^]|\*+|\?|\[(?:\\[^]|[^\\\]])*\]|\[/g
+
+// Whether the text after `=` names one place below a root as `exact` writes it: from the root, with `/` between its
+// parts, no part empty, `.` or `..` and no `/` at its end but the one that makes it a folder; on Windows its first part a
+// drive's letter, a name after it, and no `\` in it. Any other literal, a root among them, matches no subject, so lint
+// reports it rather than keeping a rule that never applies.
+function literal(place: string) {
+  const parts = (place.endsWith("/") ? place.slice(1, -1) : place.slice(1)).split("/")
+  if (!place.startsWith("/") || parts.some((part) => part === "" || part === "." || part === "..")) return false
+  if (process.platform !== "win32") return true
+  return /^[a-z]$/i.test(parts[0]!) && parts.length > 1 && !place.includes("\\")
+}
+
+/**
+ * Whether the native rule's pattern is over the budget: it is longer than `LENGTH` or holds more than `WILDCARDS`
+ * wildcards, or its expression holds a choice, a group or a repeat that the person wrote, whose work per character no
+ * reduction of the machine bounds, or its sets need a table of more than `Gitignore.ENTRIES` entries
+ * (`Gitignore.Pattern.over`), so it is never run (class 7). At the caps, 256 characters each a set of its own need 257.
+ * Lint reports it at its source, and the rule stays in its list with an outcome that never widens what the list allows:
+ * an allow is not applied; a deny or an ask asks for every path of its tool, unless the rules before it deny
  * (`PermissionMatch.last`); a `!` allow takes back every path the allows before it match; a `!` deny or ask takes back
  * nothing.
  */
 export function over(rule: Permission.Rule) {
   if (rule.origin?.syntax !== "native") return false
-  const own = compile(rule)
-  return own !== undefined && own.pattern === undefined
+  return compile(rule)?.over !== undefined
 }
 
 /** The ask a deny over the budget (`over`) is applied as, the same one each time; an ask is itself. */
@@ -165,6 +211,14 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     places.set(key, place)
     return place
   }
+  // A place folded once per check, for the literals that compare with it.
+  const folded = new Map<string, string>()
+  const hitsOf = (own: Compiled, place: string) => {
+    if (own.literal === undefined) return Gitignore.hits(own.pattern!, place)
+    const known = folded.get(place) ?? Gitignore.fold(place)
+    folded.set(place, known)
+    return Gitignore.literal(own.literal, known)
+  }
   return (index: number, subject: string) => {
     const rule = rules[index]!
     // A `!` rule matches nothing itself, so it is compiled only once a rule before it matches.
@@ -172,11 +226,11 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     const own = compile(rule)
     if (own === undefined) return false
     // Over the budget, an allow matches nothing and a deny or an ask every subject, which no `!` rule takes back (`over`).
-    if (own.pattern === undefined) return rule.effect !== "allow"
+    if (own.over !== undefined) return rule.effect !== "allow"
     const anchor = anchorOf(rule, own)
     const place = below(anchor, subject)
     if (place === undefined) return false
-    const hits = Gitignore.hits(own.pattern, place)
+    const hits = hitsOf(own, place)
     if (!hits.includes(true)) return false
     made.takers ??= takersOf(rules, anchorOf)
     const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchor}`
@@ -187,7 +241,7 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     const levels = takenFrom(
       takers,
       state,
-      place,
+      (own) => (own.over === undefined ? hitsOf(own, place) : place.split("/").map(() => true)),
       takers.findIndex((taker) => taker.index > index),
     )
     // Each folder above the subject, then the subject: a match of one that no later `!` takes back decides, as the
@@ -196,11 +250,11 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
   }
 }
 
-// A native `!` path rule of a list: where it stands in the list, and its pattern; nothing for a `!` allow over the
-// budget, which takes back every level of every subject (`over`).
+// A native `!` path rule of a list: where it stands in the list, and the rule compiled. A `!` allow over the budget takes
+// back every level of every subject (`over`).
 interface Taker {
   readonly index: number
-  readonly pattern?: Gitignore.Pattern
+  readonly own: Compiled
 }
 
 // What one group's `!` rules take back of one subject: `after[k]` holds, for each level of the subject, whether the
@@ -210,13 +264,18 @@ interface Taken {
   readonly after: Array<ReadonlyArray<boolean>>
 }
 
-// What the group's `!` rules from `first` on take back, each tested once however often this is asked; nothing for none.
-function takenFrom(takers: ReadonlyArray<Taker>, state: Taken, below: string, first: number) {
+// What the group's `!` rules from `first` on take back, each tested once (`hitsOf` gives the levels a rule takes) however
+// often this is asked; nothing for none.
+function takenFrom(
+  takers: ReadonlyArray<Taker>,
+  state: Taken,
+  hitsOf: (own: Compiled) => ReadonlyArray<boolean>,
+  first: number,
+) {
   if (first === -1) return undefined
   while (state.from > first) {
     state.from--
-    const pattern = takers[state.from]!.pattern
-    const hits = pattern === undefined ? below.split("/").map(() => true) : Gitignore.hits(pattern, below)
+    const hits = hitsOf(takers[state.from]!.own)
     const rest = state.after[state.from + 1]
     state.after[state.from] = rest === undefined ? hits : hits.map((hit, level) => hit || rest[level] === true)
   }
@@ -231,9 +290,9 @@ function takersOf(rules: ReadonlyArray<Permission.Rule>, anchorOf: (rule: Permis
     const taker = compile(rule)
     if (taker?.negative !== true) return []
     // Over the budget, a `!` deny or ask takes nothing back (`over`).
-    if (taker.pattern === undefined && rule.effect !== "allow") return []
+    if (taker.over !== undefined && rule.effect !== "allow") return []
     const group = `${rule.effect}\0${ToolNames.canonical(rule.action)}\0${anchorOf(rule, taker)}`
-    return [{ index, pattern: taker.pattern, group }]
+    return [{ index, own: taker, group }]
   })
   return Map.groupBy(found, (taker) => taker.group) as ReadonlyMap<string, ReadonlyArray<Taker>>
 }
@@ -307,37 +366,20 @@ function posix(place: string) {
 }
 
 /**
- * A `//` pattern that matches the absolute path `place` and nothing else: every character the matcher reads as more than
- * itself is escaped, a `*` that ends a name and every whitespace character are written as a class of themselves. A `!`
- * or `#` is a name anywhere but at the start of a pattern, which this one never is. A folder is saved as the result
- * followed by `/**`. Lint reads the result as the reference reads a saved rule, so a name with a `*` mid-name (`a\*b`)
- * or at its end (`a[\*]`) is dropped, and its save asks again.
+ * A literal rule (`LITERAL`) that matches the absolute path `place` and nothing else: the place as the matcher reads a
+ * path from the root, `/` between its parts and on Windows the drive as a lower-case first part (`=/c/Users/me/x`). A
+ * folder and what is in it is saved as the result followed by `/`. A name's characters are written as they are, since a
+ * literal is compared, not read as a pattern.
  */
 export function exact(place: string) {
-  // The library drops whitespace (any `\s`: a tab, a no-break space, a byte order mark) that ends a pattern, and reads a
-  // backslash before whitespace as a space, so `\` cannot escape it; in a class it is itself. It reads an escaped `*`
-  // that ends a pattern as any name (`a\*` matches `a-b`), and a name saved as a folder ends one once the matcher takes
-  // its `/**` off, so a `*` that ends a name is a class too.
-  const parts = posix(path.resolve(place))
-    .split("/")
-    .slice(1)
-    .map((part) =>
-      part
-        .replace(/[\\*?[\]]/g, "\\$&")
-        .replace(/\\\*$/, "[\\*]")
-        .replace(/\s/g, "[$&]"),
-    )
-  // On Windows one part after `//c/` is a name at any depth of the drive, so a place at the top of a drive is written
-  // from the drive's root: `//c//x`.
-  if (process.platform === "win32" && parts.length === 2 && parts[1] !== "") return `//${parts[0]}//${parts[1]}`
-  return `//${parts.join("/")}`
+  return `${LITERAL}${posix(path.resolve(place))}`
 }
 
 /** What is wrong with a native path rule, said in words a person can act on. */
 export interface Problem {
   readonly kind:
     | "empty"
-    | "length"
+    | "literal"
     | "colon"
     | "wildcard"
     | "comment"
@@ -377,8 +419,15 @@ export function lint(rule: Permission.Rule): Problem[] {
         ]
   if (action !== "Read" && action !== "Edit") return []
   if (pattern === "") return [{ kind: "empty", message: "the pattern is empty, so it would match nothing" }]
-  if (pattern.length > LENGTH)
-    return [{ kind: "length", message: `the pattern is longer than ${LENGTH} characters, so it would match nothing` }]
+  if (pattern.replace(/^!/, "").startsWith(LITERAL))
+    return compile(rule) === undefined
+      ? [
+          {
+            kind: "literal",
+            message: `a rule that starts with ${LITERAL} names one place from the root, as ${LITERAL}${process.platform === "win32" ? "/c/Users/me/x" : "/home/me/x"} does, with no empty, . or .. part; this one names none, so it would match nothing`,
+          },
+        ]
+      : []
   // A drive path matches nothing, after an anchor or a `!` too (`//C:/x`, `/C:/x`, `!C:/x`).
   const drive = /^(!?)(?:\/\/?|\.\/)?([A-Za-z]):[\\/]/.exec(pattern)
   const found = [
@@ -414,18 +463,22 @@ export function lint(rule: Permission.Rule): Problem[] {
         message: "the pattern is blank or holds a range out of order (such as `[.-+]`), so it would match nothing",
       },
     ]
-  if (own.pattern !== undefined) return []
+  if (own.over === undefined) return []
   return [
     {
       kind: "budget" as const,
-      message: `${own.over === "table" ? TABLE : BUDGET}, ${overOutcome(rule, action, own.negative)}`,
+      message: `${CAUSES[own.over]}, ${overOutcome(rule, action, own.negative)}`,
     },
   ]
 }
 
-const BUDGET =
-  "an escaped backslash before `|`, `(`, `)`, `*` or `+`, or a `*` after a `[` that is not closed before it, makes a choice, a group or a repeat that a path rule does not run"
-const TABLE = `the pattern's characters and classes tell apart more than a path rule's table of ${Gitignore.ENTRIES.toLocaleString("en-US")} entries holds`
+// Why a pattern is over the budget, by `Compiled.over`.
+const CAUSES = {
+  cap: `the pattern is longer than ${LENGTH} characters or holds more than ${WILDCARDS} wildcards (each * or run of them, ?, or class), which a path rule does not run`,
+  choice:
+    "an escaped backslash before `|`, `(`, `)`, `*` or `+`, or a `*` after a `[` that is not closed before it, makes a choice, a group or a repeat that a path rule does not run",
+  table: `the pattern's characters and classes tell apart more than a path rule's table of ${Gitignore.ENTRIES.toLocaleString("en-US")} entries holds`,
+}
 
 // What a rule over the budget does instead (`over`).
 function overOutcome(rule: Permission.Rule, action: string, negative: boolean) {
@@ -436,8 +489,8 @@ function overOutcome(rule: Permission.Rule, action: string, negative: boolean) {
 }
 
 // The `//c/` spelling of a drive path: what follows the drive is a pattern from the drive's root, and one part alone there
-// (a folder's trailing `/` aside) is a name at any depth of the drive, so it is written after `//c//`, as `exact` writes
-// a place at the top of a drive. The drive alone is everything on it, `//c/**` (`//c/` would match nothing).
+// (a folder's trailing `/` aside) is a name at any depth of the drive, so it is written after `//c//`. The drive alone is
+// everything on it, `//c/**` (`//c/` would match nothing).
 function driveSpelling(drive: RegExpExecArray, pattern: string) {
   const rest = pattern.slice(drive[0].length).replaceAll("\\", "/")
   const root = `${drive[1]}//${drive[2]!.toLowerCase()}/`

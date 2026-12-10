@@ -3,9 +3,9 @@
 // mixes every syntax feature the matcher accepts (`*`, `**`, `?`, classes, ranges, escapes, choices, groups and repeats
 // after an escaped backslash, every anchor, `!` and each effect) and characters from the whole range of code units
 // (ASCII, Latin-1, CJK, astral characters as surrogate pairs and as lone halves, combining marks, and the characters
-// whose case folds apart from their look: `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign), each up to the 1,024 characters
-// lint keeps and kept only when lint (which compiles it, as the loader's lint does) finds no problem but the budget's. It
-// checks the list through `PermissionMatch.last` for Read and Edit against 14 paths of 200 code units, four of them
+// whose case folds apart from their look: `İ`, `ı`, `ß`, `ſ`, `ǅ`, the Kelvin sign), each up to the caps of 256
+// characters and 8 wildcards (a few past them) and kept only when lint (which compiles it, as the loader's lint does)
+// finds no problem but the budget's. It checks the list through `PermissionMatch.last` for Read and Edit against 14 paths of 200 code units, four of them
 // names of codes drawn from wide ranges, each check timed once, from nothing kept (this process checks nothing before),
 // beside the legacy matcher on the same rules, and writes one line of JSON: the rules over the budget and the `!` rules,
 // the units kept before the first check (`fresh`), the slowest check and the legacy time beside it, the most work a
@@ -66,15 +66,18 @@ const generate = (seed: number) => {
     state.seed = (Math.imul(state.seed ^ (state.seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0
     return state.seed % bound
   }
-  // Half the patterns run to the longest length lint keeps; the others to a length drawn up to it.
+  // Half the patterns run to the caps (`PathRules.LENGTH` characters, `PathRules.WILDCARDS` wildcards), the others to a
+  // length drawn up to the cap; one in sixteen runs past the wildcard cap, to the length cap.
   const pattern = () => {
     const target = random(2) === 0 ? PathRules.LENGTH : 1 + random(PathRules.LENGTH)
     const head = `${random(5) === 0 ? "!" : ""}${anchors[random(anchors.length)]}`
     const drawn = random(8) === 0 ? [...tokens, ...syntax] : tokens
+    const past = random(16) === 0
     const parts = [head]
     for (let length = head.length; length < target; ) {
       const token = drawn[random(drawn.length)]!
       if (length + token.length > PathRules.LENGTH) break
+      if (!past && PathRules.wildcards(`${parts.join("")}${token}`) > PathRules.WILDCARDS) break
       parts.push(token)
       length += token.length
     }

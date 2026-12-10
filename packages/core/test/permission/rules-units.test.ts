@@ -65,18 +65,35 @@ describe("PathRules.matches", () => {
     expect(first.every((compiled) => compiled !== undefined)).toBe(true)
   })
 
-  // Class 7: a pattern of `LENGTH` characters is matched, and one character more matches nothing and is linted. Mutations:
-  // let the cap admit one character more, in the matcher or in lint; the row over it then matches or lints clean.
-  test("a pattern at the length cap matches and one character over it matches nothing", () => {
-    const subject = path.join(folders.directory, "a".repeat(PathRules.LENGTH + 10))
-    const capped = native("Read", `${"a".repeat(PathRules.LENGTH - 1)}*`, "deny", session)
-    const over = native("Read", `${"a".repeat(PathRules.LENGTH)}*`, "deny", session)
-    expect({
-      capped: PathRules.matches(capped, subject, folders),
-      over: PathRules.matches(over, subject, folders),
-      cappedLint: PathRules.lint(capped).map((problem) => problem.kind),
-      overLint: PathRules.lint(over).map((problem) => problem.kind),
-    }).toEqual({ capped: true, over: false, cappedLint: [], overLint: ["length"] })
+  // Class 7 (coordinator decision of 10 Dec, after review round 9): a pattern of `LENGTH` (256) characters and one of
+  // `WILDCARDS` (8) wildcards are run, and one character or one wildcard more is over the budget: an allow of it matches
+  // nothing and a deny every subject, as an ask (`PermissionMatch.last`), and lint reports it. The subject is one the
+  // patterns at the caps do not match, so only the outcome over the budget matches it. Mutations: let a cap admit one
+  // more (`>` as `>=` for either in `build`); the row over it then runs and matches nothing.
+  test("a pattern at either cap is run, and one past it is over the budget", () => {
+    const subject = path.join(folders.directory, "b".repeat(PathRules.LENGTH + 10))
+    const rows = {
+      length: `${"a".repeat(PathRules.LENGTH - 1)}*`,
+      lengthOver: `${"a".repeat(PathRules.LENGTH)}*`,
+      wildcards: "*a".repeat(PathRules.WILDCARDS),
+      wildcardsOver: "*a".repeat(PathRules.WILDCARDS + 1),
+    }
+    const outcome = (pattern: string) => ({
+      deny: PathRules.matches(native("Read", pattern, "deny", session), subject, folders),
+      allow: PathRules.matches(native("Read", pattern, "allow", session), subject, folders),
+      lint: PathRules.lint(native("Read", pattern, "deny", session)).map((problem) => problem.kind),
+    })
+    const found: unknown = {
+      sizes: [rows.length.length, PathRules.wildcards(rows.wildcards)],
+      ...Object.fromEntries(Object.entries(rows).map(([name, pattern]) => [name, outcome(pattern)])),
+    }
+    expect(found).toEqual({
+      sizes: [256, 8],
+      length: { deny: false, allow: false, lint: [] },
+      lengthOver: { deny: true, allow: false, lint: ["budget"] },
+      wildcards: { deny: false, allow: false, lint: [] },
+      wildcardsOver: { deny: true, allow: false, lint: ["budget"] },
+    })
   })
 
   // Mutation: trim a trailing `/**` with nothing before it, which leaves an empty pattern that matches nothing.
@@ -152,40 +169,70 @@ describe("PathRules.matches: anchors and literal characters", () => {
 })
 
 describe("PathRules.exact", () => {
-  // The saved rule names a drive as `//c/…`, the spelling the person writes. Mutation: keep the drive's case.
+  // Coordinator decision of 10 Dec (after review round 9): the saved rule is a literal, `=` and the place as the matcher
+  // reads a path from the root, a drive as its lower-case letter. Mutation: keep the drive's case.
+  // A place spelled with `.` and `..` parts is written as the place it resolves to. Mutation: write the place as given
+  // (no `path.resolve` in `exact`).
   test("writes the place from the root, a drive as its lower-case letter", () => {
-    expect(PathRules.exact(process.platform === "win32" ? "C:\\Keys\\id" : "/Keys/id")).toBe(
-      process.platform === "win32" ? "//c/Keys/id" : "//Keys/id",
-    )
+    const windows = process.platform === "win32"
+    expect([
+      PathRules.exact(windows ? "C:\\Keys\\id" : "/Keys/id"),
+      PathRules.exact(windows ? "C:\\Keys\\x\\..\\.\\id" : "/Keys/x/.././id"),
+    ]).toEqual(windows ? ["=/c/Keys/id", "=/c/Keys/id"] : ["=/Keys/id", "=/Keys/id"])
   })
 
-  // The drive itself has no part after its letter, so it is written `//c/`, not from the drive's root as a place at its
-  // top is. Mutation: write every place of two parts from the root; the drive is then `//c//`.
-  test.skipIf(process.platform !== "win32")("writes a drive itself as //c/", () => {
-    expect(PathRules.exact("C:\\")).toBe("//c/")
+  // A root is never saved (§2.6); a literal of one names no place below a root, so lint reports it and it matches
+  // nothing. Mutation: let a literal of the drive alone through (`parts.length > 1` in `literal`).
+  test("a literal of a root is reported and matches nothing", () => {
+    const root = process.platform === "win32" ? "C:\\" : "/"
+    const rule = native("Read", PathRules.exact(root), "deny", session)
+    expect({
+      exact: rule.resource,
+      lint: PathRules.lint(rule).map((problem) => problem.kind),
+      matched: PathRules.matches(rule, path.join(root, "x"), folders),
+    }).toEqual({ exact: process.platform === "win32" ? "=/c/" : "=/", lint: ["literal"], matched: false })
   })
 
-  // Coordinator decision of 9 Dec (after review round 4): on Windows one part after `//c/` is a name at any depth of the
-  // drive, as the reference reads it, so a place at the top of a drive is written from the drive's root, `//c//id`, and
-  // it and its folder save match that place and nothing below it. Mutation: write it as `//c/id`; the save then also
-  // matches `C:\Keys\id`. Elsewhere `//id` is `/id`, and only that.
+  // A literal is from the root whatever its depth, so a place at the top of a drive or of the root matches itself and no
+  // deeper place of its name, and its folder save (`exact(f) + "/"`) matches the folder and what is in it and nothing
+  // deeper. Mutations: match a literal at the end of the subject (`endsWith` for equality in `Gitignore.literal`); the
+  // deeper rows then match. A folder literal that matches only the folder; the `folder` row then does not.
   test("a place at the top of a drive or of the root matches itself and no deeper place of its name", () => {
     const top = process.platform === "win32" ? "C:\\id" : "/id"
     const deeper = process.platform === "win32" ? "C:\\Keys\\id" : "/Keys/id"
     const rule = (pattern: string) => native("Read", pattern, "deny", session)
     expect({
-      exact: PathRules.exact(top),
       top: PathRules.matches(rule(PathRules.exact(top)), top, folders),
       deeper: PathRules.matches(rule(PathRules.exact(top)), deeper, folders),
-      folder: PathRules.matches(rule(`${PathRules.exact(top)}/**`), path.join(top, "x"), folders),
-      folderDeeper: PathRules.matches(rule(`${PathRules.exact(top)}/**`), path.join(deeper, "x"), folders),
-    }).toEqual({
-      exact: process.platform === "win32" ? "//c//id" : "//id",
-      top: true,
-      deeper: false,
-      folder: true,
-      folderDeeper: false,
-    })
+      itself: PathRules.matches(rule(`${PathRules.exact(top)}/`), top, folders),
+      folder: PathRules.matches(rule(`${PathRules.exact(top)}/`), path.join(top, "x", "y"), folders),
+      folderDeeper: PathRules.matches(rule(`${PathRules.exact(top)}/`), path.join(deeper, "x"), folders),
+      child: PathRules.matches(rule(PathRules.exact(top)), path.join(top, "x"), folders),
+    }).toEqual({ top: true, deeper: false, itself: true, folder: true, folderDeeper: false, child: false })
+  })
+
+  // A `!` literal takes back what the rules before it of its group (its effect and action, and the root, or on Windows
+  // the drive, as its anchor) matched, at the place it names and, for a folder, below it. As in a `.gitignore`, a match
+  // of a folder above the place is not taken back by a `!` of the place. Mutations: anchor a literal at the root on
+  // Windows (the `!` then meets no `//c/` rule, and `taken` and `folder` stay matched); match a file literal below it.
+  test("a ! literal takes back the place it names from a // rule before it", () => {
+    const root = process.platform === "win32" ? "C:\\" : "/"
+    const rules = (taker: string) => [
+      native("Read", process.platform === "win32" ? "//c/keys/*" : "//keys/*", "deny", session),
+      native("Read", taker, "deny", session),
+    ]
+    const matched = (taker: string, subject: string) =>
+      PathRules.matches(rules(taker)[0]!, path.join(root, ...subject.split("/")), folders, rules(taker).slice(1))
+    const keys = PathRules.exact(path.join(root, "keys", "public"))
+    expect({
+      taken: matched(`!${keys}`, "keys/public"),
+      sibling: matched(`!${keys}`, "keys/private"),
+      folder: matched(`!${keys}/`, "keys/public/a.pem"),
+      file: matched(`!${keys}`, "keys/public/a.pem"),
+      // On Windows a drive's letter in either case is the drive (`=/C/…` is `=/c/…`); elsewhere `/C` is another folder.
+      // Mutation: keep the letter's case in the literal's anchor; the `!` then meets no `//c/` rule on Windows.
+      upper: matched(`!=${process.platform === "win32" ? "/C" : ""}/keys/public`, "keys/public"),
+    }).toEqual({ taken: false, sibling: true, folder: false, file: true, upper: false })
   })
 })
 
@@ -481,17 +528,19 @@ describe("Gitignore: ranges, refused escapes, loops of a name, and reading on wi
   // A pattern that needs more `/` than the subject has is not run. Mutation: run it when the subject has one `/` fewer
   // than it needs; the check then costs work.
   test("a pattern is not run against a subject with fewer / than it needs", () => {
-    const compiled = Gitignore.compile("a/b/c")!
-    const before = Gitignore.work()
-    expect({ hits: Gitignore.hits(compiled, "aaaaaaaa/b"), work: Gitignore.work() - before }).toEqual({
-      hits: [false, false],
-      work: 0,
-    })
+    // What a check costs when it only scans the subject: a pattern that needs five `/` more than it has.
+    const counted = (pattern: string) => {
+      const compiled = Gitignore.compile(pattern)!
+      const before = Gitignore.work()
+      return { hits: Gitignore.hits(compiled, "aaaaaaaa/b"), work: Gitignore.work() - before }
+    }
+    const scan = counted("a/b/c/d/e/f/g").work
+    expect(counted("a/b/c")).toEqual({ hits: [false, false], work: scan })
   })
 
   // A program's jump and run tables take two bytes a number below 32,768 instructions and four from there, so a pattern
   // of 40,000 instructions still jumps where it was written (`Gitignore.compile` is exported; `PathRules` hands it at most
-  // 1,024 characters, about 2,000 instructions). Mutations: four bytes always (a short pattern's tables are then
+  // 256 characters, about 500 instructions). Mutations: four bytes always (a short pattern's tables are then
   // `Int32Array`); two bytes always (the long pattern's jumps past 32,767 then wrap, and its subject no longer matches).
   test("a program's tables take two bytes a number below 32,768 instructions and four from there", () => {
     const tables = (pattern: Gitignore.Pattern) =>
