@@ -5,7 +5,7 @@ import path from "node:path"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, load, runStore, stopAtShare } from "./execute"
+import { connect, directory, load, refuseShares, runStore } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.replay,
@@ -29,9 +29,7 @@ export default Runtime.handler(
     // answers every check from the recording, so the shell commands that the workflow defines never run here. It answers
     // every agent from the recording as well, which opens no session, so the agents that the workflow names, and the
     // approvals it sets, choose nothing. A file on a share is refused before either, as `orb flow run` refuses it.
-    yield* Effect.try({ try: () => requireLocal(file, "Workflow file"), catch: (cause) => cause }).pipe(
-      Effect.catch(stopAtShare(undefined)),
-    )
+    yield* Effect.try({ try: () => requireLocal(file, "Workflow file"), catch: (cause) => cause })
     if (importsModule(file)) yield* requireTrust(client, directory(), { grant: input.trust, imports: file })
     const workflow = yield* Effect.tryPromise({ try: () => load(file), catch: (cause) => cause })
     // No server: a replay answers every node from the recording.
@@ -58,5 +56,5 @@ export default Runtime.handler(
     if (changed.length > 0)
       process.stderr.write(`Nodes whose inputs changed since the recording: ${plain(changed.join(", "))}${EOL}`)
     if (!result.replay?.identical) process.exitCode = 1
-  }),
+  }, refuseShares),
 )

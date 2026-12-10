@@ -6,7 +6,7 @@ import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { errorMessage } from "../../util/error"
 import { requireTrust, trustedProject, trustRefusal } from "../../util/trust"
-import { connect, directory, stopAtShare, trustOptions } from "./flow/execute"
+import { connect, directory, refuseShares, trustOptions } from "./flow/execute"
 
 export default Runtime.handler(
   Commands.commands.eval,
@@ -32,7 +32,7 @@ export default Runtime.handler(
     // Before the suite is loaded, so that a refusal that says no work was done comes before any code of the file runs.
     // It holds the folder that holds the file to the trust the file needs as well, which can be another project's than
     // the folder of the run.
-    const trust = yield* trustOptions(file, "suite", input.format)
+    const trust = yield* trustOptions(file, "suite")
     yield* requireTrust(client, directory(), { grant: input.trust, ...trust })
     const project = yield* trustedProject(client, directory())
     const suite = yield* Effect.tryPromise({ try: () => loadSuite(file), catch: (cause) => cause })
@@ -46,7 +46,7 @@ export default Runtime.handler(
             return run
           },
           catch: (cause) => cause,
-        }).pipe(Effect.catch(stopAtShare(input.format)))
+        })
       : undefined
     if (resume && !recorded) return yield* Effect.fail(new Error(`No run ${resume} in this repository`))
     const models = recorded
@@ -55,7 +55,6 @@ export default Runtime.handler(
           ?.split(",")
           .map((model) => model.trim())
           .filter(Boolean)
-    // The eval opens the folder's run store, which can lead to a share, so its refusal is reported as the readers do.
     const result = yield* Effect.tryPromise({
       try: () =>
         evaluate({
@@ -72,7 +71,7 @@ export default Runtime.handler(
           log: (line) => process.stderr.write(`${progress(line)}${EOL}`),
         }),
       catch: (cause) => cause,
-    }).pipe(Effect.catch(stopAtShare(input.format)))
+    })
     if (!result.scores) {
       process.exitCode = 1
       return yield* Effect.fail(new Error(`Eval ${result.id} did not finish: ${plain(result.error ?? result.status)}`))
@@ -110,7 +109,7 @@ export default Runtime.handler(
     process.stdout.write(
       [format(table), "", format(tasksTable), "", `Details: orb flow show ${result.id}`].join(EOL) + EOL,
     )
-  }),
+  }, refuseShares),
 )
 
 function format(rows: string[][]) {

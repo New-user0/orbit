@@ -11,7 +11,7 @@ import evaluate from "../src/commands/handlers/eval"
 import approve from "../src/commands/handlers/flow/approve"
 import clean from "../src/commands/handlers/flow/clean"
 import cost from "../src/commands/handlers/flow/cost"
-import { stopAtShare } from "../src/commands/handlers/flow/execute"
+import { refuseShares } from "../src/commands/handlers/flow/execute"
 import ls from "../src/commands/handlers/flow/ls"
 import replay from "../src/commands/handlers/flow/replay"
 import flowRun from "../src/commands/handlers/flow/run"
@@ -212,8 +212,8 @@ test("resume, replay, eval --resume and clean open no run store above the projec
   }
 })
 
-// `orb flow run` now drives its run inside the share refusal (`stopAtShare`), so the options it hands the run are pinned
-// in this process as well: the run records the budget that `--max-cost` and `--max-tokens` set, which a resume reads
+// The options `orb flow run` hands its run, which the share rows below drive only in a child process, are pinned in this
+// process as well: the run records the budget that `--max-cost` and `--max-tokens` set, which a resume reads
 // back. The child-process rows of flow.test.ts pin what the budget does. This server has no event stream, so the run
 // fails once it has started, and sets the exit status that this process gives back afterwards. Mutation: leave either
 // flag out of the budget.
@@ -283,12 +283,37 @@ function orb(directory: string, args: string[]) {
   })
 }
 
-// One line of text that says why, with no stack under it.
-function oneLine(stderr: string) {
-  const lines = stderr.trim().split(/\r?\n/)
-  expect(lines).toHaveLength(1)
-  expect(stderr).not.toMatch(/^\s+at /m)
-  return lines[0]
+// How every door says a share was refused, the same for each cell of the tables below: the command fails with no stack,
+// stderr holds one line, through `plain` and with no escape sequence, that says why, whatever the format (a program that
+// reads stderr when a command fails, such as the VS Code Runs view, gets the reason from it), and stdout holds nothing,
+// or, under `--format json`, one JSON error of type `share`. Mutations: the line written only for the text format (the
+// json cells then have an empty stderr), the JSON error left out, or the line written with the terminal's colours.
+function expectRefused(
+  cell: Record<string, unknown>,
+  result: { readonly code: number; readonly stdout: string; readonly stderr: string },
+  input: { readonly format: "text" | "json"; readonly words: ReadonlyArray<string>; readonly store?: string },
+) {
+  expect({ ...cell, failed: result.code !== 0 }).toEqual({ ...cell, failed: true })
+  expect({ ...cell, stack: /^\s+at /m.test(result.stderr) ? result.stderr : false }).toEqual({ ...cell, stack: false })
+  const lines = result.stderr.trim().split(/\r?\n/)
+  expect({ ...cell, lines: lines.length }).toEqual({ ...cell, lines: 1 })
+  expect({ ...cell, escape: lines[0].includes("\u001b") }).toEqual({ ...cell, escape: false })
+  for (const word of ["network share", ...input.words])
+    expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining(word) })
+  if (input.format === "text") return expect({ ...cell, stdout: result.stdout }).toEqual({ ...cell, stdout: "" })
+  const out = result.stdout.trim().split(/\r?\n/)
+  expect({ ...cell, out: out.length }).toEqual({ ...cell, out: 1 })
+  expect({ ...cell, error: JSON.parse(out[0]) }).toEqual({
+    ...cell,
+    error: {
+      type: "error",
+      error: {
+        type: "share",
+        path: input.store ?? expect.any(String),
+        message: expect.stringContaining("network share"),
+      },
+    },
+  })
 }
 
 // The spellings of a file on the share: `\\host\share`, its long form `\\?\UNC\host\share`, and a link to it on the disk
@@ -307,10 +332,11 @@ async function spellings(name: string) {
   ] as const
 }
 
-// The doors that take a workflow file: `orb flow run`, and `orb flow replay --file`, which takes it after the run store of
-// a trusted folder. For replay a module is refused as well, before the trust question about the folder that holds it.
-// Mutations: replay loading the file without `requireLocal` first (a YAML file then fails with a stack), or refusing it
-// only where it loads it (a module then reaches the trust question about the share's folder first).
+// The doors that take a workflow file by its argument: `orb flow run <file>`, and `orb flow replay --file`, which takes it
+// after the run store of a trusted folder. Each refuses the file before it reads it, and a module before the trust
+// question about the folder that holds it. Mutations: replay loading the file without `requireLocal` first, and
+// `trustOptions` without `requireLocal`: a module then reaches the trust question about the share's folder, which opens
+// the share.
 test.skipIf(!windows)(
   "a workflow on a share is refused with one plain line that names the fix, and the share is not contacted",
   async () => {
@@ -339,78 +365,63 @@ test.skipIf(!windows)(
       },
     ]
     for (const door of doors)
-      for (const [spelling, file] of door.files) {
-        const cell = { door: door.door, spelling, name: path.extname(file) }
-        const result = await orb(door.directory, door.args(file))
-        expect({ ...cell, failed: result.code !== 0 }).toEqual({ ...cell, failed: true })
-        expect({ ...cell, stack: /^\s+at /m.test(result.stderr) ? result.stderr : false }).toEqual({
-          ...cell,
-          stack: false,
-        })
-        const lines = result.stderr.trim().split(/\r?\n/)
-        expect({ ...cell, lines: lines.length }).toEqual({ ...cell, lines: 1 })
-        expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("Workflow file") })
-        expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("network share") })
-        expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("local folder") })
-        expect({ ...cell, stdout: result.stdout }).toEqual({ ...cell, stdout: "" })
-      }
+      for (const [spelling, file] of door.files)
+        expectRefused(
+          { door: door.door, spelling, name: path.extname(file) },
+          await orb(door.directory, door.args(file)),
+          { format: "text", words: ["Workflow file", "local folder"] },
+        )
     expect(contacts).toEqual([])
   },
   240_000,
 )
 
-test.skipIf(!windows)(
-  "a suite on a share is refused with a JSON error under --format json, and the share is not contacted",
-  async () => {
-    contacts.length = 0
-    for (const [spelling, file] of await spellings("shared.json")) {
-      const result = await orb(root, ["eval", "--standalone", "--format", "json", file])
-      expect({ spelling, failed: result.code !== 0 }).toEqual({ spelling, failed: true })
-      expect(result.stderr).not.toMatch(/^\s+at /m)
-      const lines = result.stdout.trim().split(/\r?\n/)
-      expect({ spelling, lines: lines.length }).toEqual({ spelling, lines: 1 })
-      expect({ spelling, error: JSON.stringify(JSON.parse(lines[0])) }).toEqual({
-        spelling,
-        error: expect.stringContaining("network share"),
-      })
-      expect({ spelling, error: JSON.stringify(JSON.parse(lines[0])) }).toEqual({
-        spelling,
-        error: expect.stringContaining("Eval suite"),
-      })
-    }
-    expect(contacts).toEqual([])
-  },
-  240_000,
-)
-
-test.skipIf(!windows)(
-  "a run store that links to a share is refused with one line, or a JSON error under --format json",
-  async () => {
-    contacts.length = 0
-    const project = path.join(root, "store-on-share")
-    await fs.mkdir(project, { recursive: true })
-    const linked = await fs
-      .symlink(`\\\\127.0.0.1@${sharePort}\\DavWWWRoot\\store`, path.join(project, ".orbit"), "dir")
-      .then(
-        () => true,
-        () => false,
+// The file that a run in the folder's run store names, which `orb flow resume` and `orb flow replay` without `--file`
+// take, is a name a clone chooses (class 5), so it is refused on a share as an argument is. A local run store holds a
+// run for each spelling, of a YAML workflow and of a module. Mutations: replay refusing only a `--file`
+// (`Option.isSome(input.file)`), and `trustOptions` without `requireLocal`: the module then reaches the trust question
+// about the share's folder, which opens the share.
+for (const command of ["replay", "resume"] as const)
+  test.skipIf(!windows)(
+    `orb flow ${command} refuses a workflow on a share that the run store names, in one line that names the fix`,
+    async () => {
+      contacts.length = 0
+      const folder = path.join(root, `named-${command}`)
+      await fs.mkdir(folder, { recursive: true })
+      const named = [...(await spellings(`named-${command}.yaml`)), ...(await spellings(`named-${command}.ts`))].map(
+        ([spelling, file], index) => ({
+          spelling,
+          file,
+          run: `run_202601010001${String(index).padStart(2, "0")}_0a1b2c`,
+        }),
       )
-    // Making a link needs the right to make one (Developer Mode or an elevated shell); CI's Windows runner has it.
-    if (!linked) return
+      const { Store } = await import("@orbit/flow")
+      const store = Store.at(folder)
+      for (const entry of named)
+        store.create({ id: entry.run, workflow: "named", file: entry.file, directory: folder, input: {} })
+      store.close()
+      for (const entry of named)
+        expectRefused(
+          { command, spelling: entry.spelling, name: path.extname(entry.file) },
+          await orb(folder, ["flow", command, entry.run, "--standalone", "--trust"]),
+          { format: "text", words: ["Workflow file", "local folder"] },
+        )
+      expect(contacts).toEqual([])
+    },
+    240_000,
+  )
 
-    const text = await orb(project, ["flow", "ls", "--standalone"])
-    expect(text.code).not.toBe(0)
-    const line = oneLine(text.stderr)
-    expect(line).toContain("network share")
-    expect(line).toContain(path.join(project, ".orbit", "runs.db"))
-    expect(text.stdout).toBe("")
-
-    const asJson = await orb(project, ["flow", "ls", "--standalone", "--format", "json"])
-    expect(asJson.code).not.toBe(0)
-    expect(asJson.stderr).not.toMatch(/^\s+at /m)
-    const lines = asJson.stdout.trim().split(/\r?\n/)
-    expect(lines).toHaveLength(1)
-    expect(JSON.stringify(JSON.parse(lines[0]))).toContain("network share")
+test.skipIf(!windows)(
+  "a suite on a share is refused in one line, and a JSON error under --format json, and the share is not contacted",
+  async () => {
+    contacts.length = 0
+    for (const [spelling, file] of await spellings("shared.json"))
+      for (const format of ["text", "json"] as const)
+        expectRefused(
+          { spelling, format },
+          await orb(root, ["eval", "--standalone", ...(format === "json" ? ["--format", "json"] : []), file]),
+          { format, words: ["Eval suite"] },
+        )
     expect(contacts).toEqual([])
   },
   240_000,
@@ -420,38 +431,31 @@ test.skipIf(!windows)(
 // asks about the folder that holds it, and a grant changes nothing. Mutation: `trustOptions` without `requireLocal`, and
 // the trust question about the share's folder fails with a stack.
 test.skipIf(!windows)(
-  "a workflow or suite module on a share, run with --trust, is refused in one line, or a JSON error",
+  "a workflow or suite module on a share, run with --trust, is refused in one line, and a JSON error",
   async () => {
     contacts.length = 0
     for (const [spelling, file] of await spellings("shared.ts")) {
-      const ran = await orb(root, ["flow", "run", "--standalone", "--trust", file])
-      expect({ spelling, failed: ran.code !== 0 }).toEqual({ spelling, failed: true })
-      expect({ spelling, line: oneLine(ran.stderr) }).toEqual({
-        spelling,
-        line: expect.stringContaining("local folder"),
-      })
-      const evaluated = await orb(root, ["eval", "--standalone", "--trust", "--format", "json", file])
-      expect({ spelling, failed: evaluated.code !== 0 }).toEqual({ spelling, failed: true })
-      expect({ spelling, stack: /^\s+at /m.test(evaluated.stderr) }).toEqual({ spelling, stack: false })
-      const lines = evaluated.stdout.trim().split(/\r?\n/)
-      expect({ spelling, lines: lines.length }).toEqual({ spelling, lines: 1 })
-      expect({ spelling, error: JSON.parse(lines[0]).error }).toEqual({
-        spelling,
-        error: expect.objectContaining({ type: "share", message: expect.stringContaining("network share") }),
-      })
+      expectRefused(
+        { spelling, door: "orb flow run" },
+        await orb(root, ["flow", "run", "--standalone", "--trust", file]),
+        { format: "text", words: ["Workflow file", "local folder"] },
+      )
+      expectRefused(
+        { spelling, door: "orb eval" },
+        await orb(root, ["eval", "--standalone", "--trust", "--format", "json", file]),
+        { format: "json", words: ["Eval suite"] },
+      )
     }
     expect(contacts).toEqual([])
   },
   240_000,
 )
 
-// Every command that opens the run store reports the same refusal the same way: one line on stderr, or one JSON line on
-// stdout for those that take `--format json`. One table, command × format. `orb flow run` and `orb eval` open the store
-// inside the run itself. Mutations: `runStore` (or the store open of `clean` or of `eval --resume`), or the run of
-// `orb flow run` or of `orb eval`, without `stopAtShare`, which prints the error with its stack (and, for `orb eval`
-// under `--format json`, no JSON).
+// Every command that opens the run store reports the same refusal the same way, as `expectRefused` reads it. One table,
+// command × format. `orb flow run` and `orb eval` open the store inside the run itself. Mutation: any of these handlers
+// without `refuseShares` around it, which prints the error with its stack (and, under `--format json`, no JSON).
 test.skipIf(!windows)(
-  "every command that opens a run store that links to a share refuses it in one line, or a JSON error",
+  "every command that opens a run store that links to a share refuses it in one line, and a JSON error",
   async () => {
     contacts.length = 0
     const project = path.join(root, "store-on-share-readers")
@@ -492,40 +496,23 @@ test.skipIf(!windows)(
       [["eval", "local.json"], true],
     ] as const
     for (const [args, json] of commands)
-      for (const format of json ? ["text", "json"] : ["text"]) {
-        const cell = { args, format }
-        const result = await orb(project, [...args, "--standalone", ...(format === "json" ? ["--format", "json"] : [])])
-        expect({ ...cell, failed: result.code !== 0 }).toEqual({ ...cell, failed: true })
-        expect({ ...cell, stack: /^\s+at /m.test(result.stderr) ? result.stderr : false }).toEqual({
-          ...cell,
-          stack: false,
-        })
-        if (format === "text") {
-          const lines = result.stderr.trim().split(/\r?\n/)
-          expect({ ...cell, lines }).toEqual({ ...cell, lines: [expect.stringContaining(store)] })
-          expect({ ...cell, line: lines[0] }).toEqual({ ...cell, line: expect.stringContaining("network share") })
-          continue
-        }
-        const lines = result.stdout.trim().split(/\r?\n/)
-        expect({ ...cell, lines: lines.length }).toEqual({ ...cell, lines: 1 })
-        expect({ ...cell, error: JSON.parse(lines[0]) }).toEqual({
-          ...cell,
-          error: {
-            type: "error",
-            error: { type: "share", path: store, message: expect.stringContaining("network share") },
-          },
-        })
-      }
+      for (const format of json ? (["text", "json"] as const) : (["text"] as const))
+        expectRefused(
+          { args, format },
+          await orb(project, [...args, "--standalone", ...(format === "json" ? ["--format", "json"] : [])]),
+          { format, words: [store], store },
+        )
     expect(contacts).toEqual([])
   },
   240_000,
 )
 
-// The rows above run `stopAtShare` in a child process, which this process's coverage does not see, and only on Windows.
-// Here it runs in this process on every platform: a share refusal becomes a failure marked as already reported, so the
-// CLI prints nothing more for it, and any other failure of the store reaches the person as it was, through the real
-// reader. Mutations: `stopAtShare` taking every failure for a share refusal (the reader's own error is then lost), and
-// `Reported` without its marker.
+// The rows above run `refuseShares` in a child process, which this process's coverage does not see, and only on Windows.
+// Here it runs in this process on every platform: a share refusal, as a failure or as a defect (a promise that the
+// command did not mark as one that can fail), becomes a failure marked as already reported, so the CLI prints nothing
+// more for it, and any other failure of the store reaches the person as it was, through the real reader. Mutations:
+// `refuseShares` taking every failure for a share refusal (the reader's own error is then lost), catching only failures
+// (the defect then goes on as a stack), and `Reported` without its marker.
 test("a share refusal is marked as reported, and any other failure of the store goes on as it was", async () => {
   const project = path.join(root, "store-not-a-folder")
   await fs.mkdir(project, { recursive: true })
@@ -541,11 +528,25 @@ test("a share refusal is marked as reported, and any other failure of the store 
     path.join(project, ".orbit", "runs.db"),
     "The run store leads to a network share",
   )
-  for (const format of ["json", undefined]) {
-    const reported = await Effect.runPromise(stopAtShare(format)(refusal).pipe(Effect.flip))
-    expect({ format, reported: reported instanceof Error && reported !== refusal }).toEqual({ format, reported: true })
-    expect({ format, marker: (reported as Record<string, unknown>)[errorReported] }).toEqual({ format, marker: false })
-  }
+  const cells = [
+    ["a failure", Effect.fail(refusal)],
+    ["a defect", Effect.die(refusal)],
+  ] as const
+  for (const [kind, refused] of cells)
+    for (const format of ["json", undefined]) {
+      const cell = { kind, format }
+      const reported: unknown = await Effect.runPromise(refuseShares(refused, { format }).pipe(Effect.flip))
+      expect({ ...cell, reported: reported instanceof Error && reported !== refusal }).toEqual({
+        ...cell,
+        reported: true,
+      })
+      expect({ ...cell, marker: (reported as Record<string, unknown>)[errorReported] }).toEqual({
+        ...cell,
+        marker: false,
+      })
+    }
+  const own = new Error("the store is not a folder")
+  expect(await Effect.runPromise(refuseShares(Effect.fail(own), { format: "json" }).pipe(Effect.flip))).toBe(own)
 })
 
 test("a local workflow, a local suite and a local run store are still read (control)", async () => {

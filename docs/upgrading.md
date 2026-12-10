@@ -2994,18 +2994,23 @@ your user settings only if you want to be able to run sessions without any permi
 ### `orb flow` and `orb eval` say in one line why a file on a network share is refused
 
 A workflow or suite file on a network share (`\\host\share\...`, `\\?\UNC\host\share\...`, or a link to either) is still
-refused before it is opened, because even checking that it is there connects to the share. The refusal is now one line
-on stderr that says so and tells you to copy the file to a local folder and run it from there; `orb eval --format json`
-writes it as one JSON line on stdout instead, `{"type":"error","error":{"type":"share","path":...,"message":...}}`. A
-workflow file that `orb flow replay --file` names is refused the same way. A run store (`.orbit/runs.db`, or its `-wal`,
-`-shm` or `-journal` file) that leads to a share is refused the same way by every command that opens it: `orb flow run`,
-`flow resume`, `flow replay`, `flow ls`, `flow show`, `flow cost`, `flow trace`, `flow watch`, `flow approve`,
-`flow clean` and `orb eval`, as that JSON line under `--format json` for `orb flow ls`, `flow show`, `flow cost` and
-`orb eval`. The exit status is 1. Before, each of these printed the error with a stack trace, `orb eval --format json`
-printed no JSON for it, and the message for a workflow or a suite did not say what to do.
+refused before it is opened, because even checking that it is there connects to the share. The refusal is now one plain
+line on stderr, with no colour, that says so and tells you to copy the file to a local folder and run it from there.
+Under `orb eval --format json` the same line is on stderr, and the error is also one JSON line on stdout,
+`{"type":"error","error":{"type":"share","path":...,"message":...}}`. A workflow file that `orb flow replay --file`
+names, and the one that a run in the folder's run store names, which `orb flow resume` and `orb flow replay` read, is
+refused the same way. A run store (`.orbit/runs.db`, or its `-wal`, `-shm` or `-journal` file) that leads to a share is
+refused the same way by every command that opens it: `orb flow run`, `flow resume`, `flow replay`, `flow ls`,
+`flow show`, `flow cost`, `flow trace`, `flow watch`, `flow approve`, `flow clean` and `orb eval`, with that JSON line as
+well under `--format json` for `orb flow ls`, `flow show`, `flow cost` and `orb eval`. The exit status is 1. Before,
+each of these printed the error with a stack trace, `orb eval --format json` printed no JSON for it, and the message for
+a workflow or a suite did not say what to do.
 
-**Affects:** people who keep workflows or suites on a network share, and programs that read the JSON output of
-`orb eval` or `orb flow ls`.
+The VS Code Runs view shows that line when it cannot list or read the runs, approve a gate or clean up, and the terminal
+UI's Orbit Flow runs dialogs close with it in an error toast, as they do for a run store that cannot be opened at all.
+
+**Affects:** people who keep workflows, suites or a run store on a network share, and programs that read the JSON
+output of `orb eval` or `orb flow ls`, `flow show` or `flow cost`.
 
 **What to do:** Copy the workflow or suite to a local folder and run it from there.
 

@@ -6,7 +6,7 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { requireTrust, trustedProject } from "../../../util/trust"
-import { directory, stopAtShare } from "./execute"
+import { directory, refuseShares } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.clean,
@@ -35,7 +35,7 @@ export default Runtime.handler(
     const store = yield* Effect.tryPromise({
       try: () => openStore(directory(), project.directory),
       catch: (cause) => cause,
-    }).pipe(Effect.catch(stopAtShare(undefined)))
+    })
     const runs = store.runs(1000)
     store.close()
     const target = Option.getOrUndefined(input.run)
@@ -58,5 +58,5 @@ export default Runtime.handler(
     process.stdout.write(
       `Removed ${removed.worktrees} worktree(s) and ${removed.branches} branch(es) from ${selected.length} run(s). The run history stays in .orbit/runs.db.${EOL}`,
     )
-  }),
+  }, refuseShares),
 )

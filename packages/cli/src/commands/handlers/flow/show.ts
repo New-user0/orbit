@@ -5,7 +5,7 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, runStore } from "./execute"
+import { connect, directory, refuseShares, runStore } from "./execute"
 
 /**
  * A run, its nodes and team conversations, as `orb flow show` prints them. The run store is a file in the repository, so
@@ -54,7 +54,7 @@ export default Runtime.handler(
     // folder has to be trusted before the store is opened (classes 1, 5 and 12; FU-M4-202).
     const client = yield* connect(input)
     yield* requireTrust(client, directory(), { grant: input.trust, strict: "recorded" })
-    const store = yield* runStore(client, input.format)
+    const store = yield* runStore(client)
     const run = store.run(input.run)
     const nodes = [...store.nodes(input.run).values()]
     const events = store.events(input.run)
@@ -62,7 +62,7 @@ export default Runtime.handler(
     if (!run) return yield* Effect.fail(new Error(`No run ${input.run} in this repository`))
     if (input.format === "json") return process.stdout.write(json({ run, nodes, events }) + EOL)
     process.stdout.write(render(run, nodes, events) + EOL)
-  }),
+  }, refuseShares),
 )
 
 const shown = (value: unknown) => plain(String(value))

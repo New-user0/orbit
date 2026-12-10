@@ -4,7 +4,7 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, runStore } from "./execute"
+import { connect, directory, refuseShares, runStore } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.cost,
@@ -13,7 +13,7 @@ export default Runtime.handler(
     // folder has to be trusted before the store is opened (classes 1, 5 and 12; FU-M4-202).
     const client = yield* connect(input)
     yield* requireTrust(client, directory(), { grant: input.trust, strict: "recorded" })
-    const store = yield* runStore(client, input.format)
+    const store = yield* runStore(client)
     const run = store.run(input.run)
     const spend = store.spend(input.run)
     store.close()
@@ -61,5 +61,5 @@ export default Runtime.handler(
         )
         .join(EOL) + EOL,
     )
-  }),
+  }, refuseShares),
 )
