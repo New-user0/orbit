@@ -78,6 +78,7 @@ import { ManagedPolicy } from "./managed-policy.js"
 import { ManagedSettings } from "./managed-settings.js"
 import { PermissionMode } from "./permission/mode.js"
 import { PlanMode } from "./plan-mode.js"
+import { WorkingDirectories } from "./working-directories.js"
 
 // get project -> project.locations
 //
@@ -110,9 +111,17 @@ type CreateInput = CreateBaseInput &
         permissionMode?: Permission.Mode
         /** True gives the session bypass and false withholds it, as `PermissionMode.Inputs.allowBypass` lists. */
         allowBypass?: boolean
+        /** The session's own working directories, checked and written as `WorkingDirectories.set` writes them. */
+        directories?: readonly string[]
       }
-    // A subagent session follows its top-level session's mode.
-    | { parentID: SessionSchema.ID; location?: never; permissionMode?: never; allowBypass?: never }
+    // A subagent session follows its top-level session's mode and reads its working directories.
+    | {
+        parentID: SessionSchema.ID
+        location?: never
+        permissionMode?: never
+        allowBypass?: never
+        directories?: never
+      }
   )
 
 type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: SessionSchema.ID }
@@ -156,7 +165,7 @@ export interface Interface {
     input: CreateInput,
   ) => Effect.Effect<
     SessionSchema.Info,
-    NotFoundError | PermissionMode.UnavailableError | PermissionMode.BypassInUseError
+    NotFoundError | PermissionMode.UnavailableError | PermissionMode.BypassInUseError | WorkingDirectories.InvalidError
   >
   readonly fork: (
     input: ForkInput,
@@ -345,6 +354,22 @@ const layer = Layer.effect(
         const selected = start === undefined ? undefined : PermissionMode.startSelection(sessionID, start)
         const selection: Bus.PublishInput[] =
           selected === undefined ? [] : [[SessionEvent.PermissionModeSelected, selected, { location }]]
+        // Checked by the Location's own rules after the mode, and written with the session in one publish, so a bad
+        // entry leaves no session behind and the first prompt already works in them.
+        const requested = input.directories ?? []
+        const directories =
+          requested.length === 0
+            ? []
+            : yield* Effect.scoped(
+                locations.contextEffect(location).pipe(
+                  Effect.orDie,
+                  Effect.flatMap((context) => Context.get(context, WorkingDirectories.Service).check(requested)),
+                ),
+              )
+        const listed: Bus.PublishInput[] =
+          directories.length === 0
+            ? []
+            : [[SessionEvent.DirectoriesUpdated, { sessionID, directories: [...directories] }, { location }]]
         const project = yield* projects.resolve(location.directory)
         const projected = yield* bus
           .publishAll([
@@ -376,6 +401,7 @@ const layer = Layer.effect(
               },
               { location },
             ],
+            ...listed,
             ...selection,
           ])
           .pipe(
