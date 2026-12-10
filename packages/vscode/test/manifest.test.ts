@@ -20,7 +20,7 @@ test("every setting the extension contributes has a decision on who may set it",
     "orbit.executable": "machine: the program the extension runs and the terminal starts",
     "orbit.placement": "window: where the chat opens, which runs and chooses nothing",
     "orbit.notifications":
-      "window: whether the extension shows its own in-editor notices, which runs and chooses nothing",
+      "application: user settings only, because a workspace must not silence the notices that say Orbit needs a review",
     "orbit.context.includeOpenFile":
       "application: user settings only, because it decides how much of the editor goes to the model",
     "orbit.ideBridge.enabled": "machine: opens a loopback listener, so only the person's own settings decide",
@@ -58,6 +58,17 @@ test("orbit.allowDangerouslySkipPermissions has application scope", () => {
   expect(setting.markdownDescription).not.toContain("are not offered it")
   // The limit "with the setting, a message sent before the mode is read starts a session without bypass" pins.
   expect(setting.markdownDescription).toContain('a message sent while the mode button still reads "Reading mode…"')
+})
+
+// clients-ux-21 P5-T2, FU-M3-087 (class 8): the notices say that Orbit waits for the person's review or has finished. A
+// repository's workspace settings must not be able to silence them, so the setting has application scope: user settings
+// only, never a workspace or a folder. Window scope, which a workspace may set, is not allowed for it.
+test("orbit.notifications has application scope", () => {
+  const setting = manifest.contributes.configuration.properties["orbit.notifications"]
+
+  expect(setting.type).toBe("boolean")
+  expect(setting.default).toBe(true)
+  expect(setting.scope).toBe("application")
 })
 
 test("the IDE bridge starts when the window opens, is on by default, and only the person's own settings turn it off", () => {
