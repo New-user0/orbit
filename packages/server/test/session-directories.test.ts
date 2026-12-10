@@ -65,18 +65,31 @@ const pending = async (server: ModeServer, sessionID: string) =>
     Record<string, unknown>
   >
 
+/** The items admitted to `sessionID` and not delivered yet. */
+const inbox = async (server: ModeServer, sessionID: string) =>
+  ((await server.request("GET", `/api/session/${sessionID}/inbox`)).body.data ?? []) as unknown as ReadonlyArray<
+    Record<string, unknown>
+  >
+
 /** The external-folder question a read of a file in `folder` asks, as its resource names the folder. */
 const folderQuestion = (folder: string) => ["external_directory", [`${folder.replaceAll("\\", "/")}/*`]] as const
 
 /**
- * Prompts `sessionID` over HTTP, the scripted model reading `file`, and waits until the session is idle through the
- * wait route. Each question asked meanwhile is answered once through the reply route; their actions and resources are
- * returned.
+ * Prompts `sessionID` over HTTP, the scripted model reading `file`, and waits until the session is idle (`settle`).
+ * The questions asked meanwhile are returned.
  */
 async function readThrough(server: ModeServer, sessionID: string, id: string, file: string) {
   await Effect.runPromise(server.llm.push(TestLLM.tool(id, "Read", { file_path: file })))
   const admitted = await server.request("POST", `/api/session/${sessionID}/prompt`, { text: `Read ${file}` })
   expect(admitted.status).toBe(200)
+  return settle(server, sessionID)
+}
+
+/**
+ * Waits until `sessionID` is idle through the wait route. Each question asked meanwhile is answered once through the
+ * reply route; their actions and resources are returned.
+ */
+async function settle(server: ModeServer, sessionID: string) {
   const state = { idle: false }
   const waited = server.request("POST", `/api/experimental/session/${sessionID}/wait`).then((answer) => {
     state.idle = true
@@ -98,20 +111,42 @@ async function readThrough(server: ModeServer, sessionID: string, id: string, fi
   return asked
 }
 
-// §5.0 rows 19 and 20. The oracle first: with no PUT the read in the folder is asked about. Then the PUT answers 204, the
-// session reads the list back, and the next prompt's read in the folder runs with no question. Mutation: drop the route
-// (404), or set the list without publishing it (the read is asked about).
-test("PUT directories replaces the list, and the next prompt reads in the folder with no question", async () => {
+// §5.0 rows 19 and 20. The oracle first: with no PUT the read in the folder is asked about, and that prompt finishes.
+// Then a second prompt is admitted with `resume: false`, so it waits in the inbox, and only then does the PUT land: it
+// answers 204 and the session reads the list back. The waiting prompt is released (an interrupt that resumes steering
+// input, as a client's "send now" does) and its read in the folder runs with no question, because the list is read when
+// the tool asks, not when the prompt was admitted. Mutation: drop the route (404), or set the list without publishing it
+// (the waiting prompt's read is asked about).
+test("PUT directories replaces the list, and a prompt already waiting reads in the folder with no question", async () => {
   await withServer(async (server, folders) => {
     const sessionID = await createSession(server)
     expect(await readThrough(server, sessionID, "oracle", path.join(folders.working, "a.txt"))).toEqual([
       folderQuestion(folders.working),
     ])
 
+    const file = path.join(folders.working, "b.txt")
+    await Effect.runPromise(server.llm.push(TestLLM.tool("waiting", "Read", { file_path: file })))
+    const parked = await server.request("POST", `/api/session/${sessionID}/prompt`, {
+      text: `Read ${file}`,
+      resume: false,
+    })
+    expect(parked.status).toBe(200)
+    expect((await inbox(server, sessionID)).map((item) => item.id)).toEqual([parked.body.data?.id])
+    const requests = (await Effect.runPromise(server.llm.requests())).length
+
     const set = await put(server, sessionID, [folders.working])
     expect([set.status, set.body]).toEqual([204, {}])
     expect((await sessionInfo(server, sessionID)).directories).toEqual([folders.working])
-    expect(await readThrough(server, sessionID, "granted", path.join(folders.working, "b.txt"))).toEqual([])
+    // The PUT ran nothing: the prompt still waits, and the model has not been asked for it.
+    expect((await inbox(server, sessionID)).map((item) => item.id)).toEqual([parked.body.data?.id])
+    expect(await Effect.runPromise(server.llm.requests())).toHaveLength(requests)
+
+    const released = await server.request("POST", `/api/session/${sessionID}/interrupt?resume=true`)
+    expect([released.status, released.body]).toEqual([200, { interrupted: false }])
+    expect(await settle(server, sessionID)).toEqual([])
+    expect(await inbox(server, sessionID)).toEqual([])
+    // The read ran: the file's text reached the model in the request after the tool call.
+    expect(JSON.stringify((await Effect.runPromise(server.llm.requests())).at(-1))).toContain("b.txt in ")
 
     // The list replaces the stored one: `other` in place of `working`, so `working` is asked about again.
     expect((await put(server, sessionID, [folders.other])).status).toBe(204)
