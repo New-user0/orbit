@@ -1,10 +1,17 @@
 import { heading, neutralize } from "@orbit/util/reminder-text"
-import type { LocationRef, SessionMessageInfo, SessionStructuredError, SessionTurnOptions } from "@orbit/client/promise"
-import { jsonLine } from "@orbit/flow/plain"
+import type {
+  LocationRef,
+  OrbitClient,
+  SessionMessageInfo,
+  SessionStructuredError,
+  SessionTurnOptions,
+} from "@orbit/client/promise"
+import { jsonLine, plain } from "@orbit/flow/plain"
 import { SessionMessage } from "@orbit/schema/session-message"
-import { OUTPUT_TOOL } from "@orbit/schema/session-turn"
-import { Schema } from "effect"
+import { OUTPUT_TOOL, SessionTurn } from "@orbit/schema/session-turn"
+import { Option, Schema } from "effect"
 import { readFile } from "node:fs/promises"
+import { errorMessage } from "../util/error"
 
 // Helpers that the one-prompt driver (noninteractive.ts) and the stream driver (stream.ts) both use: ids, the form
 // owner rules, the prepared files, the result line and the numbers a result carries.
@@ -84,26 +91,45 @@ export const decodeNotice = Schema.decodeUnknownOption(Schema.Struct({ notice: S
 
 export const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
-// The finishes the server counts as a step when it checks a step limit.
-export const countedFinishes = new Set<string>(["stop", "length", "tool-calls", "content-filter"])
+export const NO_TOKENS = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 
-const continuingNotices = new Set<string>(["output-limit", "output-escalation"])
+/** The figures a result reports: what the turn's limits counted, with its tokens by kind. */
+export type TurnFigures = { steps: number; cost: number; tokens: typeof NO_TOKENS }
 
-// The ids of the responses that are steps, by the server's rule: a response with a counted finish, except a text-only
-// reply that was cut off and then continued in the same logical step (the escalation or resume notice that follows it
-// before the next response). `messages` runs oldest first.
-export function stepIDs(messages: ReadonlyArray<SessionMessageInfo>) {
-  return new Set(
-    messages.flatMap((message, index) => {
-      if (message.type !== "assistant" || !message.finish || !countedFinishes.has(message.finish)) return []
-      if (message.finish !== "length" || message.content.some((item) => item.type === "tool")) return [message.id]
-      const next = messages.findIndex((later, at) => at > index && later.type === "assistant")
-      const continued = messages
-        .slice(index + 1, next === -1 ? undefined : next)
-        .some((later) => later.type === "synthetic" && continuingNotices.has(String(later.metadata?.notice)))
-      return continued ? [] : [message.id]
-    }),
+const decodeTurnUsage = Schema.decodeUnknownOption(SessionTurn.UsageInfo)
+
+/**
+ * What the turn that `message` began has spent, as the server's limits count it (`GET …/turn/usage`): the main session's
+ * steps, and the cost and tokens of the turn with its subagents, title, compaction and side queries. Every way the read
+ * can fail is one message instead: the server's own refusal, a server older than the route, an answer that is not the
+ * figure, and no answer in time (classes 7 and 13). A result never falls back to figures the client summed itself.
+ */
+export async function readTurnUsage(
+  client: OrbitClient,
+  sessionID: string,
+  message: string,
+): Promise<TurnFigures | { readonly error: string }> {
+  return client.session.turnUsage({ sessionID, message }, { signal: AbortSignal.timeout(TURN_USAGE_TIMEOUT) }).then(
+    (answer) => {
+      const usage = decodeTurnUsage(answer)
+      if (Option.isNone(usage)) return { error: "The server's answer about what the turn used could not be read." }
+      return { steps: usage.value.steps, cost: usage.value.cost, tokens: usage.value.breakdown }
+    },
+    (error: unknown) => ({ error: turnUsageFailure(error) }),
   )
+}
+
+const TURN_USAGE_TIMEOUT = 30_000
+
+function turnUsageFailure(error: unknown) {
+  const named = (value: unknown, name: string) =>
+    typeof value === "object" && value !== null && "name" in value && value.name === name
+  if (named(error, "TimeoutError") || (error instanceof Error && named(error.cause, "TimeoutError")))
+    return "The server did not say in time what the turn used."
+  // A server from before the route answers 404 with no body, which the client reads as a typed error with no content type.
+  if (error instanceof Error && error.name === "ClientError" && error.message === "UnsupportedContentType")
+    return "The server is older than this client and cannot report what the turn used. Update the server."
+  return `Could not read what the turn used: ${plain(errorMessage(error))}`
 }
 
 // The limit that ended the run names its result subtype. `limit.cost-unknown` and `limit.tokens-unknown` are the server refusing a limit

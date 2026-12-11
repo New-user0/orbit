@@ -68,6 +68,8 @@ export function harness(
     // What the server's turn usage route answers for each prompt (by its message ID), and the reads the driver made.
     usage: new Map<string, { steps: number; cost: number; tokens: number }>(),
     usageReads: [] as Array<{ sessionID: string; message: string }>,
+    // What the turn usage route fails with instead of answering, as a server from before it does.
+    usageError: undefined as Error | undefined,
   }
   const pending = <A>(list: Array<Pending<A>>, input: unknown, request?: { signal?: AbortSignal }) => {
     const answer = Promise.withResolvers<A>()
@@ -122,7 +124,12 @@ export function harness(
       },
       turnUsage: async (input: { sessionID: string; message: string }) => {
         state.usageReads.push({ sessionID: input.sessionID, message: input.message })
-        return state.usage.get(input.message) ?? { steps: 0, cost: 0, tokens: 0 }
+        if (state.usageError) throw state.usageError
+        // The breakdown by kind is the route's too; a test that states only the counted figures gets no tokens by kind.
+        return {
+          breakdown: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          ...(state.usage.get(input.message) ?? { steps: 0, cost: 0, tokens: 0 }),
+        }
       },
       prompt: async (input: { id: string; turn?: SessionTurnOptions }) => {
         if (state.promptError) throw state.promptError

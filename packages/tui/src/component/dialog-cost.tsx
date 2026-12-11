@@ -86,7 +86,7 @@ export function CostView(props: { readonly summary?: CostSummary; readonly error
         {(value) => (
           <>
             <box>
-              <Row label="Spent" value={price(value().cost, value().partial)} />
+              <Row label="Spent" value={price(value().cost, value().partial, value().estimated)} />
               <Show when={value().subagents !== undefined}>
                 <Row label="Subagents" value={`${price(value().subagents)} (included above)`} />
               </Show>
@@ -116,7 +116,7 @@ export function CostView(props: { readonly summary?: CostSummary; readonly error
                         <text fg={theme.text.base}>{plain(row.name)}</text>
                         {/* One model at two providers keeps two rows, so the provider tells them apart. */}
                         <text fg={theme.text.muted}>{`· ${plain(row.providerID)}`}</text>
-                        <text fg={theme.text.muted}>{price(row.cost, row.unpriced > 0)}</text>
+                        <text fg={theme.text.muted}>{price(row.cost, row.unpriced > 0, row.estimated)}</text>
                       </box>
                       <text fg={theme.text.muted}>{`  ${usageLine(row.tokens)}`}</text>
                     </box>

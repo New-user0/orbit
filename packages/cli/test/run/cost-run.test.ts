@@ -38,6 +38,10 @@ const answers: Record<string, () => Response> = {
     Response.json({
       data: { ...bare, rows: [{ ...row, providerID: "ollama", modelID: "llama3", responses: 3, cost: 0, zero: 3 }] },
     }),
+  ses_estimated: () =>
+    Response.json({
+      data: { ...bare, cost: 0.0005, own: 0.0005, rows: [{ ...row, providerID: "ollama", modelID: "llama3", cost: 0.0005 }] },
+    }),
   ses_nocatalog: () => Response.json({ data: { ...bare, rows: [{ ...row, providerID: "ollama", modelID: "llama3", responses: 3, cost: 0, zero: 3 }] } }),
   ses_old: () => new Response(null, { status: 404 }),
   ses_broken: () => new Response(null, { status: 500 }),
@@ -183,6 +187,41 @@ test("a model listed without a price whose responses recorded $0 reads unknown, 
 
   const json = await capture({ format: "json", session: "ses_unpriced" })
   expect(JSON.parse(json.stdout).cost.rows[0]).toMatchObject({ modelID: "llama3", cost: 0, zero: 3 })
+})
+
+// clients-ux-26 part 3 (D2): a model the catalog lists without a price is priced by the server at the default model's
+// rate or a fixed one, so its cost is marked estimated, in the total and on its row, as the dialog marks it. Control: a
+// summary whose models the catalog does not list unpriced has no note. Mutation: drop the note.
+test("the cost of a model listed without a price is marked estimated", async () => {
+  const run = await capture({ format: "default", session: "ses_estimated" })
+  expect(run.exitCode).toBe(0)
+  expect(run.stdout).toContain("Spent:           $0.0005 (estimated)")
+  expect(run.stdout).toContain("ollama/llama3 ($0.0005 (estimated)): in ")
+
+  const priced = await capture({ format: "default" })
+  expect(priced.stdout).toContain("Spent:")
+  expect(priced.stdout).not.toContain("estimated")
+})
+
+// A model listed without a price whose responses all recorded $0 (rows from before the server priced them) is unknown,
+// not an estimate, so a total beside a priced model says "+ unpriced" and no note. Mutation: mark a row estimated
+// whatever it recorded.
+test("a model listed without a price that recorded nothing is unpriced, not estimated", () => {
+  const catalog = [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }]
+  const text = costText(
+    {
+      ...bare,
+      cost: 0.5,
+      own: 0.5,
+      rows: [
+        { ...row, modelID: "big", cost: 0.5 },
+        { ...row, providerID: "ollama", modelID: "llama3", responses: 1, cost: 0, zero: 1 },
+      ],
+    } as never,
+    catalog as never,
+  )
+  expect(text.split("\n")[0]).toBe("Spent:           $0.5000 + unpriced")
+  expect(text).not.toContain("estimated")
 })
 
 test("a catalog that cannot be read costs one line, and a recorded $0 stays $0", async () => {

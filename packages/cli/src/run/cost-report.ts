@@ -21,11 +21,11 @@ export function costText(info: SessionCost.Info, models?: ReadonlyArray<ModelInf
   const span = (value: number | undefined) => (value === undefined ? "-" : Locale.duration(value))
   const usage = summary.models.map(
     (row) =>
-      `  ${plain(row.providerID)}/${plain(row.modelID)} (${price(row.cost, row.unpriced > 0)}): ${usageLine(row.tokens)}`,
+      `  ${plain(row.providerID)}/${plain(row.modelID)} (${price(row.cost, row.unpriced > 0, row.estimated)}): ${usageLine(row.tokens)}`,
   )
   const row = (label: string, value: string) => `${label.padEnd(16)} ${value}`
   return [
-    row("Spent:", price(summary.cost, summary.partial)),
+    row("Spent:", price(summary.cost, summary.partial, summary.estimated)),
     ...(summary.subagents === undefined ? [] : [row("Subagents:", `${money(summary.subagents)} (included above)`)]),
     row("Model time:", span(summary.api)),
     row("Elapsed:", span(summary.wall)),

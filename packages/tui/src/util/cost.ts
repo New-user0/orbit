@@ -9,8 +9,10 @@ const EPSILON = 0.00005
 
 /** Cents above $0.50 and four places below it, as the reference prints it. A price that is not known reads "unknown". */
 export const money = (value: number) => `$${value > 0.5 ? value.toFixed(2) : value.toFixed(4)}`
-export const price = (value: number | undefined, partial = false) =>
-  value === undefined ? "unknown" : `${money(value)}${partial ? " + unpriced" : ""}`
+export const price = (value: number | undefined, partial = false, estimated = false) =>
+  value === undefined
+    ? "unknown"
+    : `${money(value)}${partial ? " + unpriced" : ""}${estimated ? " (estimated)" : ""}`
 
 /** One model's tokens on one line, as `/cost` shows them in the dialog and in `orb run`. */
 export const usageLine = (tokens: Tokens) =>
@@ -39,6 +41,11 @@ export type ModelCost = {
   cost: number | undefined
   /** Responses that used tokens but whose model has no price. */
   unpriced: number
+  /**
+   * Whether the cost is an estimate: the catalog lists the model without a price, so the server priced its tokens at the
+   * default model's rate, or at a fixed rate, rather than at the model's own.
+   */
+  estimated: boolean
 }
 
 /**
@@ -59,6 +66,7 @@ export function costSummary(info: SessionCost.Info, models: ReadonlyArray<ModelI
         tokens: row.tokens,
         cost: unpriced >= row.responses ? undefined : row.cost,
         unpriced,
+        estimated: listed?.cost.length === 0 && row.cost > 0,
       }
     })
     .toSorted((left, right) => (right.cost ?? -1) - (left.cost ?? -1))
@@ -71,6 +79,8 @@ export function costSummary(info: SessionCost.Info, models: ReadonlyArray<ModelI
     cost: unknown ? undefined : info.cost,
     subagents: info.subagents > EPSILON ? info.subagents : undefined,
     partial: rows.some((row) => row.unpriced > 0) && (priced || info.cost > 0),
+    /** Some of the cost was priced without the model's own price, so the total is an estimate. */
+    estimated: rows.some((row) => row.estimated),
     wall: info.wall,
     api: info.api,
     lines: info.lines,

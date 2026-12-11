@@ -20,7 +20,6 @@ import { Option, Schema } from "effect"
 import {
   GLOBAL_FORM_SESSION_ID,
   contentKey,
-  stepIDs,
   decodeEscalation,
   decodeNotice,
   echoes,
@@ -29,9 +28,11 @@ import {
   formRequestOptions,
   markResultWritten,
   failureReason,
+  NO_TOKENS,
   partID,
   prepareFile,
   projectedPartID,
+  readTurnUsage,
   sameLocation,
   structuredAnswer,
   subtype,
@@ -39,6 +40,7 @@ import {
   toolKey,
   type EnvelopeResult,
   type File,
+  type TurnFigures,
 } from "./format"
 import { nonEmptyToolContent, toolOutputText, type MiniToolPart } from "@orbit/tui/mini/tool"
 import { UI } from "./ui"
@@ -165,25 +167,24 @@ export async function runNonInteractivePrompt(input: Input) {
   // switching to a fallback model. The next step to start clears it. It is reported only when the run ends without one.
   let pendingStepError: { error: SessionStructuredError; time: number } | undefined
   let held: Held[] = []
-  // What the result line reports: the message of the failure, the totals of this run's sessions and the requests that
-  // were rejected because nobody could approve them.
+  // What the result line reports: the message of the failure and the requests that were rejected because nobody could
+  // approve them. Its figures are the server's (`readTurnUsage`).
   let failure: string | undefined
-  const totals = { steps: 0, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }
   const rejected: { action: string; resources: string[] }[] = []
   // The assistant messages whose step ended at the output limit, and the ones that a notice replaced.
   const lengthMessages = new Set<string>()
   const replaced = new Set<string>()
   // Messages of notices that were already shown, so the history does not show again what the events did.
   const shown = new Set<string>()
-  // What this session's own responses to this prompt spent (not its subagents'), read from the projected messages when
-  // the run ends; and how the last step finished, for the truncation warning.
-  const spent = { steps: 0, cost: 0, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }
+  // How the last step finished, for the truncation warning.
   let lastFinish: string | undefined
   let limit: SessionStructuredError | undefined
   // The type of the error that ended the busy period, and the accepted structured answer read from the history.
   let endType: string | undefined
   let structured: { value: unknown } | undefined
   let ended = false
+  // Whether the prompt is in the history as the server admitted it, so its turn has figures to read when the run ends.
+  let counted = false
 
   const streaming = input.format === "json" || input.format === "stream-json"
   const answer: string[] = []
@@ -393,23 +394,9 @@ export async function runNonInteractivePrompt(input: Input) {
     surfaceStepError()
   }
 
-  const tally = (
-    event: Extract<V2Event, { type: "session.step.started" | "session.step.ended" | "session.step.failed" }>,
-  ) => {
-    if (event.type === "session.step.started") {
-      totals.steps += 1
-      return
-    }
+  const showUsage = (event: Extract<V2Event, { type: "session.step.ended" }>) => {
     const tokens = event.data.tokens
-    totals.cost += event.data.cost ?? 0
-    if (tokens) {
-      totals.tokens.input += tokens.input
-      totals.tokens.output += tokens.output
-      totals.tokens.reasoning += tokens.reasoning
-      totals.tokens.cache.read += tokens.cache.read
-      totals.tokens.cache.write += tokens.cache.write
-    }
-    if (input.verbose && input.format === "default" && event.data.cost !== undefined && tokens)
+    if (input.format === "default" && event.data.cost !== undefined && tokens)
       UI.println(
         UI.Style.TEXT_DIM +
           progress(
@@ -448,17 +435,15 @@ export async function runNonInteractivePrompt(input: Input) {
         await cancelForm(event.data.form)
         continue
       }
-      // Steps of this run's own sessions, subagents included, are counted before the filter that keeps only the root
-      // session's output. Other clients' sessions on a shared server are not owned and so are not counted.
+      // With --verbose, the steps of this run's own sessions, subagents included, show their usage before the filter that
+      // keeps only the root session's output. Other clients' sessions on a shared server are not owned.
       if (
         promoted &&
-        (input.envelope !== undefined || input.verbose) &&
-        (event.type === "session.step.started" ||
-          event.type === "session.step.ended" ||
-          event.type === "session.step.failed") &&
+        input.verbose &&
+        event.type === "session.step.ended" &&
         (await ownsSession(event.data.sessionID))
       )
-        tally(event)
+        showUsage(event)
       if (!("sessionID" in event.data) || event.data.sessionID !== input.sessionID) continue
       const time = toMillis("created" in event ? event.created : undefined)
 
@@ -869,23 +854,12 @@ export async function runNonInteractivePrompt(input: Input) {
   const reconcile = async () => {
     const projected = await projectedMessages()
     structured = structuredAnswer(projected.messages)
-    Object.assign(spent, { steps: 0, cost: 0, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 })
-    const steps = stepIDs(projected.messages)
     for (const message of projected.messages) {
       if (message.type === "synthetic") {
         replace(message.id, message.metadata, message.description, message.time.created)
         continue
       }
       if (message.type !== "assistant") continue
-      // Only a response that finished one of these ways is a step, though what any response spent counts, as the
-      // server counts them (a failed or unknown finish is not a step).
-      if (steps.has(message.id)) spent.steps += 1
-      spent.cost += message.cost ?? 0
-      spent.input += message.tokens?.input ?? 0
-      spent.output += message.tokens?.output ?? 0
-      spent.reasoning += message.tokens?.reasoning ?? 0
-      spent.cacheRead += message.tokens?.cache.read ?? 0
-      spent.cacheWrite += message.tokens?.cache.write ?? 0
       const timestamp = message.time.completed ?? message.time.created
       let textOrdinal = 0
       let reasoningOrdinal = 0
@@ -1085,6 +1059,7 @@ export async function runNonInteractivePrompt(input: Input) {
         UI.error(failure)
       return
     }
+    counted = true
     if (interrupted) await input.client.session.interrupt({ sessionID: input.sessionID }).catch(() => {})
 
     const [permissions, forms, globals] = await Promise.all([
@@ -1146,6 +1121,7 @@ export async function runNonInteractivePrompt(input: Input) {
       failure = error.message
       if (!emit("error", Date.now(), { subtype: "error", error })) UI.error(error.message)
     }
+    if (!projected.found) counted = false
     if (!projected.found && !interrupted && !permissionRejected && !formCancelled && !emittedError) {
       const error = prePromotionError ?? { type: "unknown", message: "Prompt was not promoted" }
       emittedError = true
@@ -1153,7 +1129,7 @@ export async function runNonInteractivePrompt(input: Input) {
       failure = error.message
       if (!emit("error", Date.now(), { subtype: "error", error })) UI.error(error.message)
     }
-    // The step events of the last steps can still be on their way, and the totals count them.
+    // The step events of the last steps can still be on their way, and their lines come before the result line.
     if (lines) await Promise.race([completed.catch(() => {}), Bun.sleep(3000)])
     reachedEnd = true
   } catch (error) {
@@ -1162,6 +1138,17 @@ export async function runNonInteractivePrompt(input: Input) {
   } finally {
     // Whatever way the run ends, the text that was waiting for a continuation is written, so a result holds all of it.
     release()
+    // The figures of a structured result are what the turn's limits counted, subagents included, read once the turn has
+    // ended. A server that cannot report them fails the run rather than leave the result with figures of its own.
+    const usage =
+      counted && input.format !== "default" ? await readTurnUsage(input.client, input.sessionID, messageID) : undefined
+    if (usage && "error" in usage) {
+      emittedError = true
+      process.exitCode = process.exitCode || 1
+      failure ??= usage.error
+      emit("error", Date.now(), { subtype: "error", error: { type: "turn-usage", message: usage.error } })
+    }
+    const figures = usage && !("error" in usage) ? usage : undefined
     const failed = !reachedEnd || emittedError || interrupted || permissionRejected || formCancelled
     // A run that stopped at the output limit has an answer that ends in the middle; say so rather than pass it off.
     const truncated = lastFinish === "length"
@@ -1195,10 +1182,10 @@ export async function runNonInteractivePrompt(input: Input) {
                     ? "form_cancelled"
                     : "incomplete",
         error: failure,
-        steps: totals.steps,
+        steps: figures?.steps ?? 0,
         duration: Date.now() - startedAt,
-        cost: totals.cost,
-        tokens: totals.tokens,
+        cost: figures?.cost ?? 0,
+        tokens: figures?.tokens ?? NO_TOKENS,
         rejected,
       })
     } else if (schemaText) writeSchemaText(structured, failed)
@@ -1210,7 +1197,7 @@ export async function runNonInteractivePrompt(input: Input) {
         schema: input.jsonSchema,
         structured,
         subtype: subtype({ failed, interrupted, limit }),
-        usage: spent,
+        usage: { steps: figures?.steps ?? 0, cost: figures?.cost ?? 0, tokens: figures?.tokens ?? NO_TOKENS },
         truncated,
         error: failure,
       })
@@ -1254,15 +1241,7 @@ function writeResult(input: {
   schema: unknown
   structured: { value: unknown } | undefined
   subtype: string
-  usage: {
-    steps: number
-    cost: number
-    input: number
-    output: number
-    reasoning: number
-    cacheRead: number
-    cacheWrite: number
-  }
+  usage: TurnFigures
   truncated: boolean
   error: string | undefined
 }) {
@@ -1276,16 +1255,7 @@ function writeResult(input: {
       is_error: input.failed || invalid,
       subtype: invalid && !input.failed ? "error" : input.subtype,
       result: input.text,
-      usage: {
-        steps: input.usage.steps,
-        cost: input.usage.cost,
-        tokens: {
-          input: input.usage.input,
-          output: input.usage.output,
-          reasoning: input.usage.reasoning,
-          cache: { read: input.usage.cacheRead, write: input.usage.cacheWrite },
-        },
-      },
+      usage: input.usage,
       truncated: input.truncated,
       ...(input.structured === undefined || input.failed ? {} : { structured_output: input.structured.value }),
       ...(invalid

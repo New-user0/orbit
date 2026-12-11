@@ -4712,6 +4712,102 @@
         "summary": "Get context usage"
       }
     },
+    "/api/session/{sessionID}/turn/usage": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.turnUsage",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^msg_",
+              "description": "The user message whose turn to report."
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Turn.Usage"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | MessageNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MessageNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "What the turn a user prompt began has spent, as the turn's limits (`maxSteps`, `maxCost`, `maxTokens`) count it: the main session's logical steps, and the cost and tokens of its responses, its subagents' and the title, compaction, side-query and generation records. A message the session does not hold as a user prompt is MessageNotFoundError. It reads stored rows only: it opens no folder and sends nothing to a model.",
+        "summary": "Get turn usage"
+      }
+    },
     "/api/session/{sessionID}/cost": {
       "get": {
         "tags": ["session"],
@@ -20276,6 +20372,10 @@
       "Money.USDPerMillionTokens": {
         "type": "number"
       },
+      "Money.USD_1": {
+        "type": "number",
+        "description": "What `maxCost` counts, in US dollars: the session's responses, its subagents' at any depth, and the title, compaction, side-query and generation spend recorded for them."
+      },
       "PairingCode": {
         "type": "object",
         "properties": {
@@ -23381,6 +23481,30 @@
         "additionalProperties": false,
         "description": "Asks that the turn end with an answer shaped by a JSON Schema, handed in through a tool. `attempts` is how many responses may hand in a non-matching answer before the turn fails; it defaults to 5 and is at most 20."
       },
+      "Session.Turn.Usage": {
+        "type": "object",
+        "properties": {
+          "steps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The main session's logical steps, which `maxSteps` counts: one per model response that ended, with a retry, a fallback retry and an output-limit continuation counted in the step they continue. A subagent's steps are its own."
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD_1"
+          },
+          "tokens": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "What `maxTokens` counts, over the same spend as `cost`: input, output, reasoning and cache-write tokens. Tokens read from the cache are not counted."
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/TokenUsage.Info_1"
+          }
+        },
+        "required": ["steps", "cost", "tokens", "breakdown"],
+        "additionalProperties": false,
+        "description": "What the turn a prompt began has spent, as its limits count it. Spend is counted from the prompt that set the turn's limits, or from the prompt itself when the turn has none."
+      },
       "SessionActive": {
         "type": "object",
         "properties": {
@@ -24323,6 +24447,36 @@
         },
         "required": ["input", "output", "reasoning", "cache"],
         "additionalProperties": false
+      },
+      "TokenUsage.Info_1": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "number"
+          },
+          "output": {
+            "type": "number"
+          },
+          "reasoning": {
+            "type": "number"
+          },
+          "cache": {
+            "type": "object",
+            "properties": {
+              "read": {
+                "type": "number"
+              },
+              "write": {
+                "type": "number"
+              }
+            },
+            "required": ["read", "write"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["input", "output", "reasoning", "cache"],
+        "additionalProperties": false,
+        "description": "The same spend's tokens by kind, as the records hold them. `tokens` is the sum of every kind but `cache.read`."
       },
       "Tool.Content": {
         "anyOf": [

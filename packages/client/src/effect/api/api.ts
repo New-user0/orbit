@@ -647,6 +647,12 @@ export type SessionContextUsageOperation<E = never> = (
   input: SessionContextUsageInput,
 ) => Effect.Effect<SessionContextUsageOutput, E>
 
+export type SessionTurnUsageInput = { readonly sessionID: Session.ID; readonly message: SessionMessage.ID }
+export type SessionTurnUsageOutput = SessionTurn.UsageInfo
+export type SessionTurnUsageOperation<E = never> = (
+  input: SessionTurnUsageInput,
+) => Effect.Effect<SessionTurnUsageOutput, E>
+
 export type SessionCostInput = { readonly sessionID: Session.ID }
 export type SessionCostOutput = {
   readonly cost: number & Brand.Brand<"Money.USD">
@@ -2034,6 +2040,7 @@ export interface SessionApi<E = never> {
   }
   readonly context: SessionContextOperation<E>
   readonly contextUsage: SessionContextUsageOperation<E>
+  readonly turnUsage: SessionTurnUsageOperation<E>
   readonly cost: SessionCostOperation<E>
   readonly diff: SessionDiffOperation<E>
   readonly inbox: {

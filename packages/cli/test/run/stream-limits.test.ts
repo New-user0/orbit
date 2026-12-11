@@ -3,7 +3,8 @@ import { delivered, finished, harness, sessionID, succeeded, type Event } from "
 
 // The cost limit of a stream run covers the whole process, as the budget of a long-lived session does: a message that
 // is admitted later gets what the earlier ones left, and once nothing is left no message runs. The steps and tokens
-// limits stay per message. The client answers from the test's state, so the arithmetic is the driver's own.
+// limits stay per message. The client answers from the test's state, so the arithmetic is the driver's own. What each
+// message spent is what the server's turn usage route answers for it, not what the step events carry.
 const stepStarted: Event = {
   id: "evt_step",
   created: 1,
@@ -30,6 +31,7 @@ test("each message gets what the earlier ones left of the cost limit, and none r
     h.send({ type: "user", text })
     while (h.state.admitted.length <= index) await Bun.sleep(10)
     const id = h.state.admitted[index]
+    h.state.usage.set(id, { steps: 1, cost, tokens: 2 })
     h.state.messages = finished(id, `answer ${index}`)
     h.emit(delivered(id))
     h.emit(stepStarted)
@@ -105,4 +107,69 @@ test("the shared cost limit counts subagent spend", async () => {
   expect(results[0]).toMatchObject({ steps: 1 })
   expect(results[1]).toMatchObject({ is_error: true, subtype: "error_max_cost", outcome: "failed" })
   expect(code).toBe(1)
+}, 30_000)
+
+// A period that runs none of this run's messages (a wake-up after a background task) belongs to the turn of the message
+// before it, so it reads that turn and reports what the turn added since its last result: the process budget then counts
+// the wake-up's spend once. Mutation: report the turn's whole figure again, or read nothing for the wake-up.
+test("a wake-up's result reports what it added to the turn before it", async () => {
+  const h = harness({ turn: { maxCost: 1, maxSteps: 5 } })
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  const id = h.state.admitted[0]
+  h.state.usage.set(id, { steps: 1, cost: 0.3, tokens: 10 })
+  h.state.messages = finished(id, "answer 0")
+  h.emit(delivered(id))
+  h.emit(succeeded)
+  await h.until((line) => line.type === "result" && line.result === "answer 0")
+
+  h.state.usage.set(id, { steps: 2, cost: 0.5, tokens: 16 })
+  h.emit(delivered("msg_wakeup"))
+  h.emit(succeeded)
+  await h.until((line) => line.type === "result" && line.cost !== 0.3)
+
+  h.send({ type: "user", text: "two" })
+  while (h.state.admitted.length < 2) await Bun.sleep(10)
+  h.close()
+  h.idle()
+  const second = h.state.admitted[1]
+  h.state.messages = finished(second, "answer 1")
+  h.emit(delivered(second))
+  h.emit(succeeded)
+  await h.settle()
+
+  expect(h.state.usageReads.slice(0, 2)).toEqual([
+    { sessionID, message: id },
+    { sessionID, message: id },
+  ])
+  const results = h.lines.filter((line) => line.type === "result")
+  expect(results[0]).toMatchObject({ steps: 1, cost: 0.3 })
+  expect(results[1]).toMatchObject({ steps: 1 })
+  expect(results[1]!.cost).toBeCloseTo(0.2, 10)
+  // The second message gets what the first turn and its wake-up left of the budget.
+  expect(h.state.prompts[1]!.turn?.maxCost).toBeCloseTo(0.5, 10)
+}, 30_000)
+
+// Classes 7 and 13: without the turn's figure the process budget cannot be kept, so a read the server refuses (a server
+// from before the route) ends the run with one error and one failed result. Mutation: go on with figures of zero.
+test("a turn usage read that fails ends the run", async () => {
+  const h = harness({ turn: { maxCost: 1 } })
+  h.state.usageError = new Error("UnsupportedContentType")
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  const id = h.state.admitted[0]
+  h.state.messages = finished(id, "answer 0")
+  h.emit(delivered(id))
+  h.emit(succeeded)
+  await h.until((line) => line.type === "result")
+  h.close()
+  h.idle()
+  expect(await h.settle()).toBe(1)
+
+  expect(h.lines.filter((line) => line.type === "error")).toEqual([
+    expect.objectContaining({ error: expect.objectContaining({ type: "turn-usage" }) }),
+  ])
+  expect(h.lines.filter((line) => line.type === "result")).toEqual([
+    expect.objectContaining({ is_error: true, outcome: "failed" }),
+  ])
 }, 30_000)

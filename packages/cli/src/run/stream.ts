@@ -18,7 +18,6 @@ import { waitForBackground } from "@orbit/flow/background"
 import {
   GLOBAL_FORM_SESSION_ID,
   contentKey,
-  stepIDs,
   decodeEscalation,
   decodeNotice,
   echoes,
@@ -26,15 +25,18 @@ import {
   formAlreadySettled,
   formRequestOptions,
   markResultWritten,
+  NO_TOKENS,
   partID,
   prepareFile,
   failureReason,
+  readTurnUsage,
   sameLocation,
   structuredAnswer,
   subtype,
   toMillis,
   toolKey,
   type File,
+  type TurnFigures,
 } from "./format"
 import { decodeInput, lineReader, PROTOCOL_VERSION, type Input } from "./protocol"
 import { UI } from "./ui"
@@ -98,9 +100,6 @@ type Period = {
   first: string
   startedAt: number
   ids: Set<string>
-  steps: number
-  cost: number
-  tokens: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
   stepError?: { error: SessionStructuredError; time: number }
 }
 
@@ -150,6 +149,10 @@ export async function runStream(input: StreamInput) {
   let exitCode = 0
   let lastFailed: boolean | undefined
   let spentCost = 0
+  // What the results reported so far for each turn, by the admitted message whose turn usage they read. A period with no
+  // message of this run (a wake-up after a background task) reads the turn of the last one and reports what it added.
+  const reported = new Map<string, TurnFigures>()
+  let lastTurn: string | undefined
   let reading = true
   let fatalError = false
   let line = 0
@@ -397,9 +400,6 @@ export async function runStream(input: StreamInput) {
       first: [...unaccounted][0] ?? "",
       startedAt: time,
       ids: new Set(unaccounted),
-      steps: 0,
-      cost: 0,
-      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     }
     period = undefined
     tools.clear()
@@ -407,6 +407,30 @@ export async function runStream(input: StreamInput) {
     batches.clear()
     const history = closing.first ? await readPeriod(closing.first, until).catch(() => undefined) : undefined
     const messages = history?.messages ?? []
+    // The figures are the server's count for the turn, read once the period has ended. A period that never ran (no
+    // delivery) has none to read.
+    const turn = current ? ([...closing.ids][0] ?? lastTurn) : undefined
+    const usage = turn ? await readTurnUsage(input.client, sessionID, turn) : undefined
+    // Without the figures the process budget cannot be kept, so the run stops (classes 7 and 13).
+    if (usage && "error" in usage) return fatal(usage.error, "turn-usage")
+    const before = turn ? reported.get(turn) : undefined
+    const figures = usage && {
+      steps: usage.steps - (before?.steps ?? 0),
+      cost: usage.cost - (before?.cost ?? 0),
+      tokens: {
+        input: usage.tokens.input - (before?.tokens.input ?? 0),
+        output: usage.tokens.output - (before?.tokens.output ?? 0),
+        reasoning: usage.tokens.reasoning - (before?.tokens.reasoning ?? 0),
+        cache: {
+          read: usage.tokens.cache.read - (before?.tokens.cache.read ?? 0),
+          write: usage.tokens.cache.write - (before?.tokens.cache.write ?? 0),
+        },
+      },
+    }
+    if (turn && usage) {
+      reported.set(turn, usage)
+      lastTurn = turn
+    }
     const text = answerText(messages)
     const lastAssistant = messages.findLast((message) => message.type === "assistant")
     const idleOutcome = messages.findLast((message) => message.type === "idle")?.outcome
@@ -459,6 +483,7 @@ export async function runStream(input: StreamInput) {
       limit,
       userInterrupt: interrupted && end.reason === "user",
       periodState: closing,
+      figures,
     })
     // Started before the period counts as accounted, so the end of the input finds it in flight and waits for it.
     if (input.suggestions && !interrupted) suggest()
@@ -482,6 +507,7 @@ export async function runStream(input: StreamInput) {
     limit?: SessionStructuredError
     userInterrupt?: boolean
     periodState: Period | undefined
+    figures?: TurnFigures
   }) {
     const state = result.periodState
     const line = envelopeResultLine({
@@ -495,14 +521,14 @@ export async function runStream(input: StreamInput) {
       outcome: result.outcome,
       reason: result.reason,
       error: result.error,
-      steps: state?.steps ?? 0,
+      steps: result.figures?.steps ?? 0,
       duration: Date.now() - (state?.startedAt ?? Date.now()),
-      cost: state?.cost ?? 0,
-      tokens: state?.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: result.figures?.cost ?? 0,
+      tokens: result.figures?.tokens ?? NO_TOKENS,
       rejected,
     })
     rejected = []
-    spentCost += state?.cost ?? 0
+    spentCost += result.figures?.cost ?? 0
     lastFailed = line.failed
     markResultWritten()
     out(line.line)
@@ -527,16 +553,6 @@ export async function runStream(input: StreamInput) {
     if (event.type === "permission.replied") return settledElsewhere(event.data.requestID)
     if (event.type === "form.replied" || event.type === "form.cancelled") return settledElsewhere(event.data.id)
 
-    // Steps of this run's own sessions, subagents included, count toward the busy period before the filter that
-    // keeps only the root session's output.
-    if (
-      period &&
-      (event.type === "session.step.started" ||
-        event.type === "session.step.ended" ||
-        event.type === "session.step.failed") &&
-      (await ownsSession(event.data.sessionID))
-    )
-      tally(period, event)
     if (!("sessionID" in event.data) || event.data.sessionID !== sessionID) return
     const time = toMillis("created" in event ? event.created : undefined)
 
@@ -552,15 +568,7 @@ export async function runStream(input: StreamInput) {
         deliveries.get(event.data.inboxID) === "queue"
       )
         await closePeriod({ kind: "succeeded" }, time, event.data.inboxID)
-      if (!period)
-        period = {
-          first: event.data.inboxID,
-          startedAt: Date.now(),
-          ids: new Set(),
-          steps: 0,
-          cost: 0,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        }
+      if (!period) period = { first: event.data.inboxID, startedAt: Date.now(), ids: new Set() }
       if (unaccounted.has(event.data.inboxID)) period.ids.add(event.data.inboxID)
       return
     }
@@ -852,30 +860,17 @@ export async function runStream(input: StreamInput) {
       // at each queued message that arrives while the period before it still holds messages.
       const messages = history.messages
       let current = period
-      let start = 0
-      for (const [index, message] of messages.entries()) {
+      for (const message of messages) {
         if (unaccounted.has(message.id) && !current?.ids.has(message.id)) {
           if (current && current.ids.size > 0 && deliveries.get(message.id) === "queue") {
-            Object.assign(current, spentFromHistory(messages.slice(start, index)))
             period = current
             await closePeriod({ kind: "succeeded" }, Date.now(), message.id)
             current = undefined
           }
-          if (!current) {
-            current = {
-              first: message.id,
-              startedAt: Date.now(),
-              ids: new Set(),
-              steps: 0,
-              cost: 0,
-              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-            }
-            start = index
-          }
+          if (!current) current = { first: message.id, startedAt: Date.now(), ids: new Set() }
           current.ids.add(message.id)
         }
         if (message.type !== "idle" || !current) continue
-        Object.assign(current, spentFromHistory(messages.slice(start, index + 1)))
         period = current
         await closePeriod(
           message.outcome === "succeeded"
@@ -1205,45 +1200,6 @@ function fallbackTool(event: { id: string; created: number }): ToolState {
     input: {},
     metadata: {},
     content: [],
-  }
-}
-
-function tally(
-  period: Period,
-  event: Extract<V2Event, { type: "session.step.started" | "session.step.ended" | "session.step.failed" }>,
-) {
-  if (event.type === "session.step.started") {
-    period.steps += 1
-    return
-  }
-  period.cost += event.data.cost ?? 0
-  const tokens = event.data.tokens
-  if (!tokens) return
-  period.tokens.input += tokens.input
-  period.tokens.output += tokens.output
-  period.tokens.reasoning += tokens.reasoning
-  period.tokens.cache.read += tokens.cache.read
-  period.tokens.cache.write += tokens.cache.write
-}
-
-// What the responses of a busy period spent, read from the history when the events that carried it were missed.
-function spentFromHistory(messages: SessionMessageInfo[]) {
-  const assistants = messages.filter((message) => message.type === "assistant")
-  return {
-    steps: stepIDs(messages).size,
-    cost: assistants.reduce((total, message) => total + (message.cost ?? 0), 0),
-    tokens: assistants.reduce(
-      (total, message) => ({
-        input: total.input + (message.tokens?.input ?? 0),
-        output: total.output + (message.tokens?.output ?? 0),
-        reasoning: total.reasoning + (message.tokens?.reasoning ?? 0),
-        cache: {
-          read: total.cache.read + (message.tokens?.cache.read ?? 0),
-          write: total.cache.write + (message.tokens?.cache.write ?? 0),
-        },
-      }),
-      { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-    ),
   }
 }
 

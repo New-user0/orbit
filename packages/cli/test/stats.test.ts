@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ClientError, type SessionStatsInfo } from "@orbit/client"
 import { Effect } from "effect"
-import { renderStats, request } from "../src/commands/handlers/stats"
+import { estimateOf, renderStats, request } from "../src/commands/handlers/stats"
 
 const tools = {
   mode: "detail",
@@ -167,6 +167,42 @@ describe("stats requests", () => {
     const cause = new ClientError("UnexpectedStatus", { cause: { status: 500 } })
     const error = await Effect.runPromise(Effect.flip(request("http://localhost:4096", () => Promise.reject(cause))))
     expect(error).toBe(cause)
+  })
+})
+
+// clients-ux-26 part 3 (D2): the cost counts a model that the catalog lists without a price at the default model's rate or
+// a fixed one, so the text says it is estimated; a catalog that cannot be read says it may be (class 7). The spawned
+// `orb stats --cost` row in limits.test.ts pins the door; these pin each answer. Mutations: drop the note; match a model
+// the catalog prices; read a catalog failure as no estimate.
+describe("stats cost estimate", () => {
+  const priced = { ...stats, models: [{ ...stats.models[0]!, model: { providerID: "local", id: "tiny" } }] }
+  const catalog = (cost: unknown[]) => ({
+    model: {
+      list: async () => ({ data: [{ providerID: "local", id: "tiny", cost }] }),
+    },
+  })
+
+  test.each([
+    ["a model listed without a price", catalog([]), "estimated"],
+    ["a model listed with a price", catalog([{ input: 1, output: 2 }]), "none"],
+    ["a catalog that cannot be read", { model: { list: () => Promise.reject(new Error("down")) } }, "unknown"],
+  ] as const)("%s", async (_name, client, expected) => {
+    expect(await Effect.runPromise(estimateOf(client as never, priced))).toBe(expected)
+  })
+
+  test("a model that spent nothing is no estimate", async () => {
+    const free = { ...priced, models: [{ ...priced.models[0]!, cost: 0 }] }
+    expect(await Effect.runPromise(estimateOf(catalog([]) as never, free))).toBe("none")
+  })
+
+  test("the cost line carries the note", () => {
+    const line = (estimate: "none" | "estimated" | "unknown") =>
+      renderStats(stats, options({ cost: true, estimate }))
+        .split(/\r?\n/)
+        .find((row) => row.trim().startsWith("cost "))
+    expect(line("estimated")).toContain("$12.34 (estimated: a model has no price in the catalog)")
+    expect(line("unknown")).toContain("$12.34 (may be estimated: the model catalog could not be read)")
+    expect(line("none")).not.toContain("estimated")
   })
 })
 

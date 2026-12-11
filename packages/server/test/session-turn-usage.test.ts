@@ -489,3 +489,81 @@ it.live("turn usage refuses an unknown session and an unknown message", () =>
     expect(foreign.body).toMatchObject({ _tag: "MessageNotFoundError" })
   }).pipe(Effect.scoped),
 )
+
+// Coordinator decision of 12 Dec: the route reports the turn's tokens by kind beside the total its limits count. The
+// total is the sum of the breakdown's input, output, reasoning and cache-write tokens; tokens read from the cache are
+// reported in the breakdown and, as `maxTokens` has always counted them, left out of the total. The response, the
+// subagent's response and a usage record each add their kinds. Mutations: count cache reads in the total; leave the
+// usage records or the subagent out of the breakdown.
+it.live("turn usage reports its tokens by kind, and the total is the counted kinds' sum", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    const session = yield* s.create()
+    const prompt = yield* s.promptDelivered(session.id, "Work")
+    const reply = SessionMessage.ID.create()
+    const kinds = { input: 100, output: 20, reasoning: 3, cache: { read: 400, write: 7 } }
+    yield* s.bus.publish(SessionEvent.Step.Started, {
+      sessionID: session.id,
+      assistantMessageID: reply,
+      agent: Agent.ID.make("build"),
+      model: model.ref,
+      started: Date.now(),
+    })
+    yield* s.bus.publish(SessionEvent.Step.Ended, {
+      sessionID: session.id,
+      assistantMessageID: reply,
+      finish: "stop",
+      cost: Money.USD.make(0.1),
+      tokens: kinds,
+    })
+    const child = yield* s.create(session.id)
+    yield* s.respond(child.id, "stop", 0.2)
+    yield* s.bus.publish(SessionEvent.UsageRecorded, {
+      sessionID: session.id,
+      source: "title",
+      cost: Money.USD.make(0.01),
+      tokens: { input: 5, output: 1, reasoning: 0, cache: { read: 2, write: 1 } },
+    })
+
+    const answer = yield* s.usage(session.id, prompt)
+    expect(answer.status).toBe(200)
+    const usage = answer.body.data
+    // The reply, the subagent's 10 in and 4 out, and the title record.
+    expect(usage.breakdown).toEqual({ input: 115, output: 25, reasoning: 3, cache: { read: 402, write: 8 } })
+    expect(usage.tokens).toBe(
+      usage.breakdown.input + usage.breakdown.output + usage.breakdown.reasoning + usage.breakdown.cache.write,
+    )
+    expect(usage.tokens).toBe(151)
+  }).pipe(Effect.scoped),
+)
+
+// The route reports the turn as its limits count it. A prompt steered into a turn that an earlier prompt gave limits
+// joins that turn, so its figure counts from the prompt that set the limits, as the limit check does; a prompt with no
+// limits after the turn ended counts from itself. A message that is not a user prompt is not a turn's prompt. Mutations:
+// count from the asked prompt alone; accept any message of the session.
+it.live("turn usage counts from the prompt that set the turn's limits, and refuses a message that is not a prompt", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    const session = yield* s.create()
+    yield* s.promptDelivered(session.id, "Work", { maxCost: 5 })
+    const first = yield* s.respond(session.id, "tool-calls", 0.25)
+    const steered = yield* s.promptDelivered(session.id, "Also this")
+    yield* s.respond(session.id, "stop", 0.5)
+
+    const joined = yield* s.usage(session.id, steered)
+    expect(joined.status).toBe(200)
+    expect(joined.body.data).toMatchObject({ steps: 2, cost: 0.75 })
+
+    // Control: after the turn ends, a prompt without limits begins a turn of its own.
+    yield* s.idle(session.id)
+    const later = yield* s.promptDelivered(session.id, "Next")
+    yield* s.respond(session.id, "stop", 0.125)
+    const own = yield* s.usage(session.id, later)
+    expect(own.status).toBe(200)
+    expect(own.body.data).toMatchObject({ steps: 1, cost: 0.125 })
+
+    const response = yield* s.usage(session.id, first)
+    expect(response.status).toBe(404)
+    expect(response.body).toMatchObject({ _tag: "MessageNotFoundError" })
+  }).pipe(Effect.scoped),
+)

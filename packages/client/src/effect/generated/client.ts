@@ -94,6 +94,8 @@ import type {
   SessionContextOutput,
   SessionContextUsageInput,
   SessionContextUsageOutput,
+  SessionTurnUsageInput,
+  SessionTurnUsageOutput,
   SessionCostInput,
   SessionCostOutput,
   SessionDiffInput,
@@ -764,6 +766,14 @@ const EndpointSessionContextUsage = (raw: RawClient["server.session"]) => (input
     ),
   )
 
+const EndpointSessionTurnUsage = (raw: RawClient["server.session"]) => (input: SessionTurnUsageInput) =>
+  preserveEffect<SessionTurnUsageOutput>()(
+    raw["session.turnUsage"]({ params: { sessionID: input["sessionID"] }, query: { message: input["message"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
 const EndpointSessionCost = (raw: RawClient["server.session"]) => (input: SessionCostInput) =>
   preserveEffect<SessionCostOutput>()(
     raw["session.cost"]({ params: { sessionID: input["sessionID"] } }).pipe(
@@ -995,6 +1005,7 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   },
   context: EndpointSessionContext(raw),
   contextUsage: EndpointSessionContextUsage(raw),
+  turnUsage: EndpointSessionTurnUsage(raw),
   cost: EndpointSessionCost(raw),
   diff: EndpointSessionDiff(raw),
   inbox: {

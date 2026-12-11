@@ -706,11 +706,18 @@ for (const { persist, it } of modes) {
 
         const turn = yield* s.current
 
-        // Per response: input 10 + cache write 8 + output 4 + reasoning 2, and 5 + 2 + 3 + 1 per record. Cache reads never count.
+        // Per response: input 10 + cache write 8 + output 4 + reasoning 2, and 5 + 2 + 3 + 1 per record. Cache reads never
+        // count toward `tokens`; the breakdown by kind holds them.
         expect(yield* SessionTurn.usage(s.db, sessionID, since(turn))).toEqual({
           steps: 4,
           cost: 1 + 2 + 4 + 8 + 16 + 32 + 64,
           tokens: 5 * 24 + 2 * 11,
+          breakdown: {
+            input: 5 * 10 + 2 * 5,
+            output: 5 * 4 + 2 * 3,
+            reasoning: 5 * 2 + 2 * 1,
+            cache: { read: 5 * 100 + 2 * 50, write: 5 * 8 + 2 * 2 },
+          },
         })
       }),
     )
@@ -736,6 +743,7 @@ for (const { persist, it } of modes) {
           steps: 1,
           cost: 1 + 2 + 4 + 8,
           tokens: 24 * 3 + 11,
+          breakdown: { input: 3 * 10 + 5, output: 3 * 4 + 3, reasoning: 3 * 2 + 1, cache: { read: 3 * 100 + 50, write: 3 * 8 + 2 } },
         })
       }),
     )
