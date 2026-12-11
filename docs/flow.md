@@ -261,8 +261,9 @@ would have had without `auto`, and each request it makes is rejected with feedba
 time that happens in a run, the run prints one line on stderr that says so. A server that runs as root without
 `ORBIT_SANDBOXED=1` refuses bypass too: a run with `--auto` in which a node would start in bypass asks the server about
 that before its first node, and stops there with one line that names `ORBIT_SANDBOXED=1`. A workflow module or an eval
-suite cannot be read before it runs, so any run of one with `--auto` asks. Any other refusal of bypass fails the node
-with the server's reason.
+suite cannot be read before it runs, so any run of one with `--auto` asks. A refusal for a reason this build does not
+know, such as one that a newer server gives, is handled as the policy refusal is: the node's session starts in default
+and the same line is printed. Any other refusal of bypass fails the node with the server's reason.
 
 `permissions` is exactly `"reject"` or `"auto"`. Any other value (another word, another case, an empty string, a
 number, a list, or `permissions:` with nothing after it) fails with one line that names the node and the value, as soon
