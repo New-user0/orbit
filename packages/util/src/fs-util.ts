@@ -1,6 +1,6 @@
 import path, { dirname, isAbsolute, join, relative, sep } from "path"
 import { realpathSync } from "fs"
-import { readdir, realpath } from "fs/promises"
+import { lstat, readdir, realpath } from "fs/promises"
 import { lookup } from "mime-types"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
@@ -262,22 +262,22 @@ export namespace FSUtil {
   // Windows opens a file by its 8.3 short name too, and `realPath` gives such a name back as it was spelled. The
   // system's own answer (`realpath`, as `realpathSync.native`) has each part's long name, but it also turns a drive made
   // with `subst`, or one mapped to a share, into the folder or share behind it, and to the rules a mapped drive is an
-  // ordinary path. So only a part with `~`, the one kind that can be a short name, takes its name from the system's
-  // answer for the deepest part that exists, counted from the end, under the drive `realPath` gave; a part below it that
-  // is not there keeps its spelling.
+  // ordinary path. So only a part with `~`, the one kind that can be a short name, takes a name from the system: the last
+  // name of its own real path, under the drive and folders spelled above it. A path that is not there is given as it is
+  // spelled, links and all, and the real path of a part below a link is under the link's target, whose names do not line
+  // up with the parts spelled above it; the last name is the part's own wherever the link leads. A part that is a link
+  // keeps its spelling, as its real path names its target, and so does a part that is not there.
   async function longNames(file: string) {
     if (process.platform !== "win32") return file
     const root = path.parse(file).root
     const parts = file.slice(root.length).split(sep).filter((part) => part !== "")
     if (!parts.some((part) => part.includes("~"))) return file
-    for (const depth of parts.map((_, index) => parts.length - index)) {
-      const system = await realpath(join(root, ...parts.slice(0, depth))).catch(() => undefined)
-      if (system === undefined) continue
-      const tail = system.split(sep).slice(-depth)
-      const named = parts.slice(0, depth).map((part, index) => (part.includes("~") ? (tail[index] ?? part) : part))
-      return join(root, ...named, ...parts.slice(depth))
-    }
-    return file
+    return parts.reduce(async (above, part) => {
+      const entry = join(await above, part)
+      if (!part.includes("~") || (await lstat(entry).catch(() => undefined))?.isSymbolicLink()) return entry
+      const system = await realpath(entry).catch(() => undefined)
+      return system === undefined ? entry : join(await above, path.basename(system))
+    }, Promise.resolve(root))
   }
 
   // Pure helpers that don't need Effect (path manipulation, sync operations)

@@ -7,8 +7,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Layer } from "effect"
 import { FSUtil } from "../src/fs-util.js"
 import { xdgBase } from "../src/path.js"
-import { runProgram } from "../../core/test/fixture/run-program.js"
-import { shortPath } from "../../core/test/fixture/short-name.js"
+import { shortPath } from "./fixture/short-name.js"
 
 const windows = process.platform === "win32"
 
@@ -156,6 +155,13 @@ describe("FSUtil.real", () => {
 // the short names it was given. Mutation: revert to `realPath`; the short rows must fail. Windows only: elsewhere there
 // are no short names, and on a Windows volume that makes none the row fails visibly rather than pass.
 describe("FSUtil.Service.resolve", () => {
+  const resolve = (spelled: string) =>
+    Effect.runPromise(
+      FSUtil.Service.use((fs) => fs.resolve(spelled)).pipe(
+        Effect.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))),
+      ),
+    )
+
   ;(windows ? test : test.skip)("resolve gives long names", async () => {
     const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), "fs-long-")))
     try {
@@ -163,12 +169,6 @@ describe("FSUtil.Service.resolve", () => {
       const file = path.join(folder, "a-long-file-name.txt")
       await mkdir(folder, { recursive: true })
       await Bun.write(file, "x")
-      const resolve = (spelled: string) =>
-        Effect.runPromise(
-          FSUtil.Service.use((fs) => fs.resolve(spelled)).pipe(
-            Effect.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))),
-          ),
-        )
       const short = shortPath(file)
       const shortFolder = shortPath(folder)
       expect([short === undefined || short === file, shortFolder === undefined || shortFolder === folder]).toEqual([
@@ -199,20 +199,62 @@ describe("FSUtil.Service.resolve", () => {
       const folder = path.join(root, "a-long-folder-name")
       await mkdir(folder)
       await Bun.write(path.join(folder, "a-long-file-name.txt"), "x")
-      expect([drive !== undefined, (await runProgram(["subst", `${drive}:`, root])).exitCode]).toEqual([true, 0])
+      expect([drive !== undefined, await subst([`${drive}:`, root])]).toEqual([true, 0])
       const file = path.join(`${drive}:\\`, "a-long-folder-name", "a-long-file-name.txt")
       const short = shortPath(file)
       expect(short?.includes("~")).toBe(true)
-      expect(
-        await Effect.runPromise(
-          FSUtil.Service.use((fs) => fs.resolve(short!)).pipe(
-            Effect.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))),
-          ),
-        ),
-      ).toBe(file)
+      expect(await resolve(short!)).toBe(file)
     } finally {
-      await runProgram(["subst", `${drive}:`, "/D"])
+      await subst([`${drive}:`, "/D"])
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  // A path that is not there is resolved as it is spelled, so a link in it is not followed, and the system's real path of
+  // a part at or below a link is under the link's target, whose names do not line up with the parts spelled above it.
+  // Each short part takes the last name of its own real path instead: a short folder above a junction keeps the
+  // junction and the missing leaf below it, and a short folder below the junction takes its long name. A short name of
+  // the link itself names the link's own entry, which its real path (the target) does not name, so it keeps its spelling.
+  // Mutation: align the long names from the end of the deepest existing part's real path (the earlier code); the first
+  // and the link rows fail. Mutation: drop the link check; the link row gives the target's name.
+  ;(windows ? test : test.skip)(
+    "resolve gives long names around a link that a missing leaf is reached through",
+    async () => {
+      const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), "fs-link-")))
+      try {
+        const folder = path.join(root, "a-long-folder-name")
+        const target = path.join(root, "t1", "t2", "t3")
+        await mkdir(folder)
+        await mkdir(path.join(target, "a-long-inner-folder"), { recursive: true })
+        await symlink(target, path.join(folder, "junc"), "junction")
+        await symlink(target, path.join(folder, "a-long-junction-name"), "junction")
+        const shortFolder = shortPath(folder)
+        const shortJunction = shortPath(path.join(folder, "a-long-junction-name"))
+        const shortInner = shortPath(path.join(folder, "junc", "a-long-inner-folder"))
+        expect(
+          [shortFolder, shortJunction, shortInner].map((short) => path.basename(short ?? "").includes("~")),
+        ).toEqual([true, true, true])
+        expect(await resolve(path.join(shortFolder!, "junc", "missing.txt"))).toBe(
+          path.join(folder, "junc", "missing.txt"),
+        )
+        expect(await resolve(path.join(shortJunction!, "missing.txt"))).toBe(
+          path.join(folder, path.basename(shortJunction!), "missing.txt"),
+        )
+        expect(await resolve(path.join(folder, "junc", path.basename(shortInner!), "missing.txt"))).toBe(
+          path.join(folder, "junc", "a-long-inner-folder", "missing.txt"),
+        )
+        // The control: a part without `~` keeps its spelling, even where the disk has it in another case.
+        expect(await resolve(path.join(shortFolder!, "junc", "A-LONG-INNER-FOLDER", "missing.txt"))).toBe(
+          path.join(folder, "junc", "A-LONG-INNER-FOLDER", "missing.txt"),
+        )
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+  )
 })
+
+// `subst` under a deadline, awaited so the test's own timeout can still fire while it runs.
+async function subst(args: string[]) {
+  return Bun.spawn(["subst", ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 60_000 }).exited
+}
