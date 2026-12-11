@@ -109,7 +109,7 @@ describe("ConfigMarkdown", () => {
     const rows = report.filter((item) => item.name.startsWith("parseOption"))
     expect(rows).toHaveLength(17)
     expect(rows.filter((item) => item.hostile >= item.control * 4 + 250)).toEqual([])
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   // `read` finds and reads the block as gray-matter 4 did with the JavaScript engine refused, so every reader keeps the
   // data and the text it had. Each generated file is read both ways, with and without the indicator retry.

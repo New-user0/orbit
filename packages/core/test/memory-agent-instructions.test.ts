@@ -40,13 +40,14 @@ import { it } from "./lib/effect"
 import { readInitial, readUpdate } from "./lib/instructions"
 import AGENT_BLOCK from "./fixture/prompt-text/agent-memory.txt"
 import { insertSession } from "./lib/session-row"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 const first = SessionSchema.ID.make("ses_agent_memory_first")
 const second = SessionSchema.ID.make("ses_agent_memory_second")
 const AGENT = "core/agent-memory"
 const linkType = process.platform === "win32" ? "junction" : "dir"
-const timeout = { timeout: 120_000 }
+const timeout = { timeout: CORE_STALL_LIMIT }
 
 // The sections of the private guide, in its order; the agent block adds the heading of its index after them.
 const HEADINGS = [

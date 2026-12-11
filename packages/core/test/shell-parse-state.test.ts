@@ -49,6 +49,6 @@ describe("a shell reader after an earlier input left the shared parser in a bad 
       expect(control.value).toBeDefined()
       expect(after).toEqual(control)
     },
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })

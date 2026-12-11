@@ -5,6 +5,7 @@ import path from "node:path"
 import { SedScript } from "../src/shell/sed"
 import { runProgram } from "./fixture/run-program"
 import { bash } from "./shell-analysis/helper"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Differential test: real GNU sed against the emulator on a fixed, seeded corpus. Every row runs `sed -i` on one copy
 // of the files and `plan` + `apply` on another, then compares bytes. It needs a GNU sed on PATH (Linux, or Git for
@@ -219,7 +220,7 @@ describe("SedScript against GNU sed", () => {
       expect(refused).toBeLessThan(compared)
       expect(compared + refused).toBe(1535)
     },
-    240_000,
+    CORE_STALL_LIMIT,
   )
 
   test("the corpus is fixed", () => {

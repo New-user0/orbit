@@ -16,6 +16,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 import { scriptedModel } from "./fixture/scripted-model"
 import { ended, entry, sourceEnv, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-start-folder-")))
 const atA = scriptedModel(["ok"])
@@ -108,7 +109,7 @@ async function asksA(run: () => Promise<Observed>) {
 }
 
 const run = (args: string[], env: Record<string, string | undefined>, label = `orb ${args.join(" ")}`) =>
-  startSlot(() => ended(spawnIn(A, home, args, { env }), label, 240_000))
+  startSlot(() => ended(spawnIn(A, home, args, { env }), label, CLI_STALL_LIMIT - 10_000))
 
 // A door that needs a terminal (the interface and Mini): it runs in a pseudo-terminal until a model is asked, then it is
 // stopped. Whichever model is asked first says which folder's config its session was resolved with.
@@ -123,7 +124,7 @@ async function asksAFromTerminal(args: string[], env: Record<string, string | un
       env: sourceEnv(home, env),
       terminal: { cols: 120, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
     })
-    const deadline = Date.now() + 180_000
+    const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
     while (!asked() && child.exitCode === null && Date.now() < deadline) await Bun.sleep(100)
     child.kill("SIGKILL")
     await child.exited

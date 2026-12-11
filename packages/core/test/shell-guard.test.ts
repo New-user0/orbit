@@ -595,7 +595,7 @@ describe("ShellGuard.authorize", () => {
   const real = host ? it.live : it.live.skip
   beforeAll(async () => {
     if (host) await pwshStarted(host)
-  }, 150_000)
+  }, CORE_STALL_LIMIT)
 
   // Runs the gate over a project with the given deny rule in force. A request that `denied` matches fails when it is
   // asserted, as a rule would; every other one is recorded as a question.

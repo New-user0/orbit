@@ -1093,6 +1093,6 @@ describe("permissions-3-p2: Glob's question names the resolved folder", () => {
         yield* s.permission.reply({ requestID: request.id, reply: "reject" })
         yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("60 seconds"))
       }),
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })

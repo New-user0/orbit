@@ -1306,7 +1306,7 @@ describe("ConfigInstructionPlugin.Plugin reads a long run of markers, spaces or 
           // about 5 seconds.
           expect(separated.ms).toBeLessThan(letters.ms * 4 + 1_000)
         }),
-      120_000,
+      CORE_STALL_LIMIT,
     )
 })
 
