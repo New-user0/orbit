@@ -360,6 +360,20 @@ describe("permissions-17 test 11: a v1 permission key makes the entry legacy", (
       }),
     CORE_STALL_LIMIT,
   )
+
+  // The permission key overrides the tools map key by key, as v1 did: its allow of `bash` beside `tools: { bash: false }`
+  // lets the shell call run. Mutation: put the permission key's rules before the map's (the map's deny then wins).
+  runnerIt.live(
+    "N15: the runner runs the shell call a v1 permission key allows over the tools map's deny of it",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: { shell: "bash", agents: { build: { tools: { bash: false }, permission: { bash: "allow" } } } },
+        })
+        expect(yield* decidedEach(s, [bash("shell", "git status")])).toEqual({ shell: "ran" })
+      }),
+    CORE_STALL_LIMIT,
+  )
 })
 
 // permissions-17 test 10, its agent file row (§2.8, N13, class 8): an agent file's `permissions` in the object form,
