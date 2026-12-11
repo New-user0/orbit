@@ -24,6 +24,7 @@ import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The readers of a folder's run store (`orb flow ls`, `show`, `cost`, `trace`, `watch`, `approve`) ask the server whether
 // the folder is trusted before they open the store (trust-first, class 12; FU-M4-202). `trust-first.test.ts` runs each
@@ -373,7 +374,7 @@ test.skipIf(!windows)(
         )
     expect(contacts).toEqual([])
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // The file that a run in the folder's run store names, which `orb flow resume` and `orb flow replay` without `--file`
@@ -408,7 +409,7 @@ for (const command of ["replay", "resume"] as const)
         )
       expect(contacts).toEqual([])
     },
-    240_000,
+    CLI_STALL_LIMIT,
   )
 
 test.skipIf(!windows)(
@@ -424,7 +425,7 @@ test.skipIf(!windows)(
         )
     expect(contacts).toEqual([])
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // A module is read by none of the listers, so `trustOptions` refuses a share for it as well, before the trust question
@@ -448,7 +449,7 @@ test.skipIf(!windows)(
     }
     expect(contacts).toEqual([])
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // Every command that opens the run store reports the same refusal the same way, as `expectRefused` reads it. One table,
@@ -504,7 +505,7 @@ test.skipIf(!windows)(
         )
     expect(contacts).toEqual([])
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // The rows above run `refuseShares` in a child process, which this process's coverage does not see, and only on Windows.
@@ -570,7 +571,7 @@ test("a local workflow, a local suite and a local run store are still read (cont
   const listed = await orb(project, ["flow", "ls", "--standalone", "--format", "json"])
   expect({ code: listed.code, stderr: listed.code === 0 ? "" : listed.stderr }).toEqual({ code: 0, stderr: "" })
   expect(JSON.parse(listed.stdout)).toContainEqual(expect.objectContaining({ workflow: "local", status: "succeeded" }))
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // clients-ux-52 T9 (FU-M4-326, class 3), through the real commands. In a folder `sub` of a trusted repository whose own
 // `.git` is one that git passes over, git uses the repository above, so `orb flow run` writes the run store there; the
@@ -669,7 +670,7 @@ test.each(passedOver)(
       await fs.chmod(path.join(sub, ".git", "objects"), 0o755).catch(() => undefined)
     }
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // The control: where `sub`, inside a trusted repository, is a repository of its own, git takes its `.git`, so `orb flow
@@ -704,4 +705,4 @@ test("orb flow ls and show read the run orb flow run wrote, in a folder of a rep
   expect(await Bun.file(path.join(sub, ".orbit", "runs.db")).exists()).toBe(true)
   expect(await Bun.file(path.join(work, ".orbit", "runs.db")).exists()).toBe(false)
   expect(await Bun.file(path.join(repository, ".orbit", "runs.db")).exists()).toBe(false)
-}, 240_000)
+}, CLI_STALL_LIMIT)
