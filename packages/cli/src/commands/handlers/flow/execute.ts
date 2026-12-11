@@ -45,20 +45,25 @@ export const runStore = Effect.fn("cli.flow.store")(function* (client: OrbitClie
  * itself comes before anything opens the share; this only says why. It says it once on stderr, as one line through
  * `plain` with no stack and no colour, whatever the format, so a program that reads stderr when a command fails, such as
  * the VS Code Runs view, gets the reason too. Under `--format json` the typed JSON error goes to stdout as well (classes
- * 9 and 13). The command exits with status 1. Any other failure goes on as it was.
+ * 9 and 13). The command exits with status 1. A run with `--auto` that the server's root guard stops before its first
+ * node (`EnvironmentStop`) is reported the same way, as the JSON error of type `environment`. Any other failure goes on
+ * as it was.
  */
 export function refuseShares<A, E, R>(effect: Effect.Effect<A, E, R>, input: Readonly<Record<string, unknown>>) {
   return effect.pipe(
     Effect.catchCause((cause) =>
       Effect.gen(function* () {
         const error = Cause.squash(cause)
-        const { Store } = yield* Effect.promise(() => import("@orbit/flow"))
-        if (!(error instanceof Store.ShareError)) return yield* Effect.failCause(cause)
-        process.stderr.write(`${plain(error.message)}${EOL}`)
-        if (input.format === "json")
-          process.stdout.write(
-            `${jsonLine({ type: "error", error: { type: "share", path: error.path, message: error.message } })}${EOL}`,
-          )
+        const { EnvironmentStop, Store } = yield* Effect.promise(() => import("@orbit/flow"))
+        const typed =
+          error instanceof Store.ShareError
+            ? { type: "share", path: error.path, message: error.message }
+            : error instanceof EnvironmentStop
+              ? { type: error.type, message: error.message }
+              : undefined
+        if (typed === undefined) return yield* Effect.failCause(cause)
+        process.stderr.write(`${plain(typed.message)}${EOL}`)
+        if (input.format === "json") process.stdout.write(`${jsonLine({ type: "error", error: typed })}${EOL}`)
         return yield* Effect.fail(new Reported())
       }),
     ),

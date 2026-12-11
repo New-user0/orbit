@@ -4379,6 +4379,33 @@ answered or cancelled, where before the search failed after a minute.
 `websearch` in your own config. An SDK program that does not show forms should cancel them
 (`session.form.cancel`).
 
+### Flow and eval nodes name their mode, say when they skip prompts, and stop as root before the first node
+
+Every session that `orb flow run`, `orb flow resume` or `orb eval` opens for a node, a verify node's judge, a team member
+or a suite task is now created with its permission mode named: bypass for `auto`, and default for everything else.
+Before, a node that was not `auto` was created without a mode and started in the mode your own config set as
+`permission_mode`, so a `permission_mode: bypass` in your config let a `reject` node run without the asks it should
+meet. Such a node now starts in default whatever your config says, and the run still rejects every ask that reaches it.
+
+A run with a node session in bypass now prints one line on stderr, once, saying that its `auto` nodes skip permission
+prompts and that deny rules and explicit ask rules still stop them.
+
+When the server refuses bypass with a 403 whose reason this build does not know, as a newer server may, the node now
+runs in default with the managed notice, as for `managed`. Before, the node failed with the server's reason.
+
+A run with `--auto` now asks the server before its first node whether bypass would be refused. When the server runs as
+root without `ORBIT_SANDBOXED=1`, the run stops there with one line that names `ORBIT_SANDBOXED=1` and exit status 1,
+and no node runs. Before, the nodes before the first `auto` one ran, and that node failed with the server's reason.
+`orb eval --format json` also prints the refusal on stdout as `{"type":"error","error":{"type":"environment",...}}`.
+`config.effective` now gives the reason beside `permissions.bypass`, as `permissions.bypass_reason`, whenever bypass is
+off.
+
+**Affects:** people whose own config sets `permission_mode` and who run workflows or eval suites, runs with `--auto` on
+a server that runs as root, scripts that read the stderr of these commands, and SDK callers of `config.effective`.
+
+**What to do:** Nothing for most setups. To let a node run without its asks, mark it `permissions: auto` and run with
+`--auto`. On a root server that runs in a sandbox, set `ORBIT_SANDBOXED=1` in the server's environment.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

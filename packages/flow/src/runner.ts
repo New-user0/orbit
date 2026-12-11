@@ -112,8 +112,36 @@ const QUESTION_CANCELLED =
 const MANAGED_NOTICE =
   "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
 
+// What the person running the workflow is told, once a run, when the first node session starts in bypass (class 9).
+const BYPASS_NOTICE =
+  "! The auto nodes of this run skip permission prompts: only deny rules and explicit ask rules still stop them, and what they ask is rejected."
+
+/**
+ * The server runs as root outside a sandbox, so it refuses the bypass mode that a run with the default `auto` asks
+ * for, and the run stops before its first node rather than running the nodes before the first `auto` one. `type` names
+ * the refusal for a client that reports it as a typed error (class 13).
+ */
+export class EnvironmentStop extends Error {
+  readonly type = "environment"
+  constructor() {
+    super(
+      "This server runs as root without ORBIT_SANDBOXED=1, so it cannot skip permission prompts, and this run stopped before its first node. Set ORBIT_SANDBOXED=1 in the server's environment when it runs in a sandbox, or run without --auto.",
+    )
+  }
+}
+
 export async function run(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {})
+  // A run that hands `auto` to its nodes learns before any of them starts whether the root guard refuses bypass. Only
+  // the reason `environment` stops it: a policy refusal, a reason this build does not know, a server too old to give a
+  // reason, or a failed read go on, and each node's create meets the server's own answer (§2a.1 step 2).
+  if (
+    options.client &&
+    !options.replay &&
+    options.permissions === "auto" &&
+    (await bypassReason(options.client, options.directory).catch(() => undefined)) === "environment"
+  )
+    throw new EnvironmentStop()
   const found: { readonly root?: string; readonly outside?: string } = options.trusted
     ? await Git.root(options.directory, options.project)
     : {}
@@ -225,10 +253,15 @@ export async function run(options: RunOptions): Promise<RunResult> {
   // The first node that policy keeps out of bypass tells the person running the workflow, once for the whole run. Every
   // session a node, member or turn opens is adopted here, and the notice follows the create's answer alone, so it does
   // not matter whether the node's `auto` came from `--auto` or from the file (the notice table in permissions.test.ts).
+  // The first session that does start in bypass says so, once as well.
   let warned = false
+  let skipping = false
   const adopt = (session: string, policy: Policy, managed: boolean, directory: string) => {
     if (managed && !warned) log(MANAGED_NOTICE)
     warned ||= managed
+    const bypass = policy === "auto" && !managed
+    if (bypass && !skipping) log(BYPASS_NOTICE)
+    skipping ||= bypass
     answers?.adopt(session, managed ? "managed" : policy, directory)
   }
   log(`${source ? `replaying ${source.id} as` : previous ? "resuming" : "started"} ${id}`)
@@ -352,7 +385,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
           model,
           agent: agentOptions.agent,
           timeout: agentOptions.timeout,
-          bypass: permissions === "auto",
+          policy: permissions,
           started: (session, managed) => {
             sessions.push(session)
             adopt(session, permissions, managed, directory)
@@ -579,7 +612,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       agent: input.agent,
       session: input.session,
       timeout: input.timeout,
-      bypass: input.permissions === "auto",
+      policy: input.permissions,
       // A member's later turns continue its session, which keeps the policy its first turn found.
       started: (session, managed) =>
         adopt(session, answers?.policy(session) ?? input.permissions, managed, input.directory),
@@ -1070,4 +1103,10 @@ function refuse(client: OrbitClient, sessionID: string, requestID: string, polic
   return client.permission
     .reply({ sessionID, requestID, decision: "reject", message: FEEDBACK[policy] })
     .catch(() => undefined)
+}
+
+// Why the server would refuse a session created in bypass in `directory`, as it reports that before any session exists;
+// undefined when it would not, or when the server is too old to say why.
+async function bypassReason(client: OrbitClient, directory: string) {
+  return (await client.config.effective({ location: { directory } })).permissions?.bypass_reason
 }

@@ -3,6 +3,7 @@ import type { OrbitClient } from "@orbit/client"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { nodeMode } from "../src/agent"
 import { evaluate } from "../src/eval"
 import { Git } from "../src/git"
 import { loadWorkflow, suiteAgents, workflowAgents, workflowApprovals } from "../src/load"
@@ -433,11 +434,7 @@ test("the runner asks for bypass only where the lister names an approval", async
   ])
   expect(others.map((item) => [item.node, item.mode])).toEqual(others.map((item) => [item.node, "default"]))
 
-  // The modes the runner asked for are the one `nodeMode`'s: bypass for `auto`, default for every other value. The
-  // function is this unit's to add, so it is read by name until it exists; the build imports it as `run` is imported.
-  const exported: Record<string, unknown> = { ...(await import("../src/agent")) }
-  expect(typeof exported.nodeMode).toBe("function")
-  const nodeMode = exported.nodeMode as (value: unknown) => unknown
+  // The modes the runner asked for are the one `nodeMode`'s: bypass for `auto`, default for every other value.
   expect(nodeMode("auto")).toBe("bypass")
   expect(OTHER_VALUES.map((value) => [value, nodeMode(value)])).toEqual(OTHER_VALUES.map((value) => [value, "default"]))
 }, 20_000)

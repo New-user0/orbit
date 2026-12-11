@@ -176,12 +176,14 @@ const refusal = (tag: string, reason: string) =>
 
 // What an `auto` node gets for each answer the server gives to its bypass create (§2.8, classes 7 and 13). Bypass is
 // granted: the node runs in it, and an ask that bypass keeps is rejected, never approved, with feedback that says the
-// node skips prompts. Policy turns bypass off (403 `managed`): the node is created again without a mode, and its asks are
-// rejected with feedback that names policy, not the unattended run. Any other refusal (403 `not_allowed`, the root guard's
-// 400 `environment`, and a 400 whose reason reads `managed`) is not mapped here: the attempt fails with the server's
-// reason, and no second create is sent. Mutations: answer `once` for an `auto` node, and the first row fails; stop on the
-// 403 `managed`, or reject its asks with the unattended feedback, and the second row fails; create again after any
-// refusal, and the last three rows fail; read the reason without the 403's tag, and the last row fails.
+// node skips prompts. Policy turns bypass off (403 `managed`), or a 403 gives a reason this build does not know (a newer
+// server's, clients-ux-52-p2): the node is created again in default, asked for by name, and its asks are rejected with
+// feedback that names policy, not the unattended run. Any other refusal (403 `not_allowed`, the root guard's 400
+// `environment`, and a 400 whose reason reads `managed`) is not mapped here: the attempt fails with the server's reason,
+// and no second create is sent. Mutations: answer `once` for an `auto` node, and the first row fails; stop on the 403
+// `managed`, or reject its asks with the unattended feedback, and the second row fails; stop on a reason this build does
+// not know, and the third row fails; create again after any refusal, and the last three rows fail; read the reason
+// without the 403's tag, and the last row fails.
 const cases = [
   {
     name: "the server starts it in bypass",
@@ -191,7 +193,13 @@ const cases = [
   {
     name: "policy turns bypass off",
     refusal: refusal("PermissionModeForbiddenError", "managed"),
-    creates: [{ mode: "bypass", allowBypass: true }, {}],
+    creates: [{ mode: "bypass", allowBypass: true }, { mode: "default" }],
+    feedback: /organization's policy, so this node runs without skipping permission prompts and/,
+  },
+  {
+    name: "a 403 gives a reason this build does not know",
+    refusal: refusal("PermissionModeForbiddenError", "a-reason-from-a-newer-server"),
+    creates: [{ mode: "bypass", allowBypass: true }, { mode: "default" }],
     feedback: /organization's policy, so this node runs without skipping permission prompts and/,
   },
   {
@@ -237,8 +245,8 @@ for (const item of cases) {
         },
       })
 
-      expect(t.creates.map((create) => (create.mode === undefined ? {} : create))).toEqual(item.creates)
-      // A create without the request leaves the mode to the server's configuration, so the feedback names no mode.
+      expect(t.creates).toEqual(item.creates)
+      // The feedback names no mode.
       expect(t.replies[0]?.message ?? "").not.toContain("default")
       if (item.failed !== undefined) {
         expect(result).toMatchObject({ status: "failed", error: expect.stringContaining(item.failed) })
@@ -413,7 +421,7 @@ for (const source of noticeSources)
 const MANAGED_NOTICE =
   "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
 
-test("leaves a reject node as it was: no mode at create, and the unattended feedback", async () => {
+test("creates a reject node in default, asked for by name, with the unattended feedback", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
   const t = server({ refusal: refusal("PermissionModeForbiddenError", "managed") })
   await run({
@@ -424,7 +432,7 @@ test("leaves a reject node as it was: no mode at create, and the unattended feed
     workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
   })
 
-  expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
+  expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
   expect(t.replies).toEqual([
     {
       sessionID: "ses_run",
@@ -448,7 +456,7 @@ const teamRows = [
     refusal: refusal("PermissionModeForbiddenError", "managed"),
     creates: [
       { mode: "bypass", allowBypass: true },
-      { mode: undefined, allowBypass: undefined },
+      { mode: "default", allowBypass: undefined },
     ],
     feedback: /organization's policy/,
   },
@@ -910,7 +918,7 @@ for (const surface of surfaces)
     const outcome = await loadAndRun(file, {}, t)
 
     expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "done"`)
-    expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
+    expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
   }, 30_000)
 
 // A template that names a node as well as the input is known only when that node starts, so `a` runs and the line shows
@@ -924,7 +932,7 @@ for (const surface of surfaces)
     const outcome = await loadAndRun(file, { mode: "x" }, t)
 
     expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "xdone"`)
-    expect(t.creates).toEqual([{ mode: undefined, allowBypass: undefined }])
+    expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
   }, 30_000)
 
 // The controls: a valid value, written or filled in from the input, runs every node, `b` in bypass.
@@ -937,9 +945,9 @@ for (const surface of surfaces)
       await loadAndRun(file, { mode: "auto" }, t)
 
       expect(t.creates).toEqual([
-        { mode: undefined, allowBypass: undefined },
+        { mode: "default", allowBypass: undefined },
         { mode: "bypass", allowBypass: true },
-        { mode: undefined, allowBypass: undefined },
+        { mode: "default", allowBypass: undefined },
       ])
     }, 30_000)
 
