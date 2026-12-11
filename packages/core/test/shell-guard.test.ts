@@ -1777,8 +1777,10 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
         [slash(path.join(named, "*")), slash(path.join(real, "*"))].toSorted(),
       ])
       // A command the analysis cannot read (an escaped space) is read by the scanner and in fragments, whose folder
-      // changes are placed both ways too. Mutation: place them by name only (`both` without `opens`: `real` is lost).
-      const scanned = yield* prepare(`cd ${word.slice(0, -2)} && cat a\\ b`, project, home, true)
+      // changes are placed both ways too. The folder is spelled from the root: the fragments expand `~` with Orbit's own
+      // home, which the core tests keep apart from the process's on Linux. Mutation: place them by name only (`both`
+      // without `opens`: `real` is lost).
+      const scanned = yield* prepare(`cd ${slash(own)}/lnk/.. && cat a\\ b`, project, home, true)
       expect(scanned.external?.resources?.toSorted()).toEqual(
         [slash(path.join(named, "*")), slash(path.join(real, "*"))].toSorted(),
       )
