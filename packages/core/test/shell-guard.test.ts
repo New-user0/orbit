@@ -1546,3 +1546,73 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
     }),
   )
 })
+
+// permissions-3a (§2a C, D11, FU-M3-325): a POSIX shell follows a link before it applies a later `..`, so a word that
+// climbs is placed where the system opens it, not where its name points. `lnk` leads to `inner/sub`, so `lnk/../leak`
+// is `inner/leak`, a link out of the project, where by its name it is `leak`, which is not there. Windows climbs by the
+// name, so these rows are POSIX only. Mutations: place the words for `FileAccess.escaped` by name (the untrusted row
+// fails); expand `~/` with `path.join` (the home row fails).
+describe("ShellGuard.prepare: a word that climbs after a link (POSIX)", () => {
+  const prepare = (command: string, cwd: string, home: string, trusted: boolean) =>
+    Effect.gen(function* () {
+      const access = yield* FileAccess.Service
+      return yield* ShellGuard.prepare({
+        command,
+        shell: "sh",
+        cwd: yield* access.resolve({ path: cwd, kind: "directory" }),
+        env: { HOME: home },
+        portable: true,
+        base: { sessionID },
+      })
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(
+          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          [
+            Location.node.replace(
+              Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(cwd) }))),
+            ),
+            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+            PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost)),
+            ...(trusted ? [] : untrustedProjectNodes),
+          ],
+        ),
+      ),
+    )
+  const climbing = Effect.gen(function* () {
+    const { project, outside, home } = yield* layout
+    yield* Effect.promise(async () => {
+      await fs.mkdir(path.join(project, "inner", "sub"), { recursive: true })
+      await link(outside, path.join(project, "inner", "leak"))
+      await link(path.join(project, "inner", "sub"), path.join(project, "lnk"))
+    })
+    return { project, outside, home }
+  })
+
+  ;(win ? it.live.skip : it.live)("a word no command reads is asked about where it lands (untrusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside, home } = yield* climbing
+      const prepared = yield* prepare("echo lnk/../leak/secret", project, home, false)
+      expect(prepared.external?.escaped).toEqual([`${outside}/*`])
+      // The control: the same word without the climb names a place in the project.
+      expect((yield* prepare("echo lnk/leak/secret", project, home, false)).external?.escaped).toBeUndefined()
+    }),
+  )
+
+  // The read-only check expands `~/` from the home folder of the process, which the core tests make a folder of their
+  // own, so the row's links live in a scoped folder there.
+  ;(win ? it.live.skip : it.live)("a read through ~/ that climbs after a link is placed where it lands", () =>
+    Effect.gen(function* () {
+      const { project, home } = yield* climbing
+      const own = (yield* tmpdirScoped("climb-", os.homedir())).path
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(own, "real", "sub"), { recursive: true })
+        await link(path.join(own, "real", "sub"), path.join(own, "lnk"))
+      })
+      const word = `~/${path.relative(os.homedir(), own)}/lnk/../x`
+      const prepared = yield* prepare(`cat ${word}`, project, home, true)
+      const real = yield* Effect.promise(() => fs.realpath(path.join(own, "real")))
+      expect([word, prepared.external?.resources]).toEqual([word, [`${real}/*`]])
+    }),
+  )
+})
