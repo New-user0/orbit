@@ -79,6 +79,56 @@ describe("CI is green on every run", () => {
     }
   })
 
+  // Run 48622944416: `test (cli 3/3)` passed every test and went red at `Upload coverage` with `Failed to
+  // FinalizeArtifact: Unable to make request: ECONNRESET`. Every upload goes through the local retry action, which tries
+  // 3 times with a growing pause. Only attempts 1 and 2 carry continue-on-error, so when every attempt fails the last
+  // one and the report after it still fail the job.
+  test("every artifact upload retries a transient failure and fails the job when every attempt fails", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<string, { steps: { uses?: string }[] }>
+    }
+    const uploads = Object.values(workflow.jobs).flatMap((job) =>
+      job.steps.flatMap((step) => (step.uses?.includes("upload-artifact") ? [step.uses] : [])),
+    )
+    expect(uploads.length).toBeGreaterThan(0)
+    expect(new Set(uploads)).toEqual(new Set(["./.github/actions/upload-artifact-retry"]))
+    const action = Bun.YAML.parse(await read(".github/actions/upload-artifact-retry/action.yml")) as {
+      runs: {
+        steps: {
+          id?: string
+          if?: string
+          uses?: string
+          run?: string
+          "continue-on-error"?: unknown
+          with?: Record<string, unknown>
+        }[]
+      }
+    }
+    const steps = action.runs.steps
+    const attempts = steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
+    expect(attempts.map((step) => step.uses)).toEqual(
+      Array(3).fill("actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"),
+    )
+    expect(attempts.map((step) => step["continue-on-error"])).toEqual([true, true, undefined])
+    expect(attempts.map((step) => step.with?.overwrite)).toEqual([undefined, true, true])
+    for (const step of attempts)
+      expect(step.with).toMatchObject({
+        name: "${{ inputs.name }}",
+        path: "${{ inputs.path }}",
+        "if-no-files-found": "${{ inputs.if-no-files-found }}",
+        "retention-days": "${{ inputs.retention-days }}",
+      })
+    expect(attempts[1]!.if).toBe("${{ always() && steps.attempt1.outcome == 'failure' }}")
+    expect(attempts[2]!.if).toBe("${{ always() && steps.attempt2.outcome == 'failure' }}")
+    // The caller's `if:` decides whether to upload; the runner trace goes up after a failure or a cancellation, which
+    // the implicit `success()` of a step would skip.
+    for (const step of steps) expect(step.if).toStartWith("${{ always()")
+    expect(steps.flatMap((step) => /sleep (\d+)/.exec(step.run ?? "")?.[1] ?? []).map(Number)).toEqual([15, 45])
+    const report = steps.at(-1)!
+    expect(report.if).toBe("${{ always() && steps.attempt3.outcome == 'failure' }}")
+    expect(report.run).toMatch(/::error::Upload of artifact \$ARTIFACT failed after 3 attempts"\nexit 1\n$/)
+  })
+
   // Run 47184432228 froze both workers of a Windows job for about 35 s and kept nothing that told a paused machine from
   // a stopped disk. Each Windows test job samples the runner from before its tests to after them, whatever their
   // outcome, and keeps the samples only when the job fails or is cancelled (docs/known-failures.md,
@@ -110,7 +160,7 @@ describe("CI is green on every run", () => {
     expect(stop.run).toMatch(/try \{\s*Get-MpComputerStatus -ErrorAction Stop[^}]*RealTimeProtectionEnabled/)
     expect(stop.run).toContain('Set-Content -Encoding utf8 "$env:RUNNER_TEMP\\trace-processes.txt"')
     const upload = steps[index("Upload the runner trace")]!
-    expect(upload.uses).toStartWith("actions/upload-artifact")
+    expect(upload.uses).toBe("./.github/actions/upload-artifact-retry")
     expect(upload.if).toBe("${{ failure() || cancelled() }}")
     expect(String(upload.with?.path).trim().split("\n")).toEqual([
       "${{ runner.temp }}/trace.csv",
