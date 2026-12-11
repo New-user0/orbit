@@ -162,15 +162,18 @@ export type Hidden = (action: string, name?: string, mcp?: Facts["mcp"]) => bool
 
 /**
  * What `lists` leave out, each list decided on its own so that no list shows what another denies (the floor). A list
- * denies a tool as a whole when its last rule for the tool's action is a deny of `*`, so a deny with content (`Bash rm *`)
- * hides nothing, and neither does a list that allows something of the tool after its own deny of `*`. A list denies a name
- * when its last rule that matches the name is a deny.
+ * denies a tool as a whole when its last rule for the tool's action, a deny with content (`Bash rm *`) left aside, is a
+ * deny of `*`: a deny with content hides nothing and lifts nothing, so it never undoes an earlier whole-tool deny, while a
+ * list that allows or asks about something of the tool after its own deny of `*` hides nothing. A list denies a name when
+ * its last rule that matches the name is a deny.
  */
 export function hiddenBy(lists: ReadonlyArray<Permission.Ruleset>): Hidden {
   return (action, name, mcp) =>
     lists.some((rules) => {
       if (name !== undefined) return last(action, [name], rules)?.effect === "deny"
-      const rule = rules.findLast((rule) => names(action, rule, { mcp }))
+      const rule = rules.findLast(
+        (rule) => names(action, rule, { mcp }) && !(rule.effect === "deny" && rule.resource !== "*"),
+      )
       return rule?.effect === "deny" && rule.resource === "*"
     })
 }

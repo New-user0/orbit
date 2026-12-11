@@ -240,12 +240,18 @@ export function normalize(input: unknown): Result {
             ? {}
             : (ConfigMigrateV1.migrateAgent(legacy as ConfigAgentV1.Info) as Record<string, unknown>)
         const rules = splits[id]!.rules
+        // v1 let `permission` override `tools` key by key, so its rules come after the tools map's (last match wins).
         return [
           id,
           canonical(
             ConfigAgent.Info,
             LegacyAgent.merge(
-              rules.length === 0 ? migrated : { ...migrated, permissions: rules },
+              rules.length === 0
+                ? migrated
+                : {
+                    ...migrated,
+                    permissions: [...(Array.isArray(migrated.permissions) ? migrated.permissions : []), ...rules],
+                  },
               (legacyNative[id] ?? {}) as Record<string, unknown>,
             ),
           ),

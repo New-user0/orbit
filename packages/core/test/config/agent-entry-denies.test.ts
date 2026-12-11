@@ -23,7 +23,8 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { trustedProject } from "../fixture/project-trust"
 import { testEffect } from "../lib/effect"
-import { bash, decidedEach } from "../lib/native-rules"
+import { bash, decidedEach, denied } from "../lib/native-rules"
+import { write } from "../lib/path-rules"
 import { runner } from "../lib/permission-runner"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { agentHost, host } from "../plugin/host"
@@ -334,6 +335,27 @@ describe("permissions-17 test 11: a v1 permission key makes the entry legacy", (
         expect(yield* decidedEach(s, [bash("push", "git push origin main"), bash("status", "git status")])).toEqual({
           push: "refused",
           status: "ran",
+        })
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // A tools map beside the v1 key: v1 let `permission` override `tools` key by key, so both maps' rules hold, the
+  // permission key's after the map's. Mutation: let the permission key's rules replace the map's (the shell call runs).
+  runnerIt.live(
+    "N15: the runner refuses both the shell call a tools map denies and the edit the v1 permission key beside it denies",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: { shell: "bash", agents: { build: { tools: { bash: false }, permission: { edit: "deny" } } } },
+        })
+        const outcome = yield* decidedEach(s, [
+          bash("shell", "git status"),
+          write("edit", path.join(s.repo, "written.txt")),
+        ])
+        expect(Object.fromEntries(Object.entries(outcome).map(([id, found]) => [id, denied(found)]))).toEqual({
+          shell: "denied",
+          edit: "denied",
         })
       }),
     CORE_STALL_LIMIT,

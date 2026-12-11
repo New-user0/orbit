@@ -1,14 +1,14 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import path from "path"
-import { Effect, Layer } from "effect"
+import { Effect, Exit, Fiber, Layer } from "effect"
 import { WebSearch } from "@orbit/core/websearch"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
 import { readAt, tokenFiles, type Call } from "../lib/path-rules"
 import { done, requestText, rule, runner, toolNames, type Setup } from "../lib/permission-runner"
 import { at, bash, decidedEach, denied, logged, script, strings, type Line } from "../lib/native-rules"
-import { build, documents, loaded } from "../lib/permission-floor"
-import { inSession } from "../lib/permission-mode-transform"
+import { build, check, documents, loaded } from "../lib/permission-floor"
+import { inSession, select, until } from "../lib/permission-mode-transform"
 import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 
@@ -174,6 +174,30 @@ describe("permissions-17 test 4: each family matches as the reference does", () 
         ]),
       ).toEqual({ glob: "hidden", grep: "ran" })
     }),
+  )
+
+  // A whole-tool deny hides the tool wherever it stands in its list: a deny with content after it lifts nothing, so the
+  // next step does not offer Bash in either order (ownership row 24). Control: a deny with content alone hides nothing.
+  // Mutation: decide by the last rule that names the tool, a deny with content included (the first row offers Bash).
+  const offered = (deny: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny })
+      const before = (yield* s.requests).length
+      yield* s.push(done(`look-${before}`))
+      yield* s.prompt("look")
+      return toolNames((yield* s.requests)[before]).includes("Bash")
+    })
+  const orders = [
+    { name: "a whole-tool deny before a deny with content hides the tool", deny: ["Bash", "Bash(rm:*)"], shown: false },
+    { name: "a whole-tool deny after a deny with content hides the tool", deny: ["Bash(rm:*)", "Bash"], shown: false },
+    { name: "control: a deny with content alone hides nothing", deny: ["Bash(rm:*)"], shown: true },
+  ]
+  orders.forEach((row) =>
+    it.live(row.name, () =>
+      Effect.gen(function* () {
+        expect(yield* offered(row.deny)).toBe(row.shown)
+      }),
+    ),
   )
 
   // Other (§2.3): any other tool's content is the exact resource text, never a wildcard.
@@ -413,6 +437,95 @@ describe("permissions-17: what Permission reads of an MCP call besides its actio
         expect(refused._tag === "Permission.BlockedError" ? refused.rules.map((item) => item.action) : []).toContain(
           "mcp__a",
         )
+      }).pipe(Effect.provide(made.stack))
+    }),
+  )
+})
+
+describe("permissions-17: a pending question is decided again with the facts it was asked with (test gate)", () => {
+  // Three questions pend in default mode: an MCP call and a PowerShell command that a native ask names only by the call's
+  // server and tool or by its shell, then an MCP call that no rule names. Selecting bypass decides each again in the
+  // order they were asked: no mode lifts a written ask, so the first two stay pending, and the third settles, which shows
+  // the pass has reached the first two. Mutation: leave `mcp` or `powershell` out of the pending item or out of `asked`
+  // (the native ask then misses on the re-check, and bypass settles that question too).
+  const traits = { readOnly: false, requiresUserInteraction: false, mcp: true }
+  it.live("a native ask on an MCP identity or on PowerShell holds a pending question when bypass is selected", () =>
+    Effect.gen(function* () {
+      const made = yield* documents({ user: { permissions: { ask: ["mcp__a__b_c", "PowerShell(Get-Item *)"] } } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location, allowBypass: true })
+        yield* loaded(session.id, ["build"], [{ action: "mcp__a__b_c", resource: "*", effect: "ask" }])
+        const pending = (id: Permission.ID) =>
+          inSession(
+            session.id,
+            Permission.Service.use((permission) => permission.get(id)).pipe(Effect.map((found) => found !== undefined)),
+          )
+        const question = (input: Omit<Permission.AssertInput, "sessionID" | "agent" | "id">) =>
+          Effect.gen(function* () {
+            const id = Permission.ID.create()
+            const fiber = yield* inSession(
+              session.id,
+              Permission.Service.use((permission) =>
+                permission.assert({ ...input, id, sessionID: session.id, agent: build }),
+              ),
+            ).pipe(Effect.exit, Effect.forkChild)
+            yield* until(pending(id))
+            return { id, fiber }
+          })
+        const mcp = yield* question({ action: "a_b_c", mcp: { server: "a", tool: "b_c" }, resources: ["*"], traits })
+        const powershell = yield* question({
+          action: "Bash",
+          powershell: true,
+          resources: ["Get-Item secret.txt"],
+          traits: { ...traits, mcp: false },
+        })
+        const unnamed = yield* question({
+          action: "external_directory",
+          resources: [path.join(made.root, "elsewhere", "*")],
+          traits: { ...traits, mcp: false },
+        })
+        yield* select(session.id, "bypass")
+        expect(Exit.isSuccess(yield* Fiber.join(unnamed.fiber))).toBe(true)
+        expect({ mcp: yield* pending(mcp.id), powershell: yield* pending(powershell.id) }).toEqual({
+          mcp: true,
+          powershell: true,
+        })
+        // Turning one question down may end the other, so either reply may find nothing to settle.
+        yield* Effect.forEach([mcp.id, powershell.id], (requestID) =>
+          inSession(
+            session.id,
+            Permission.Service.use((permission) => permission.reply({ requestID, reply: "reject" })),
+          ).pipe(Effect.ignore),
+        )
+      }).pipe(Effect.provide(made.stack))
+    }),
+  )
+})
+
+describe("permissions-17: a managed rule reads the command's shell (test gate)", () => {
+  // A managed legacy rule over a command that runs in PowerShell ignores case on every platform, as a configured one
+  // does, so the managed deny of `Get-Item *` refuses `get-item secret.txt` in PowerShell. Control: in bash the same
+  // command is matched with the platform's case (Windows ignores it). Mutation: decide the managed rules without the
+  // call's facts (`managedRule`): Linux and macOS then let the PowerShell command through to the question.
+  it.live("a managed deny of a PowerShell command ignores its case", () =>
+    Effect.gen(function* () {
+      const made = yield* documents({ managed: { permissions: [rule("Bash", "Get-Item *", "deny")] } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location })
+        const command = (powershell: boolean): Permission.AssertInput => ({
+          sessionID: session.id,
+          agent: build,
+          action: "Bash",
+          resources: ["get-item secret.txt"],
+          powershell,
+          traits: { readOnly: false, requiresUserInteraction: false, mcp: false },
+        })
+        expect({
+          powershell: (yield* check(command(true))).effect,
+          bash: (yield* check(command(false))).effect === "deny",
+        }).toEqual({ powershell: "deny", bash: process.platform === "win32" })
       }).pipe(Effect.provide(made.stack))
     }),
   )
