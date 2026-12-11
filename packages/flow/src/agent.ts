@@ -23,8 +23,8 @@ export async function attempt(
     readonly timeout?: number
     /** Continue this session instead of starting one; its model, agent and permission mode stay as they are. */
     readonly session?: string
-    /** Start the session in the bypass permission mode, with bypass available to it. */
-    readonly bypass?: boolean
+    /** The node's policy, which gives a new session its permission mode through `nodeMode`. */
+    readonly policy?: "reject" | "auto"
     /**
      * Called once the session exists, before any action can ask for permission. `managed` says that policy refused the
      * bypass mode, so the session was started without it.
@@ -121,9 +121,20 @@ export async function attempt(
   }
 }
 
-// A new session for the attempt. Only a refusal of bypass because the server's settings or its organization's policy
-// turn it off (403 `managed`) starts the session again, in the mode it would have had without the request, and says
-// so. Every other refusal fails the attempt with the server's reason.
+/**
+ * The permission mode a node session starts in, from the node's policy: bypass for `auto`, the one value
+ * `workflowApprovals` lists a node for, and default for every other value. A session is always created with its mode
+ * named, so the person's own `permission_mode` never widens a node that the workflow did not mark `auto` (classes 2
+ * and 8).
+ */
+export function nodeMode(policy: unknown) {
+  return policy === "auto" ? ("bypass" as const) : ("default" as const)
+}
+
+// A new session for the attempt, in the mode `nodeMode` gives. A refusal of bypass by policy (403 `managed`), or a 403
+// whose reason this build does not know, a newer server's, starts the session again in default, and says so. Every
+// other refusal, a 400 whatever its reason and a 403 `not_allowed` among them, fails the attempt with the server's
+// reason. The table "When the server refuses bypass" in docs/flow.md gives each, and permissions.test.ts checks it.
 async function open(
   client: OrbitClient,
   input: {
@@ -131,26 +142,31 @@ async function open(
     readonly title: string
     readonly model?: string
     readonly agent?: string
-    readonly bypass?: boolean
+    readonly policy?: "reject" | "auto"
   },
 ) {
-  const create = (bypass: boolean) =>
+  const create = (mode: "bypass" | "default") =>
     client.session.create({
       title: input.title,
       location: { directory: input.directory },
       ...(input.model ? { model: modelRef(input.model) } : {}),
       ...(input.agent ? { agent: input.agent } : {}),
-      ...(bypass ? { permission_mode: "bypass" as const, allow_bypass: true } : {}),
+      permission_mode: mode,
+      ...(mode === "bypass" ? { allow_bypass: true } : {}),
     })
-  if (!input.bypass) return { id: (await create(false)).id, managed: false }
-  return create(true).then(
+  const mode = nodeMode(input.policy)
+  if (mode === "default") return { id: (await create(mode)).id, managed: false }
+  return create(mode).then(
     (session) => ({ id: session.id, managed: false }),
     async (error: unknown) => {
-      if (!isPermissionModeForbiddenError(error) || error.reason !== "managed") throw error
-      return { id: (await create(false)).id, managed: true }
+      if (!isPermissionModeForbiddenError(error) || NOT_POLICY.includes(error.reason)) throw error
+      return { id: (await create("default")).id, managed: true }
     },
   )
 }
+
+// The reasons this build knows for a refused mode that are not a policy turning it off.
+const NOT_POLICY = ["environment", "not_allowed", "unsupported"]
 
 // `session.wait` resolves once no execution is active, and it says nothing about a prompt that no execution has taken
 // yet (an execution that ended just before the prompt was admitted, a wake that coalesced into it). Such a prompt
