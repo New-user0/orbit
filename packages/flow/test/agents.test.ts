@@ -435,9 +435,9 @@ test("the runner asks for bypass only where the lister names an approval", async
 
   // The modes the runner asked for are the one `nodeMode`'s: bypass for `auto`, default for every other value. The
   // function is this unit's to add, so it is read by name until it exists; the build imports it as `run` is imported.
-  const found: unknown = Reflect.get(await import("../src/agent"), "nodeMode")
-  expect(typeof found).toBe("function")
-  const nodeMode = found as (value: unknown) => unknown
+  const exported: Record<string, unknown> = { ...(await import("../src/agent")) }
+  expect(typeof exported.nodeMode).toBe("function")
+  const nodeMode = exported.nodeMode as (value: unknown) => unknown
   expect(nodeMode("auto")).toBe("bypass")
   expect(OTHER_VALUES.map((value) => [value, nodeMode(value)])).toEqual(OTHER_VALUES.map((value) => [value, "default"]))
 }, 20_000)
