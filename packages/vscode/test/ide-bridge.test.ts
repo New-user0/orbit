@@ -13,6 +13,7 @@ import { contained, disk, Review, tooLargeNotice, type Disk, type Host, type Tab
 import { runProgram } from "../../core/test/fixture/run-program"
 import { shortPath } from "../../core/test/fixture/short-name"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const cleanup: Array<() => Promise<unknown> | unknown> = []
 afterEach(async () => {
@@ -379,7 +380,7 @@ setTimeout(() => { fs.closeSync(fd); process.exit(0) }, 1500)`,
     expect(logs.filter((line) => line.includes("could not update"))).toEqual([])
     expect((await lock(bridge)).workspaceFolders).toEqual(["/work/project", "/work/slow"])
   },
-  30_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // A rewrite that waits for the lock is not overtaken by one that comes after it, which would land first and then be
@@ -420,7 +421,7 @@ test("logs one line and leaves no temporary file when the lock cannot be rewritt
 
   expect(logs.filter((line) => line.includes("could not update the lock"))).toHaveLength(1)
   expect((await fs.readdir(directory)).filter((name) => name.endsWith(".tmp"))).toEqual([])
-}, 20_000)
+}, VSCODE_STALL_LIMIT)
 
 test("closes its listener when the lock folder cannot be used", async () => {
   const directory = await folder()
@@ -436,7 +437,7 @@ try { await startBridge({ directory: ${JSON.stringify(blocked)}, folders: [], id
     ],
     { stdout: "pipe" },
   )
-  const deadline = setTimeout(() => child.kill(), 5_000)
+  const deadline = setTimeout(() => child.kill(), VSCODE_STALL_LIMIT - 10_000)
   const code = await child.exited
   clearTimeout(deadline)
 

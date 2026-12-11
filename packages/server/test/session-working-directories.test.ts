@@ -17,9 +17,10 @@ import { TestLLM } from "../../ai/src/testing"
 import { recordedFileSystem, sharesTouched } from "../../core/test/fixture/recorded-fs"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { createSession, modeFiles, type ModeServer, startModeServer } from "./fixture/mode-http"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Each row starts a server over a new git repository and runs one or two scripted prompts.
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 interface Folders {
   readonly root: string

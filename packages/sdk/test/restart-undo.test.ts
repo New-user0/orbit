@@ -7,6 +7,7 @@ import { PermissionMode } from "@orbit/core/permission/mode"
 import { Session } from "@orbit/core/session"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { Orbit } from "../src"
+import { SDK_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Class 7 timing, review round 9: the SDK host is an entry point that recovers, as the server's are (their rows are in
 // packages/server/test/session-restart-policy.test.ts). It awaits the undo of the runs a stopped host left armed
@@ -80,4 +81,4 @@ test("an embedded host undoes the runs a stopped host left armed before it is re
   } finally {
     await orbit.close()
   }
-}, 30_000)
+}, SDK_STALL_LIMIT)

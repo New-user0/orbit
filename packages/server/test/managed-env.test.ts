@@ -6,8 +6,9 @@ import { withCurrentDirectoryOnPath } from "../../core/test/fixture/decoy"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const variable = "ZZ_MANAGED_BOOT_ENV"
 

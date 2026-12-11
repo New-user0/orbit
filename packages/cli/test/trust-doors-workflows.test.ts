@@ -71,7 +71,7 @@ test("a workflow or suite file is not loaded, so none of its code runs, before t
   expect(resumed.code).toBe(1)
   expect(resumed.stderr).toContain("is not trusted")
   expect(await Bun.file(marker).exists()).toBe(false)
-}, 360_000)
+}, stallLimit(32.66))
 
 test("a workflow or suite module is not imported in an untrusted folder that holds nothing back, and runs with --trust", async () => {
   const repository = await bare("modules")
@@ -107,7 +107,7 @@ test("a workflow or suite module is not imported in an untrusted folder that hol
   succeeded(await orb(repository, ["eval", suiteModule.file, "--trust", "--standalone"]))
   expect(await Bun.file(suiteModule.marker).exists()).toBe(true)
   expect(runs).toBeGreaterThan(before)
-}, 360_000)
+}, stallLimit(25.71))
 
 test("a recorded run's workflow module is not imported by resume or replay in an untrusted folder that holds nothing back", async () => {
   const repository = await bare("recorded")
@@ -137,7 +137,7 @@ test("a recorded run's workflow module is not imported by resume or replay in an
   succeeded(trusted)
   expect(trusted.stderr).toContain(`replay matches the recorded output of ${id}`)
   expect(await Bun.file(module.marker).exists()).toBe(true)
-}, 360_000)
+}, stallLimit(35.25))
 
 test("a YAML workflow stops in an untrusted folder, as orb run does, and resuming or replaying its run needs the folder trusted", async () => {
   const repository = await bare("yaml")
@@ -173,7 +173,7 @@ test("a YAML workflow stops in an untrusted folder, as orb run does, and resumin
   const replayed = await orb(repository, ["flow", "replay", "--trust", "--standalone", id])
   succeeded(replayed)
   expect(replayed.stderr).toContain(`replay matches the recorded output of ${id}`)
-}, 360_000)
+}, stallLimit(48.54))
 
 test("a workflow or suite that defines shell commands is not run in an untrusted folder that holds nothing back, and runs with --trust", async () => {
   const repository = await bare("commands")
@@ -243,7 +243,7 @@ test("a workflow or suite that defines shell commands is not run in an untrusted
   expect(resumed.stderr).toContain(`${repository} is not trusted`)
   expect(resumed.stderr).toContain("goes on from a run that the folder's run store")
   expect(await Bun.file(task.marker).exists()).toBe(false)
-}, 360_000)
+}, stallLimit(48.42))
 
 test("a recorded YAML run's commands are not run again by resume in an untrusted folder, and a trusted replay runs none of them", async () => {
   const repository = await bare("recorded-commands")
@@ -269,4 +269,4 @@ test("a recorded YAML run's commands are not run again by resume in an untrusted
 
   succeeded(await orb(repository, ["flow", "resume", "--trust", "--standalone", id]))
   expect(await Bun.file(check.marker).exists()).toBe(true)
-}, 360_000)
+}, stallLimit(35.79))

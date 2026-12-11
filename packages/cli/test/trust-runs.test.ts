@@ -47,7 +47,7 @@ test("orb -p with a word after a flag that widens what runs starts nothing", asy
   }
   expect(await Bun.file(marker).exists()).toBe(false)
   expect(runs).toBe(before)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // Class 1 and class 12 (review of #118): `orb flow clean` removes branches, which runs the hooks that the folder's own config
 // names, and the commands that only read the run store looked for the repository root with a git process in the folder.

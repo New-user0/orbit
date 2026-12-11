@@ -96,6 +96,66 @@ describe("runTests", () => {
     CORE_STALL_LIMIT,
   )
 
+  // A package that runs serially (`--serial`) runs every file in one process. It is held to the same deadline: the run
+  // gives each file a fresh registry, so the heartbeat names the file the process is in (docs/known-failures.md,
+  // stall-228s). Mutations: without the heartbeat the stuck file is never stopped and the run passes 40 s later;
+  // without `--isolate` the heartbeat writes one line for the whole run, and the run is stopped naming the first file.
+  test(
+    "stops a file of a serial run that blocks past the deadline, and returns 1",
+    async () => {
+      await using dir = await tmpdir()
+      const startFile = path.join(dir.path, "started")
+      await suite(dir.path, {
+        "a.test.ts": quick,
+        "stuck.test.ts": [
+          `import { test } from "bun:test"`,
+          `import { writeFileSync } from "node:fs"`,
+          `writeFileSync(${JSON.stringify(startFile)}, JSON.stringify({ pid: process.pid, at: Date.now() }))`,
+          `test("spins", () => { const end = Date.now() + 40_000; while (Date.now() < end) {} })`,
+        ].join("\n"),
+      })
+      const workers = process.env.ORBIT_TEST_WORKERS
+      delete process.env.ORBIT_TEST_WORKERS
+      const serial = testArgs(["--serial", "--only-failures"], dir.path)
+      if (workers !== undefined) process.env.ORBIT_TEST_WORKERS = workers
+      expect(serial.some((arg) => arg.startsWith("--parallel"))).toBe(false)
+      const out = captured()
+      const code = await runTests(serial, quiet({ ORBIT_TEST_FILE_DEADLINE_MS: "1000" }), dir.path, out.output)
+      const ended = Date.now()
+      expect(code).toBe(1)
+      expect(stuckLines(out.lines)).toEqual([expect.stringMatching(/^Test file stuck: test\/stuck\.test\.ts has run for/)])
+      const started = (await Bun.file(startFile).json()) as { pid: number; at: number }
+      expect(ended - started.at).toBeLessThan(20_000)
+      expect(() => process.kill(started.pid, 0)).toThrow()
+    },
+    CORE_STALL_LIMIT,
+  )
+
+  // A run in one process names no timings file, as it balances nothing. Its files still have the deadlines their
+  // measured times give them in a parallel run: the watchdog reads the platform's timings file of the folder the run
+  // starts in (docs/known-failures.md, stall-228s). Mutation: read the timings only from `--timings=`, and the file
+  // below, which waits 2.5 s past a 1 s deadline that its 2 s entry extends to 6 s, is stopped as stuck.
+  test(
+    "gives each file of a serial run the deadline its measured time extends",
+    async () => {
+      await using dir = await tmpdir()
+      await suite(
+        dir.path,
+        { "slow.test.ts": `import { test } from "bun:test"\nawait Bun.sleep(2_500)\ntest("slow", () => {})\n` },
+        { "test/slow.test.ts": 2_000 },
+      )
+      const workers = process.env.ORBIT_TEST_WORKERS
+      delete process.env.ORBIT_TEST_WORKERS
+      const serial = testArgs(["--serial", "--only-failures"], dir.path)
+      if (workers !== undefined) process.env.ORBIT_TEST_WORKERS = workers
+      expect(serial.some((arg) => arg.startsWith("--timings"))).toBe(false)
+      const out = captured()
+      const code = await runTests(serial, quiet({ ORBIT_TEST_FILE_DEADLINE_MS: "1000" }), dir.path, out.output)
+      expect({ code, stuck: stuckLines(out.lines) }).toEqual({ code: 0, stuck: [] })
+    },
+    CORE_STALL_LIMIT,
+  )
+
   test(
     "stops a process under the run that is in its own process group, as Bun's test workers are",
     async () => {
@@ -656,18 +716,20 @@ describe("testArgs", () => {
     return result
   }
 
-  test("a serial run gets no workers, no heartbeat, no timings and does not write them", async () => {
+  test("a serial run gets no workers and no timings, and each file a fresh registry and the heartbeat", async () => {
     await using dir = await tmpdir()
     await suite(dir.path, {}, {})
-    // A parallel package asked for one worker still gives each file a fresh module registry; a --serial package does not.
+    // A parallel package asked for one worker and a --serial package both run in one process, give each file a fresh
+    // module registry, so the heartbeat it preloads writes each file's start and end, and write no timings.
     expect(withWorkers("1", () => testArgs(["--update-timings", "--only-failures"], dir.path, "linux"))).toEqual([
       "test",
       "--isolate",
+      `--preload=${heartbeat}`,
       "--only-failures",
     ])
     expect(
       withWorkers("1", () => testArgs(["--serial", "--update-timings", "--only-failures"], dir.path, "linux")),
-    ).toEqual(["test", "--only-failures"])
+    ).toEqual(["test", "--isolate", `--preload=${heartbeat}`, "--only-failures"])
   })
 
   test("a parallel run preloads the heartbeat and writes the platform's timings, made or not", async () => {

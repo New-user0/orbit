@@ -15,6 +15,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 import { scriptedModel, type ScriptedReply } from "./fixture/scripted-model"
 import { ended, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-append-system-prompt-")))
 const project = path.join(home, "work", "project")
@@ -44,7 +45,7 @@ async function run(args: string[], replies: ReadonlyArray<ScriptedReply> = ["ok"
           env: { PWD: project },
         }),
         `orb -p ${args.join(" ")}`,
-        240_000,
+        CLI_STALL_LIMIT - 10_000,
       ),
     )
     return { ...result, steps: [...model.steps], requests: model.requests.length }
@@ -99,7 +100,7 @@ test("a subagent's request does not carry the appended text", async () => {
   expect(main.length).toBeGreaterThan(0)
   expect(child.some((step) => step.system.includes(TEXT))).toBe(false)
   expect(main.every((step) => endsWith(step.system, TEXT))).toBe(true)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // §5.0 row 17 (spec D8). A configured `append_system_prompt` is replaced by the flag, since flag scope is the highest that
 // sets it; without the flag the configured text is there (the control). Mutation: rank the flag document below the
@@ -114,7 +115,7 @@ test("the flag replaces a configured append_system_prompt", async () => {
   succeeded(flagged)
   expect(flagged.steps.every((step) => endsWith(step.system, TEXT))).toBe(true)
   expect(flagged.steps.some((step) => step.system.includes("CONFIGURED-APPEND-C7"))).toBe(false)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // §5.0 row 18 (spec D4). Both flags are a usage error before any server starts. Mutation: let one win.
 test("both append flags are a usage error", async () => {
@@ -125,7 +126,7 @@ test("both append flags are a usage error", async () => {
   expect(result.stdout + result.stderr).toContain("--append-system-prompt-file")
   expect(result.stdout + result.stderr).not.toContain("Unrecognized flag")
   expect(result.requests).toBe(0)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // §5.0 row 18 (spec D4). A missing file is an error that names the path it resolved, from the start folder, and exits 1.
 // Mutation: name only the value as typed.
@@ -135,7 +136,7 @@ test("a missing file names the path it resolved", async () => {
   // The run prints its result object, whose JSON doubles each backslash of a Windows path, so the error is read from it.
   expect((JSON.parse(result.stdout) as { error: string }).error).toContain(path.join(project, "notes", "missing.txt"))
   expect(result.requests).toBe(0)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // §5.0 row 18. The file is read by the CLI's input reader, which decodes UTF-16 with a byte order mark (Windows
 // PowerShell 5.1 writes it for `>`), and a 40 KB file, past what a Windows command line would carry, travels in the
@@ -157,7 +158,7 @@ test.each([
     expect(result.steps.length).toBeGreaterThan(0)
     expect(result.steps.every((step) => endsWith(step.system, end))).toBe(true)
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 // Spec D9. `orb -p --help` lists the text form and not the file form.
@@ -165,4 +166,4 @@ test("the file form is hidden from help", async () => {
   const result = await run(["--help"])
   expect(result.stdout).toContain("--append-system-prompt")
   expect(result.stdout).not.toContain("--append-system-prompt-file")
-}, 300_000)
+}, CLI_STALL_LIMIT)

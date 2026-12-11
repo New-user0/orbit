@@ -395,7 +395,7 @@ test("--resume and --fork check the folder of the session they name, wherever th
   )
   expect(toolAnswers.slice(answered).join("")).toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(false)
-}, 360_000)
+}, stallLimit(32.31))
 
 test("--resume of a session in a trusted folder is not refused for the repository the command starts in", async () => {
   const repository = await hooked("resume-start")
@@ -412,7 +412,7 @@ test("--resume of a session in a trusted folder is not refused for the repositor
     succeeded(resumed)
     expect(resumed.stdout).toContain("ran fine")
   }
-}, 360_000)
+}, stallLimit(22.05))
 
 test("--continue continues the newest session of the folder the command starts in, so that is the folder that is checked", async () => {
   const repository = await hooked("continue-home")
@@ -473,7 +473,7 @@ test("config in a folder above the repository is never read, not even once a gra
   succeeded(coveredRun)
   expect(toolAnswers.slice(answered).join("")).not.toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(true)
-}, 360_000)
+}, stallLimit(37.18))
 
 test("orb run --format json reports a trust request that fails as the JSON error any failure before a session exists is", async () => {
   // The folder the trust request fails for is a session's, removed after it was made: the folder a run starts in is
@@ -594,7 +594,7 @@ test("orb run goes ahead in a trusted folder whose config changed after the gran
   succeeded(again)
   expect(again.stdout).toContain("already trusted")
   expect(again.stdout).not.toContain("again")
-}, 300_000)
+}, stallLimit(21.44))
 
 // The command in the advice, as a person types it after the prompt. Quoted names stay in one piece.
 function printed(text: string) {
@@ -630,7 +630,7 @@ test("trusting a folder whose project is an outer repository covers the reposito
   succeeded(plain)
   expect(plain.stdout).toContain(`Trusted ${outer}`)
   succeeded(await orb(inner, ["run", "--standalone", "--model", model, "say ok"]))
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // trust-first: orb acp no longer warns about the folder it starts in; it refuses a session there instead
 // (acp/trust-first.subprocess.test.ts), and stdout stays the protocol's.

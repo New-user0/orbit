@@ -233,9 +233,17 @@ jobs:
       # monitoring and the scheduled signature update, sets that no update starts at startup when no engine is present
       # (SignatureDisableUpdateOnStartupWithoutEngine), disables and stops Windows Update, through which Defender's
       # security intelligence updates are delivered (Microsoft Learn, "Manage how and where Microsoft Defender Antivirus
-      # receives updates"), and ends an MpSigStub that is running. No part may fail the job, and continue-on-error would
-      # let CI pass red (ci-green-policy.test.ts): every Defender and Windows Update command sits in the table below, each
-      # entry is caught, the step prints one line saying what it did and what Windows refused, and it ends with 0.
+      # receives updates"), and ends an MpSigStub that is running. Run 48798520414 (server) still had one: the engine
+      # (MsMpEng) started MpCmdRun at 14:16:35, which started a signature package (mpam-fe_bd.exe) and MpSigStub at
+      # 14:16:37, and MpSigStub read 1.43 GB while C: stayed under 10% idle for 228 s (docs/known-failures.md,
+      # stall-limits-packages). So the step also turns off the catch-up update, leaves file shares, of which the runner
+      # has none, as the only source of signatures, turns off scheduled scans, and ends a running MpCmdRun and signature
+      # package too. The owner, 11 December: "Both" (stop the stub, and measure the
+      # limits again with the 228 s stall); this is a mitigation, and the measured limits are what hold a row through a
+      # stall. No part may fail the job, and continue-on-error would let CI pass red (ci-green-policy.test.ts): every
+      # Defender and Windows Update command sits in the table below, each entry is caught, the step prints one line saying
+      # what it did and what Windows refused and one with the settings and update processes it then reads, and it
+      # ends with 0. The process trace keeps sampling, so a later trace shows whether MpSigStub still runs.
       - name: Turn off Defender's real-time monitoring and signature updates
         shell: powershell
         run: |
@@ -245,6 +253,10 @@ jobs:
             'scheduled signature update off' = { Set-MpPreference -SignatureScheduleDay Never -SignatureUpdateInterval 0 }
             'Windows Update disabled and stopped' = { Set-Service wuauserv -StartupType Disabled; Stop-Service wuauserv -Force -NoWait }
             'running MpSigStub ended' = { Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force }
+            'catch-up signature update off' = { Set-MpPreference -SignatureUpdateCatchupInterval 0 }
+            'signatures only from file shares, of which there are none' = { Set-MpPreference -SignatureFallbackOrder FileShares }
+            'scheduled scans off' = { Set-MpPreference -ScanScheduleDay Never -RemediationScheduleDay Never }
+            'running MpCmdRun and signature package ended' = { Get-Process MpCmdRun, mpam-fe* -ErrorAction SilentlyContinue | Stop-Process -Force }
           }
           $done = @(); $refused = @()
           foreach ($part in $parts.GetEnumerator()) {
@@ -252,6 +264,9 @@ jobs:
           }
           $realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }
           "Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"
+          $settings = try { $p = Get-MpPreference; "update day $($p.SignatureScheduleDay), interval $($p.SignatureUpdateInterval), catch-up $($p.SignatureUpdateCatchupInterval), sources $($p.SignatureFallbackOrder), scan day $($p.ScanScheduleDay)" } catch { 'unknown' }
+          $running = try { (Get-Process MpSigStub, MpCmdRun, mpam-fe* -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ' } catch { 'unknown' }
+          "Defender now: $settings; update processes running: $(if ($running) { $running } else { 'none' })"
           exit 0
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       # The runner trace shows a stalled disk but not who loads it: in run 47346128474 C: was busy and slow for about 4

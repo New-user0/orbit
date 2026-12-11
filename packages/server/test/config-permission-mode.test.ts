@@ -7,8 +7,9 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { createSession, modeFiles, modeOf, startModeServer } from "./fixture/mode-http"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // Mutation: drop the key from `Config.Patch`, and the write never reaches the file.
 test("the default mode is writable through config.update", async () => {

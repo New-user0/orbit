@@ -4,10 +4,12 @@
 // failed them at random. Each file that builds a server therefore sets a default limit of at least 30 s, as
 // session-diff.test.ts already did, and each wait for a server to become ready (a retried or repeated check with a time
 // limit) allows at least 10 s. A row that hangs still fails, at its own limit. A time limit on a single request pins
-// that the request does not wait, and stays.
+// that the request does not wait, and stays. The files now set the server's stall limit (`SERVER_STALL_LIMIT`, core's
+// test/fixture/runner-stall.ts), which runner-stall-policy.test.ts holds them to.
 import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "bun:test"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const files = fs
   .readdirSync(import.meta.dir)
@@ -24,6 +26,7 @@ describe("server test limits", () => {
     expect(buildsServer(`import { ServerWorkerd } from "../src/workerd"`)).toBe(true)
     expect(buildsServer(`import { CorsConfig } from "../src/cors"`)).toBe(false)
     expect(defaultLimit(`import { expect } from "bun:test"\n\nsetDefaultTimeout(30_000)\n`)).toBe(30_000)
+    expect(defaultLimit(`setDefaultTimeout(SERVER_STALL_LIMIT)\n`)).toBe(SERVER_STALL_LIMIT)
     expect(defaultLimit(`it.live("x", () => {\n  setDefaultTimeout(30_000)\n})`)).toBeUndefined()
     expect(defaultLimit(`it.live("x", () => Effect.void, 30_000)`)).toBeUndefined()
     expect(limited(`setDefaultTimeout(30_000)`)).toBe(true)
@@ -81,8 +84,9 @@ function limited(text: string) {
 
 // The default limit a file sets at its top level.
 function defaultLimit(text: string) {
-  const match = /^setDefaultTimeout\(([0-9_]+)\)/m.exec(text)
-  return match ? Number(match[1].replaceAll("_", "")) : undefined
+  const match = /^setDefaultTimeout\(([0-9_]+|SERVER_STALL_LIMIT)\)/m.exec(text)
+  if (!match) return undefined
+  return match[1] === "SERVER_STALL_LIMIT" ? SERVER_STALL_LIMIT : Number(match[1].replaceAll("_", ""))
 }
 
 // Each `Effect.timeout` under 10 s that directly follows an `Effect.retry` or `Effect.repeat` in the same pipe.

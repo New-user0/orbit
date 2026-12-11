@@ -7,8 +7,9 @@ import { it } from "../../core/test/lib/effect"
 import { Global } from "@orbit/util/global"
 import { ServerFetch } from "../src/fetch"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 it.live(
   "browsing parents and siblings reuses the current Location and its MCP process",
@@ -65,7 +66,7 @@ it.live(
       expect(
         yield* count.pipe(
           Effect.repeat({ while: (n) => n === 0, schedule: Schedule.spaced("25 millis") }),
-          Effect.timeout("10 seconds"),
+          Effect.timeout(SERVER_STALL_LIMIT - 10_000),
         ),
       ).toBe(1)
 
@@ -81,7 +82,7 @@ it.live(
       expect(yield* loaded).toEqual([{ directory: current }])
       expect(yield* count).toBe(1)
     }),
-  15_000,
+  SERVER_STALL_LIMIT,
 )
 
 // Class 4: a file staged in Orbit's own temporary folder needs no grant, but only while that folder is this user's own
@@ -147,5 +148,5 @@ for (const link of [false, true])
           staged: link ? undefined : "written",
         })
       }),
-    15_000,
+    SERVER_STALL_LIMIT,
   )
