@@ -204,19 +204,15 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       operand.form === "glob" || operand.flags.includes("directory") || CD.has(command?.head ?? "")
         ? "directory"
         : "file"
-    // A POSIX shell follows a link before it applies a later `..`: the word is placed where the system opens it. Bash's
-    // `cd` applies `..` to the name unless it is given `-P`, so a folder change is placed both ways, and the stricter
-    // answer wins (class 3).
-    const climb = operand.climb
-    const candidates =
-      climb === undefined
-        ? operand.candidates
-        : [
-            ...new Set([
-              ...(CD.has(command?.head ?? "") ? operand.candidates : []),
-              ...(yield* Effect.forEach(operand.bases, (base) => access.opens(base, climb))),
-            ]),
-          ]
+    // Every word is placed both ways and the stricter answer wins (class 3): by its name, where `..` drops the part
+    // before it (bash's `cd`, PowerShell, a Win32 program), and where the system opens it, links followed before a later
+    // `..` (the kernel, Git Bash, `cd -P`, `set -P`).
+    const candidates = [
+      ...new Set([
+        ...operand.candidates,
+        ...(yield* Effect.forEach(operand.climbs ?? [], (climb) => access.opens(climb.from, climb.path))),
+      ]),
+    ]
     return yield* resolvePlace(
       {
         candidates,
@@ -238,7 +234,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   const everything = [...resolved, ...extra, ...guessed]
 
   const git = ShellSafety.runsGit(input.analysis, input.ctx.platform)
-  const probed = git ? yield* probeGit(all, input.cwd.absolute) : { bare: [], dynamic: false }
+  const probed = git ? yield* probeGit(all, input.cwd.absolute, input.ctx) : { bare: [], dynamic: false }
   const bare = probed.bare
 
   const found = ShellSafety.check(input.analysis, {
@@ -434,8 +430,12 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   // only add a folder here, never drop one.
   // pwsh on Linux and macOS takes a backslash as a separator too, so a word of PowerShell is read that way on every host.
   const native = (word: string) => (ps && process.platform !== "win32" ? word.replaceAll("\\", "/") : word)
-  const read = (folders: string[]) =>
-    folders.map((directory) => FileAccess.resolvePath(input.cwd.absolute, native(directory)))
+  // Each word is placed both ways, by its name and where the system opens it, and both are checked (class 3).
+  const both = (word: string) =>
+    access
+      .opens(input.cwd.absolute, native(word))
+      .pipe(Effect.map((opened) => [...new Set([FileAccess.resolvePath(input.cwd.absolute, native(word)), opened])]))
+  const read = (folders: string[]) => Effect.forEach(folders, both).pipe(Effect.map((placed) => placed.flat()))
   const loose = fragmentary
     ? locations(input.command, analysis.dialect, process.platform, input.cwd.absolute, input.shell, true)
     : []
@@ -444,8 +444,8 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     text: input.command,
     ctx,
     cwd: input.cwd,
-    directories: read(directories),
-    loose: read(loose.filter((folder) => !directories.includes(folder))),
+    directories: yield* read(directories),
+    loose: yield* read(loose.filter((folder) => !directories.includes(folder))),
     writable: input.writable,
   })
   // A plain word of the command that a link in an untrusted project leads out of it, such as `cfg/orbit.json` in
@@ -454,23 +454,15 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     ...(ps ? words(analysis) : yield* ShellParse.operands(input.command, input.shell)),
     ...(fragmentary ? [...fragmentWords(input.command, ps), ...fragmentWords(input.command, ps, true)] : []),
   ]
-  // A word is placed where the shell opens it: bash follows a link before a later `..`, PowerShell's cmdlets climb by the
-  // name. pwsh on Linux and macOS starts a program that is no cmdlet (`cat`, `rm`) with the word as written, so the system
-  // follows the link there: such a word is placed both ways, and the stricter answer wins (class 3).
+  // pwsh on Linux and macOS starts a program that is no cmdlet (`cat`, `rm`) with the word as written, so its words are
+  // placed too, as every word is: both ways, and the stricter answer wins (class 3).
   const opened =
     ps && process.platform !== "win32"
       ? analysis.commands.flatMap((command) =>
           command.source && (command.application || !command.head.includes("-")) ? argumentWords(command.source) : [],
         )
       : []
-  const escaped = yield* access.escaped([
-    ...(yield* Effect.forEach(literal, (operand) =>
-      ps
-        ? Effect.succeed(FileAccess.resolvePath(input.cwd.absolute, native(operand)))
-        : access.opens(input.cwd.absolute, operand),
-    )),
-    ...(yield* Effect.forEach(opened, (operand) => access.opens(input.cwd.absolute, native(operand)))),
-  ])
+  const escaped = yield* access.escaped(yield* read([...literal, ...opened]))
   const folders = access.externalRequest([input.cwd, ...gathered.external, ...escaped], input.base)
   const external = folders && { ...folders, shell: true }
   const requested = request(analysis, input.command, scanned, gathered.findings)
@@ -538,7 +530,8 @@ const GIT_DIR = /(?:^|[\s;&|(])(?:export\s+)?GIT_DIR=("[^"]*"|'[^']*'|[^\s;&|)]*
 // Walks from each folder git could start in up to the root, as git's discovery does, and reports a folder that looks like
 // a repository but is not a normal checkout, a `.git` file that points somewhere unverified, and a git directory named on the
 // command line. It only stats and reads small `.git` files. It never runs git and never opens a share (class 1, 5, 6).
-const probeGit = Effect.fnUntraced(function* (all: Level[], workdir: string) {
+const probeGit = Effect.fnUntraced(function* (all: Level[], workdir: string, ctx: Context) {
+  const access = yield* FileAccess.Service
   const trust = yield* ProjectTrust.Service
   const fs = yield* FSUtil.Service
   const found: NonNullable<ShellSafety.GuardFacts["bare"]> = []
@@ -561,23 +554,34 @@ const probeGit = Effect.fnUntraced(function* (all: Level[], workdir: string) {
   const dynamic = all.some((level) =>
     [...level.text.matchAll(GIT_DIR)].some((match) => /[$`(]/.test(match[1]!.replace(/^(["'])(.*)\1$/, "$2"))),
   )
+  // A folder git starts in, or a git directory named from one, is placed by its name here and, below, where the system
+  // opens it, links followed before a later `..` (class 3).
+  const climbs: { trails: readonly ShellPaths.Trail[]; value: string; named: boolean }[] = []
   all.forEach((level) => {
-    level.analysis.paths.scopes.forEach((scope) => bases.push(...scope.bases))
+    level.analysis.paths.scopes.forEach((scope) => {
+      bases.push(...scope.bases)
+      climbs.push({ trails: scope.trails, value: ".", named: false })
+    })
     level.analysis.commands.forEach((command, index) => {
       if (!gitProgram(command)) return
-      const scope = level.analysis.paths.scopes[index]?.bases ?? [workdir]
+      const scope = level.analysis.paths.scopes[index] ?? { bases: [workdir], trails: [{ from: workdir, path: "" }] }
       const words = command.argv.slice(command.argv.length - command.inner.length + 1)
+      const name = (value: string) => {
+        scope.bases.forEach((base) => named.push({ base, value }))
+        climbs.push({ trails: scope.trails, value, named: true })
+      }
       for (let at = 0; at < words.length; at++) {
         const word = words[at]!
         if (!word.value.startsWith("-")) break
         const next = words[at + 1]
         if (word.value === "-C" && next?.literal) {
-          bases.push(...scope.map((base) => path.resolve(base, next.value)))
+          bases.push(...scope.bases.map((base) => path.resolve(base, next.value)))
+          climbs.push({ trails: scope.trails, value: next.value, named: false })
           at++
         } else if (word.value.startsWith("--git-dir=") && word.literal) {
-          scope.forEach((base) => named.push({ base, value: word.value.slice("--git-dir=".length) }))
+          name(word.value.slice("--git-dir=".length))
         } else if (word.value === "--git-dir" && next?.literal) {
-          scope.forEach((base) => named.push({ base, value: next.value }))
+          name(next.value)
           at++
         } else if (["-c", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source", "--shallow-file"].includes(word.value)) at++
       }
@@ -587,6 +591,13 @@ const probeGit = Effect.fnUntraced(function* (all: Level[], workdir: string) {
       .filter((value) => !/[$`(]/.test(value))
       .forEach((value) => named.push({ base: workdir, value }))
   })
+  yield* Effect.forEach(climbs, (item) =>
+    Effect.forEach(item.trails, (trail) => access.opens(trail.from, ShellPaths.along(trail, item.value, ctx).path)).pipe(
+      Effect.map((found) =>
+        found.forEach((place) => (item.named ? named.push({ base: workdir, value: place }) : bases.push(place))),
+      ),
+    ),
+  )
 
   const own = new Map<string, string>()
   // Whether the `.git` of a folder is a normal repository directory.

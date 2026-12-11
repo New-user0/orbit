@@ -46,11 +46,12 @@ export type Operand = {
   /** Absolute places the spelling may name, joined lexically with each base. Empty for a dynamic, share or device operand. */
   candidates: string[]
   /**
-   * The spelling, before it is joined to a base, when a POSIX shell climbs with `..` in it. The system follows a link
-   * before it applies a later `..`, which the lexical candidates cannot know, so the guard places it on the disk from each
-   * base (`FileAccess.opens`). Absent on Windows, in PowerShell, and for a spelling with no `..` or no candidates.
+   * The spellings of the word that climb with `..`, each from a folder the shell may be in, as written: `from` is an
+   * absolute folder and `path` the spelling from it, folder changes and all. The candidates apply `..` to the name; the
+   * system, Git Bash, `cd -P` and `set -P` follow a link before a later `..`, so the guard also places each climb on the
+   * disk (`FileAccess.opens`) and checks both. Absent when no spelling of the word climbs, or it has no candidates.
    */
-  climb?: string
+  climbs?: Trail[]
   /**
    * The analysis only guesses that the word is a path: it is a word of a read command whose program may take it as
    * text, such as a `grep` pattern or a `git` revision. Absent for a word the program opens as a file.
@@ -58,6 +59,9 @@ export type Operand = {
   guess?: true
   flags: Flag[]
 }
+
+/** A folder the shell may be in, or a word from it, as spelled: an absolute folder and the spelling from it. */
+export type Trail = { from: string; path: string }
 
 export type Reason =
   | "option"
@@ -84,8 +88,12 @@ export type Facts = {
   links: boolean
   /** Whether accept-edits may allow the input once the guard has judged every operand. */
   fileEdit: boolean
-  /** By command index: the folders a relative spelling may resolve from when that command starts, and whether an earlier directory change led somewhere unknown. */
-  scopes: { bases: string[]; lost: boolean }[]
+  /**
+   * By command index: the folders a relative spelling may resolve from when that command starts, by name (`bases`) and
+   * as spelled (`trails`, whose `..` the guard also places on the disk), and whether an earlier directory change led
+   * somewhere unknown.
+   */
+  scopes: { bases: string[]; trails: Trail[]; lost: boolean }[]
 }
 
 export function empty(): Facts {
@@ -108,6 +116,11 @@ type State = {
   /** `HOME` is assigned in the input, so a `~` is not the home folder. */
   homeChanged: boolean
   bases: string[]
+  /**
+   * The same folders as spelled from the working folder, `..` kept. A folder change keeps both views whatever its options
+   * (`cd -P`, `cd -L`, an earlier `set -P`) say, since they only choose which of the two the shell uses.
+   */
+  trails: Trail[]
   /** An earlier directory change leads somewhere unknown. */
   lost: boolean
   /** An earlier command maps a drive letter (New-PSDrive), so a drive path may lead anywhere. */
@@ -131,7 +144,7 @@ function start(ctx: Context, powershell: boolean, homeChanged: boolean): State {
   const set = ctx.env.HOME
   // Git Bash may set HOME; PowerShell's `~` is its own $HOME, the profile folder, whatever HOME says.
   const home = !powershell && set !== undefined && set !== "" && ctx.path.isAbsolute(set) ? set : ctx.home
-  return { ctx, powershell, home, homeChanged, bases: [ctx.cwd], lost: false, drives: false, facts: empty() }
+  return { ctx, powershell, home, homeChanged, bases: [ctx.cwd], trails: [{ from: ctx.cwd, path: "" }], lost: false, drives: false, facts: empty() }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -145,6 +158,11 @@ function show(text: string) {
 }
 
 function operand(state: State, input: Input): Operand {
+  return located(state, input).operand
+}
+
+// The operand of a word, and every spelling of it from the folders the shell may be in, for a folder change to extend.
+function located(state: State, input: Input) {
   const ctx = state.ctx
   const win = ctx.platform === "win32"
   // PowerShell opens a path as Windows does: it knows nothing of Git Bash, Cygwin or WSL drive spellings (`/c/x` is `\c\x`
@@ -227,7 +245,11 @@ function operand(state: State, input: Input): Operand {
   const candidates = closed
     ? []
     : [...new Set(state.bases.map((base) => (plain ? FSUtil.windowsTrim(ctx.path.resolve(base, place), ctx.platform) : FSUtil.resolveFrom(base, place, state.home, ctx.platform))))]
-  return {
+  // Every spelling of the word from each folder the shell may be in, as written. Those with a `..` are placed on the disk
+  // too, on every platform and in every shell (the coordinator's decision of 11 Dec): no branch picks one placement.
+  const trails = closed ? [] : distinct(state.trails.map((trail) => along(trail, place, ctx)))
+  const climbs = trails.filter((trail) => trail.path.split(win || state.powershell ? /[\\/]/ : "/").includes(".."))
+  const made: Operand = {
     command: input.command,
     role: input.role,
     via: input.via ?? "argument",
@@ -236,11 +258,38 @@ function operand(state: State, input: Input): Operand {
     ...(prefix === undefined ? {} : { prefix: show(prefix) }),
     bases: [...state.bases],
     candidates,
-    ...(!closed && !win && !state.powershell && place.split("/").includes("..") ? { climb: place } : {}),
+    ...(climbs.length > 0 ? { climbs } : {}),
     ...(input.guess ? { guess: true as const } : {}),
     flags: [...flags],
   }
+  return { operand: made, trails }
 }
+
+/** `word` spelled from a folder the shell may be in, as `FileAccess.opens` takes it: an absolute word stands alone. */
+export function along(trail: Trail, word: string, ctx: Context): Trail {
+  const alone = trail.path === "" || ctx.path.isAbsolute(FSUtil.windowsPath(word, ctx.platform))
+  return { from: trail.from, path: alone ? word : `${trail.path}/${word}` }
+}
+
+function distinct(trails: Trail[]) {
+  return trails.filter((trail, index) => trails.findIndex((other) => other.from === trail.from && other.path === trail.path) === index)
+}
+
+// A folder change to a word: the shell is then in one of the places the word names, by name or as spelled, or still where
+// it was (the change may fail). A word that cannot be placed leaves later relative paths unknown. Each change can double
+// the folders the shell may be in, so past `FOLDERS` of them later relative paths are unknown too, and asked about.
+function move(state: State, input: Input, record: boolean) {
+  const found = located(state, input)
+  if (record) state.facts.files.push(found.operand)
+  if (found.operand.form !== "literal" || found.operand.candidates.length === 0) return void (state.lost = true)
+  const bases = [...new Set([...state.bases, ...found.operand.candidates])]
+  const trails = distinct([...state.trails, ...found.trails])
+  if (bases.length > FOLDERS || trails.length > FOLDERS) return void (state.lost = true)
+  state.bases = bases
+  state.trails = trails
+}
+
+const FOLDERS = 64
 
 // The folder before the first wildcard, "." when none, or the whole path when `..` follows a wildcard (the wildcard may
 // then stand for a folder that the climb leaves, so the folder part alone would hide where the path ends up).
@@ -661,7 +710,7 @@ export function bash(input: BashInput): Facts {
   // the command reads are still read, so `cat /etc/shadow > notes` reports both.
   const verdicts = input.commands.map((command) => bareVerdict(input.commands, command, ctx))
   input.commands.forEach((command, index) => {
-    state.facts.scopes[index] = { bases: [...state.bases], lost: state.lost }
+    state.facts.scopes[index] = { bases: [...state.bases], trails: [...state.trails], lost: state.lost }
     const verdict = verdicts[index]
     const name = headName(command.inner[0] ?? "", ctx)
     if (verdict.ok) reads(state, index, verdict.reads, guessed(name))
@@ -670,7 +719,8 @@ export function bash(input: BashInput): Facts {
     const words = command.argv.slice(command.argv.length - command.inner.length + 1)
     if (DIRECTORY.has(name)) {
       if (!(input.dropped && index === 0)) state.facts.directoryChanges++
-      change(state, index, name, words)
+      // A change the read-only check refused (an option such as `-P`) reported no read, so its target is recorded here.
+      change(state, index, name, words, !verdict.ok)
     } else if (name === "xargs" && words.some((item) => PATH_COMMANDS.has(item.value))) refuse(state, index, "stdin")
     else if (PATH_COMMANDS.has(name)) {
       const sink: Sink = (role, item) => void word(state, index, role, item)
@@ -810,7 +860,7 @@ function headName(raw: string, ctx: Context) {
 }
 
 // `cd`, `pushd` and `popd`. A literal target adds a base; anything the text cannot place leaves later relative paths unknown.
-function change(state: State, index: number, name: string, words: Word[]) {
+function change(state: State, index: number, name: string, words: Word[], record: boolean) {
   const ctx = state.ctx
   if (name === "popd") return void (state.lost = true)
   const targets = words.filter((item, at) => !(at < 2 && (item.value === "--" || /^-[LPe@]+$/.test(item.value))))
@@ -818,18 +868,12 @@ function change(state: State, index: number, name: string, words: Word[]) {
   if (!target) {
     // `cd` goes home; `pushd` with nothing swaps the top two folders.
     if (name === "pushd") return void (state.lost = true)
-    return place(state, index, { value: "~", literal: true, quoted: false, glob: false, arithmetic: false, tilde: true })
+    return move(state, { command: index, role: "read", text: "~", literal: true, tilde: true }, record)
   }
   const text = target.value
   const search = (ctx.env.CDPATH ?? "") !== "" && !/^(?:\.\.?\/|\/)/.test(text) && !text.startsWith("~")
   if (targets.length > 1 || text === "-" || /^[+-]\d+$/.test(text) || !target.literal || target.glob || search) return void (state.lost = true)
-  place(state, index, target)
-}
-
-function place(state: State, index: number, target: Word) {
-  const probe = operand(state, { command: index, role: "read", text: target.value, literal: target.literal, glob: target.glob, tilde: target.tilde })
-  if (probe.form !== "literal" || probe.candidates.length === 0) return void (state.lost = true)
-  state.bases = [...new Set([...state.bases, ...probe.candidates])]
+  move(state, { command: index, role: "read", text: target.value, literal: target.literal, glob: target.glob, tilde: target.tilde }, record)
 }
 
 // The file-system commands accept-edits allows: every command of the input is one of them, run directly (no wrapper, no
@@ -933,7 +977,7 @@ export function powershell(input: PowerShellInput): Facts {
   const ctx = input.ctx
   const fed = fedByExpression(input.summary)
   input.commands.forEach((command, index) => {
-    state.facts.scopes[index] = { bases: [...state.bases], lost: state.lost }
+    state.facts.scopes[index] = { bases: [...state.bases], trails: [...state.trails], lost: state.lost }
     reads(state, index, input.reads[index] ?? [])
     const source = command.source
     if (!source || source.placeholder) return
@@ -1084,9 +1128,7 @@ function target(state: State, index: number, head: string, values: Value[], stac
   const only = values.length === 1 ? values[0] : undefined
   if (head === "pop-location" || head === "new-psdrive" || stack || !only || !only.literal || only.text === "-" || only.text === "+")
     return void (state.lost = true)
-  const probe = operand(state, { command: index, role: "read", text: only.text, literal: true })
-  if (probe.form !== "literal" || probe.candidates.length === 0) return void (state.lost = true)
-  state.bases = [...new Set([...state.bases, ...probe.candidates])]
+  move(state, { command: index, role: "read", text: only.text, literal: true }, false)
 }
 
 function redirects(state: State, input: PowerShellInput) {

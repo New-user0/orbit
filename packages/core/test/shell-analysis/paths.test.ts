@@ -292,45 +292,64 @@ describe("forms and flags", () => {
     }
   })
 
-  // permissions-3a (S68, D11): bash follows a link before a later `..`, so a word that climbs keeps its spelling for the
-  // guard to place on the disk. Windows and PowerShell climb by the name, and a word with no `..` needs nothing more.
-  test("a word with .. keeps its spelling for the guard on POSIX", () => {
-    expect(bash("cat lnk/../x").paths.files[0]?.climb).toBe("lnk/../x")
-    expect(bash("cat ~/a/../x").paths.files[0]?.climb).toBe("/home/u/a/../x")
-    expect(bash("cat lnk/x").paths.files[0]?.climb).toBeUndefined()
-    expect(bash("cat lnk/../x", windows()).paths.files[0]?.climb).toBeUndefined()
-    // On Windows a `~/` word that climbs is joined by its name, so the place shown is the folder it names. Mutation: keep
-    // the `..` after `~/` on Windows too (`expandHome` without its platform check), and the raw climb is shown.
-    expect(bash("cat ~/a/../x", windows()).paths.files[0]?.spelled).toBe("C:\\Users\\u\\x")
+  // permissions-3a (coordinator decision of 11 Dec, after review round 3; classes 3 and 4): every word is placed both
+  // ways, on every platform and in every shell. The candidates apply `..` to the name; each spelling of the word from a
+  // folder the shell may be in that climbs with `..` is kept as written (`climbs`), for the guard to place where the
+  // system opens it. A folder change keeps both views whatever its options say (`cd -P`, `set -P`, `cd -L`), and a
+  // `cd` the read-only check refuses still reports its target. The analysis is pure, so the Windows rows run everywhere.
+  // Mutations: drop the climbs on Windows or in PowerShell (the win32 and PowerShell rows lose them); keep only the
+  // working folder's spelling (`state.trails` not extended by a change: the rows after a `cd` lose `lnk/`); do not record
+  // a refused `cd`'s target (the `cd -P` rows lose their first entry); apply `..` in `expandHome` or fd's join (the `~/`
+  // and fd rows lose their climb).
+  test("every word that climbs keeps its spelling from each folder the shell may be in", () => {
+    type Row = [string, ReturnType<typeof linux>, (string | string[])[][]]
+    const placed = (result: ReturnType<typeof bash>) =>
+      result.paths.files.map((item) => [item.spelled, item.candidates, (item.climbs ?? []).map((climb) => climb.path)])
+    const rows: Row[] = [
+      ["cat lnk/../x", linux(), [["lnk/../x", ["/work/x"], ["lnk/../x"]]]],
+      ["cat lnk/../x", windows(), [["lnk/../x", ["C:\\work\\x"], ["lnk/../x"]]]],
+      ["cat lnk/x", linux(), [["lnk/x", ["/work/lnk/x"], []]]],
+      ["cat lnk/x", windows(), [["lnk/x", ["C:\\work\\lnk\\x"], []]]],
+      ["cat ~/a/../x", linux(), [["/home/u/a/../x", ["/home/u/x"], ["/home/u/a/../x"]]]],
+      ["cat ~/a/../x", windows(), [["C:\\Users\\u\\a/../x", ["C:\\Users\\u\\x"], ["C:\\Users\\u\\a/../x"]]]],
+      ...[linux(), windows()].flatMap((ctx): Row[] => {
+        const work = ctx.cwd
+        const at = (name: string) => ctx.path.join(work, name)
+        return [
+          ["cd -P lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["set -P; cd lnk/..; cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["cd lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["pushd lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["cd lnk && cat ../x", ctx, [["lnk", [at("lnk")], []], ["../x", [ctx.path.join(ctx.path.dirname(work), "x"), at("x")], ["../x", "lnk/../x"]]]],
+          ["cd -P lnk/.. && echo x > notes", ctx, [["lnk/..", [work], ["lnk/.."]], ["notes", [at("notes")], ["lnk/../notes"]]]],
+          // An absolute word stands alone after a change.
+          ["cd lnk/.. && cat /abs/x", ctx, [["lnk/..", [work], ["lnk/.."]], ["/abs/x", [ctx.path.resolve(work, "/abs/x")], []]]],
+        ]
+      }),
+      ["fd --base-directory lnk x ../leak", linux(), [["lnk", ["/work/lnk"], []], ["lnk/../leak", ["/work/leak"], ["lnk/../leak"]]]],
+      ["fd --base-directory lnk x ../leak", windows(), [["lnk", ["C:\\work\\lnk"], []], ["lnk\\../leak", ["C:\\work\\leak"], ["lnk\\../leak"]]]],
+    ]
+    for (const [text, ctx, expected] of rows) expect([text, ctx.platform, placed(bash(text, ctx))]).toEqual([text, ctx.platform, expected])
+    // PowerShell, on Windows and on Linux, the same.
+    expect(placed(powershell("Remove-Item a\\..\\..\\x", pwsh()))).toEqual([["a\\..\\..\\x", ["C:\\x"], ["a\\..\\..\\x"]]])
+    expect(placed(powershell("Remove-Item a\\..\\..\\x", pwshLinux()))).toEqual([["a/../../x", ["/x"], ["a/../../x"]]])
   })
 
-  // fd changes into its base directory, following a link there, before it opens a relative path, so on POSIX a path
-  // joined onto the base that climbs keeps its spelling for the guard. Windows joins by the name. Mutation: join the base
-  // and the path with `path.join` on every platform; the POSIX rows lose their climb.
-  test("an fd path that climbs after its base directory keeps its spelling on POSIX", () => {
-    const climbs = (text: string, ctx = linux()) =>
-      bash(text, ctx).paths.files.map((item) => [item.spelled, item.climb ?? null])
-    expect(climbs("fd --base-directory lnk x ../leak")).toEqual([
-      ["lnk", null],
-      ["lnk/../leak", "lnk/../leak"],
-    ])
-    expect(climbs("fd --base-directory=lnk x ../leak")).toEqual([
-      ["lnk", null],
-      ["lnk/../leak", "lnk/../leak"],
-    ])
-    expect(climbs("fd --base-directory a/../lnk x leak")).toEqual([
-      ["a/../lnk", "a/../lnk"],
-      ["a/../lnk/leak", "a/../lnk/leak"],
-    ])
-    // The controls: a path that does not climb is joined as before, and Windows joins by the name.
-    expect(climbs("fd --base-directory lnk x leak")).toEqual([
-      ["lnk", null],
-      ["lnk/leak", null],
-    ])
-    expect(climbs("fd --base-directory lnk x ../leak", windows())).toEqual([
-      ["lnk", null],
-      ["leak", null],
-    ])
+  // Each folder change can double the folders the shell may be in (it keeps the old one, as the change may fail), by name
+  // and as spelled. Unbounded, the work doubles with each change (16 changes took 20 s on Windows). Past 64 folders a
+  // later relative word cannot be placed, and is asked about; six changes still fit. Mutation: drop the bound in `move`
+  // (the seventh and twelfth changes' word is literal). Twelve changes stay quick unbounded, so the mutation cannot hang
+  // the test runner.
+  test("the folders the shell may be in are bounded", () => {
+    const last = (changes: number, target: (index: number) => string) => {
+      const item = bash(`${Array.from({ length: changes }, (_, index) => `cd ${target(index)}`).join("; ")}; cat x`).paths.files.at(-1)
+      return [item?.form, item?.flags.includes("directory") ?? false]
+    }
+    for (const target of [(index: number) => `d${index}`, (index: number) => `d${index}/..`]) {
+      expect(last(6, target)).toEqual(["literal", false])
+      expect(last(7, target)).toEqual(["dynamic", true])
+      expect(last(12, target)).toEqual(["dynamic", true])
+    }
   })
 
   test("what is shown has control and bidi characters replaced", () => {

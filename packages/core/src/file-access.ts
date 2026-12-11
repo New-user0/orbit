@@ -128,9 +128,10 @@ export interface Interface {
    */
   readonly escaped: (files: readonly string[]) => Effect.Effect<readonly Target[], FSUtil.Error | ToolFailure>
   /**
-   * Where a shell opens `input` from `directory`. A POSIX system follows each link before it applies a later `..`, so
-   * `lnk/../x` is `x` beside where `lnk` leads, not beside `lnk`: the folder before each `..` is followed as
-   * `ProjectTrust.leads` follows it. On Windows `..` is applied to the name, so it is `resolvePath`'s place.
+   * Where the system opens `input` from `directory` when it follows each link before it applies a later `..`, as a POSIX
+   * system, Git Bash, `cd -P` and `set -P` do: `lnk/../x` is `x` beside where `lnk` leads, not beside `lnk`. The folder
+   * before each `..` is followed as `ProjectTrust.leads` follows it, on every platform; `resolvePath` gives the other
+   * placement, by the name, and the shell guard checks both.
    */
   readonly opens: (directory: string, input: string) => Effect.Effect<string>
   /**
@@ -556,10 +557,15 @@ const layer = Layer.effect(
     })
 
     const opens = Effect.fn("FileAccess.opens")(function* (directory: string, input: string) {
-      const parts = input.split("/")
+      const parts = input.split(process.platform === "win32" ? /[\\/]/ : "/")
       const first = parts.indexOf("..")
-      if (process.platform === "win32" || first === -1) return resolvePath(directory, input)
-      const start = resolvePath(directory, parts.slice(0, first).join("/") || (input.startsWith("/") ? "/" : "."))
+      if (first === -1) return resolvePath(directory, input)
+      // The spelling before the first `..`, each part with its separator, so a root (`/`, `C:/`, `/c/`) stays a root.
+      const head = parts
+        .slice(0, first)
+        .map((part) => `${part}/`)
+        .join("")
+      const start = resolvePath(directory, head === "" ? "." : head)
       return yield* Effect.reduce(parts.slice(first), () => start, (folder, part) => {
         // A walk that gave up has no place to climb from: it stays unresolved, which no tool opens.
         if (LinkShare.isUnresolved(folder) || part === "" || part === ".") return Effect.succeed(folder)

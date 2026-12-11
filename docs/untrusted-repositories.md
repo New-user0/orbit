@@ -4873,8 +4873,9 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   a session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` has
   each file tool's place also decided under the folder's real spelling, as a lead that a deny or an ask meets and an
   allow does not ("permissions-3a test 12", FU-M3-058; `FSUtil.Service.resolve` now gives long names, FU-M3-125); a
-  shell word on Linux or macOS that climbs with `..` after a link is placed where the system opens it, the link followed
-  first (`FileAccess.opens`, "a link followed by ..", FU-M3-325; Windows climbs by the name, so it stays lexical there);
+  shell word that climbs with `..` after a link is placed both by its name and where the system opens it, the link
+  followed first, on every platform and in every shell, and the folder a command changes to is tracked both ways
+  (`FileAccess.opens`, "a link followed by ..", FU-M3-325; `permission/shell-climb.test.ts`);
   and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder

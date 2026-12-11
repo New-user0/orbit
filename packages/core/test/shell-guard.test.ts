@@ -280,37 +280,72 @@ describe("ShellGuard.facts: places", () => {
   )
 })
 
-// permissions-3a (coordinator decision of 11 Dec, class 3): bash's `cd` applies `..` to the name (`-L`), so
-// `cd lnk/../..` goes to the folder above the project, while the system, following `lnk` first, lands in `deep`. A
-// folder change is placed both ways and the stricter answer wins: the folder bash goes to is asked about, and the place
-// the system opens (where `cd -P` goes) is judged too. `lnk` leads to `deep/a/b`, inside the project; `out` leads to
-// `outside/a`. Mutations: place a folder change only where the system opens it (the `lnk` rows lose their folder); place
-// it only by its name (the `deep` row loses it and the `out` row its folder).
-describe("ShellGuard.facts: a folder change that climbs after a link (POSIX)", () => {
-  ;(win ? it.live.skip : it.live)("is judged where bash goes and where the system opens it", () =>
+// permissions-3a (coordinator decision of 11 Dec, after review round 3; classes 3 and 4): every word, and every folder
+// the shell may be in, is placed both ways, on every platform: by its name, where `..` drops the part before it (bash's
+// `cd`, PowerShell), and where the system opens it, links followed before a later `..` (the kernel, Git Bash, `cd -P`,
+// `set -P`). The stricter answer wins. A link to a folder is a junction on Windows, so every row runs there too. `lnk`
+// leads to `deep/a/b`, inside the project; `olnk` leads to `outside/deep`; `plain` is a real folder. Each row names the
+// folders asked about and, for a command that runs git, what the bare-repository probe found (`outside` looks like a bare
+// repository).
+// Mutations: place a word only where the system opens it (the guard without `candidates` when it climbs): the
+// `lnk/../..` rows lose `above`; place it only by its name (the guard without `climbs`): every `olnk` row loses
+// `outside`; do not record a `cd` the read-only check refuses (`record` false): the `cd -P olnk/..` row loses it; keep
+// only the working folder's spelling through a change: the rows after a `cd`, `pushd` or `set -P; cd` lose `outside`;
+// place git's folders by name only (`probeGit` without its climbs): the git rows find nothing.
+describe("ShellGuard.facts: every word and folder is placed both ways", () => {
+  it.live("is judged by its name and where the system opens it", () =>
     Effect.gen(function* () {
       const { tmp, project, outside } = yield* layout
       yield* Effect.promise(async () => {
+        await repository(project)
         await fs.mkdir(path.join(project, "deep", "a", "b"), { recursive: true })
-        await fs.mkdir(path.join(outside, "a"))
+        await fs.mkdir(path.join(project, "plain"))
+        await fs.mkdir(path.join(outside, "deep"))
+        await fs.mkdir(path.join(outside, "objects"))
+        await fs.mkdir(path.join(outside, "refs"))
+        await fs.writeFile(path.join(outside, "HEAD"), "ref: x\n")
         await link(path.join(project, "deep", "a", "b"), path.join(project, "lnk"))
-        await link(path.join(outside, "a"), path.join(project, "out"))
+        await link(path.join(outside, "deep"), path.join(project, "olnk"))
       })
       const real = (file: string) => Effect.promise(() => fs.realpath(file))
       const above = AbsolutePath.make(yield* real(tmp))
+      const out = AbsolutePath.make(yield* real(outside))
+      const outDeep = AbsolutePath.make(yield* real(path.join(outside, "deep")))
       const deep = yield* real(path.join(project, "deep"))
+      const rows: [string, AbsolutePath[], string[]][] = [
+        // The controls: the folder above the project, named without a link, and a real folder.
+        ["cd ..", [above], []],
+        ["cat plain/../x", [], []],
+        ["cd -P plain/.. && cat x", [], []],
+        ["git -C plain/.. status", [], []],
+        // By its name `lnk/../..` is above the project, where bash's `cd` goes; the system stays inside.
+        ["cd lnk/../..", [above], []],
+        // `ls` lists the folder as a file of the one above it, from either folder the shell may be in.
+        ["cd lnk/../.. && ls", [above, AbsolutePath.make(path.dirname(above))], []],
+        // By its name `olnk/..` is the project; the system opens `outside`.
+        ["cat olnk/../x", [out], []],
+        ["cd olnk/..", [out], []],
+        ["cd -P olnk/..", [out], []],
+        ["cd -P olnk/.. && cat x", [out], []],
+        ["cd -L olnk/.. && cat x", [out], []],
+        ["set -P; cd olnk/..; cat x", [out], []],
+        ["pushd olnk/.. && cat x", [out], []],
+        // `olnk` itself leads out; `../x` is above the project from where the shell was, and in `outside` from the link.
+        ["cd olnk && cat ../x", [outDeep, above, out], []],
+        ["cd -P olnk/.. && echo x > notes", [out], []],
+        ["cd -P olnk/.. && git status", [out], ["indicators"]],
+        ["git -C olnk/.. status", [], ["indicators"]],
+        ["git --git-dir=olnk/../.git status", [], ["git-dir"]],
+      ]
       yield* Effect.gen(function* () {
-        // The control: the folder above the project, named without a link.
-        expect(directories(yield* facts("cd ..", { cwd: project }))).toEqual([above])
-        expect(directories(yield* facts("cd lnk/../..", { cwd: project }))).toEqual([above])
-        expect(directories(yield* facts("cd lnk/../.. && ls", { cwd: project }))).toContain(above)
-        // The place the system opens is judged as well: `deep`, inside the project, asks nothing of its own.
-        const both = yield* facts("cd lnk/../..", { cwd: project })
-        expect(both.places[0]?.real).toEqual([above, deep])
-        // By its name `out/..` is the project, but the system opens `outside`: that folder is asked about.
-        expect(directories(yield* facts("cd out/..", { cwd: project }))).toEqual([
-          AbsolutePath.make(yield* real(outside)),
-        ])
+        const seen: unknown[] = []
+        for (const [command] of rows) {
+          const found = yield* facts(command, { cwd: project })
+          seen.push([command, [...new Set(directories(found))], found.bare.map((item) => item.why)])
+        }
+        expect(seen).toEqual(rows)
+        // Both places of a word are judged: `deep`, inside the project, asks nothing of its own.
+        expect((yield* facts("cd lnk/../..", { cwd: project })).places[0]?.real).toEqual([above, deep])
       }).pipe(provide(project, true))
     }),
   )
@@ -1584,13 +1619,14 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
   )
 })
 
-// permissions-3a (§2a C, D11, FU-M3-325): a POSIX shell follows a link before it applies a later `..`, so a word that
-// climbs is placed where the system opens it, not where its name points. `lnk` leads to `inner/sub`, so `lnk/../leak`
-// is `inner/leak`, a link out of the project, where by its name it is `leak`, which is not there. Windows climbs by the
-// name, so these rows are POSIX only but one, which pins that. Mutations: place the words for `FileAccess.escaped` by
-// name (the untrusted row fails); expand `~/` with `path.join` (the home row fails); place PowerShell's words as bash's
-// (the PowerShell row fails); start a climb from the root at the shell's folder (the root row fails); climb from an
-// unresolved walk (the loop row fails); follow links on Windows too (the Windows row fails).
+// permissions-3a (§2a C, D11, FU-M3-325, and the coordinator decision of 11 Dec after review round 3): the system, Git
+// Bash and `cd -P` follow a link before they apply a later `..`, so a word that climbs is placed where the system opens
+// it as well as where its name points, on every platform and in every shell, and the stricter answer wins. `lnk` leads
+// to `inner/sub` (a junction on Windows), so `lnk/../leak` is `inner/leak`, a link out of the project, where by its name
+// it is `leak`, which is not there. Mutations: place the words for `FileAccess.escaped` by name (the untrusted rows
+// fail); expand `~/` with `path.join` (the home row fails); place PowerShell's words by name only (the PowerShell rows
+// fail); start a climb from the root at the shell's folder (the root row fails); climb from an unresolved walk (the loop
+// row fails); follow no link on Windows (`FileAccess.opens` by the name there: the rows fail on Windows).
 describe("ShellGuard.prepare: a word that climbs after a link", () => {
   // The PowerShell row reads PowerShell's own parse, so it needs a host; it skips where there is none.
   const pwsh = Bun.which("pwsh") ?? undefined
@@ -1630,11 +1666,11 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
     return { project, outside, home }
   })
 
-  ;(win ? it.live.skip : it.live)("a word no command reads is asked about where it lands (untrusted)", () =>
+  it.live("a word no command reads is asked about where it lands (untrusted)", () =>
     Effect.gen(function* () {
       const { project, outside, home } = yield* climbing
       const prepared = yield* prepare("echo lnk/../leak/secret", project, home, false)
-      expect(prepared.external?.escaped).toEqual([`${outside}/*`])
+      expect(prepared.external?.escaped).toEqual([slash(path.join(outside, "*"))])
       // The control: the same word without the climb names a place in the project.
       expect((yield* prepare("echo lnk/leak/secret", project, home, false)).external?.escaped).toBeUndefined()
     }),
@@ -1645,18 +1681,18 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
   // change is asked about, as for the control that spells `inner/leak` itself. `lnk/leak` stays in the project. Mutation:
   // join the base and the path by name (`path.join` in `searched`); the climbing rows are placed at `leak`, which is
   // not there, and nothing is asked about.
-  ;(win ? it.live.skip : it.live)("an fd path that climbs after its base directory is placed where fd opens it (untrusted)", () =>
+  it.live("an fd path that climbs after its base directory is placed where fd opens it (untrusted)", () =>
     Effect.gen(function* () {
       const { project, outside, home } = yield* climbing
       const placed = (command: string) =>
         prepare(command, project, home, false).pipe(
           Effect.map((prepared) => ({
             external: prepared.external?.resources,
-            read: prepared.requests.some((request) => request.action === "Read" && request.resources.includes(outside)),
+            read: prepared.requests.some((request) => request.action === "Read" && request.resources.some((resource) => slash(resource) === slash(outside))),
           })),
         )
       const control = yield* placed("fd --base-directory inner x leak")
-      expect(control).toEqual({ external: [`${path.dirname(outside)}/*`], read: true })
+      expect(control).toEqual({ external: [slash(path.join(path.dirname(outside), "*"))], read: true })
       expect([
         yield* placed("fd --base-directory lnk x ../leak"),
         yield* placed("fd --base-directory=lnk x ../leak"),
@@ -1688,31 +1724,19 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
     }),
   )
 
-  // Windows applies `..` to the name, so a word climbs by its name after a junction too: `lnk/../leak/secret` is
-  // `leak/secret`, which is not there. The control reads the junction out by its own name.
-  ;(win ? it.live : it.live.skip)("on Windows a word climbs by its name after a junction (untrusted)", () =>
-    Effect.gen(function* () {
-      const { project, outside, home } = yield* climbing
-      expect((yield* prepare("echo inner/leak/secret", project, home, false)).external?.escaped).toEqual([
-        slash(path.join(outside, "*")),
-      ])
-      expect((yield* prepare("echo lnk/../leak/secret", project, home, false)).external).toBeUndefined()
-    }),
-  )
-
-  // PowerShell applies `..` to the name before the system sees the path, on Linux and macOS too (pwsh 7 there reads
-  // `lnk/../leak/secret` as `leak/secret`), so its word is where the name points, which is not there. The control reads
-  // the link out by its own name, so the row is not passed by a parse that gave no words.
-  ;(win || !pwsh ? it.live.skip : it.live)("a PowerShell word climbs by its name (untrusted)", () =>
+  // PowerShell applies `..` to the name before the system sees the path, but the word is placed where the system would
+  // open it too, and the stricter answer wins, on every platform. The control reads the link out by its own name, so the
+  // row is not passed by a parse that gave no words.
+  ;(!pwsh ? it.live.skip : it.live)("a PowerShell word is placed both ways (untrusted)", () =>
     Effect.gen(function* () {
       const { project, outside, home } = yield* climbing
       yield* Effect.promise(() => pwshStarted(pwsh!))
-      expect((yield* prepare("Get-Content inner/leak/secret", project, home, false, "pwsh")).external?.escaped).toEqual([
-        `${outside}/*`,
+      const escaped = (command: string) =>
+        prepare(command, project, home, false, "pwsh").pipe(Effect.map((prepared) => prepared.external?.escaped))
+      expect([yield* escaped("Get-Content inner/leak/secret"), yield* escaped("Get-Content lnk/../leak/secret")]).toEqual([
+        [slash(path.join(outside, "*"))],
+        [slash(path.join(outside, "*"))],
       ])
-      expect(
-        (yield* prepare("Get-Content lnk/../leak/secret", project, home, false, "pwsh")).external,
-      ).toBeUndefined()
     }),
   )
 
@@ -1734,8 +1758,9 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
   )
 
   // The read-only check expands `~/` from the home folder of the process, which the core tests make a folder of their
-  // own, so the row's links live in a scoped folder there.
-  ;(win ? it.live.skip : it.live)("a read through ~/ that climbs after a link is placed where it lands", () =>
+  // own, so the row's links live in a scoped folder there. The word is asked about where it lands, `real`, and by its
+  // name, the scoped folder itself.
+  it.live("a read through ~/ that climbs after a link is placed where it lands", () =>
     Effect.gen(function* () {
       const { project, home } = yield* climbing
       const own = (yield* tmpdirScoped("climb-", os.homedir())).path
@@ -1743,10 +1768,20 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
         await fs.mkdir(path.join(own, "real", "sub"), { recursive: true })
         await link(path.join(own, "real", "sub"), path.join(own, "lnk"))
       })
-      const word = `~/${path.relative(os.homedir(), own)}/lnk/../x`
+      const word = `~/${slash(path.relative(os.homedir(), own))}/lnk/../x`
       const prepared = yield* prepare(`cat ${word}`, project, home, true)
       const real = yield* Effect.promise(() => fs.realpath(path.join(own, "real")))
-      expect([word, prepared.external?.resources]).toEqual([word, [`${real}/*`]])
+      const named = yield* Effect.promise(() => fs.realpath(own))
+      expect([word, prepared.external?.resources?.toSorted()]).toEqual([
+        word,
+        [slash(path.join(named, "*")), slash(path.join(real, "*"))].toSorted(),
+      ])
+      // A command the analysis cannot read (an escaped space) is read by the scanner and in fragments, whose folder
+      // changes are placed both ways too. Mutation: place them by name only (`both` without `opens`: `real` is lost).
+      const scanned = yield* prepare(`cd ${word.slice(0, -2)} && cat a\\ b`, project, home, true)
+      expect(scanned.external?.resources?.toSorted()).toEqual(
+        [slash(path.join(named, "*")), slash(path.join(real, "*"))].toSorted(),
+      )
     }),
   )
 })

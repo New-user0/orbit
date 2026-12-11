@@ -4432,22 +4432,29 @@ cannot be read word by word.
 
 **What to do:** Use the local drive path, or map the share to a drive letter, which is an ordinary path to the rules.
 
-### A shell word that climbs with `..` after a link is checked where it lands
+### A shell word that climbs with `..` after a link is checked both ways
 
-On Linux and macOS, a path in a shell command such as `cat lnk/../secret.txt` is now checked at the place the system
-opens: the link is followed before the `..` is applied, so the deny or ask rules for the folder the link leads to
-decide it. Before, the path was read by its name (`secret.txt` beside `lnk`), so a deny of the real file did not meet
-the command. The file tools still open the path by its name, as before. Windows applies `..` by the name, so nothing
-changes there.
+A path in a shell command that climbs with `..`, such as `cat lnk/../secret.txt`, is now checked at two places: by its
+name, where `..` drops the part before it (`secret.txt` beside `lnk`), and where the system opens it, with the link
+followed before the `..` is applied (`secret.txt` beside the folder `lnk` leads to). The stricter answer wins: a deny
+at either place refuses the command, and a place outside the project at either place is asked about. This holds on
+Linux, macOS and Windows, in bash, Git Bash and PowerShell. Before, Linux and macOS checked only one of the two places
+for most words, and Windows checked the name only, although Git Bash follows a junction or link before a `..`, so
+`cat lnk/../secret.txt` there read a file outside the project with no question and past a deny.
 
-Bash's `cd` applies `..` by the name unless it is given `-P`, so a folder change such as `cd lnk/../..` is checked at
-both places, where bash goes and where the system would open it, and a folder outside the project at either place is
-asked about. In PowerShell on Linux and macOS, a program that is no cmdlet (`cat`, `./tool`) gets its words as
-written, so the system follows the link there too: such a word is checked at both places, and a link out of an
-untrusted project is asked about. A cmdlet's word (`Get-Content lnk/../x`) is still placed by its name, as PowerShell
-applies `..` itself.
+The folder a command changes to is tracked both ways too, through `cd`, `cd -P`, `cd -L`, `pushd` and `Set-Location`,
+whatever an earlier `set -P` said. So `cd -P lnk/.. && cat secret.txt`, `set -P; cd lnk/..; cat secret.txt` and
+`cd lnk && cat ../secret.txt` are checked at the file the system opens, and `cd lnk/../.. && ls` at the folder bash
+goes to as well. The folders git starts in after such a change, and a folder named by `git -C`, are probed both ways.
+Each change may double the folders a command can be in, so after more than 64 of them (seven changes or more) a later
+relative path is no longer placed: it is not known where it leads. The file tools still open a path by its name, as
+before.
 
-**Affects:** Linux and macOS users with Read or Edit deny rules and links in their projects.
+PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
+place the shell does not open: the stricter answer is kept.
+
+**Affects:** Users with Read or Edit deny rules, or folders outside the project, and links or junctions in their
+projects, on every platform.
 
 **What to do:** Nothing.
 

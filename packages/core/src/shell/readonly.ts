@@ -836,16 +836,21 @@ function sound(value: string, ctx: ShellAnalysis.Context) {
   return !splits(value) && !namedProvider(value) && !share(value, ctx)
 }
 
-/**
- * `~` and `~/x` through the injected path module; undefined for a word that is not a plain path. A POSIX shell follows a
- * link before it applies a later `..`, so there a `..` is left for the guard to place (`ShellPaths.Operand.climb`).
- */
+/** `~` and `~/x` through the injected path module; undefined for a word that is not a plain path. */
 export function expandHome(value: string, ctx: ShellAnalysis.Context) {
   if (value === "~") return ctx.home
-  if (ctx.platform !== "win32" && value.startsWith("~/") && value.split("/").includes(".."))
-    return `${ctx.home}/${value.slice(2)}`
-  if (value.startsWith("~/") || (ctx.platform === "win32" && value.startsWith("~\\"))) return ctx.path.join(ctx.home, value.slice(2))
+  if (value.startsWith("~/") || (ctx.platform === "win32" && value.startsWith("~\\"))) return joined(ctx.home, value.slice(2), ctx)
   return value
+}
+
+/**
+ * `file` in `folder`. A `..` is never applied here: the system may follow a link before it, so the spelling keeps it for
+ * the guard to place both ways (`ShellPaths.Operand.climbs`), on every platform.
+ */
+function joined(folder: string, file: string, ctx: ShellAnalysis.Context) {
+  const separator = ctx.platform === "win32" ? /[\\/]/ : /\//
+  const raw = `${folder.replace(new RegExp(`${separator.source}+$`), "")}${ctx.path.sep}${file}`
+  return raw.split(separator).includes("..") ? raw : ctx.path.join(folder, file)
 }
 
 // Anywhere in the word, so `--from-file=//host/share/x` counts. `scheme://` does not: a colon before the slashes.
@@ -960,15 +965,11 @@ function tool(head: string, args: string[], ctx: ShellAnalysis.Context, command?
 function searched(kind: "grep" | "rg" | "fd", scanned: NonNullable<ReturnType<typeof scanFlags>>, ctx: ShellAnalysis.Context) {
   const files = scanned.pattern ? scanned.operands : scanned.operands.slice(1)
   const base = scanned.seen.find((item) => item.name === "--base-directory")?.value
-  // fd changes into its base directory first, so every relative path is under it. On POSIX that change follows a link
-  // before a later `..`, so a join that climbs keeps its spelling for the guard to place (`ShellPaths.Operand.climb`).
+  // fd changes into its base directory first, so every relative path is under it.
   const under = (path: string) => {
     if (base === undefined || path === base) return path
     const home = expandHome(path, ctx)
-    if (ctx.path.isAbsolute(home)) return home
-    const root = expandHome(base, ctx)
-    const raw = `${root.replace(/\/+$/, "")}/${home}`
-    return ctx.platform !== "win32" && raw.split("/").includes("..") ? raw : ctx.path.join(root, home)
+    return ctx.path.isAbsolute(home) ? home : joined(expandHome(base, ctx), home, ctx)
   }
   const reads = [...scanned.reads.map(under), ...files.map(under)]
   if (files.length > 0 || scanned.seen.some((item) => item.name === "--search-path")) return reads
@@ -1305,7 +1306,7 @@ export function powershell(command: ShellAnalysis.Command, ctx: ShellAnalysis.Co
     // With /C: or /G: every word is a file; otherwise the first word is the search text. A /D: list is each file's base, but findstr
     // opens a file with a drive or a root as written, so the file itself is read too.
     const files = found.search ? words : words.slice(1)
-    reads.push(...found.files, ...found.directories, ...files.flatMap((item) => (found.directories.length > 0 ? [item, ...found.directories.map((dir) => ctx.path.join(dir, item))] : [item])))
+    reads.push(...found.files, ...found.directories, ...files.flatMap((item) => (found.directories.length > 0 ? [item, ...found.directories.map((dir) => joined(dir, item, ctx))] : [item])))
   }
   if (spec.first && positional === 0) return refuse("positional")
   if (spec.reads && reads.length === 0 && spec.default) reads.push(spec.default)

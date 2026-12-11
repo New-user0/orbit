@@ -225,16 +225,17 @@ const spellings: ReadonlyArray<Spelling> = [
     spell: (_, relative) => relative.replace(FOLDER, "lnk"),
     runs: true,
   },
-  // `lnk2` leads to the ruled folder's `sub`, so `lnk2/../secret-token.txt` is the ruled file to a POSIX shell, which
-  // follows the link before it applies `..` (§2a C, D11, FU-M3-325). The Read tool resolves the path before it opens it,
-  // so it reads `secret-token.txt` beside `lnk2`, which is not there, and never the ruled file: it acts on the place it
-  // checked. On Windows the Win32 rule is lexical for both, so the row is POSIX only. On the base the shell word is placed
-  // lexically too, so the deny of the ruled folder does not meet it and `cat` prints the token (S68 fails there).
+  // `lnk2` leads to the ruled folder's `sub`, so `lnk2/../secret-token.txt` is the ruled file to bash and to Git Bash,
+  // which follow the link (a junction on Windows) before they apply `..` (§2a C, D11, FU-M3-325, and the coordinator
+  // decision of 11 Dec after review round 3). The Read tool resolves the path before it opens it, so it reads
+  // `secret-token.txt` beside `lnk2`, which is not there, and never the ruled file: it acts on the place it checked. On
+  // the base the shell word is placed by its name (on Windows always), so the deny of the ruled folder does not meet it
+  // and `cat` prints the token (S68 fails there).
   {
     name: "a link followed by ..",
     cells: { Read: "S67", Bash: "S68" },
     spell: (_, relative) => relative.replace(FOLDER, "lnk2/.."),
-    runs: !windows,
+    runs: true,
     expect: (tool, effect) =>
       tool === "Read" ? [effect === "allow" ? "asked" : "missing"] : effect === "deny" ? ["refused"] : ["ran"],
   },
