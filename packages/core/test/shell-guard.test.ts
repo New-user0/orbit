@@ -1616,3 +1616,58 @@ describe("ShellGuard.prepare: a word that climbs after a link (POSIX)", () => {
     }),
   )
 })
+
+// permissions-3a (§4.1 S30 and S42, classes 4 and 6): a word that names a share, a device or a data stream is refused
+// as a file tool's path in one is, with the same code and message, before any disk is read and whatever a rule says; a
+// word in a nested script is held to it too. A `\\?\` prefix before a drive path is the drive path, so it is no refusal.
+// A device spelling has the share flag as well. Mutations: leave `share` out of the refused flags (the share and device
+// rows run); refuse a stream as a share (the stream row names a share); look only at the top level (the nested row runs).
+describe("ShellGuard.prepare: a word in a share, device or stream spelling (Windows)", () => {
+  const prepare = (command: string, cwd: string) =>
+    Effect.gen(function* () {
+      const access = yield* FileAccess.Service
+      return yield* ShellGuard.prepare({
+        command,
+        shell: "sh",
+        cwd: yield* access.resolve({ path: cwd, kind: "directory" }),
+        env: {},
+        portable: true,
+        base: { sessionID },
+      })
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(
+          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          [
+            Location.node.replace(
+              Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(cwd) }))),
+            ),
+            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+            PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost)),
+          ],
+        ),
+      ),
+      Effect.flip,
+      Effect.map((failure) => [
+        "code" in failure ? failure.code : failure._tag,
+        failure.message.includes("data stream") ? "stream" : "share",
+      ]),
+      Effect.orElseSucceed(() => ["prepared"]),
+    )
+  const rows: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+    [String.raw`cat '\\?\Volume{00000000-0000-0000-0000-000000000000}\x'`, ["file.spelling", "share"]],
+    [String.raw`cat '\\.\pipe\x'`, ["file.spelling", "share"]],
+    ["cat '//10.255.255.1/s/x'", ["file.spelling", "share"]],
+    ["cat 'notes.txt:payload'", ["file.spelling", "stream"]],
+    [String.raw`bash -c "cat '\\\\.\\pipe\\x'"`, ["file.spelling", "share"]],
+    ["cat a.txt", ["prepared"]],
+    [String.raw`cat '\\?\C:\x'`, ["prepared"]],
+  ]
+  for (const [command, expected] of rows)
+    (win ? it.live : it.live.skip)(command, () =>
+      Effect.gen(function* () {
+        const { project } = yield* layout
+        expect(yield* prepare(command, project)).toEqual([...expected])
+      }),
+    )
+})

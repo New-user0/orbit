@@ -402,10 +402,11 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   const ps = isPowerShell(analysis)
   // A word that names a share, a device or a data stream is refused as a file tool's path in one is (`FileAccess`),
   // before any disk is read: no rule is written for that spelling of a file, and opening a share connects to its host
-  // (classes 4 and 6). A share or device the analysis could not read as a word is asked about, as before.
+  // (classes 4 and 6). A device spelling (`\\.\pipe\x`) has the share flag too. A share or device the analysis could
+  // not read as a word is asked about, as before.
   const spelled = levels(analysis, input.command)
     .flatMap((level) => level.analysis.paths.files)
-    .find((operand) => operand.flags.some((flag) => flag === "share" || flag === "device" || flag === "stream"))
+    .find((operand) => operand.flags.some((flag) => flag === "share" || flag === "stream"))
   if (spelled?.flags.includes("stream")) return yield* FileAccess.streamFailure(spelled.spelled)
   if (spelled !== undefined) return yield* FileAccess.shareFailure(spelled.spelled)
   // Every parse refuses an input over the length limit (`ShellParse.read`), so the scanners give up on it and it is split
