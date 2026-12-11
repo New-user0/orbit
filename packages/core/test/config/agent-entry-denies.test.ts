@@ -28,6 +28,7 @@ import { readAt, token, write } from "../lib/path-rules"
 import { runner } from "../lib/permission-runner"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { agentHost, host } from "../plugin/host"
+import { baseRules, seeded, type V1Permission } from "../fixture/v1-agent-merge"
 
 const it = testEffect(
   Layer.merge(
@@ -408,70 +409,184 @@ describe("permissions-17 test 11: a v1 permission key makes the entry legacy", (
       CORE_STALL_LIMIT,
     )
 
-  // The differential table (coordinator decision, 11 Dec): each `tools` value beside each kind of v1 permission value
-  // for the same key decides every call at the `agents.<id>` door as the `agent.<id>` door decides it, and the map's
-  // deny of a key the permission key does not name holds at both. Both entries are read from one document, since a
-  // second load adds to the agents the first one made. Mutations: append the permission key's rules after all of the
-  // map's (the false rows with a pattern then refuse `ls` and `notes.txt`, the true read row with a pattern lifts the
-  // `.env` ask); drop the map's denies (the edit column then allows).
-  const keys = {
-    bash: {
-      action: "shell",
-      pattern: { "rm *": "deny", "git *": "ask" },
-      resources: ["rm -rf build", "git status", "ls"],
-    },
-    read: { action: "read", pattern: { "*secrets*": "deny" }, resources: [".env", "secrets.txt", "notes.txt"] },
+  // Coordinator decision (11 Dec, after review round 3 of p1): every door that reads a v1 `tools` map beside a v1
+  // `permission` value replays the base's merge, so a generated differential compares each with a frozen copy of that
+  // merge (`fixture/v1-agent-merge.ts`). Seeded `tools` maps and v1 `permission` values, each of 0 to 5 keys in a
+  // random order (overlapping or not) out of `*`, bash, read, edit, write, task, webfetch, an MCP tool name and a
+  // pattern key, with true or false, allow, ask or deny, a pattern object or a whole value, are written into the
+  // `agents`, `agent` and `mode` maps of one document and (the first `FILES`) into agent files. Each agent then decides
+  // every probe as a twin agent given the base's rules as a native list in the same document. Mutations: convert the
+  // permission key's rules after the map's in their written order (the round 2 fix: 306 rows differ, all at `agents`),
+  // put the map over the permission key in the v1 decoder (3149 rows, at every door), or leave the permission key out
+  // of the legacy half of an `agents` entry (1567 rows).
+  const SEED = 1_211_317
+  const CASES = 2_000
+  const FILES = 250
+  const effects = ["allow", "ask", "deny"] as const
+  const generatedKeys = ["*", "bash", "read", "edit", "write", "task", "webfetch", "docs_search", "docs_*"]
+  const patterns: Record<string, Record<string, (typeof effects)[number]>> = {
+    bash: { "git *": "deny", "ls*": "ask" },
+    read: { "*secrets*": "deny" },
+    edit: { "*.md": "allow" },
   }
-  for (const [key, column] of Object.entries(keys))
-    for (const enabled of [true, false])
-      for (const [kind, value] of Object.entries({ allow: "allow", ask: "ask", deny: "deny", pattern: column.pattern }))
-        it.live(
-          `tools { ${key}: ${enabled} } beside permission { ${key}: ${kind} } decides as the agent.<id> door does`,
-          () =>
-            Effect.gen(function* () {
-              const entry = { description: "x", tools: { [key]: enabled, edit: false }, permission: { [key]: value } }
-              const agents = yield* load({}, () => [jsonDocument({ agents: { a: entry }, agent: { b: entry } })])
-              const effects = (id: string) =>
-                Effect.gen(function* () {
-                  const agent = yield* get(agents, id)
-                  expect(agent).toBeDefined()
-                  return [
-                    ...column.resources.map((resource) =>
-                      Permission.evaluate(column.action, resource, agent!.permissions),
-                    ),
-                    Permission.evaluate("edit", "notes.txt", agent!.permissions),
-                  ].map((rule) => rule.effect)
-                })
-              const migrated = yield* effects("a")
-              expect(migrated).toEqual(yield* effects("b"))
-              expect(migrated[3]).toBe("deny")
-            }),
-        )
-
-  // A permission key written as one value names every action, so it replaces no key of the map but decides over all of
-  // them because it comes last, as at the `agent.<id>` door. Mutation: put the permission key's rules before the map's
-  // (the map's rules then decide over it, and five of the six rows differ from the `agent.<id>` door).
-  for (const enabled of [true, false])
-    for (const value of ["allow", "ask", "deny"] as const)
-      it.live(`tools { bash: ${enabled} } beside permission: ${value} decides as the agent.<id> door does`, () =>
-        Effect.gen(function* () {
-          const entry = { description: "x", tools: { bash: enabled, edit: false }, permission: value }
-          const agents = yield* load({}, () => [jsonDocument({ agents: { a: entry }, agent: { b: entry } })])
-          const effects = (id: string) =>
-            Effect.gen(function* () {
-              const agent = yield* get(agents, id)
-              expect(agent).toBeDefined()
-              return [
-                Permission.evaluate("shell", "ls", agent!.permissions),
-                Permission.evaluate("edit", "notes.txt", agent!.permissions),
-                Permission.evaluate("read", ".env", agent!.permissions),
-              ].map((rule) => rule.effect)
-            })
-          const migrated = yield* effects("a")
-          expect(migrated).toEqual(yield* effects("b"))
-          expect(migrated[0]).toBe(value)
-        }),
+  const probes = [
+    ["shell", "ls"],
+    ["shell", "git status"],
+    ["read", "notes.txt"],
+    ["read", "secrets.txt"],
+    ["read", ".env"],
+    ["edit", "notes.txt"],
+    ["edit", "README.md"],
+    ["webfetch", "https://example.com/page"],
+    ["docs_search", "*"],
+    ["docs_fetch", "*"],
+    ["subagent", "general"],
+    ["glob", "*"],
+  ] as const
+  const generated = (() => {
+    const random = seeded(SEED)
+    return Array.from({ length: CASES }, () => {
+      const tools = Object.fromEntries(random.some(generatedKeys, 5).map((key) => [key, random.int(2) === 0]))
+      const permission: V1Permission =
+        random.int(10) === 0
+          ? random.pick(effects)
+          : Object.fromEntries(
+              random
+                .some(generatedKeys, 5)
+                .map((key) => [
+                  key,
+                  patterns[key] !== undefined && random.int(4) === 0 ? patterns[key] : random.pick(effects),
+                ]),
+            )
+      return { tools, permission }
+    })
+  })()
+  it.live(`generated: ${CASES} tools maps beside v1 permission values decide every call as the base's merge does`, () =>
+    Effect.gen(function* () {
+      const entry = (item: (typeof generated)[number]) => ({
+        description: "x",
+        tools: item.tools,
+        permission: item.permission,
+      })
+      const map = (prefix: string) =>
+        Object.fromEntries(generated.map((item, index) => [`${prefix}${index}`, entry(item)]))
+      const agents = yield* load(
+        Object.fromEntries(
+          generated
+            .slice(0, FILES)
+            .map((item, index) => [
+              `agents/file${index}.md`,
+              md(
+                `description: x\ntools: ${JSON.stringify(item.tools)}\npermission: ${JSON.stringify(item.permission)}`,
+              ),
+            ]),
+        ),
+        (directory) => [
+          directoryEntry(directory),
+          jsonDocument({
+            agents: {
+              ...map("agents"),
+              ...Object.fromEntries(
+                generated.map((item, index) => [
+                  `base${index}`,
+                  { description: "x", permissions: baseRules(item.tools, item.permission) },
+                ]),
+              ),
+            },
+            agent: map("agent"),
+            mode: map("mode"),
+          }),
+        ],
       )
+      const decisions = (id: string) =>
+        get(agents, id).pipe(
+          Effect.map((agent) =>
+            JSON.stringify(
+              probes.map(([action, resource]) =>
+                agent === undefined ? "missing" : Permission.evaluate(action, resource, agent.permissions).effect,
+              ),
+            ),
+          ),
+        )
+      const differing = yield* Effect.forEach(generated, (item, index) =>
+        Effect.gen(function* () {
+          const base = yield* decisions(`base${index}`)
+          const doors = index < FILES ? ["agents", "agent", "mode", "file"] : ["agents", "agent", "mode"]
+          const found = yield* Effect.forEach(doors, (door) =>
+            decisions(`${door}${index}`).pipe(Effect.map((decided) => ({ door, decided }))),
+          )
+          return found.filter((row) => row.decided !== base).map((row) => ({ index, ...item, ...row, base }))
+        }),
+      ).pipe(Effect.map((found) => found.flat()))
+      expect({ differing: differing.length, first: differing.slice(0, 3) }).toEqual({ differing: 0, first: [] })
+      // The generator reaches the cases the review named: a key both maps name, after a broader key in `permission`.
+      expect(
+        generated.some(
+          (item) =>
+            typeof item.permission !== "string" &&
+            Object.keys(item.permission).indexOf("*") === 0 &&
+            Object.keys(item.permission).some((key) => key !== "*" && Object.hasOwn(item.tools, key)),
+        ),
+      ).toBe(true)
+    }),
+  )
+
+  // The fixed rows (coordinator decision, 11 Dec): round 3's cases, where a broader `permission` key comes before a key
+  // the map also names, decide as the `agent.<id>` door does and as the base did, for `shell ls`, `read notes.txt` and
+  // `edit notes.txt`. Mutation: convert the permission key's rules after the map's in their written order (rows one,
+  // two, three and five then allow the key the permission key names).
+  it.live("round 3's rows: a broader permission key before a key the tools map names decides as the base did", () =>
+    Effect.gen(function* () {
+      const rows = [
+        { tools: { bash: false, edit: false }, permission: { "*": "deny", bash: "allow" }, expected: "deny" as const },
+        { tools: { bash: false, edit: false }, permission: { "*": "ask", bash: "allow" }, expected: "ask" as const },
+        { tools: { read: false }, permission: { "*": "deny", read: "allow" }, expected: "deny" as const },
+        { tools: { bash: true }, permission: { "*": "ask", bash: "deny" }, expected: "ask" as const },
+        { tools: { write: false }, permission: { "*": "deny", edit: "allow" }, expected: "deny" as const },
+      ]
+      const entry = (row: (typeof rows)[number]) => ({ description: "x", tools: row.tools, permission: row.permission })
+      const agents = yield* load({}, () => [
+        jsonDocument({
+          agents: Object.fromEntries(rows.map((row, index) => [`a${index}`, entry(row)])),
+          agent: Object.fromEntries(rows.map((row, index) => [`b${index}`, entry(row)])),
+        }),
+      ])
+      const calls = [
+        ["shell", "ls"],
+        ["read", "notes.txt"],
+        ["edit", "notes.txt"],
+      ] as const
+      const decide = (id: string) =>
+        get(agents, id).pipe(
+          Effect.map((agent) =>
+            calls.map(([action, resource]) =>
+              agent === undefined ? "missing" : Permission.evaluate(action, resource, agent.permissions).effect,
+            ),
+          ),
+        )
+      const found = yield* Effect.forEach(rows, (_, index) => Effect.all([decide(`a${index}`), decide(`b${index}`)]))
+      expect(found).toEqual(rows.map((row) => [calls.map(() => row.expected), calls.map(() => row.expected)]))
+    }),
+  )
+
+  // The same through the runner: a `*` deny written before an allow of `bash` beside `tools: { bash: false }` refuses the
+  // shell call, as on the base. Mutation: convert the permission key's rules after the map's in their written order (the
+  // allow then comes last and the call runs).
+  runnerIt.live(
+    "N15: the runner refuses the shell call a v1 permission '*' deny decides when its bash allow keeps the map's place",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: {
+            shell: "bash",
+            agents: { build: { tools: { bash: false }, permission: { "*": "deny", bash: "allow" } } },
+          },
+        })
+        const outcome = yield* decidedEach(s, [bash("shell", "git status")])
+        expect(denied(outcome.shell!)).toBe("denied")
+      }),
+    CORE_STALL_LIMIT,
+  )
 
   // The same through the runner: `permission: "deny"` beside `tools: { bash: true }` refuses the shell call. Mutation:
   // put the permission key's rules before the map's (the map's allow then wins and the call runs).

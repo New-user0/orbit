@@ -59,9 +59,11 @@ describe("PermissionMatch.last: the PowerShell family", () => {
   // Every legacy rule for a PowerShell command ignores case, on every platform. Mutation: take the case flag of the
   // platform for it (off Windows the row is then not denied).
   test("a legacy rule for a PowerShell command ignores case", () => {
-    expect(effect("Bash", "remove-item x", [{ action: "Bash", resource: "Remove-Item *", effect: "deny" }], { powershell: true })).toBe(
-      "deny",
-    )
+    expect(
+      effect("Bash", "remove-item x", [{ action: "Bash", resource: "Remove-Item *", effect: "deny" }], {
+        powershell: true,
+      }),
+    ).toBe("deny")
   })
 })
 
@@ -203,7 +205,8 @@ describe("ConfigPermissionLists.rules and the doors it serves", () => {
   // object is then dropped as a malformed value).
   test("an entry of the legacy agent map reads the native lists", () => {
     const result = ConfigNormalize.normalize({ agent: { build: { permissions: { deny: ["Bash(git push:*)"] } } } })
-    const agents = result.type === "normalized" ? (result.encoded.agents as Record<string, { permissions?: unknown }>) : {}
+    const agents =
+      result.type === "normalized" ? (result.encoded.agents as Record<string, { permissions?: unknown }>) : {}
     expect(agents.build?.permissions).toEqual([
       { action: "Bash", resource: "git push:*", effect: "deny", origin: { source: "config", syntax: "native" } },
     ])
@@ -237,12 +240,16 @@ describe("PermissionMatch: a write, and the facts of every verdict (test gate)",
 describe("McpTool.identity and the config lists (test gate)", () => {
   // The identity cleans each part as the joined action does. Mutations: keep the server or the tool as written.
   test("an MCP tool's identity is its cleaned server and tool", () => {
-    expect(McpTool.identity({ server: Mcp.ServerName.make("docs.v2"), name: "find.all" })).toEqual({ server: "docs_v2", tool: "find_all" })
+    expect(McpTool.identity({ server: Mcp.ServerName.make("docs.v2"), name: "find.all" })).toEqual({
+      server: "docs_v2",
+      tool: "find_all",
+    })
   })
 
   // An object of lists that leaves no rule still sets the list, as an empty array does; a v1 `permission` of an
-  // `agents.<id>` entry is reported once, at its own path. Mutations: set the list only for an array (the empty object
-  // then sets nothing); report the agent's value at the top-level `permission` path, or decode it on the legacy side too.
+  // `agents.<id>` entry is reported once, at its own path, by the legacy decoder that merges it with the tools map.
+  // Mutations: set the list only for an array (the empty object then sets nothing); report a bad field of a legacy entry
+  // at the entry's own path (the row then names `agents.build`).
   test("an empty object of lists, and a bad v1 permission of an agent entry", () => {
     const empty = ConfigNormalize.normalize({ permissions: { deny: [] } })
     const agent = ConfigNormalize.normalize({ agents: { build: { permission: 5 } } })
@@ -302,9 +309,15 @@ describe("AgentFile.load: a file read again reports nothing new", () => {
       const count = (lines: ReadonlyArray<Line>) =>
         lines.filter((line) => strings(line).some((text) => text.includes('"permissions.deny.1"'))).length
       const first: Line[] = []
-      yield* logged(first, AgentFile.load(fs, tmp.path, () => Effect.succeed(true), reported))
+      yield* logged(
+        first,
+        AgentFile.load(fs, tmp.path, () => Effect.succeed(true), reported),
+      )
       const second: Line[] = []
-      yield* logged(second, AgentFile.load(fs, tmp.path, () => Effect.succeed(true), reported))
+      yield* logged(
+        second,
+        AgentFile.load(fs, tmp.path, () => Effect.succeed(true), reported),
+      )
       expect({ first: count(first), second: count(second) }).toEqual({ first: 1, second: 0 })
     }),
   )

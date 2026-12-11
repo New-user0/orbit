@@ -4528,7 +4528,9 @@ with content alone still hides nothing ("control: a deny with content alone hide
 An `agents.<id>` entry in a config document that has a v1 `permission` key is now read as a legacy entry whether or not
 it has a `tools` map, as an agent file already was, and its `permission` key is migrated entry by entry: its denies
 hold, and a bad value beside them costs only itself. Before, without a `tools` map, the key was dropped with its denies
-(`config/agent-entry-denies.test.ts`, test 11).
+(`config/agent-entry-denies.test.ts`, test 11). Beside a `tools` map the key is laid over the map as before: a key both
+name keeps the map's place and takes the `permission` value, and the other keys follow in their written order, so every
+call is decided as it was (the generated differential and round 3's rows in test 11).
 
 **Affects:** documents that kept a v1 `permission` object inside the v2 `agents` map.
 

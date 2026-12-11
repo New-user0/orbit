@@ -181,26 +181,14 @@ export function normalize(input: unknown): Result {
   const isLegacyEntry = (entry: unknown): entry is Record<string, unknown> =>
     isRecord(entry) && (isPlainRecord(entry.tools) || own(entry, "permission"))
   const entries = isRecord(agentEntries) ? Object.entries(agentEntries) : []
-  // Its legacy half (the map and the keys only that format has) is decoded field by field and migrated; its native half
-  // is decoded on its own and put over the result, so a bad field on either side costs only itself and the deny rules
-  // written beside the map stay.
-  // Its v1 `permission` key is migrated entry by entry, as the top-level one is, so a bad value beside a deny costs only
-  // itself; the rules it gives come first, as the migrated ones always did.
+  // Its legacy half (the map, the v1 `permission` key and the keys only that format has) is decoded field by field and
+  // migrated; its native half is decoded on its own and put over the result, so a bad field on either side costs only
+  // itself and the deny rules written beside the map stay. The `permission` key stays with the map: the v1 decoder lays
+  // it over the map with `Object.assign` and the migration converts that one object in its key order, so a key both
+  // name keeps the map's place and takes the `permission` value, as the base did and as the `agent.<id>` door does.
+  // `LegacyAgent.prepare` has already dropped each bad entry of either map with its own note.
   const splits = Object.fromEntries(
-    entries.flatMap(([id, entry]) => {
-      if (!isLegacyEntry(entry)) return []
-      const parts = LegacyAgent.split(entry)
-      return [
-        [
-          id,
-          {
-            legacy: Object.fromEntries(Object.entries(parts.legacy).filter(([key]) => key !== "permission")),
-            native: parts.native,
-            rules: migratePermissions(parts.legacy.permission, diagnostics, ["agents", id, "permission"]),
-          },
-        ] as const,
-      ]
-    }),
+    entries.flatMap(([id, entry]) => (isLegacyEntry(entry) ? [[id, LegacyAgent.split(entry)] as const] : [])),
   )
   const legacyNative = decodeMap(
     Object.fromEntries(
@@ -235,32 +223,14 @@ export function normalize(input: unknown): Result {
     ...Object.fromEntries(
       Object.keys(splits).map((id) => {
         const legacy = legacyDecoded[id]
-        const migrated =
-          legacy === undefined
-            ? {}
-            : (ConfigMigrateV1.migrateAgent(legacy as ConfigAgentV1.Info) as Record<string, unknown>)
-        const rules = splits[id]!.rules
-        // v1 put the `permission` key over the `tools` map key by key (write, edit and patch are one key), so the map's
-        // rules for an action the permission key names are dropped, allows and denies alike, as the `agent.<id>` door
-        // drops them. The map's other rules stay, and the permission key's come after them, so its `*` still decides
-        // over them (last match wins).
-        const named = new Set(rules.map((rule) => rule.action))
         return [
           id,
           canonical(
             ConfigAgent.Info,
             LegacyAgent.merge(
-              rules.length === 0
-                ? migrated
-                : {
-                    ...migrated,
-                    permissions: [
-                      ...(Array.isArray(migrated.permissions) ? migrated.permissions : []).filter(
-                        (rule: { action: string }) => !named.has(rule.action),
-                      ),
-                      ...rules,
-                    ],
-                  },
+              legacy === undefined
+                ? {}
+                : (ConfigMigrateV1.migrateAgent(legacy as ConfigAgentV1.Info) as Record<string, unknown>),
               (legacyNative[id] ?? {}) as Record<string, unknown>,
             ),
           ),
@@ -699,27 +669,27 @@ function migrateTools(value: unknown, diagnostics: Diagnostic[]) {
   })
 }
 
-function migratePermissions(value: unknown, diagnostics: Diagnostic[], path = ["permission"]) {
+function migratePermissions(value: unknown, diagnostics: Diagnostic[]) {
   if (value === undefined) return []
   if (typeof value === "string") {
-    const effect = decodeValue(ConfigPermissionV1.Action, value, path, diagnostics)
+    const effect = decodeValue(ConfigPermissionV1.Action, value, ["permission"], diagnostics)
     return effect === undefined ? [] : [{ action: "*", resource: "*", effect }]
   }
   if (!isRecord(value)) {
-    invalid(path, diagnostics)
+    invalid(["permission"], diagnostics)
     return []
   }
   return Object.entries(value).flatMap(([action, raw]) => {
     if (typeof raw === "string") {
-      const effect = decodeValue(ConfigPermissionV1.Action, raw, [...path, action], diagnostics)
+      const effect = decodeValue(ConfigPermissionV1.Action, raw, ["permission", action], diagnostics)
       return effect === undefined ? [] : [{ action: ConfigMigrateV1.normalizeAction(action), resource: "*", effect }]
     }
     if (!isRecord(raw)) {
-      invalid([...path, action], diagnostics)
+      invalid(["permission", action], diagnostics)
       return []
     }
     return Object.entries(raw).flatMap(([resource, effect], index) => {
-      const decoded = decodeValue(ConfigPermissionV1.Action, effect, [...path, action, String(index)], diagnostics)
+      const decoded = decodeValue(ConfigPermissionV1.Action, effect, ["permission", action, String(index)], diagnostics)
       return decoded === undefined
         ? []
         : [{ action: ConfigMigrateV1.normalizeAction(action), resource, effect: decoded }]
@@ -859,7 +829,10 @@ function legacyDoor(value: unknown, door: "agent" | "mode", diagnostics: Diagnos
             >)
       return [
         id,
-        canonical(ConfigAgent.Info, LegacyAgent.merge(migrated, (native[id] ?? {}) as Record<string, unknown>)) as Record<string, unknown>,
+        canonical(
+          ConfigAgent.Info,
+          LegacyAgent.merge(migrated, (native[id] ?? {}) as Record<string, unknown>),
+        ) as Record<string, unknown>,
       ]
     }),
   )
