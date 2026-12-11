@@ -106,28 +106,27 @@ test("each package's stall limit is twice the measured stall and its slowest row
   expect(STALL_LIMIT).toEqual(
     Object.fromEntries(packages.map((pkg) => [pkg, limit(runnerStall.slowest[pkg])])) as typeof STALL_LIMIT,
   )
-  // The stall of run 48594845986 and the limits it gives (docs/known-failures.md, server-load-timeouts,
-  // stall-limits-packages).
+  // The stall of run 48798520414 and the limits it gives (docs/known-failures.md, stall-limits-packages).
   expect({ stall: runnerStall.seconds, ...STALL_LIMIT }).toEqual({
-    stall: 120,
-    core: 285_000,
-    cli: 280_000,
-    tui: 280_000,
-    server: 290_000,
-    vscode: 310_000,
-    flow: 270_000,
-    ai: 250_000,
-    client: 250_000,
-    codemode: 245_000,
-    compat: 245_000,
-    plugin: 245_000,
-    protocol: 245_000,
-    schema: 245_000,
-    sdk: 250_000,
-    theme: 245_000,
-    util: 255_000,
-    "http-recorder": 255_000,
-    simulation: 245_000,
+    stall: 228,
+    core: 500_000,
+    cli: 500_000,
+    tui: 495_000,
+    server: 510_000,
+    vscode: 525_000,
+    flow: 490_000,
+    ai: 465_000,
+    client: 470_000,
+    codemode: 460_000,
+    compat: 460_000,
+    plugin: 460_000,
+    protocol: 460_000,
+    schema: 460_000,
+    sdk: 465_000,
+    theme: 460_000,
+    util: 470_000,
+    "http-recorder": 470_000,
+    simulation: 460_000,
   })
   // A row slower than its package's slowest takes the same formula over its own time.
   expect([20.91, 79.61, 82.47].map(stallLimit)).toEqual([limit(20.91), limit(79.61), limit(82.47)])
@@ -474,6 +473,121 @@ const measured: ReadonlyArray<{ readonly file: string; readonly title?: string; 
     title: "the model's Markdown: the same over the seeds that found a definition that a second `[` line starts",
     seconds: 82.47,
   },
+  // The rows whose own limits (300 s, 360 s and 480 s) were above cli's limit before the 228 s stall and are below it
+  // now, and that are slower than cli's slowest row.
+  {
+    file: "packages/cli/test/cost-command.test.ts",
+    title: "orb run \"/cost\" prints the block and sends nothing to the model; --format json prints one cost line",
+    seconds: 26.89,
+  },
+  {
+    file: "packages/cli/test/trust-doors-workflows.test.ts",
+    title: "a workflow or suite file is not loaded, so none of its code runs, before the trust check",
+    seconds: 32.66,
+  },
+  {
+    file: "packages/cli/test/trust-doors-workflows.test.ts",
+    title: "a workflow or suite module is not imported in an untrusted folder that holds nothing back, and runs with --trust",
+    seconds: 25.71,
+  },
+  {
+    file: "packages/cli/test/trust-doors-workflows.test.ts",
+    title: "a recorded run's workflow module is not imported by resume or replay in an untrusted folder that holds nothing back",
+    seconds: 35.25,
+  },
+  {
+    file: "packages/cli/test/trust-doors-workflows.test.ts",
+    title: "a YAML workflow stops in an untrusted folder, as orb run does, and resuming or replaying its run needs the folder trusted",
+    seconds: 48.54,
+  },
+  {
+    file: "packages/cli/test/trust-doors-workflows.test.ts",
+    title: "a workflow or suite that defines shell commands is not run in an untrusted folder that holds nothing back, and runs with --trust",
+    seconds: 48.42,
+  },
+  {
+    file: "packages/cli/test/trust-doors-workflows.test.ts",
+    title: "a recorded YAML run's commands are not run again by resume in an untrusted folder, and a trusted replay runs none of them",
+    seconds: 35.79,
+  },
+  {
+    file: "packages/cli/test/trust-doors.test.ts",
+    title: "orb --add-dir asks about an untrusted folder before anything runs, and runs once it is trusted",
+    seconds: 22.68,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title: "--resume and --fork check the folder of the session they name, wherever the command starts",
+    seconds: 32.31,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title: "--resume of a session in a trusted folder is not refused for the repository the command starts in",
+    seconds: 22.05,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title: "config in a folder above the repository is never read, not even once a grant for that folder covers the repository",
+    seconds: 37.18,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title: "orb run goes ahead in a trusted folder whose config changed after the grant, and the hook the change adds runs",
+    seconds: 21.44,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a YAML workflow that sets permissions to auto is not run in an untrusted folder that holds nothing back, and runs with --trust",
+    seconds: 51,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a recorded run whose agents were set to approve is not run again by resume in an untrusted folder, and a trusted replay asks no model",
+    seconds: 30.58,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a YAML workflow that names an agent is not run in an untrusted folder that holds nothing back, and runs with --trust",
+    seconds: 40.04,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a workflow or suite that picks a model or a limit on attempts is not run in an untrusted folder that holds nothing back, and runs with --trust",
+    seconds: 32.62,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a suite whose task has a judge that names an agent is not run in an untrusted folder that holds nothing back, and runs with --trust",
+    seconds: 27.52,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a YAML workflow or a suite whose checks are empty defines no command, and keeps the check that orb run has",
+    seconds: 21.18,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a workflow or suite module from another project's folder is not imported by a command that runs in a trusted one, and runs with --trust",
+    seconds: 49.04,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "resume and replay do not import a module from another project's folder, that the run store or --file names, until that folder is trusted",
+    seconds: 48.98,
+  },
+  {
+    file: "packages/cli/test/trust-workflows.test.ts",
+    title: "a workflow in another folder of the trusted project, or in the home directory, is held to the trust of the project it is in",
+    seconds: 23.11,
+  },
+  {
+    file: "packages/cli/test/trust.test.ts",
+    title: "orb -p is a door that starts work: it stops in an untrusted repository, in the format it was asked for, and --trust runs it",
+    seconds: 28.62,
+  },
+  // test/serial runs without a JUnit report: the slowest time bun printed for the file in the Windows core jobs of the
+  // ten green runs 48769052246 to 48803840195.
+  { file: "packages/core/test/serial/directory-ready.test.ts", seconds: 63.33 },
   {
     file: "packages/flow/test/runner-forms.test.ts",
     title: "another session's pending consent form does not hold a node's search",
@@ -532,8 +646,8 @@ test("the scan finds a program however a row starts it, and the limit it has", (
     // A function other than core/test/lib/effect.ts's that passes its limit through is not followed to its callers.
     { title: "name", limit: NaN, orDefault: undefined, starts: true },
     { title: "starts one through @lydell/node-pty", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
-    // A row slower than its package's slowest takes the stall limit of its own time: 2 x (120 + 80) = 400 s.
-    { title: "has the stall limit of its own slowest time", limit: 400_000, orDefault: undefined, starts: true },
+    // A row slower than its package's slowest takes the stall limit of its own time: 2 x (228 + 80) = 616 s, so 620 s.
+    { title: "has the stall limit of its own slowest time", limit: 620_000, orDefault: undefined, starts: true },
   ])
   expect(fileDefaults([sample])).toEqual([
     { file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT, topLevel: true },

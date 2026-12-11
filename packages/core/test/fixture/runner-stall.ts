@@ -22,16 +22,22 @@
 // owner, 10 December: "Yes, raise to ~285 s", and "local fails then move that to github tests but nothing moves to D
 // drive and nothing gets skipped".
 //
+// The longest now is 228 s: the Windows server job of run 48798520414 (trace-windows-server) had C: under 10% idle with
+// one to 18 requests queued in 228 samples, 14:17:13 to 14:21:02 UTC, while D: stayed idle, and three of its rows
+// failed in it (docs/known-failures.md, stall-limits-packages). That is the strict reading, counted as the 120 s was:
+// every sample of the span is under 10% idle with a request queued (0-4% idle), and no sample inside it is left out.
+// It is also a lower bound: the trace ends with the test step at 14:21:02, with C: still at 0% idle. A stall of 36 s
+// ended 32 s before it (14:16:05 to 14:16:40). The owner, 11 December, asked to stop Defender's update stub and to
+// re-measure: "Both". The limits below are from the 228 s.
+//
 // A row's normal time is its slowest in the Windows JUnit of the ten green runs 48489115858 to 48510111811. The limit is
 // twice the stall and the slowest normal time of the rows that take it, rounded up to 5 s; a row whose own limit is above
 // its package's does not take it.
 //
 // The other packages of check.yml's test matrix take theirs from the Windows JUnit of the ten green runs 48769052246 to
-// 48803840195. The Windows server job of run 48798520414 failed three rows in a C: stall of the same kind, 228 s long
-// by its trace, which these limits, from the strict 120 s, do not outlast either (docs/known-failures.md,
-// stall-limits-packages).
+// 48803840195.
 export const runnerStall = {
-  seconds: 120,
+  seconds: 228,
   // core: filesystem/directory-watch.test.ts 'hears the real file that follows 5000 ignored files' (48504921011).
   // cli: service.test.ts 'unresponsive managed port occupancy reports a bounded conflict' (48489115858).
   // tui: status-line-app.test.tsx 'the status line follows the selection, the session's location and its step events'
@@ -76,24 +82,24 @@ export const runnerStall = {
   },
 }
 
-// core 2 x (120 + 20.91) = 281.82, cli 2 x (120 + 19.78) = 279.56, tui 2 x (120 + 19.33) = 278.66.
-export const CORE_STALL_LIMIT = 285_000
-export const CLI_STALL_LIMIT = 280_000
-export const TUI_STALL_LIMIT = 280_000
-// server 2 x (120 + 24.53) = 289.06, vscode 2 x (120 + 32.85) = 305.7, flow 2 x (120 + 14.56) = 269.12, client
-// 2 x (120 + 4.99) = 249.98, sdk 2 x (120 + 3.97) = 247.94, util 2 x (120 + 5.17) = 250.34, simulation
-// 2 x (120 + 1.28) = 242.56.
-export const SERVER_STALL_LIMIT = 290_000
-export const VSCODE_STALL_LIMIT = 310_000
-export const FLOW_STALL_LIMIT = 270_000
-export const CLIENT_STALL_LIMIT = 250_000
-export const SDK_STALL_LIMIT = 250_000
-export const UTIL_STALL_LIMIT = 255_000
-export const SIMULATION_STALL_LIMIT = 245_000
+// core 2 x (228 + 20.91) = 497.82, cli 2 x (228 + 19.78) = 495.56, tui 2 x (228 + 19.33) = 494.66.
+export const CORE_STALL_LIMIT = 500_000
+export const CLI_STALL_LIMIT = 500_000
+export const TUI_STALL_LIMIT = 495_000
+// server 2 x (228 + 24.53) = 505.06, vscode 2 x (228 + 32.85) = 521.7, flow 2 x (228 + 14.56) = 485.12, client
+// 2 x (228 + 4.99) = 465.98, sdk 2 x (228 + 3.97) = 463.94, util 2 x (228 + 5.17) = 466.34, simulation
+// 2 x (228 + 1.28) = 458.56.
+export const SERVER_STALL_LIMIT = 510_000
+export const VSCODE_STALL_LIMIT = 525_000
+export const FLOW_STALL_LIMIT = 490_000
+export const CLIENT_STALL_LIMIT = 470_000
+export const SDK_STALL_LIMIT = 465_000
+export const UTIL_STALL_LIMIT = 470_000
+export const SIMULATION_STALL_LIMIT = 460_000
 
 // Each package's stall limit, its default limit (the `--timeout` of its test scripts). The packages above have a name
-// for theirs because their rows name it; ai 2 x (120 + 4.42) = 248.84, codemode 2 x (120 + 1.7) = 243.4, compat
-// 240.68, plugin 240.12, protocol 240.22, schema 240.04, theme 240.02 and http-recorder 2 x (120 + 5.19) = 250.38.
+// for theirs because their rows name it; ai 2 x (228 + 4.42) = 464.84, codemode 2 x (228 + 1.7) = 459.4, compat
+// 456.68, plugin 456.12, protocol 456.22, schema 456.04, theme 456.02 and http-recorder 2 x (228 + 5.19) = 466.38.
 export const STALL_LIMIT = {
   core: CORE_STALL_LIMIT,
   cli: CLI_STALL_LIMIT,
@@ -101,17 +107,17 @@ export const STALL_LIMIT = {
   server: SERVER_STALL_LIMIT,
   vscode: VSCODE_STALL_LIMIT,
   flow: FLOW_STALL_LIMIT,
-  ai: 250_000,
+  ai: 465_000,
   client: CLIENT_STALL_LIMIT,
-  codemode: 245_000,
-  compat: 245_000,
-  plugin: 245_000,
-  protocol: 245_000,
-  schema: 245_000,
+  codemode: 460_000,
+  compat: 460_000,
+  plugin: 460_000,
+  protocol: 460_000,
+  schema: 460_000,
   sdk: SDK_STALL_LIMIT,
-  theme: 245_000,
+  theme: 460_000,
   util: UTIL_STALL_LIMIT,
-  "http-recorder": 255_000,
+  "http-recorder": 470_000,
   simulation: SIMULATION_STALL_LIMIT,
 }
 

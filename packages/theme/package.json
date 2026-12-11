@@ -21,7 +21,7 @@
   },
   "scripts": {
     "build": "bun run script/build.ts",
-    "test": "bun ../../tools/test/run.ts --serial --timeout 245000",
+    "test": "bun ../../tools/test/run.ts --serial --timeout 460000",
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {

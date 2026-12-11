@@ -20,8 +20,8 @@
   },
   "scripts": {
     "build": "bun run script/build.ts",
-    "test": "bun ../../tools/test/run.ts --timeout 290000 --only-failures",
-    "test:timings": "bun ../../tools/test/run.ts --timeout 290000 --only-failures --update-timings",
+    "test": "bun ../../tools/test/run.ts --timeout 510000 --only-failures",
+    "test:timings": "bun ../../tools/test/run.ts --timeout 510000 --only-failures --update-timings",
     "typecheck": "tsgo -b",
     "probe:workerd": "bun run script/workerd-probe.ts"
   },

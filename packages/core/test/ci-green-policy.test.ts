@@ -273,7 +273,11 @@ describe("CI is green on every run", () => {
   // can never fail the job, and it does so without continue-on-error (the control above): every Defender and Windows
   // Update command is an entry of one table whose entries are each caught and reported in one line, and the text outside
   // the table is pinned exactly, so nothing runs there but the fixed loop, a guarded read of Defender's state, the report
-  // line and an exit with 0.
+  // line and an exit with 0. Run 48798520414 (server) still had MpSigStub, started by MpCmdRun and a signature package
+  // that the engine ran, while C: stayed under 10% idle for 228 s (docs/known-failures.md, stall-limits-packages); the
+  // owner, 11 December: "Both". So the table also turns off the catch-up update and scheduled scans, leaves file shares
+  // (none) as the only source of signatures, disables Defender's scheduled tasks and ends MpCmdRun and the package, and
+  // the step reads back the settings, the tasks and the update processes still running in a second guarded line.
   test("each Windows test job first turns off Defender's scanning and signature updates, and never fails on it", async () => {
     const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
       jobs: Record<string, { steps: { name?: string; if?: string; shell?: string; run?: string }[] }>
@@ -293,6 +297,11 @@ describe("CI is green on every run", () => {
       "Set-Service wuauserv -StartupType Disabled",
       "Stop-Service wuauserv -Force -NoWait",
       "Get-Process MpSigStub -ErrorAction SilentlyContinue | Stop-Process -Force",
+      "Set-MpPreference -SignatureUpdateCatchupInterval 0",
+      "Set-MpPreference -SignatureFallbackOrder FileShares",
+      "Set-MpPreference -ScanScheduleDay Never -RemediationScheduleDay Never",
+      "Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Windows Defender\\' -ErrorAction Stop | Disable-ScheduledTask -ErrorAction Stop",
+      "Get-Process MpCmdRun, mpam-fe* -ErrorAction SilentlyContinue | Stop-Process -Force",
     ])
       expect(table?.[1]).toContain(part)
     // Outside the table a refusal would fail the job, so the text there is exactly the loop that runs each entry in a
@@ -305,6 +314,10 @@ describe("CI is green on every run", () => {
         `}`,
         `$realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }`,
         `"Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"`,
+        `$settings = try { $p = Get-MpPreference; "update day $($p.SignatureScheduleDay), interval $($p.SignatureUpdateInterval), catch-up $($p.SignatureUpdateCatchupInterval), sources $($p.SignatureFallbackOrder), scan day $($p.ScanScheduleDay)" } catch { 'unknown' }`,
+        `$tasks = try { (Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Windows Defender\\' -ErrorAction Stop | ForEach-Object { "$($_.TaskName) $($_.State)" }) -join ', ' } catch { 'none found' }`,
+        `$running = try { (Get-Process MpSigStub, MpCmdRun, mpam-fe* -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ' } catch { 'unknown' }`,
+        `"Defender now: $settings; tasks: $tasks; update processes running: $(if ($running) { $running } else { 'none' })"`,
         `exit 0`,
         ``,
       ].join("\n"),

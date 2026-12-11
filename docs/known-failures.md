@@ -764,12 +764,59 @@ this section was taken on 1.4.2.
   watchdog, and pins the two `trust-grant-install.test.ts` rows to `SERVER_STALL_LIMIT` and their wait for the registry.
   Mutations: server's `--timeout 290000` at 5000 fails the default test and the server scan row, which names 20 server
   rows that take the default; a new server row that runs `git --version` with `{ timeout: 5000 }` fails the server scan
-  row naming it. Not covered: the stall of this run, 228 s by its trace and longer than the 120 s the limits are built
-  from, which no limit here outlasts for a row that starts in it (the owner decides, as for the 141 s reading);
+  row naming it. The stall of this run, 228 s by its trace and longer than the 120 s these limits were built from, is
+  now the measured stall (stall-228s, below), which also replaces every number above. Not covered:
   `trust-grant-install.test.ts`' third row, whose 10 s bound is the grant that starts the install, with no point before
   it to wait for; and in-process waits the scan does not trace to a program (the server rows' readiness retries of 10 s
   and more that `row-limits.test.ts` holds, `trust-first-drain`'s waits for the model's request, `git-trust-change`'s
   waits on its held spawner).
+- A stall of 228 s (stall-228s). The owner, 11 December, on the 228 s stall of run 48798520414 (stall-limits-packages,
+  above), asked to stop Defender's update stub and to measure the limits again: "Both". The 228 s is the strict reading,
+  counted as #247 counted its 120 s: 228 consecutive samples of `trace-windows-server`, 14:17:13 to 14:21:02 UTC, each
+  with C: under 10% idle (0-4%) and at least one request queued (1-18), with none above it in between (typeperf wrote no
+  sample for 2 of the 230 seconds). It is also a lower bound, as the trace ends with the test step at 14:21:02 with C:
+  still at 0% idle; a stall of 36 s ended 32 s before it. `runnerStall.seconds` is 228, and every limit is twice the
+  stall and its package's slowest green row, rounded up to 5 s, over the same rows as before (core, cli and tui from the
+  ten green runs 48489115858 to 48510111811, the other packages from 48769052246 to 48803840195): core 500 s (2 x (228 +
+  20.91) = 497.8), cli 500 s (495.6), tui 495 s (494.7), server 510 s (505.1), vscode 525 s (521.7), flow 490 s (485.1),
+  ai 465 s (464.8), client 470 s (466.0), sdk 465 s (463.9), util 470 s (466.3), http-recorder 470 s (466.4), and
+  codemode, compat, plugin, protocol, schema, theme and simulation 460 s (459.4 at most), in each package's `test` and
+  `test:timings` scripts. Every `stallLimit` follows the formula, so each row that has one rose with it (cli
+  `config-overlay-flags`' '--mcp-config naming a server ...' to 770 s, flow's consent row to 625 s). The cli rows whose
+  own limits, 300 s, 360 s and 480 s, were above cli's limit and are below the new one now take it (48 rows: `add-dir`,
+  `append-system-prompt`, `context-command`, `cost-command`, `input-file`, `overlay-continue-in-process`,
+  `rewind-files`, `start-folder`, `trust-runs`, `trust-sessions`, `trust-workflows`, `usage-before-files`), and so does
+  a core `rules-deadline` row that had 300 s (14.38 s at most); the 22 of them that were slower than cli's slowest row
+  take the stall limit of their own time instead (`cost-command`, `trust-doors`, `trust-doors-workflows`,
+  `trust-sessions`, `trust-workflows` and `trust`, 21.44 to 51 s, 2 x (228 + 51) = 558, so 560 s at most). The 240 s
+  waits for an `orb` child to end inside the cli rows that now take cli's limit are 10 s under it (10 of them).
+  `test/serial/directory-ready.test.ts` had a file default of 300 s and no measured time, as the serial run writes no
+  JUnit: bun printed 50.77 to 63.33 s for it in the Windows core jobs of the ten runs 48769052246 to 48803840195, so it
+  has `stallLimit(63.33)`, 585 s. The waits written as a stall limit minus 10 s, the `after-ready` starts and the shared
+  named limits follow the constants, and the bounds that are the behaviour under test keep their values. The watchdog's
+  `LONGEST_ROW_LIMIT` is now core 600 s (`rules-deadline`'s own 600 s), cli 770 s, tui 495 s, server 510 s, vscode 525
+  s, flow 625 s and the others their stall limit, and `FILE_DEADLINE`, the base for a file with no timings entry, is ten
+  minutes or the longest of those when that is longer: 770 s, so a new file, or one of a package that runs serially,
+  outlasts its rows too. The longest deadline is cli `config-overlay-flags.test.ts`' on Windows, 2 x 446.72 + 770 =
+  1,663.4 s, 1,217 s past its entry; on Linux 2 x 409.8 + 770 = 1,589.6 s, 1,180 s past it, and core's longest is
+  `session-runner`'s on Windows, 891 s past its entry (`tool-shell`'s on Linux, 839 s). The longest jobs of the six
+  green runs 48789807499 to 48822481224 took 22 minutes on Windows (core 2/3) and 18 on Linux (core), so a job with one
+  hung file ends within about 38 minutes on Windows (cli 4/6: 18 + 20.3) and 35 on Linux (cli: 15 + 19.7), inside the 90
+  and 45 minute job limits, which stay. A serial package has no watchdog, and a hung row there ends at its own limit,
+  625 s at most. The Defender step of each Windows job (check.yml) still turned off real-time monitoring and the
+  scheduled signature update in that run, and the engine still started MpCmdRun, a signature package and MpSigStub; the
+  step now also sets the catch-up update off (`SignatureUpdateCatchupInterval 0`), file shares, of which the runner has
+  none, as the only source of signatures (`SignatureFallbackOrder FileShares`), scheduled scans off, disables the tasks
+  under `\Microsoft\Windows\Windows Defender\` and ends a running MpCmdRun and signature package as well as MpSigStub.
+  Each part that Windows refuses costs one entry of its report line, and a second line reads back the settings, the
+  tasks and the update processes running. It is a mitigation; the limits are what hold a row through a stall.
+  `ci-green-policy.test.ts` pins every part of the step's table and its text outside the table, and
+  `runner-stall-policy.test.ts` pins the 228 s, every limit, the 22 rows and the serial file in its measured list, and
+  the sample row's `stallLimit(80)`, 620 s. Mutations: cli's `--timeout 500000` at 280000 (the old limit) fails the
+  default test and the cli scan row, which names every cli row that takes the default; `runnerStall.seconds` back at 120
+  fails the formula pins and the sample row; a `trust-workflows` row back at `480_000` fails the measured-row test; and
+  the Defender table without its MpCmdRun entry fails the Defender row. Not covered: a stall longer than the 228 s;
+  whether the Defender settings take effect on the runner, which the step's second line and the next trace show.
 
 ## runner-c-busy
 
