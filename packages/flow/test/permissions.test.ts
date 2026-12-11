@@ -1442,6 +1442,336 @@ test("a replay with auto does not stop on the root guard, since it opens no sess
   expect(t.creates).toEqual([])
 })
 
+// clients-ux-52-p2, the coordinator decision of 12 Dec (classes 7, 13 and 15): the table "When the server refuses bypass"
+// in docs/flow.md is the one place that says what a run does when the server refuses bypass, and this test holds it to
+// the runner. Each row below is a row of that table with every server answer it covers. For each answer the runner runs
+// node `first`, which sets `reject`, then node `work`, which sets `auto`, under `--auto`, and the row's "The run" cell
+// must be the sentence of `REFUSAL_OUTCOMES` for what the run did, for every answer of the row. The row's "The server
+// answers" cell must be the description given here of the answers driven, each test its last column names must exist in
+// the file it names, the doc must list exactly these rows, and the other places that describe a refused bypass must link
+// to the table. So a sentence of the table that the runner does not do, a change of the runner that moves an outcome, and
+// a row without the answers that pin it each fail here. Mutations: treat a 403 `not_allowed` as policy, and the row of the
+// 403s that are not policy fails; treat a 400 `managed` as policy, and the 400 row fails; stop on any reason the read
+// gives, and the policy and unknown-reason rows fail; give the read or the create a deadline, and the timeout row fails;
+// write the policy outcome in the 400 row of the doc, and that row fails; drop a link, and the last test fails.
+const REPO = path.join(import.meta.dir, "..", "..", "..")
+const REFUSAL_OUTCOMES = {
+  bypass: "Starts the node's session in bypass, and says once a run that its `auto` nodes skip permission prompts.",
+  degrade:
+    "Starts the node's session again in default, prints the managed notice once a run, and rejects the node's asks with feedback that names the policy.",
+  stop: "Stops before its first node, with no session, and prints one line that names `ORBIT_SANDBOXED=1`. The command exits with status 1, and `orb eval --format json` also prints the error of type `environment` on stdout.",
+  fail: "Runs the nodes before it, and fails the node with the server's reason.",
+  wait: "Waits for the answer: neither call has a deadline, and a node's `timeout` counts only from its prompt.",
+}
+const NEWER = "a-reason-from-a-newer-server"
+const ALLOWED = { bypass: true }
+type RefusalCell = {
+  readonly name: string
+  // What `config.effective` gives as `permissions`; `fails` rejects, and `held` answers `ALLOWED` once the test lets go.
+  readonly read: { readonly bypass: boolean; readonly bypass_reason?: string } | "fails" | "held"
+  // How the create of `work` in bypass is answered: granted when left out, refused with the error, or `held` until the
+  // test lets go.
+  readonly create?: Error | "held"
+}
+const refusalTable: ReadonlyArray<{
+  readonly case: string
+  readonly answers: string
+  readonly cells: ReadonlyArray<RefusalCell>
+}> = [
+  {
+    case: "Bypass allowed",
+    answers: "The read gives no reason, and the create starts the session in bypass.",
+    cells: [{ name: "granted", read: ALLOWED }],
+  },
+  {
+    case: "Policy",
+    answers:
+      "The create is refused with a 403 `managed`, as the server's settings or its organization's policy turn bypass off. The read gives `managed`, or fails.",
+    cells: [
+      {
+        name: "a 403 managed",
+        read: { bypass: false, bypass_reason: "managed" },
+        create: refusal("PermissionModeForbiddenError", "managed"),
+      },
+      {
+        name: "a 403 managed after a read that fails",
+        read: "fails",
+        create: refusal("PermissionModeForbiddenError", "managed"),
+      },
+    ],
+  },
+  {
+    case: "A 403 whose reason this build does not know",
+    answers:
+      "The create is refused with a 403 whose reason this build does not know, as a newer server's can be. The read gives that reason.",
+    cells: [
+      {
+        name: "a 403 with a newer server's reason",
+        read: { bypass: false, bypass_reason: NEWER },
+        create: refusal("PermissionModeForbiddenError", NEWER),
+      },
+    ],
+  },
+  {
+    case: "Root",
+    answers: "The read gives `environment`: the server runs as root outside Windows without `ORBIT_SANDBOXED=1`.",
+    cells: [
+      {
+        name: "the root guard",
+        read: { bypass: false, bypass_reason: "environment" },
+        create: refusal("PermissionModeUnavailableError", "environment"),
+      },
+    ],
+  },
+  {
+    case: "A 400",
+    answers:
+      "The read gives no reason, and the create is refused with a 400, whatever its reason: `environment`, `unsupported`, `managed` or one this build does not know.",
+    cells: ["environment", "unsupported", "managed", NEWER].map((reason) => ({
+      name: `a 400 ${reason}`,
+      read: ALLOWED,
+      create: refusal("PermissionModeUnavailableError", reason),
+    })),
+  },
+  {
+    case: "A 403 for a reason that is not policy",
+    answers:
+      "The read gives no reason, and the create is refused with a 403 `not_allowed`, `environment` or `unsupported`.",
+    cells: ["not_allowed", "environment", "unsupported"].map((reason) => ({
+      name: `a 403 ${reason}`,
+      read: ALLOWED,
+      create: refusal("PermissionModeForbiddenError", reason),
+    })),
+  },
+  {
+    case: "An older server",
+    answers:
+      "The read gives no `bypass_reason`, as a server too old to give one does, or fails, so a root server refuses only at the create, with a 400 `environment`.",
+    cells: [
+      {
+        name: "a read without bypass_reason",
+        read: { bypass: false },
+        create: refusal("PermissionModeUnavailableError", "environment"),
+      },
+      { name: "a read that fails", read: "fails", create: refusal("PermissionModeUnavailableError", "environment") },
+    ],
+  },
+  {
+    case: "A timeout",
+    answers: "The read, or the create, does not answer.",
+    cells: [
+      { name: "the read does not answer", read: "held" },
+      { name: "the create does not answer", read: ALLOWED, create: "held" },
+    ],
+  },
+]
+
+// The rows of the table under `heading` in `doc`, as their cells.
+function docTable(doc: string, heading: string) {
+  const lines = doc.split(/\r?\n/)
+  const start = lines.indexOf(heading)
+  if (start < 0) return []
+  const end = lines.findIndex((line, index) => index > start && line.startsWith("#"))
+  return lines
+    .slice(start + 1, end < 0 ? undefined : end)
+    .filter((line) => line.startsWith("|"))
+    .slice(2)
+    .map((line) =>
+      line
+        .slice(1, -1)
+        .split("|")
+        .map((cell) => cell.trim()),
+    )
+}
+
+// The text of `doc` from `heading` to the next heading of the same or a higher level.
+function docSection(doc: string, heading: string) {
+  const lines = doc.split(/\r?\n/)
+  const start = lines.indexOf(heading)
+  if (start < 0) return ""
+  const level = heading.indexOf(" ")
+  const end = lines.findIndex((line, index) => index > start && /^#+ /.test(line) && line.indexOf(" ") <= level)
+  return lines.slice(start, end < 0 ? undefined : end).join("\n")
+}
+
+// What the run did for one answer: a key of `REFUSAL_OUTCOMES`, or what was seen when it is none of them.
+async function refusalOutcome(cell: RefusalCell) {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server({ refusal: cell.create instanceof Error ? cell.create : undefined })
+  const lines: string[] = []
+  const hold = Promise.withResolvers<void>()
+  const reached = Promise.withResolvers<"reached">()
+  const create = t.client.session.create
+  const client = {
+    ...t.client,
+    config: {
+      effective: async () => {
+        if (cell.read === "fails") throw new Error("unreachable")
+        if (cell.read !== "held") return { permissions: cell.read }
+        reached.resolve("reached")
+        await hold.promise
+        return { permissions: ALLOWED }
+      },
+    },
+    session: {
+      ...t.client.session,
+      create: async (body: Parameters<typeof create>[0]) => {
+        if (cell.create === "held" && body?.permission_mode === "bypass") {
+          reached.resolve("reached")
+          await hold.promise
+        }
+        return create(body)
+      },
+    },
+  } as unknown as OrbitClient
+  const running = run({
+    client,
+    directory,
+    trusted: true,
+    file: path.join(directory, "workflow.ts"),
+    permissions: AUTO,
+    log: (line) => lines.push(line),
+    workflow: {
+      name: "permissions",
+      run: async (ctx) => {
+        await ctx.agent("first", { prompt: "go", worktree: false, permissions: "reject" })
+        return ctx.agent("work", {
+          prompt: "go",
+          worktree: false,
+          permissions: "auto",
+          retry: { maxAttempts: 1 },
+          ...(cell.create === "held" ? { timeout: 1 } : {}),
+        })
+      },
+    },
+  }).then(
+    (result) => ({ result }),
+    (error: unknown) => ({ error }),
+  )
+  const created = {
+    default: { mode: "default", allowBypass: undefined },
+    bypass: { mode: "bypass", allowBypass: true },
+  }
+  if (cell.read === "held" || cell.create === "held") {
+    const first = await Promise.race([reached.promise, running])
+    // Nothing the run waits on here is a timer, so a run that does wait has moved no further after this pause, under
+    // any load.
+    await Bun.sleep(50)
+    const settled = await Promise.race([running.then(() => true), Bun.sleep(0).then(() => false)])
+    const during = [...t.creates]
+    hold.resolve()
+    await running
+    t.release()
+    if (first === "reached" && !settled && Bun.deepEquals(during, cell.read === "held" ? [] : [created.default]))
+      return "wait"
+    return { first, settled, during }
+  }
+  const outcome = await running
+  t.release()
+  const messages = t.replies.map((reply) => reply.message ?? "")
+  const seen = {
+    outcome: "error" in outcome ? String(outcome.error) : outcome.result,
+    creates: t.creates,
+    lines,
+    messages,
+  }
+  if ("error" in outcome)
+    return outcome.error instanceof EnvironmentStop &&
+      t.creates.length === 0 &&
+      outcome.error.message.includes("ORBIT_SANDBOXED=1")
+      ? "stop"
+      : seen
+  const result = outcome.result
+  const unattended = /runs unattended/.test(messages[0] ?? "")
+  const notices = (notice: string) => lines.filter((line) => line === notice).length
+  if (
+    result.status === "failed" &&
+    cell.create instanceof Error &&
+    (result.error ?? "").includes(cell.create.message) &&
+    Bun.deepEquals(t.creates, [created.default, created.bypass]) &&
+    messages.length === 1 &&
+    unattended
+  )
+    return "fail"
+  if (
+    result.status === "succeeded" &&
+    Bun.deepEquals(t.creates, [created.default, created.bypass, created.default]) &&
+    notices(MANAGED_NOTICE) === 1 &&
+    notices(BYPASS_NOTICE) === 0 &&
+    messages.length === 2 &&
+    unattended &&
+    /organization's policy/.test(messages[1] ?? "")
+  )
+    return "degrade"
+  if (
+    result.status === "succeeded" &&
+    Bun.deepEquals(t.creates, [created.default, created.bypass]) &&
+    notices(BYPASS_NOTICE) === 1 &&
+    notices(MANAGED_NOTICE) === 0 &&
+    messages.length === 2 &&
+    unattended &&
+    /skips permission prompts, and nobody is here/.test(messages[1] ?? "")
+  )
+    return "bypass"
+  return seen
+}
+
+const REFUSAL_HEADING = "### When the server refuses bypass"
+const FLOW_DOC = await Bun.file(path.join(REPO, "docs", "flow.md")).text()
+const refusalDoc = docTable(FLOW_DOC, REFUSAL_HEADING)
+
+test("the refusal table in docs/flow.md lists the rows the runner is driven with", () => {
+  expect(refusalDoc.map((row) => row[0])).toEqual(refusalTable.map((row) => row.case))
+})
+
+for (const row of refusalTable)
+  test(`the refusal table in docs/flow.md: ${row.case}`, async () => {
+    const written = refusalDoc.find((cells) => cells[0] === row.case) ?? []
+    expect(written).toHaveLength(4)
+    const [, answers, outcome, pinned = ""] = written
+    expect(answers).toBe(row.answers)
+    const key = Object.entries(REFUSAL_OUTCOMES).find((entry) => entry[1] === outcome)?.[0]
+    expect({ outcome, known: key !== undefined }).toEqual({ outcome, known: true })
+    for (const cell of row.cells)
+      expect({ cell: cell.name, saw: await refusalOutcome(cell) }).toEqual({ cell: cell.name, saw: key ?? "" })
+    const named = await Promise.all(
+      pinned.split("; ").flatMap((group) =>
+        [...group.matchAll(/"([^"]+)"/g)].map(async (title) => {
+          const file = /^`([^`]+)`/.exec(group)?.[1] ?? ""
+          const text = await Bun.file(path.join(REPO, file))
+            .text()
+            .catch(() => "")
+          return { file, title: title[1], found: text.includes(title[1] ?? "") }
+        }),
+      ),
+    )
+    expect(named.length).toBeGreaterThan(0)
+    expect(named.filter((entry) => !entry.found)).toEqual([])
+  }, 30_000)
+
+// Every other place that describes a refused bypass links to the table instead of saying an outcome again.
+test("the refusal table in docs/flow.md is linked from every other place that describes a refused bypass", async () => {
+  const upgrading = await Bun.file(path.join(REPO, "docs", "upgrading.md")).text()
+  const places = [
+    {
+      name: "flow.md Permissions, above the table",
+      text: docSection(FLOW_DOC, "## Permissions").split(REFUSAL_HEADING)[0] ?? "",
+      link: "](#when-the-server-refuses-bypass)",
+    },
+    ...[
+      "### Flow and eval `auto` nodes run in the bypass mode, and the run approves no ask",
+      "### Flow and eval nodes name their mode, say when they skip prompts, and stop as root before the first node",
+    ].map((heading) => ({
+      name: `upgrading.md ${heading}`,
+      text: docSection(upgrading, heading),
+      link: "](flow.md#when-the-server-refuses-bypass)",
+    })),
+  ]
+  expect(places.map((place) => ({ name: place.name, links: place.text.includes(place.link) }))).toEqual(
+    places.map((place) => ({ name: place.name, links: true })),
+  )
+})
+
 // clients-ux-52-p2, the coordinator decision of 11 Dec (a workflow file cannot grant bypass alone; §2.1, §2a.1 step 4,
 // §5.0 rows 5 to 7, class 2 and 8): a node that writes `auto` starts in bypass only when the person passed `--auto`.
 // Without it, each such node, written on an agent node, a verify node or a team member, is created in default, asked

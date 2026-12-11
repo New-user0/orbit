@@ -1701,10 +1701,11 @@ for (const [auto, written, reused] of [
   }, CLI_STALL_LIMIT)
 
 // T4 (§2.1 "A refused bypass", §2a.1 steps 2 and 5, §5.0 rows 12 to 15, class 7 and 13): a refused bypass degrades or
-// stops by its reason.
-// - managed `disable_bypass_permissions`: the node runs in default, its asks are rejected with the managed feedback, the
-//   managed notice is printed once and the bypass notice never;
-// - a reason this build does not know (the server's `managed` answered as a newer server's reason): the same;
+// stops by its reason, as the table "When the server refuses bypass" in docs/flow.md says.
+// - managed `disable_bypass_permissions`, a 403 `managed`: the node runs in default, its asks are rejected with the
+//   managed feedback, the managed notice is printed once and the bypass notice never;
+// - a 403 whose reason this build does not know (the server's 403 `managed` answered with a newer server's reason): the
+//   same;
 // - control, no policy: the node runs in bypass, its edit runs, and the bypass notice is printed once.
 // Mutations: stop the run on an unknown reason, and its row fails; print the bypass notice for a node that policy kept
 // out of bypass, and the managed rows fail.

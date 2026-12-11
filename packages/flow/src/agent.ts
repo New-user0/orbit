@@ -133,7 +133,8 @@ export function nodeMode(policy: unknown) {
 
 // A new session for the attempt, in the mode `nodeMode` gives. A refusal of bypass by policy (403 `managed`), or a 403
 // whose reason this build does not know, a newer server's, starts the session again in default, and says so. Every
-// other refusal, a 403 `not_allowed` among them, fails the attempt with the server's reason.
+// other refusal, a 400 whatever its reason and a 403 `not_allowed` among them, fails the attempt with the server's
+// reason. The table "When the server refuses bypass" in docs/flow.md gives each, and permissions.test.ts checks it.
 async function open(
   client: OrbitClient,
   input: {

@@ -1142,7 +1142,9 @@ function refuse(client: OrbitClient, sessionID: string, requestID: string, polic
 }
 
 // Why the server would refuse a session created in bypass in `directory`, as it reports that before any session exists;
-// undefined when it would not, or when the server is too old to say why.
+// undefined when it would not, or when the server is too old to say why. The read has no deadline of its own, as the
+// create it stands in for has none: the run waits for its answer (the table "When the server refuses bypass" in
+// docs/flow.md).
 async function bypassReason(client: OrbitClient, directory: string) {
   return (await client.config.effective({ location: { directory } })).permissions?.bypass_reason
 }

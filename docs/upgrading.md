@@ -4379,11 +4379,10 @@ When the server's settings or its organization's policy turn bypass off, the nod
 it would have had without the request, and each of its asks is rejected with feedback that names that policy. The
 managed notice is now printed on stderr by the run of `orb flow run`, `orb flow resume` or `orb eval`, once, the first
 time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
-and the server turned bypass off. A run without `--auto` asks for bypass for no node, so it never prints it. A run
-with `--auto` on a server that runs as root without `ORBIT_SANDBOXED=1` now stops before its first node (see "Flow and
-eval nodes name their mode, say when they skip prompts, and stop as root before the first node" below), and a refusal
-for a reason this build does not know runs the node in default with the managed notice (same section). Any other
-refusal of bypass fails the node with the server's reason.
+and the server turned bypass off. A run without `--auto` asks for bypass for no node, so it never prints it. What a
+run does for every other refusal of bypass, such as the root stop and a 403 whose reason this build does not know (see
+"Flow and eval nodes name their mode, say when they skip prompts, and stop as root before the first node" below), is in
+the table under [When the server refuses bypass](flow.md#when-the-server-refuses-bypass).
 
 A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
 stream stops before that, the run fails with one line that says so. When it ends later, the run opens it again and
@@ -4438,15 +4437,18 @@ A run with a node session in bypass now prints one line on stderr, once, saying 
 prompts and that deny rules and explicit ask rules still stop them.
 
 When the server refuses bypass with a 403 whose reason this build does not know, as a newer server may, the node now
-runs in default with the managed notice, as for `managed`. Before, the node failed with the server's reason.
+runs in default with the managed notice, as for a 403 `managed`. Before, the node failed with the server's reason. A
+400 still fails the node, whatever its reason. The table under
+[When the server refuses bypass](flow.md#when-the-server-refuses-bypass) gives every refusal and what the run does.
 
 A run with `--auto` in which a node would start in bypass now asks the server before its first node whether bypass
 would be refused. A node would start in bypass when a YAML workflow has an agent or verify node or a team member that
 sets `auto`, a template, or nothing; a workflow module and an eval suite cannot be read before they run, so a run of one
-with `--auto` always asks. When the server runs as root without `ORBIT_SANDBOXED=1`, the run stops there with one line
-that names `ORBIT_SANDBOXED=1` and exit status 1, and no node runs. Before, the nodes before the first `auto` one ran,
-and that node failed with the server's reason. A YAML workflow whose nodes all set `reject` runs with `--auto` on such a
-server, every node in default, and so does a run without `--auto`.
+with `--auto` always asks. When the server answers that it runs as root without `ORBIT_SANDBOXED=1`, the run stops there
+with one line that names `ORBIT_SANDBOXED=1` and exit status 1, and no node runs. Before, the nodes before the first
+`auto` one ran, and that node failed with the server's reason, which is still what happens when the server is too old
+to give the reason or the read fails. The read has no deadline: the run waits for its answer. A YAML workflow whose
+nodes all set `reject` runs with `--auto` on such a server, every node in default, and so does a run without `--auto`.
 `orb eval --format json` also prints the refusal on stdout as `{"type":"error","error":{"type":"environment",...}}`.
 `config.effective` now gives the reason beside `permissions.bypass`, as `permissions.bypass_reason`, whenever bypass is
 off.
@@ -4469,6 +4471,9 @@ node whose model is not available, since neither starts a session. Before, the f
 in bypass. An `orb eval` suite cannot set `permissions`, so its tasks run in bypass with `--auto` and in default without
 it, as before. The trust check of a folder that is not trusted still lists the nodes that set `auto`, and now says that
 they run in bypass in a run with `--auto`.
+
+The `--auto` help text of `orb flow run` and `orb flow resume` now says that it also lets the agents that set `auto`
+run in the bypass permission mode.
 
 **Affects:** workflows that set `permissions: auto` on a node and are run without `--auto`, and scripts that read the
 stderr of `orb flow run` and `orb flow resume`.

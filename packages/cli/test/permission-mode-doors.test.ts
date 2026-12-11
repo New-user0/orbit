@@ -315,9 +315,11 @@ describe("every door that sets a mode refuses an unavailable one", () => {
   // - every node session, team member and suite task is created in the mode `nodeMode` maps its value to, bypass with
   //   `allow_bypass` for `auto` and default asked for by name otherwise, so the person's `permission_mode` does not widen
   //   it (T2; the lister-versus-runner row is T3 in packages/flow/test/agents.test.ts);
-  // - managed settings, or a reason the build does not know, refuse the bypass create and the node runs in default with
-  //   the managed notice; a root server outside a sandbox stops the run before its first node with the line naming
-  //   ORBIT_SANDBOXED=1, and `orb eval --format json` prints it as a typed JSON error (T4).
+  // - a refused bypass create does what the table "When the server refuses bypass" in docs/flow.md says, which
+  //   permissions.test.ts "the refusal table in docs/flow.md" checks against the runner: a 403 `managed`, or a 403 whose
+  //   reason this build does not know, runs the node in default with the managed notice, and any 400 fails the node; a
+  //   root server outside a sandbox stops the run before its first node with the line naming ORBIT_SANDBOXED=1, and
+  //   `orb eval --format json` prints it as a typed JSON error (T4).
   test.todo("the TUI mode ring (clients-ux-20)")
   test.todo("the Mini mode ring (clients-ux-33)")
   test.todo("VS Code (clients-ux-21)")
