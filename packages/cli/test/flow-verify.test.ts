@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // Verify loops and evals against a scripted model. The task is to write 42 into answer.txt: good:1b always does,
 // bad:1b always writes 41, and learner:1b writes 41 until it is told its attempt failed. The reviewer approves a diff
@@ -163,7 +164,7 @@ test("a verify loop feeds failed checks back to the author until they pass, then
   expect({ code: replayed.code, stderr: replayed.code === 0 ? "" : replayed.stderr }).toEqual({ code: 0, stderr: "" })
   expect(replayed.stderr).toContain("replay matches the recorded output")
   expect(authored.length + reviews.length).toBe(calls)
-}, 180_000)
+}, stallLimit(30.8))
 
 test("a reviewer that never approves fails the node after maxIterations", async () => {
   const repository = await repo("judge")
@@ -190,7 +191,7 @@ test("a reviewer that never approves fails the node after maxIterations", async 
   expect(result.stderr).toContain("answer: not verified after 2 iteration(s)")
   expect(reviews).toHaveLength(2)
   expect(reviews[0]).toContain("The answer must be 42.")
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // Both run in a folder inside the repository, whose project is the repository: the runs take their worktrees from it,
 // and `clean` finds them there.
@@ -231,7 +232,7 @@ test("orb eval compares models on a suite, and orb flow clean removes what the r
   expect(cleaned.stdout).toContain("Removed 3 worktree(s) and 3 branch(es) from 2 run(s)")
   expect(await branches(repository)).toEqual([])
   expect(await fs.readdir(path.join(repository, ".orbit"))).not.toContain("worktrees")
-}, 240_000)
+}, stallLimit(32.97))
 
 async function repo(name: string) {
   const directory = path.join(root, name)

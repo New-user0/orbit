@@ -90,7 +90,7 @@ test("orb doctor warns when Ollama serves a context window too small for the age
   expect(stdout).toMatch(/ok ollama\/qwen3\.8:27b\s+\d+ ms: ok/)
   expect(stdout).toMatch(/!! ollama context\s+qwen3\.8:27b: 4096 tokens; .*OLLAMA_CONTEXT_LENGTH=32768/)
   expect(code).toBe(1)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb models waits for Ollama models that a fresh server has not discovered yet", async () => {
   await fs.mkdir(path.join(root, "config"), { recursive: true })

@@ -156,4 +156,4 @@ test("every reader refuses aliased front matter at once, in little time and memo
     expect(row.ms).toBeLessThan(1_000)
     expect(row.growthMB).toBeLessThan(64)
   }
-}, 90_000)
+}, CORE_STALL_LIMIT)

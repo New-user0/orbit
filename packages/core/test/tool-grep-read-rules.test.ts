@@ -13,6 +13,7 @@ import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { canLinkFile } from "./fixture/symlink"
 import { testEffect } from "./lib/effect"
 import { calls, done, resultOf, rule, runner, type Runner, type Setup } from "./lib/permission-runner"
+import { stallLimit } from "./fixture/runner-stall"
 
 // permissions-3-p2 §2a B, §2.6, §4.0 G0 to G11, §4.6, tests 12 to 15 (FU-M2-010): Grep never returns, counts or pages a
 // file whose Read check denies, in every output mode, and only a deny drops a file (the reference turns Read deny rules
@@ -25,7 +26,7 @@ import { calls, done, resultOf, rule, runner, type Runner, type Setup } from "./
 const it = testEffect(Layer.empty)
 
 // Each row starts a server over a new git repository; the timeout row waits out the 30 s search timeout.
-setDefaultTimeout(120_000)
+setDefaultTimeout(stallLimit(32.96))
 
 const TOKEN = "GREPTOKEN"
 const MODES = ["content", "files_with_matches", "count"] as const

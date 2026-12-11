@@ -26,6 +26,7 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const probe = Agent.ID.make("probe")
@@ -115,7 +116,7 @@ const decide = (sessionID: string, file: string) =>
     return (yield* permission.ask({ ...request, id: Permission.ID.create() })).effect
   })
 
-const timeout = { timeout: 120_000 }
+const timeout = { timeout: CORE_STALL_LIMIT }
 
 describe("the prompt-free read of saved results", () => {
   const rows: ReadonlyArray<{

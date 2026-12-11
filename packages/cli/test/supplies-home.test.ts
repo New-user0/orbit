@@ -54,12 +54,12 @@ async function run(home: string, directory: string, args: string[]) {
       stderr: "pipe",
     },
   )
-  // A run that never ends is killed after four minutes and fails with what it printed, so a hang on a CI runner says
-  // which run it was and does not hold the rows after it.
-  const timer = setTimeout(() => child.kill("SIGKILL"), 240_000)
+  // A run that never ends is killed 10 s before the row's limit and fails with what it printed, so a hang on a CI runner
+  // says which run it was and does not hold the rows after it.
+  const timer = setTimeout(() => child.kill("SIGKILL"), CLI_STALL_LIMIT - 10_000)
   const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text(), new Response(child.stdout).text()])
   clearTimeout(timer)
-  if (child.signalCode === "SIGKILL") throw new Error(`orb run in ${directory} did not end within four minutes:\n${stderr}`)
+  if (child.signalCode === "SIGKILL") throw new Error(`orb run in ${directory} did not end within ${(CLI_STALL_LIMIT - 10_000) / 1000} s:\n${stderr}`)
   return { code, stderr: stderr.slice(-400), sent: JSON.stringify(model.requests.slice(before).map((request) => request.body)) }
 }
 
@@ -70,7 +70,7 @@ async function git(...args: string[]) {
   const timer = setTimeout(() => child.kill("SIGKILL"), CLI_STALL_LIMIT - 10_000)
   const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
   clearTimeout(timer)
-  if (child.signalCode === "SIGKILL") throw new Error(`git ${args.join(" ")} did not end within a minute:\n${stderr}`)
+  if (child.signalCode === "SIGKILL") throw new Error(`git ${args.join(" ")} did not end within ${(CLI_STALL_LIMIT - 10_000) / 1000} s:\n${stderr}`)
   return code
 }
 

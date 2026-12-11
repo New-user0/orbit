@@ -17,6 +17,7 @@ import {
   parseLines,
   print,
 } from "./fixture/print-harness"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 test("-p --resume fails with one failed result for a session that does not exist, and creates none", async () => {
   const before = model.requests.length
@@ -52,7 +53,7 @@ test("-p --resume fails with one failed result for a session that does not exist
   const both = await orb(["-p", ...base, "-c", "-r", "ses_x", "--output-format", "json", "hello"])
   expect(both.code).toBe(1)
   expect(JSON.parse(both.stdout).error).toContain("cannot be combined")
-}, 180_000)
+}, stallLimit(32.59))
 
 // The interface's own checks come before the terminal UI starts, so a child process can reach them without a terminal.
 test.each([
@@ -70,7 +71,7 @@ test.each([
     expect(result.code).toBe(1)
     expect(result.stderr + result.stdout).toContain(message)
   },
-  180_000,
+  CLI_STALL_LIMIT,
 )
 
 test("-p --resume continues the session that --session made", async () => {
@@ -80,7 +81,7 @@ test("-p --resume continues the session that --session made", async () => {
   const resumed = await sent([...base, "-p", "-r", id, "second"])
 
   expect(resumed.users.at(-1)).toContain("second")
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test.each([
   [["-p", ...base, "run", "the", "tests"], "run the tests"],
@@ -96,7 +97,7 @@ test.each([
 
     expect(run.users).toEqual([text])
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 test("-p prints the answer, and --output-format json prints one result object", async () => {
@@ -107,7 +108,7 @@ test("-p prints the answer, and --output-format json prints one result object", 
   const lines = json.stdout.trim().split(/\r?\n/)
   expect(lines).toHaveLength(1)
   expect(JSON.parse(lines[0])).toMatchObject({ type: "result", is_error: false, result: '{"answer":"ok"}' })
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("-p --bare runs as orb run --bare does: on a private server, with no project instructions", async () => {
   const print = await sent(["-p", "--bare", "--model", model.model, "say ok"])
@@ -122,7 +123,7 @@ test("-p --bare runs as orb run --bare does: on a private server, with no projec
   expect(run.requests.map((request) => request.system).join("")).not.toContain(instructions)
   // The marker is what a run without --bare is told, so the absence above is the flag's doing.
   expect(plain.requests.map((request) => request.system).join("")).toContain(instructions)
-}, 180_000)
+}, stallLimit(20.47))
 
 test("--json-schema: text prints only the JSON, json and stream-json carry structured_output, run keeps its result object", async () => {
   await scripted([...accepted, ...accepted, ...accepted, ...accepted], async (own, home) => {
@@ -153,7 +154,7 @@ test("--json-schema: text prints only the JSON, json and stream-json carry struc
     expect(tools.at(-1)?.function.name).toBe("StructuredOutput")
     expect(tools.at(-1)?.function.parameters).toMatchObject({ type: "object", required: ["answer"] })
   })
-}, 240_000)
+}, stallLimit(26.57))
 
 test("--json-schema takes inline JSON, and files with a byte order mark or in UTF-16", async () => {
   const inline = JSON.stringify({ type: "object", properties: { answer: { type: "string" } } })
@@ -173,7 +174,7 @@ test("--json-schema takes inline JSON, and files with a byte order mark or in UT
       expect(JSON.parse(result.stdout)).toMatchObject({ is_error: false, structured_output: { answer: "ok" } })
     })
   })
-}, 240_000)
+}, stallLimit(20.23))
 
 // A schema that cannot be used is a usage error in the requested format, before any session or model request exists.
 test.each([
@@ -200,4 +201,4 @@ test.each([
     }
   }
   expect(model.requests.length).toBe(before)
-}, 180_000)
+}, CLI_STALL_LIMIT)

@@ -13,6 +13,7 @@ import { location } from "./fixture/location"
 import { removeTree } from "./fixture/remove-tree"
 import { runProgram } from "./fixture/run-program"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // A shell is started in a session's folder, so a program name that is not absolute is looked up there, in a folder a
 // cloned repository supplies, as a relative PATH entry would be (class 10). And it is looked up first from the server's
@@ -117,7 +118,7 @@ describe("ShellSelect answers only an absolute program", () => {
       })
     }
     expect(started).toEqual(relative.map((item) => ({ row: item.name, absolute: true, ran: [] })))
-  }, 120_000)
+  }, CORE_STALL_LIMIT)
 
   // The control: an absolute Git Bash path is the one used.
   test.skipIf(!windows)("an absolute Git Bash path is used as it is", async () => {

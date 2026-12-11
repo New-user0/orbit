@@ -64,7 +64,7 @@ const answers = Effect.gen(function* () {
 })
 
 const it = testEffect(Layer.empty)
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 
 describe("the Git provider in a folder that is not trusted, whatever its config names", () => {
   for (const key of keys)

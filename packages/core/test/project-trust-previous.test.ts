@@ -42,7 +42,7 @@ const it = testEffect(
   ),
 )
 const abs = AbsolutePath.make
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 
 describe("sessions made before trust, by the way the trusted ID is chosen", () => {
   ;(

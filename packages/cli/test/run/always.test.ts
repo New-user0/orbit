@@ -12,6 +12,7 @@ import os from "node:os"
 import path from "node:path"
 import { controller, scripted } from "../fixture/stream-controller"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 /** Runs one tool call through `orb run` with the person's rules, and returns the request a controller is asked. */
 async function requestOf(
@@ -53,7 +54,7 @@ test("a Read of .env, which every agent asks about by a built-in rule, carries n
   const request = await requestOf({ name: "Read", input: () => ({ file_path: ".env" }) }, [])
   expect(request.action).toBe("Read")
   expect(request.save).toBeUndefined()
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a git push under the person's Bash git push * ask carries nothing to save (A10)", async () => {
   const request = await requestOf(
@@ -68,7 +69,7 @@ test("a git push under the person's Bash git push * ask carries nothing to save 
   )
   expect(request.action).toBe("Bash")
   expect(request.save).toBeUndefined()
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("the default question for a folder outside the project carries what to save (control)", async () => {
   const request = await requestOf(
@@ -77,4 +78,4 @@ test("the default question for a folder outside the project carries what to save
   )
   expect(request.action).toBe("external_directory")
   expect(request.save?.length).toBeGreaterThan(0)
-}, 240_000)
+}, CLI_STALL_LIMIT)

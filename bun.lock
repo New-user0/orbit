@@ -256,6 +256,7 @@
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
         "@typescript/native-preview": "catalog:",
+        "effect": "catalog:",
       },
     },
     "packages/http-recorder": {

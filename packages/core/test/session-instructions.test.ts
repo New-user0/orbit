@@ -53,6 +53,7 @@ import { permissionLayer } from "./lib/permission"
 import { calls, done, requestText, resultOf, rule, runner } from "./lib/permission-runner"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, registerToolPlugin } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const readToolNode = makeLocationNode({
   name: "test/read-tool-plugin",
@@ -1934,7 +1935,7 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
           expect(Array.from({ length: 64 }, (_, index) => all.includes(`RULE ${name} ${index}.`))).toEqual(Array(64).fill(true))
         }
       }),
-    120_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("hands over the rules of one read in order: the administrator's, the person's, the folders from the outermost, then the project's", () =>
@@ -2524,7 +2525,7 @@ describe("permissions-3-p2: instruction imports and Read rules (D8)", () => {
         expect(requestText(requests[1])).toContain("NESTED IMPORT MARKER")
         expect(resultOf(requests[1], "secret")).toMatch(/"type":"permission\.rejected"/)
       }),
-    120_000,
+    CORE_STALL_LIMIT,
   )
 
   // FU-M4-095: with the session started at home and home trusted for the session, a nested instruction file's import of
@@ -2554,6 +2555,6 @@ describe("permissions-3-p2: instruction imports and Read rules (D8)", () => {
         yield* s.prompt("read it")
         expect(requestText((yield* s.requests)[1])).toContain("SSH CONFIG MARKER")
       }),
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })
