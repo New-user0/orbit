@@ -1192,9 +1192,10 @@ export function fragmentWords(text: string, ps = false, raw = false) {
   )
 }
 
-// The file a word with a redirect fused to it names (`2>/dev/null`, `>|out`, `*>log`).
+// The file a word with a redirect fused to it names (`2>/dev/null`, `2>>log`, `<>f`, `*>log`). The fragments have
+// already dropped every `&` and `|`, so `&>`, `>|` and `<&3` reach here as `>`, `>` and `<3`.
 function redirected(word: string) {
-  return word.replace(/^[\d*]*(?:&>>?|>>|>\||>&|<&|<>|>|<)/, "")
+  return word.replace(/^[\d*]*(?:>>|<>|>|<)/, "")
 }
 
 // The text that is split into fragments. The raw reading is the text as written: it models no strings or comments, so
