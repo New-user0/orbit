@@ -3016,6 +3016,14 @@ is still continuing the reply, and also when that continuation was itself cut of
 Only a reply whose step failed is continued this way: a message added after a reply that ended starts a new piece of
 text.
 
+When you open a session that is still running, the chat used to draw what the service sent while it loaded the history
+and then draw the history over it. A reply could show as two pieces, a fragment of it could stay behind, and a draft that
+the service replaced meanwhile could stay on screen. Now the chat holds what arrives during the load, draws the history,
+and then draws what it held, leaving out what the history already shows. The chat ends up as it would be if you opened
+the session again: the same replies, notices and thoughts, with the seconds a thought took counted from when it began.
+If the history does not load, what was held is dropped and the reply's text is not drawn until the retry loads it, and
+a session you leave while it loads draws nothing.
+
 **Affects:** VS Code users, and ACP clients that load a session.
 
 **What to do:** Nothing.

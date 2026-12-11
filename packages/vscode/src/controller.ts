@@ -99,6 +99,9 @@ export class Controller {
   private modeQueue: Promise<unknown> = Promise.resolve()
   // The session that `open` could not load, whose button keeps the error until a retry opens it again.
   private unloaded: string | undefined
+  // The session `open` is loading, and the live events that arrived meanwhile. They wait here until the history is drawn
+  // and its state handed on, and are then folded on top of it, so that none is drawn on a view the history then replaces.
+  private loading: { readonly session: string; readonly events: OrbitEvent[] } | undefined
   private readonly started = new Map<string, number>()
   private readonly items = new Map<string, Item>()
   // The streamed parts whose last delta ended in a carriage return. A stream can split a CRLF across two deltas, so that
@@ -232,6 +235,8 @@ export class Controller {
     this.clear()
     this.session = sessionID
     this.owned.set(sessionID, Promise.resolve(true))
+    const loading = { session: sessionID, events: new Array<OrbitEvent>() }
+    this.loading = loading
     // The button makes no claim until the server names the opened session's mode, which is read beside the history: the
     // chat's own menu before a session is not this session's (class 8).
     this.emit({ type: "mode", view: "reading" })
@@ -241,7 +246,11 @@ export class Controller {
       (error: unknown) => ({ error }),
     )
     await reading
-    // A session whose history did not load is not open: the button shows the error, and its retry opens it again.
+    // The chat started over or opened another session meanwhile: this load is not drawn.
+    if (this.loading !== loading) return
+    this.loading = undefined
+    // A session whose history did not load is not open: the button shows the error, and its retry opens it again. The
+    // events that waited for it are dropped, and those that follow are not drawn on a view that has no history.
     if ("error" in loaded) {
       this.unloaded = sessionID
       this.showMode(sessionID, "failed")
@@ -298,20 +307,26 @@ export class Controller {
       if (message.content.length > 0) carried = undefined
       message.content.forEach((part, index) => {
         last = undefined
+        // A part is named by its place among the parts of its kind, as its events number it, so that a reply still
+        // streaming goes on in the items the history drew.
+        const ordinal = message.content.slice(0, index).filter((other) => other.type === part.type).length
         if (part.type === "text") {
           const failed = message.error !== undefined
           last =
             index === 0 && joined
               ? { message: message.id, id: joined.id, text: joined.text + body(part.text), failed }
-              : { message: message.id, id: `text:${message.id}:${index}`, text: body(part.text), failed }
+              : { message: message.id, id: `text:${message.id}:${ordinal}`, text: body(part.text), failed }
           // A reply still streaming draws the rest of this text where the history drew it.
           if (index === 0 && joined) this.joined.set(`text:${message.id}:0`, joined)
           this.update({ type: "text", id: last.id, text: last.text })
         }
+        // A thought still streaming counts the seconds it takes from when the history says it began.
+        if (part.type === "reasoning" && part.time && !part.time.completed)
+          this.started.set(`${message.id}:${ordinal}`, part.time.created)
         if (part.type === "reasoning")
           this.update({
             type: "reasoning",
-            id: `reasoning:${message.id}:${index}`,
+            id: `reasoning:${message.id}:${ordinal}`,
             text: body(part.text),
             seconds: part.time?.completed ? Math.round((part.time.completed - part.time.created) / 1000) : undefined,
           })
@@ -341,10 +356,17 @@ export class Controller {
         })
       })
     }
+    // The events that arrived while the history loaded are folded on top of it in the order they came. The history was
+    // read after the last of them that it shows: the message events up to there are already drawn and are skipped, and
+    // the others (the run's end, a rename, a question) are folded before the history's state is handed on, since that
+    // state already follows them.
+    const read = loading.events.findLastIndex((event) => shown(messages, event)) + 1
+    for (const event of loading.events.slice(0, read)) if (!drawn(messages, event, true)) this.handle(event)
     // A run still going goes on from where the history ends, as the live chat would have drawn it: a step that fails
     // after the last text, or a notice that continues it, carries that text on.
     this.last = last
     this.carried = carried
+    for (const event of loading.events.slice(read)) if (!drawn(messages, event, false)) this.handle(event)
   }
 
   // Every message of a session, oldest first, a page at a time.
@@ -598,6 +620,7 @@ export class Controller {
     this.session = undefined
     this.chosen = undefined
     this.unloaded = undefined
+    this.loading = undefined
     this.items.clear()
     this.owned.clear()
     this.started.clear()
@@ -1030,6 +1053,12 @@ export class Controller {
       // Subagents' own work stays in their sessions, as it does for the model; their permission requests and
       // questions still need an answer here.
       if (sessionID !== this.session && !event.type.startsWith("permission.") && event.type !== "form.created") continue
+      if (this.loading) {
+        this.loading.events.push(event)
+        continue
+      }
+      // A session whose history did not load has no view for its messages to go on in; a retry draws them.
+      if (sessionID === this.unloaded && messageEvents.has(event.type)) continue
       this.handle(event)
     }
   }
@@ -1279,6 +1308,71 @@ function replacedBy(metadata: Readonly<Record<string, unknown>> | undefined) {
     ? metadata.replaces
     : undefined
 }
+
+// The events of a session's messages, whose outcome its history records.
+const messageEvents = new Set<string>([
+  "session.step.started",
+  "session.step.failed",
+  "session.text.started",
+  "session.text.delta",
+  "session.text.ended",
+  "session.reasoning.started",
+  "session.reasoning.delta",
+  "session.reasoning.ended",
+  "session.tool.input.started",
+  "session.tool.called",
+  "session.tool.progress",
+  "session.tool.success",
+  "session.tool.failed",
+  "session.synthetic",
+])
+
+// Whether a history shows the event, which then came before the history was read. Only the events that would draw
+// something twice or lose what the history handed on, if folded again on top of it, are looked for: a notice, whose
+// synthetic message takes its ID from the event's, `msg_` in place of `evt_` (`SessionMessage.ID.fromEvent`); a step's
+// failure, which the history records on its message; and the end of a thought, whose seconds the live chat counts from a
+// start it may not have seen. Any other message event folds again to what the history drew.
+function shown(messages: ReadonlyArray<SessionMessageInfo>, event: OrbitEvent) {
+  switch (event.type) {
+    case "session.synthetic":
+      return messages.some((message) => message.id === event.id.replace(/^evt_/, "msg_"))
+    case "session.step.failed":
+      return assistant(messages, event.data.assistantMessageID)?.error !== undefined
+    case "session.reasoning.ended":
+      return part(messages, event.data, "reasoning")?.time?.completed !== undefined
+  }
+  return false
+}
+
+// Whether a history already draws what the event would. A streamed piece is drawn once its part holds its whole value,
+// since the history records a part's text only when it ends. Any other message event is drawn when it came before the
+// history was read.
+function drawn(messages: ReadonlyArray<SessionMessageInfo>, event: OrbitEvent, before: boolean) {
+  if (event.type === "session.text.delta") return (part(messages, event.data, "text")?.text ?? "") !== ""
+  if (event.type === "session.reasoning.delta")
+    return part(messages, event.data, "reasoning")?.time?.completed !== undefined
+  return before && messageEvents.has(event.type)
+}
+
+function assistant(messages: ReadonlyArray<SessionMessageInfo>, id: string) {
+  return messages.find(
+    (message): message is Extract<SessionMessageInfo, { type: "assistant" }> =>
+      message.type === "assistant" && message.id === id,
+  )
+}
+
+// The part an event names: the one its message holds at the event's ordinal among the parts of its kind.
+function part<Type extends "text" | "reasoning">(
+  messages: ReadonlyArray<SessionMessageInfo>,
+  data: { readonly assistantMessageID: string; readonly ordinal: number },
+  type: Type,
+) {
+  return assistant(messages, data.assistantMessageID)?.content.filter(
+    (item): item is Extract<Content, { type: Type }> => item.type === type,
+  )[data.ordinal]
+}
+
+type Content = Extract<SessionMessageInfo, { type: "assistant" }>["content"][number]
 
 // What the runner says about its own loop (today the restart notice; a model fallback, a stop hook or a plan exit appear as those features land). The text comes from the runner
 // and the model, so it is escaped as `plain` does before it reaches the chat; one without a description says nothing.

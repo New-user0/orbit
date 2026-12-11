@@ -3265,3 +3265,301 @@ function event(type: string, data: Record<string, unknown> = {}) {
     data: { sessionID: "ses_old", ...data },
   } as unknown as OrbitEvent
 }
+
+// clients-ux-21 part 4, round 5: the events that arrive while `open` loads a running session's history. The test's
+// server holds the history's answer until the events sent meanwhile have reached the chat through its event stream, then
+// answers with the history as it was read, `snapshot`. Each row ends with the same items as opening the session after
+// the run, whose history is `final`. Mutations: fold the events as they arrive instead of holding them; fold the held
+// events that came before the history was read after its state is handed on; draw the held message events the history
+// already shows; name a history part by its place among all parts, not among those of its kind.
+type Sent = readonly [type: string, data: Record<string, unknown>, id?: string, created?: number]
+const begun = 1_000_000
+const cutText = (id: string, text: string) => ({
+  type: "assistant",
+  id,
+  content: [{ type: "text", text }],
+  finish: "error",
+  error: failure.error,
+})
+const reply = (id: string, ...content: ReadonlyArray<Record<string, unknown>>) => ({
+  type: "assistant",
+  id,
+  content,
+  finish: "stop",
+})
+const spoken = (text: string) => ({ type: "text", text })
+const thought = (text: string, time: Record<string, number>) => ({ type: "reasoning", text, time })
+const go = { type: "synthetic", id: "msg_go", text: "Continue." }
+const going: Sent = ["session.synthetic", { text: "Continue." }, "evt_go"]
+const fallback = { text: "x", description: "Switched model.", metadata: { notice: "fallback" } }
+const escalation = { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_1" } }
+const step = (id: string): Sent => ["session.step.started", { assistantMessageID: id }]
+const starts = (id: string): Sent => ["session.text.started", { assistantMessageID: id, ordinal: 0 }]
+const piece = (id: string, delta: string): Sent => ["session.text.delta", { assistantMessageID: id, ordinal: 0, delta }]
+const ends = (id: string, text: string): Sent => ["session.text.ended", { assistantMessageID: id, ordinal: 0, text }]
+const fails = (id: string): Sent => ["session.step.failed", { assistantMessageID: id, error: failure.error }]
+const continued = [cutText("msg_1", "Hello "), go, reply("msg_2", spoken("world."))]
+const draft = { ...reply("msg_1", spoken("Draft")), finish: "length" }
+const loadRows: ReadonlyArray<{
+  readonly name: string
+  // The history as `open` reads it, or a failed read.
+  readonly snapshot: ReadonlyArray<unknown> | "fails"
+  readonly during: ReadonlyArray<Sent>
+  readonly after: ReadonlyArray<Sent>
+  readonly final: ReadonlyArray<unknown>
+  readonly expected: ReadonlyArray<string>
+  // The chat leaves the session while its history loads: it opens another, or starts over.
+  readonly left?: "open" | "reset"
+}> = [
+  {
+    name: "a continuation streams during the load, after a history that holds only the failed reply",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [going, step("msg_2"), starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a continuation streams during the load, after a history in which it has begun",
+    snapshot: [cutText("msg_1", "Hello "), go, reply("msg_2", spoken(""))],
+    during: [starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a continuation streams during the load, after a history in which it has not begun",
+    snapshot: [cutText("msg_1", "Hello "), go, reply("msg_2")],
+    during: [starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "an escalation arrives during the load and replaces the draft the history holds",
+    snapshot: [draft],
+    during: [["session.synthetic", escalation, "evt_up"], step("msg_2"), starts("msg_2"), ends("msg_2", "Whole.")],
+    after: [],
+    final: [draft, { type: "synthetic", id: "msg_up", ...escalation }, reply("msg_2", spoken("Whole."))],
+    expected: ["text:Whole."],
+  },
+  {
+    name: "a failure arrives during the load and the continuation carries the text on",
+    snapshot: [reply("msg_1", spoken("Hello "))],
+    during: [fails("msg_1"), going, step("msg_2"), starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "the events the history already holds are drawn once",
+    snapshot: [
+      reply("msg_0", spoken("Hi.")),
+      { type: "synthetic", id: "msg_fb", ...fallback },
+      cutText("msg_1", "Hello "),
+      go,
+      reply("msg_2", spoken("")),
+    ],
+    during: [
+      ["session.synthetic", fallback, "evt_fb"],
+      step("msg_1"),
+      starts("msg_1"),
+      piece("msg_1", "Hello "),
+      ends("msg_1", "Hello "),
+      fails("msg_1"),
+      going,
+      step("msg_2"),
+      starts("msg_2"),
+      piece("msg_2", "wor"),
+    ],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: [reply("msg_0", spoken("Hi.")), { type: "synthetic", id: "msg_fb", ...fallback }, ...continued],
+    expected: ["text:Hi.", "note:Switched model.", "text:Hello world."],
+  },
+  {
+    name: "a question asked before the history was read keeps the continuation it came before",
+    snapshot: [cutText("msg_1", "Hello "), go],
+    during: [["permission.asked", { id: "per_1", action: "edit", resources: ["a.ts"] }], fails("msg_1"), going],
+    after: [step("msg_2"), starts("msg_2"), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a reply that opens with a thought streams its text during the load",
+    snapshot: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken(""))],
+    during: [piece("msg_1", "Hel")],
+    after: [piece("msg_1", "lo."), ends("msg_1", "Hello.")],
+    final: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken("Hello."))],
+    expected: ["reasoning:Hmm:0s", "text:Hello."],
+  },
+  {
+    name: "a thought that streams during the load counts its seconds from when the history says it began",
+    snapshot: [reply("msg_1", spoken("Intro."), thought("", { created: begun }))],
+    during: [["session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Thi" }]],
+    after: [
+      ["session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "nking" }],
+      [
+        "session.reasoning.ended",
+        { assistantMessageID: "msg_1", ordinal: 0, text: "Thinking" },
+        undefined,
+        begun + 2000,
+      ],
+    ],
+    final: [reply("msg_1", spoken("Intro."), thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    expected: ["text:Intro.", "reasoning:Thinking:2s"],
+  },
+  {
+    name: "a streamed reply and a notice the history holds are drawn once",
+    snapshot: [reply("msg_0", spoken("Hi.")), { type: "synthetic", id: "msg_fb", ...fallback }],
+    during: [piece("msg_0", "Hi."), ends("msg_0", "Hi."), ["session.synthetic", fallback, "evt_fb"]],
+    after: [],
+    final: [reply("msg_0", spoken("Hi.")), { type: "synthetic", id: "msg_fb", ...fallback }],
+    expected: ["text:Hi.", "note:Switched model."],
+  },
+  {
+    name: "a failure the history holds keeps a question asked before it from ending the text a continuation carries on",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [["permission.asked", { id: "per_1", action: "edit", resources: ["a.ts"] }], fails("msg_1")],
+    after: [going, step("msg_2"), starts("msg_2"), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a thought the history holds whole is drawn once, with its seconds",
+    snapshot: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    during: [
+      ["session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Thi" }],
+      [
+        "session.reasoning.ended",
+        { assistantMessageID: "msg_1", ordinal: 0, text: "Thinking" },
+        undefined,
+        begun + 2000,
+      ],
+    ],
+    after: [],
+    final: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    expected: ["reasoning:Thinking:2s"],
+  },
+  {
+    name: "a load that fails draws none of the events, and its retry draws the session",
+    snapshot: "fails",
+    during: [going, step("msg_2"), starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a load that another session's opening replaced draws nothing",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [going, piece("msg_2", "wor")],
+    after: [],
+    final: [reply("msg_9", spoken("Elsewhere."))],
+    expected: ["text:Elsewhere."],
+    left: "open",
+  },
+  {
+    name: "a load that the chat started over during draws nothing",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [going, piece("msg_2", "wor")],
+    after: [],
+    final: [],
+    expected: [],
+    left: "reset",
+  },
+]
+test.each(loadRows)("events during a history load: $name", async (row) => {
+  const asked = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const connected = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  const probes = new Map<string, () => void>()
+  const loads = { count: 0 }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/event")
+        return new Response(new ReadableStream<Uint8Array>({ start: (stream) => connected.resolve(stream) }), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      const probe = probes.get(url.pathname)
+      if (probe) {
+        probe()
+        return new Response("not found", { status: 404 })
+      }
+      const id = url.pathname.split("/")[3]
+      if (url.pathname === `/api/session/${id}`) return Response.json({ data: { id, title: "Running" } })
+      if (url.pathname !== `/api/session/${id}/message`) return new Response("not found", { status: 404 })
+      if (id !== "ses_old" || loads.count++ > 0) return Response.json({ data: row.final, cursor: {} })
+      asked.resolve()
+      await held.promise
+      if (row.snapshot === "fails") return new Response("no", { status: 500 })
+      return Response.json({ data: row.snapshot, cursor: {} })
+    },
+  })
+  const watch = () => {
+    const items = new Map<string, Item>()
+    const controller = new Controller(
+      Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+      "/tmp/none",
+      (update) => {
+        if (update.type === "item") items.set(update.item.id, update.item)
+        if (update.type === "remove") items.delete(update.id)
+      },
+      () => Promise.resolve("later"),
+    )
+    opened.push(controller)
+    const drawn = () =>
+      [...items.values()].flatMap((item) => {
+        if (item.type === "text" || item.type === "note") return [`${item.type}:${item.text}`]
+        if (item.type === "reasoning") return [`reasoning:${item.text}:${item.seconds}s`]
+        return []
+      })
+    return { controller, items, drawn }
+  }
+  try {
+    const chat = watch()
+    const stream = await connected.promise
+    const send = (sent: Sent) => {
+      const payload = { id: sent[2] ?? `evt_${count++}`, type: sent[0], created: sent[3] ?? begun }
+      const data = { sessionID: "ses_old", ...sent[1] }
+      stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...payload, data })}\n\n`))
+    }
+    // The chat asks about a session it does not know only once it has taken every event sent before that session's, so
+    // the server's seeing that question marks that the events sent so far have reached the chat.
+    const settle = async () => {
+      const id = `ses_probe${count++}`
+      const reached = Promise.withResolvers<void>()
+      probes.set(`/api/session/${id}`, reached.resolve)
+      send(["session.renamed", { sessionID: id, title: "probe" }])
+      await reached.promise
+    }
+    const opening = chat.controller.open("ses_old").then(
+      () => "opened",
+      () => "failed",
+    )
+    await asked.promise
+    row.during.forEach(send)
+    await settle()
+    if (row.left === "open") await chat.controller.open("ses_new")
+    if (row.left === "reset") chat.controller.reset()
+    held.resolve()
+    expect(await opening).toBe(row.snapshot === "fails" ? "failed" : "opened")
+    row.after.forEach(send)
+    // A chat that started over has no session, so it asks about none.
+    if (row.left !== "reset") await settle()
+    if (row.snapshot === "fails") {
+      expect(chat.drawn()).toEqual([])
+      await chat.controller.retryMode()
+    }
+    const reopen = watch()
+    await reopen.controller.open(row.left === "open" ? "ses_new" : "ses_done")
+    expect(chat.drawn()).toEqual([...row.expected])
+    expect(reopen.drawn()).toEqual([...row.expected])
+    if (row.during.some((sent) => sent[0] === "permission.asked"))
+      expect(chat.items.get("per_1")?.type).toBe("permission")
+  } finally {
+    await server.stop(true)
+  }
+})
