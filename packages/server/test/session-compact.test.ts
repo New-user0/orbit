@@ -4,8 +4,9 @@ import { expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 type Body = { readonly data?: { readonly id?: string; readonly payload?: unknown } & ReadonlyArray<unknown> }
 
@@ -49,5 +50,5 @@ it.live("the compact route forwards trimmed instructions and stores none for bla
     expect((yield* request(`/api/session/${third}/compact`, "POST", {})).data?.payload).toEqual({})
   }).pipe(Effect.scoped),
   // Each admission wakes a drain that has no model to use, which takes a moment to fail.
-  30_000,
+  SERVER_STALL_LIMIT,
 )

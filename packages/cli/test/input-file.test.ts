@@ -161,7 +161,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       readerRefused(_flag, result)
       expect(result.stdout + result.stderr).toContain("dir")
       expect(result.stdout + result.stderr).toContain("is not a regular file")
-    }, 300_000)
+    }, CLI_STALL_LIMIT)
 
     test("a file over the input's limit is refused", async () => {
       const before = model.requests.length
@@ -171,7 +171,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       refused(result, before)
       readerRefused(_flag, result)
       expect(result.stdout + result.stderr).toContain(name)
-    }, 300_000)
+    }, CLI_STALL_LIMIT)
 
     test("a missing file is not found", async () => {
       const before = model.requests.length
@@ -183,7 +183,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       // Appended text names the path it resolved (spec D4).
       if (_flag === "--append-system-prompt-file")
         expect(result.stdout + result.stderr).toContain(path.join(folder, "missing.txt"))
-    }, 300_000)
+    }, CLI_STALL_LIMIT)
 
     test.each(spellings())(
       "the spelling %s is refused before anything is opened",
@@ -197,7 +197,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
         expect(result.stdout + result.stderr).not.toMatch(/not found|does not exist/i)
         expect(connections.length - opened).toBe(0)
       },
-      300_000,
+      CLI_STALL_LIMIT,
     )
 
     test.skipIf(!windowsLinks).each(linkedRows)(
@@ -211,7 +211,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
         expect(result.stdout + result.stderr).toContain(`${name} is a network or device path`)
         expect(connections.length - opened).toBe(0)
       },
-      300_000,
+      CLI_STALL_LIMIT,
     )
 
     // Any other failure to open is named by its code alone: the message of the error names the whole path, and can name
@@ -223,7 +223,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       readerRefused(_flag, result)
       expect(result.stdout + result.stderr).toContain(`${locked} could not be opened (${windows ? "EINVAL" : "ELOOP"})`)
       expect(result.stdout + result.stderr).not.toContain(path.join(folder, locked))
-    }, 300_000)
+    }, CLI_STALL_LIMIT)
 
     // Forced timing: opening a FIFO that no process writes to blocks a reader that opens it the ordinary way, for ever.
     // The row runs `orb` in a child process and fails on its own deadline: five seconds beyond the time the same command
@@ -241,7 +241,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
         expect(result.stdout + result.stderr).toContain("pipe.fifo")
         expect(result.stdout + result.stderr).toContain("is not a regular file")
       },
-      300_000,
+      CLI_STALL_LIMIT,
     )
 
     test("control: a regular file of the same kind is read", async () => {
@@ -252,7 +252,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
       await run(args(name))
       const sent = JSON.stringify(model.requests.slice(before).map((request) => request.body))
       expect(sent).toContain(_flag === "--json-schema" ? "SCHEMA-CONTROL" : "REGULAR-CONTENT")
-    }, 300_000)
+    }, CLI_STALL_LIMIT)
   })
 
   // The `files` of a stream-json `user` line: one bad file costs only its own line, an error line, and the stream goes on.
@@ -292,7 +292,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
           stream.kill()
         }
       },
-      300_000,
+      CLI_STALL_LIMIT,
     )
   })
 })
@@ -313,7 +313,7 @@ test("control: -f sends a text file as text under its own name, an image as an i
   expect(sent).toContain("Attached file: logo.svg")
   expect(sent).not.toContain('<file name=\\"logo.svg\\">')
   expect(sent).not.toContain("blob.bin")
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // C5. A clone that is not trusted ships `notes.md`, `schema.json` and `prompt.txt` as links to files outside it. `orb -p`
 // stops at the trust answer: it exits 1, the model is never asked, and no part of the files it links to is printed. In a
@@ -359,7 +359,7 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
           { env: { PWD: directory, ORBIT_TRUST_PROJECT: trust } },
         ),
         "orb -p with linked inputs",
-        240_000,
+        CLI_STALL_LIMIT - 10_000,
       ),
     )
 
@@ -374,7 +374,7 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
     expect(result.stdout + result.stderr).not.toContain(APPEND_SECRET)
     // The trust answer stopped it, not the parser.
     expect(result.stdout + result.stderr).toContain("is not trusted")
-  }, 300_000)
+  }, CLI_STALL_LIMIT)
 
   test("untrusted, stream-json files: exit 1, no model call, the linked text in neither stream", async () => {
     const directory = await clone("untrusted-stream")
@@ -390,7 +390,7 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
     } finally {
       stream.kill()
     }
-  }, 300_000)
+  }, CLI_STALL_LIMIT)
 
   // `--json-schema` is read before the trust answer, so a clone that ships `schema.json` as a link to a share or a pipe
   // must be refused by the reader itself: following the link would connect to a host the clone chose (its SMB server,
@@ -413,14 +413,14 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
             env: { PWD: directory, ORBIT_TRUST_PROJECT: undefined },
           }),
           "orb -p --json-schema with a linked schema",
-          240_000,
+          CLI_STALL_LIMIT - 10_000,
         ),
       )
       refused(result, before)
       expect(result.stdout + result.stderr).toContain("--json-schema: schema.json is a network or device path")
       expect(connections.length - opened).toBe(0)
     },
-    300_000,
+    CLI_STALL_LIMIT,
   )
 
   test("control: in a trusted folder the links are followed and the request carries them", async () => {
@@ -440,7 +440,7 @@ describe.skipIf(!canLinkFile)("an untrusted clone's linked inputs reach no provi
       // The shared config points at the shared model again for the rows after this one.
       await model.configure(home)
     }
-  }, 300_000)
+  }, CLI_STALL_LIMIT)
 })
 
 // `orb -p` reading stream-json input in `directory`, as a controller drives it: it writes lines and reads the lines that

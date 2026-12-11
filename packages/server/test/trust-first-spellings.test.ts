@@ -6,8 +6,9 @@ import { Effect } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { Global } from "@orbit/util/global"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // A door that takes a folder besides its Location (a destination, a working folder, a parent for worktrees, a file to
 // write) reads it once from a folder of its own: the session's for a move and a session's terminal, the Location's for a
@@ -243,7 +244,7 @@ it.live(
           }
       })
     }),
-  120_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -339,5 +340,5 @@ it.live(
           })
       })
     }),
-  120_000,
+  SERVER_STALL_LIMIT,
 )

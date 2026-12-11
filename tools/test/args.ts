@@ -10,30 +10,40 @@ import path from "node:path"
 // `test/timings.windows.json` on Windows and `test/timings.json` elsewhere. `--update-timings` writes the platform's
 // file, and Windows falls back to `test/timings.json` until it has one.
 //
-// A parallel run also preloads tools/test/heartbeat.ts, which tells the runner's watchdog which file each worker is in.
+// Every run preloads tools/test/heartbeat.ts (`HEARTBEAT`), which tells the runner's watchdog which file each worker is
+// in, so a file that hangs is stopped at its deadline in a serial run as in a parallel one.
 //
 // A package whose files are small and many passes `--serial`: every file a parallel worker runs starts a fresh module
-// registry, which costs about a second on Windows, so its parallel run is slower than its serial one. It runs serially
-// unless ORBIT_TEST_WORKERS asks for workers. The flag is read here and never reaches `bun test`.
+// registry, which costs about a second on Windows, so its parallel run is slower than its serial one. It runs in one
+// process unless ORBIT_TEST_WORKERS asks for workers. The flag is read here and never reaches `bun test`. A run in one
+// process also gives each file a fresh registry (`--isolate`): the heartbeat is preloaded once for each registry, so
+// without it the heartbeat would write one line for the whole run and the watchdog could stop no file in it. The
+// registries cost the serial packages' runs more time (docs/known-failures.md, stall-228s), and the watchdog bounds a
+// hung file to its deadline in them.
+export const HEARTBEAT = path.join(import.meta.dir, "heartbeat.ts")
+
 export function testArgs(extra: string[], cwd = process.cwd(), platform = process.platform) {
   const serial = extra.includes("--serial")
   const rest = extra.filter((arg) => arg !== "--serial")
   const workers = workerCount(serial)
   const update = rest.includes("--update-timings")
-  const windows = path.join(cwd, "test", "timings.windows.json")
-  const timings =
-    platform === "win32" && (update || fs.existsSync(windows)) ? windows : path.join(cwd, "test", "timings.json")
-  // A package that runs in parallel by default keeps a fresh module registry for each file when ORBIT_TEST_WORKERS=1
-  // asks for one worker, as its parallel run has, so files that share a fixture module each get their own copy.
+  const timings = timingsFile(cwd, platform, update)
   if (workers === 1)
-    return ["test", ...(serial ? [] : ["--isolate"]), ...rest.filter((arg) => arg !== "--update-timings")]
+    return ["test", "--isolate", `--preload=${HEARTBEAT}`, ...rest.filter((arg) => arg !== "--update-timings")]
   return [
     "test",
     `--parallel=${workers}`,
-    `--preload=${path.join(import.meta.dir, "heartbeat.ts")}`,
+    `--preload=${HEARTBEAT}`,
     ...(update || fs.existsSync(timings) ? [`--timings=${timings}`] : []),
     ...rest,
   ]
+}
+
+// The timings file of the platform: Windows's own once it has one (or once a run is to write it), else the Linux one.
+// The watchdog reads it for every run, one process or several, so a file has the same deadline in both.
+export function timingsFile(cwd: string, platform: string = process.platform, update = false) {
+  const windows = path.join(cwd, "test", "timings.windows.json")
+  return platform === "win32" && (update || fs.existsSync(windows)) ? windows : path.join(cwd, "test", "timings.json")
 }
 
 function workerCount(serial: boolean) {

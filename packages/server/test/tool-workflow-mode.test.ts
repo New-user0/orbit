@@ -5,6 +5,7 @@ import { Permission } from "@orbit/core/permission"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { createSession, modeFiles, scriptedModel, startModeServer } from "./fixture/mode-http"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-52-p2 T6 (§2.6 "the workflow tool", §5.0 row 16, class 12): the Workflow tool runs inside a session, with no
 // flow runner, and the agents it starts are children of the caller, which follow the caller's permission mode
@@ -71,4 +72,4 @@ for (const mode of ["dont-ask", "default"] as const)
     } finally {
       await server.close()
     }
-  }, 60_000)
+  }, SERVER_STALL_LIMIT)

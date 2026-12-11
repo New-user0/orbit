@@ -153,4 +153,4 @@ test("--agents with --continue settles the session in the folder the process was
       .forEach((key) => delete process.env[key])
     Object.assign(process.env, before.env)
   }
-}, 300_000)
+}, CLI_STALL_LIMIT)

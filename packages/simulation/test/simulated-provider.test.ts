@@ -22,6 +22,7 @@ import { Deferred, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import type { Scope } from "effect/Scope"
 import { SimulatedProvider } from "../src/backend/simulated-provider"
 import { availableEndpoint, connect } from "./fixture/websocket"
+import { SIMULATION_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test("streams a Drive-controlled provider response and removes the finished invocation", async () => {
   await runProvider((provider, socket, messages) =>
@@ -658,7 +659,7 @@ test("controls arbitrary tools through scoped SDK overlays", async () => {
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
-}, 15_000)
+}, SIMULATION_STALL_LIMIT)
 
 const request: SimulatedProvider.ProviderRequest = {
   url: "https://api.openai.com/v1/chat/completions",

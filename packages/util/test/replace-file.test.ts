@@ -6,6 +6,7 @@ import { Effect, FileSystem } from "effect"
 import { NodeFileSystem } from "@effect/platform-node"
 import { DEADLINE_MS, replaceFile, replaceFileEffect } from "../src/replace-file.js"
 import { held } from "../src/replace-file-plain.js"
+import { UTIL_STALL_LIMIT } from "../../core/test/fixture/runner-stall.js"
 
 // On Windows a rename over a file that another handle has open fails until that handle closes, and every reader holds
 // one for a moment. tui/test/util/persistence.test.ts pins the session-tabs writer; these rows pin the helper itself and
@@ -63,7 +64,7 @@ describe("replacing a file by rename", () => {
       expect(await fs.readFile(files.target, "utf8")).toBe("new")
       expect(await fs.readdir(files.dir)).toEqual(["target.json"])
     },
-    30_000,
+    UTIL_STALL_LIMIT,
   )
 
   // A reader that never lets go still fails the write, with the rename's own error, once the deadline passes.
@@ -86,7 +87,7 @@ describe("replacing a file by rename", () => {
         await reader.close()
       }
     },
-    30_000,
+    UTIL_STALL_LIMIT,
   )
 
   // Only Windows holds a renamed-over file for its readers, so elsewhere the same codes mean a lasting refusal (a folder
@@ -111,7 +112,7 @@ describe("replacing a file by rename", () => {
         await reader.close()
       }
     },
-    30_000,
+    UTIL_STALL_LIMIT,
   )
 
   // Which refusals a replace waits out. A reader on Windows makes the rename answer EPERM or EACCES, and a handle that

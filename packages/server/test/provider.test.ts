@@ -6,8 +6,9 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createRoutes } from "../src/routes"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 it.live(
   "provider reads wait for plugins, as authentication discovery does",
@@ -90,5 +91,5 @@ it.live(
         data: expect.arrayContaining([expect.objectContaining({ id: "anthropic" })]),
       })
     }),
-  15_000,
+  SERVER_STALL_LIMIT,
 )

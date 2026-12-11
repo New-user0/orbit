@@ -9,6 +9,7 @@ import { run } from "../src/runner"
 import type { Workflow } from "../src/workflow"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Classes 1, 5 and 12: a run store is a file that a clone ships, and a resume reuses the results it records. Each row
 // makes a run, then rewrites one value of its store the way a clone could ship it, then resumes the run with a client
@@ -251,4 +252,4 @@ for (const row of rows)
           place,
           used: expected(row, trusted, place),
         })
-      }, 60_000)
+      }, FLOW_STALL_LIMIT)

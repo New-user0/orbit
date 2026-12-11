@@ -11,8 +11,9 @@ import { Session } from "@orbit/schema/session"
 import { Global } from "@orbit/util/global"
 import { startServer } from "./fixture/server"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // trust-first: nothing from a project folder loads or runs until the person trusts the folder, and no session starts or
 // takes more work in a folder that is not trusted. These servers never trust a folder on their own, as the background
@@ -349,7 +350,7 @@ it.live(
         expect(await Bun.file(path.join(folders.other, "CLONE-SHELL-CWD")).exists()).toBe(true)
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live("an instruction note is not written into an untrusted folder, whatever its scope, and is once it is trusted", () =>
@@ -650,7 +651,7 @@ for (const persist of [false, true])
           }),
         )
       }),
-    60_000,
+    SERVER_STALL_LIMIT,
   )
 
 it.live("a grant for a folder covers the folders below it, as the reference's walk up the parents does", () =>
@@ -774,7 +775,7 @@ it.live("no shell command or session terminal starts in an untrusted folder, and
       expect(await terminal(id, folders.other)).toEqual(refusedFor(folders.other))
     })
   }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 // A model server that keeps what each request carried, so a row can show what a folder supplied reached the model.
@@ -889,7 +890,7 @@ it.live(
         expect(llm.bodies.slice(asked).join("")).toContain("CLONE-IMPORTED-INSTRUCTION")
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 // A plugin's session doors run in the server process without passing a route, so they ask about the folder the session
@@ -969,5 +970,5 @@ it.live("a plugin of a trusted folder starts no session work in a folder that is
       expect(llm.bodies.length).toBeGreaterThan(0)
     })
   }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )

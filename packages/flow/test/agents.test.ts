@@ -9,6 +9,7 @@ import { Git } from "../src/git"
 import { loadWorkflow, suiteAgents, workflowAgents, workflowApprovals, workflowBypass } from "../src/load"
 import { run } from "../src/runner"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Before anything runs, a caller asks which agents a workflow or suite names (`workflowAgents`, `suiteAgents`), and the
 // runner sends an agent to the server for each session it opens. These run the real runner against a client that only
@@ -139,7 +140,7 @@ test("every agent that a run of a workflow sends to the server is one that workf
   // The file is listed with every agent that it names, those that were never asked included.
   expect(listed.toSorted()).toEqual(["builder", "captain", "coder", "planner", "reviewer", "tester"])
   for (const agent of sent) expect(listed).toContain(agent)
-}, 20_000)
+}, FLOW_STALL_LIMIT)
 
 test("every agent that an eval sends to the server is one that suiteAgents listed, and a task's own agent is neither", async () => {
   const file = path.join(root, "suite.json")
@@ -200,7 +201,7 @@ test("the title of every session that a run opens has the control characters of 
   expect(titles[0]).toBe(`flow${shown} · plan${shown}`)
   expect(titles[1]).toBe(`flow${shown} · crew${shown}/lead${shown}#1`)
   expect(titles.filter((title) => /\p{C}/u.test(title))).toEqual([])
-}, 10_000)
+}, FLOW_STALL_LIMIT)
 
 // The runner commits what an agent or a team changed in its worktree, with a message that names the node. That message
 // stays in the user's repository, and `git log` prints it as it is.
@@ -308,7 +309,7 @@ test("a node the lister does not name is never created in bypass, and every node
       .map((item) => nodeOf(item.title))
       .toSorted(),
   ).toEqual(["checked#1.judge", "closed", "crew/coder"])
-}, 20_000)
+}, FLOW_STALL_LIMIT)
 
 // The same for an eval (class 12, the `orb eval --auto` door): the command hands the run `permissions: auto`, and each
 // task runs as a verify node of it, so each task's session is created in bypass, while its judge, which always rejects,
@@ -475,7 +476,7 @@ for (const auto of [false, true])
     expect(OTHER_VALUES.map((value) => [value, nodeMode(value)])).toEqual(
       OTHER_VALUES.map((value) => [value, "default"]),
     )
-  }, 20_000)
+  }, FLOW_STALL_LIMIT)
 
 // The same cell for the values that are not a policy, written in a file (`bypass`, `dont-ask`, `accept-edits`, a number)
 // on an agent node, a verify node and a team member: the lister refuses the file, so the command's gate stops before it

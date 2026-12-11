@@ -6,6 +6,7 @@ import path from "node:path"
 import { decide, decisionText, decodeNodes, decodeRuns, nodeItem, nodes, orb, runItem, runs } from "../src/runs"
 import { standIn } from "./fixture/orb"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // `orb` from source behind a stand-in, which hands on the folder it was called from. `orb flow run` runs a workflow's
 // code only in a trusted folder, so the stand-in trusts the test repository the way the CLI tests' environment does.
@@ -68,7 +69,7 @@ test("lists runs and their nodes, and approves a waiting gate", async () => {
   await expect(decide(executable, repository, { run: listed[0].id, gate: "ship", approve: true })).rejects.toThrow(
     "ship is not waiting for a decision",
   )
-}, 180_000)
+}, VSCODE_STALL_LIMIT)
 
 // Class 13: the Runs view runs `orb flow`, under `--format json` where it reads the output, and shows what the command
 // said on stderr when it fails. So a run store that links to a network share, which the CLI refuses before it contacts
@@ -121,7 +122,7 @@ test.skipIf(process.platform !== "win32")(
     expect(contacts).toEqual([])
     await new Promise<void>((resolve) => share.close(() => resolve()))
   },
-  180_000,
+  VSCODE_STALL_LIMIT,
 )
 
 test("writes out control characters that a run store holds, in labels and tooltips", () => {

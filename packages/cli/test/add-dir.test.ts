@@ -21,6 +21,7 @@ import { canLinkFile } from "../../core/test/fixture/symlink"
 import { scriptedModel } from "./fixture/scripted-model"
 import { ended, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const windows = process.platform === "win32"
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-add-dir-")))
@@ -93,7 +94,7 @@ async function run(args: string[], standalone = true) {
           },
         ),
         `orb -p ${args.join(" ")}`,
-        240_000,
+        CLI_STALL_LIMIT - 10_000,
       ),
     )
     // Whether this run read the file: its last request holds the text more often than its first. A resumed session's
@@ -142,7 +143,7 @@ test.each([
     const result = ran(await run(["--add-dir", value, "read the shared notes"]))
     expect([result.rejected, result.read]).toEqual([[], true])
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 // §5.0 row 12 (spec D7). A folder that is not there is skipped with no line; a file is skipped with one line on stderr
@@ -158,7 +159,7 @@ test("a missing folder is skipped silently and a file is skipped with one line",
   const lines = result.stderr.split(/\r?\n/).filter((line) => line.includes(file))
   expect(lines).toHaveLength(1)
   expect(lines[0]).toContain(path.dirname(file))
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // §5.0 row 14 (class 4; permissions-6 D13, carried from permissions-6-p1 round 4). A share or device spelling, and a
 // name holding `*`, `?` or (outside Windows) a backslash, and on Windows a name relative to another drive, is a usage
@@ -196,7 +197,7 @@ test.each([
     expect(result.requests).toBe(0)
     expect(connections.length - opened).toBe(0)
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 // §5.0 row 15. The folders belong to a private server started for the run, so the flag cannot reach a server that is
@@ -207,7 +208,7 @@ test("--add-dir with --server is refused before anything is read", async () => {
   const result = await run(["--add-dir", shared, "--server", "http://127.0.0.1:1", "read the shared notes"], false)
   expect(result.code).toBe(1)
   expect(result.stdout + result.stderr).toContain("--add-dir cannot be combined with --server")
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // §5.0 row 14 (class 4: a local name whose link leads to a share or a device, read before the trust answer). A clone can
 // ship a folder link to the admin share of a host it names, or to a named pipe: the stat that tells a folder from a file
@@ -229,7 +230,7 @@ test.skipIf(!windowsLinks).each([
     expect(result.requests).toBe(0)
     expect(connections.length - opened).toBe(0)
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 // Round 4 (classes 3 and 7): the private server refuses where a folder really leads, and skips it with a line only in
@@ -255,7 +256,7 @@ test.skipIf(!hasMappedDrive)(
       await mapped!.unmap()
     }
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 test.skipIf(windows)(
@@ -269,7 +270,7 @@ test.skipIf(windows)(
     expect(JSON.parse(result.stdout).error).toStartWith("--add-dir: star-link leads to a folder whose name holds")
     expect(result.requests).toBe(0)
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 test.skipIf(!windowsLinks)(
@@ -278,7 +279,7 @@ test.skipIf(!windowsLinks)(
     const result = ran(await run(["--add-dir", "local-link", "read the shared notes"]))
     expect([result.rejected, result.read]).toEqual([[], true])
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 // The flag is taken up to 20 times, as docs/upgrading.md says: a 21st is refused by the parser before anything is read

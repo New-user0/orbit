@@ -6,6 +6,7 @@ import { Git } from "../src/git"
 import { which } from "@orbit/util/which"
 import { shortName } from "../../core/test/fixture/short-name"
 import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-git-"))
 
@@ -98,7 +99,7 @@ test("worktrees of parallel nodes are added one at a time", async () => {
   expect((await Bun.file(log).text()).split(/\r?\n/).filter(Boolean)).toEqual(Array(4).fill(["start", "end"]).flat())
   expect(places.map((place) => place.branch).sort()).toEqual(["a", "b", "c", "d"].map((node) => `orbit/${run}/${node}`))
   for (const place of places) expect(await fs.stat(place.directory)).toBeTruthy()
-}, 15_000)
+}, FLOW_STALL_LIMIT)
 
 // Git lists a worktree under the long name of each folder, in the case it has on disk, and the caller may spell the
 // repository otherwise: a drive or folder name in other case, or the 8.3 short name of a folder (GitHub's Windows runner
