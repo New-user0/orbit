@@ -2164,7 +2164,7 @@ export type VcsInfo = { provider?: string; branch: VcsBranch }
 
 export type ConfigEffective = {
   compatibility: boolean
-  permissions?: { bypass: boolean; always: boolean; mode?: PermissionMode }
+  permissions?: { bypass: boolean; bypass_reason?: string; always: boolean; mode?: PermissionMode }
   plugins?: { allow?: Array<string>; block?: Array<string>; organization?: string }
   hooks?: { disabled: boolean; managed_only: boolean }
   mcp?: { managed_only: boolean }

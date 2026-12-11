@@ -54,8 +54,17 @@ export interface RunOptions {
   readonly resume?: string
   /** Replay this run as a new one from its recorded results: no model calls, worktrees or merges. */
   readonly replay?: string
-  /** Default permission policy for agents that do not set one. */
+  /**
+   * Default permission policy for agents that do not set one: `auto` when the person passed `--auto`. A node starts in
+   * bypass only in a run whose default is `auto`; without it, a node that sets `auto` runs as `reject` (`nodePolicy`).
+   */
   readonly permissions?: "reject" | "auto"
+  /**
+   * The nodes that a reading of the workflow file names as ones a run with `--auto` can start in bypass
+   * (`workflowBypass`). Leave it out when the workflow cannot be read so, a module or an eval suite, and a run with
+   * `--auto` takes it that any node can.
+   */
+  readonly bypass?: ReadonlyArray<string>
   /** Model (provider/model) for agents that do not set one; kept for resume. */
   readonly model?: string
   /** Overrides the workflow's budget, and on resume the budget the run was started with. */
@@ -112,8 +121,45 @@ const QUESTION_CANCELLED =
 const MANAGED_NOTICE =
   "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
 
+// What the person running the workflow is told, once a run, when the first node session starts in bypass (class 9).
+const BYPASS_NOTICE =
+  "! The auto nodes of this run skip permission prompts: only deny rules and explicit ask rules still stop them, and what they ask is rejected."
+
+// What the person running the workflow is told, once at the end of a run without `--auto`, about the nodes that set
+// `permissions: auto` and so run in the default mode: a workflow file cannot start a node in bypass on its own. The node
+// names are text from the file, and the line reaches the person through `progress` (class 9).
+const heldNotice = (nodes: ReadonlyArray<string>) =>
+  `! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: ${nodes.join(", ")}. Run with --auto to let them run in bypass.`
+
+/**
+ * The server runs as root outside a sandbox, so it refuses the bypass mode that a node of a run with `--auto` would ask
+ * for, and the run stops before its first node rather than running the nodes before the first such one. `type` names
+ * the refusal for a client that reports it as a typed error (class 13).
+ */
+export class EnvironmentStop extends Error {
+  readonly type = "environment"
+  constructor() {
+    super(
+      "This server runs as root without ORBIT_SANDBOXED=1, so it cannot skip permission prompts, and this run stopped before its first node. Set ORBIT_SANDBOXED=1 in the server's environment when it runs in a sandbox, or run without --auto.",
+    )
+  }
+}
+
 export async function run(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {})
+  // A run in which a node would start in bypass, one with `--auto` and a node that sets `auto` or nothing (all of them
+  // when the workflow cannot be read before it runs), learns before any node starts whether the root guard refuses
+  // bypass. Only the reason `environment` stops it: a policy refusal, a reason this build does not know, a server too old
+  // to give a reason, or a failed read go on, and each node's create meets the server's own answer (§2a.1 step 2, the
+  // coordinator decision of 11 Dec).
+  if (
+    options.client &&
+    !options.replay &&
+    options.permissions === "auto" &&
+    (options.bypass === undefined || options.bypass.length > 0) &&
+    (await bypassReason(options.client, options.directory).catch(() => undefined)) === "environment"
+  )
+    throw new EnvironmentStop()
   const found: { readonly root?: string; readonly outside?: string } = options.trusted
     ? await Git.root(options.directory, options.project)
     : {}
@@ -210,13 +256,23 @@ export async function run(options: RunOptions): Promise<RunResult> {
     claim(used, node)
   }
   // The policy of a node that sets `value`, or the run's when it sets none. A `null` is a value, as it is for the load of
-  // a YAML file, and not the run's default.
+  // a YAML file, and not the run's default. A node's `auto` puts it in bypass only when the person passed `--auto`: in a
+  // run without it the node runs as `reject`, in default (the coordinator decision of 11 Dec, a workflow file cannot
+  // grant bypass alone). Such a node is named in one notice at the end of the run once a session of it runs in default
+  // in this run (`adopt`): a node, iteration or turn the run reuses from the store, or whose attempt ends before its
+  // session exists, opens none, and a member's continued session keeps the policy its first turn found (class 9).
+  const downgraded = new Set<string>()
+  const held = new Set<string>()
   const nodePolicy = (node: string, value: unknown) => {
     const policy = value === undefined ? (options.permissions ?? "reject") : value
     const problem = policyProblem(node, policy)
-    if (problem === undefined) return policy as "reject" | "auto"
-    halted = new Error(problem)
-    throw halted
+    if (problem !== undefined) {
+      halted = new Error(problem)
+      throw halted
+    }
+    if (policy !== "auto" || options.permissions === "auto") return policy as "reject" | "auto"
+    downgraded.add(node)
+    return "reject" as const
   }
   const listener = new AbortController()
   // The run hears an ask only once its event stream is live, so the workflow, and with it every node session, starts
@@ -224,11 +280,19 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const answers = options.client && !source ? answerPermissions(options.client, listener.signal, log) : undefined
   // The first node that policy keeps out of bypass tells the person running the workflow, once for the whole run. Every
   // session a node, member or turn opens is adopted here, and the notice follows the create's answer alone, so it does
-  // not matter whether the node's `auto` came from `--auto` or from the file (the notice table in permissions.test.ts).
+  // not matter whether the node's `auto` came from `--auto` or from the file under `--auto` (the notice table in
+  // permissions.test.ts).
+  // The first session that does start in bypass says so, once as well.
   let warned = false
-  const adopt = (session: string, policy: Policy, managed: boolean, directory: string) => {
+  let skipping = false
+  // `owner` is the node, verify node or team member whose `permissions` gave the session its policy.
+  const adopt = (session: string, policy: Policy, managed: boolean, directory: string, owner: string) => {
+    if (policy === "reject" && downgraded.has(owner)) held.add(owner)
     if (managed && !warned) log(MANAGED_NOTICE)
     warned ||= managed
+    const bypass = policy === "auto" && !managed
+    if (bypass && !skipping) log(BYPASS_NOTICE)
+    skipping ||= bypass
     answers?.adopt(session, managed ? "managed" : policy, directory)
   }
   log(`${source ? `replaying ${source.id} as` : previous ? "resuming" : "started"} ${id}`)
@@ -285,11 +349,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   // `within.worktree` shares another node's worktree (a verify loop's iterations); `within.directory` runs the agent in
-  // a directory without committing there (a reviewer reading a worktree).
+  // a directory without committing there (a reviewer reading a worktree). `owner` is the node whose `permissions` this
+  // agent runs by: a verify node's, for its iterations.
   const agent = async (
     node: string,
     requested: AgentOptions,
     within: { readonly worktree?: string; readonly directory?: string } = {},
+    owner = node,
   ): Promise<AgentResult> => {
     begin(node)
     const agentOptions = { ...requested, model: requested.model ?? defaultModel }
@@ -352,10 +418,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
           model,
           agent: agentOptions.agent,
           timeout: agentOptions.timeout,
-          bypass: permissions === "auto",
+          policy: permissions,
           started: (session, managed) => {
             sessions.push(session)
-            adopt(session, permissions, managed, directory)
+            adopt(session, permissions, managed, directory, owner)
           },
         }).catch(
           (error: unknown): Attempt => ({
@@ -469,6 +535,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
             : verifyOptions.prompt,
         },
         { worktree: node },
+        node,
       )
       add(work)
       if (work.status === "failed")
@@ -538,8 +605,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   // One member's turn in a team: a prompt to the member's session (a new one on the first turn), recorded like an
-  // attempt so a resumed run reuses it.
+  // attempt so a resumed run reuses it. `owner` names the member, as its `permissions` were read.
   const turn = async (
+    owner: string,
     node: string,
     input: {
       readonly prompt: string
@@ -579,10 +647,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
       agent: input.agent,
       session: input.session,
       timeout: input.timeout,
-      bypass: input.permissions === "auto",
+      policy: input.permissions,
       // A member's later turns continue its session, which keeps the policy its first turn found.
       started: (session, managed) =>
-        adopt(session, answers?.policy(session) ?? input.permissions, managed, input.directory),
+        adopt(session, answers?.policy(session) ?? input.permissions, managed, input.directory, owner),
     }).catch(
       (error: unknown): Attempt => ({
         session: input.session ?? "",
@@ -648,7 +716,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       const pending = inbox.get(name) ?? []
       inbox.set(name, [])
       const session = sessions.get(name)
-      const result = await turn(`${node}/${name}#${state.turns}`, {
+      const result = await turn(`${node}/${name}`, `${node}/${name}#${state.turns}`, {
         prompt: [
           ...(session ? [] : [introduction({ name, goal: teamOptions.goal, members: teamOptions.members, lead })]),
           ...(session || pending.length > 0 || Object.keys(board).length > 0 ? [update(pending, board)] : []),
@@ -859,6 +927,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     log(`failed ${id}: ${message}`)
     return { id, status: "failed", error: message }
   } finally {
+    if (held.size > 0) log(heldNotice([...held]))
     listener.abort()
     store.close()
   }
@@ -1070,4 +1139,12 @@ function refuse(client: OrbitClient, sessionID: string, requestID: string, polic
   return client.permission
     .reply({ sessionID, requestID, decision: "reject", message: FEEDBACK[policy] })
     .catch(() => undefined)
+}
+
+// Why the server would refuse a session created in bypass in `directory`, as it reports that before any session exists;
+// undefined when it would not, or when the server is too old to say why. The read has no deadline of its own, as the
+// create it stands in for has none: the run waits for its answer (the table "When the server refuses bypass" in
+// docs/flow.md).
+async function bypassReason(client: OrbitClient, directory: string) {
+  return (await client.config.effective({ location: { directory } })).permissions?.bypass_reason
 }

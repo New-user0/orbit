@@ -6,7 +6,9 @@
 // probe. Mutation: give the handler a probe of its own (or report a non-root process), and the root row reads true.
 // clients-ux-21: the mode it reports a session created without one starts in is the mode the session started in, so the
 // VS Code button before the first session shows the mode the first message runs in. Mutation: report the configured
-// mode without asking availability, and the root row reads bypass.
+// mode without asking availability, and the root row reads bypass. clients-ux-52-p2: the root row gives the reason
+// `environment` beside it, which a flow run with `--auto` reads to stop before its first node; the controls give none.
+// Mutation: leave the reason out, or give `managed`, and the root row fails.
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect, setDefaultTimeout } from "bun:test"
@@ -36,8 +38,10 @@ const bypassOn = (probe: PermissionMode.Process) =>
       const reported = yield* Effect.promise(async () => {
         const response = await handler(new Request(url))
         expect(response.status).toBe(200)
-        const permissions = ((await response.json()) as { permissions: { bypass: boolean; mode: string } }).permissions
-        return { bypass: permissions.bypass, mode: permissions.mode }
+        const permissions = (
+          (await response.json()) as { permissions: { bypass: boolean; bypass_reason?: string; mode: string } }
+        ).permissions
+        return { bypass: permissions.bypass, reason: permissions.bypass_reason, mode: permissions.mode }
       })
       const created = yield* Effect.promise(async () => {
         const response = await handler(
@@ -60,25 +64,25 @@ it.live("reports bypass as unavailable on a server that runs as root outside a s
       readonly name: string
       readonly probe: PermissionMode.Process
       readonly expected: {
-        readonly reported: { readonly bypass: boolean; readonly mode: string }
+        readonly reported: { readonly bypass: boolean; readonly reason: string | undefined; readonly mode: string }
         readonly created: string
       }
     }> = [
       {
         name: "root on linux, no sandbox",
         probe: { platform: "linux", uid: 0, env: {} },
-        expected: { reported: { bypass: false, mode: "default" }, created: "default" },
+        expected: { reported: { bypass: false, reason: "environment", mode: "default" }, created: "default" },
       },
       // Controls (class 14): the same root process in a declared sandbox, and a user that is not root.
       {
         name: "root on linux in a sandbox",
         probe: { platform: "linux", uid: 0, env: { ORBIT_SANDBOXED: "1" } },
-        expected: { reported: { bypass: true, mode: "bypass" }, created: "bypass" },
+        expected: { reported: { bypass: true, reason: undefined, mode: "bypass" }, created: "bypass" },
       },
       {
         name: "a user that is not root",
         probe: { platform: "linux", uid: 1000, env: {} },
-        expected: { reported: { bypass: true, mode: "bypass" }, created: "bypass" },
+        expected: { reported: { bypass: true, reason: undefined, mode: "bypass" }, created: "bypass" },
       },
     ]
     for (const row of rows)

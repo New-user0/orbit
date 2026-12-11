@@ -84,10 +84,12 @@ async function helpFlags(args: string[]) {
 }
 
 // clients-ux-19-p2: the `--auto` of each command that runs a workflow or a suite says that it starts agents in the bypass
-// permission mode, where it said that it approves what they ask. Mutation: restore the old text, and each row fails.
+// permission mode, where it said that it approves what they ask. The flow commands name the agents that set `auto` as
+// well, since without `--auto` none of them starts in bypass (clients-ux-52-p2, the coordinator decision of 11 Dec).
+// Mutation: restore the old text, and each row fails.
 test.each([
-  [["flow", "run", "--help"], "Run agents that take the run's default in the bypass permission mode"],
-  [["flow", "resume", "--help"], "Run agents that take the run's default in the bypass permission mode"],
+  [["flow", "run", "--help"], "Run the agents that set permissions to auto, or set none, in the bypass permission mode"],
+  [["flow", "resume", "--help"], "Run the agents that set permissions to auto, or set none, in the bypass permission mode"],
   [["eval", "--help"], "Run the tasks' agents in the bypass permission mode"],
 ])("orb %p describes --auto as the bypass permission mode", async (args, text) => {
   const help = (await runOrb(args)).stdout.split(/\r?\n/)
