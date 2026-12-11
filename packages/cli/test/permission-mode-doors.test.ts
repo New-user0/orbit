@@ -310,10 +310,17 @@ describe("every door that sets a mode refuses an unavailable one", () => {
   //   server's reason (T6); `orb mini --permission-mode` creates the session in the mode (T10).
   // - ACP's `permission_mode` option lists only what the server would take, and choosing bypass, which ACP never makes
   //   available, is answered with the server's refusal (acp/permission-mode.subprocess.test.ts).
+  // clients-ux-52 turns on the flow and eval rows, which run the real `orb flow run`, `orb flow resume` and `orb eval`
+  // as children against a real server (flow.test.ts):
+  // - every node session, team member and suite task is created in the mode `nodeMode` maps its value to, bypass with
+  //   `allow_bypass` for `auto` and default asked for by name otherwise, so the person's `permission_mode` does not widen
+  //   it (T2; the lister-versus-runner row is T3 in packages/flow/test/agents.test.ts);
+  // - managed settings, or a reason the build does not know, refuse the bypass create and the node runs in default with
+  //   the managed notice; a root server outside a sandbox stops the run before its first node with the line naming
+  //   ORBIT_SANDBOXED=1, and `orb eval --format json` prints it as a typed JSON error (T4).
   test.todo("the TUI mode ring (clients-ux-20)")
   test.todo("the Mini mode ring (clients-ux-33)")
   test.todo("VS Code (clients-ux-21)")
-  test.todo("flow and eval with permissions: auto (clients-ux-52)")
   test.todo("an agent's permission_mode for a subagent (permissions-7)")
   test.todo("orb mcp serve (clients-ux-51)")
 })

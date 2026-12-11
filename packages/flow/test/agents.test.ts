@@ -331,3 +331,186 @@ test("an eval run with permissions auto creates its task sessions in bypass and 
   expect(byNode.filter((item) => item.mode === "bypass").every((item) => item.allowBypass === true)).toBe(true)
   expect(byNode.filter((item) => item.mode !== "bypass").map((item) => item.node)).toEqual(["ollama/a.judged#1.judge"])
 })
+
+// clients-ux-52-p2 T3 (§2.3, §2a.1 step 4, §5.0 row 11, class 2): the gate-versus-runner row "the runner asks for bypass
+// only where the lister names an approval". The shapes of the class 2 cell that a file can run with (`auto`, `reject`,
+// absent, a template that fills to `auto`) on agent nodes, verify nodes and team members go through `workflowApprovals`
+// and the real runner with the recording client. The set of nodes created in bypass equals the lister's set, and every
+// other session the runner opens, a judge's included, asks for `default` by name, so the person's own `permission_mode`
+// cannot widen it (D6). The runner takes the mode from the one `nodeMode` in `agent.ts`, which this row records:
+// `nodeMode("auto")` is the mode of every bypass create, and `nodeMode` of every other value is `default`, the mode of
+// every other create. Mutations: map `bypass` written in a file to bypass in `nodeMode`, and the `nodeMode` cell fails;
+// leave the explicit `default` out of the create, and the default cells fail; give every node session bypass, and the
+// equality fails.
+const OTHER_VALUES = ["reject", undefined, "bypass", "dont-ask", "accept-edits", 42, null, "{{input.mode}}"] as const
+
+test("the runner asks for bypass only where the lister names an approval", async () => {
+  const file = path.join(root, "modes.yaml")
+  await Bun.write(
+    file,
+    [
+      "name: modes",
+      "nodes:",
+      "  - id: agent-auto",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    permissions: auto",
+      "  - id: agent-reject",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    permissions: reject",
+      "  - id: agent-absent",
+      "    prompt: say ok",
+      "    worktree: false",
+      "  - id: agent-template",
+      "    prompt: say ok",
+      "    worktree: false",
+      '    permissions: "{{input.mode}}"',
+      "  - id: verify-auto",
+      "    type: verify",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    permissions: auto",
+      "    checks: []",
+      "    judge: true",
+      "  - id: verify-reject",
+      "    type: verify",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    permissions: reject",
+      "    checks: []",
+      "  - id: verify-absent",
+      "    type: verify",
+      "    prompt: say ok",
+      "    worktree: false",
+      "    checks: []",
+      "  - id: lead-template",
+      "    type: team",
+      "    goal: say ok",
+      "    worktree: false",
+      "    members:",
+      '      lead: { role: lead, permissions: "{{input.mode}}" }',
+      "      coder: { role: code, permissions: reject }",
+      "  - id: coder-auto",
+      "    type: team",
+      "    needs: [lead-template]",
+      "    goal: say ok",
+      "    worktree: false",
+      "    members:",
+      "      lead: { role: lead }",
+      "      coder: { role: code, permissions: auto }",
+      "",
+    ].join("\n"),
+  )
+  const { client, modes } = recording()
+
+  const result = await run({
+    client,
+    trusted: true,
+    workflow: await loadWorkflow(file),
+    file,
+    directory: root,
+    input: { mode: "auto" },
+  })
+  const listed = (await workflowApprovals(file)).map((item) => item.id).toSorted()
+
+  expect(result).toMatchObject({ status: "succeeded" })
+  expect(listed).toEqual(["agent-auto", "agent-template", "coder-auto/coder", "lead-template/lead", "verify-auto"])
+  const byNode = modes.map((item) => ({ node: nodeOf(item.title), mode: item.mode, allowBypass: item.allowBypass }))
+  const bypass = byNode.filter((item) => item.mode === "bypass")
+  expect([...new Set(bypass.map((item) => item.node))].toSorted()).toEqual(listed)
+  expect(bypass.every((item) => item.allowBypass === true)).toBe(true)
+  // Every session of a node the lister does not name, and every judge, asks for default by name.
+  const others = byNode.filter((item) => item.mode !== "bypass")
+  expect(others.map((item) => item.node).toSorted()).toEqual([
+    "agent-absent",
+    "agent-reject",
+    "coder-auto/lead",
+    "lead-template/coder",
+    "verify-absent",
+    "verify-auto#1.judge",
+    "verify-reject",
+  ])
+  expect(others.map((item) => [item.node, item.mode])).toEqual(others.map((item) => [item.node, "default"]))
+
+  // The modes the runner asked for are the one `nodeMode`'s: bypass for `auto`, default for every other value.
+  const { nodeMode } = await import("../src/agent")
+  expect(typeof nodeMode).toBe("function")
+  expect(nodeMode("auto")).toBe("bypass")
+  expect(OTHER_VALUES.map((value) => [value, nodeMode(value)])).toEqual(OTHER_VALUES.map((value) => [value, "default"]))
+}, 20_000)
+
+// The same cell for the values that are not a policy, written in a file (`bypass`, `dont-ask`, `accept-edits`, a number)
+// on an agent node, a verify node and a team member: the lister refuses the file, so the command's gate stops before it
+// loads, and the load refuses it too, so no session is opened for it at all, in bypass or otherwise (`policyProblem`,
+// class 7). Control: the row above, whose file runs. Mutation: let the lister or the load take such a value, and its cell
+// fails.
+for (const value of ["bypass", "dont-ask", "accept-edits", "42"])
+  test(`a permissions ${value} written on an agent, a verify node or a team member is refused by the lister and opens no session`, async () => {
+    const shapes = [
+      ["  - id: node", "    prompt: say ok", "    worktree: false", `    permissions: ${value}`],
+      [
+        "  - id: node",
+        "    type: verify",
+        "    prompt: say ok",
+        "    worktree: false",
+        "    checks: []",
+        `    permissions: ${value}`,
+      ],
+      [
+        "  - id: node",
+        "    type: team",
+        "    goal: say ok",
+        "    worktree: false",
+        "    members:",
+        `      lead: { role: lead, permissions: ${value} }`,
+      ],
+    ]
+    for (const [index, lines] of shapes.entries()) {
+      const file = path.join(root, `written-${value}-${index}.yaml`)
+      await Bun.write(file, ["name: written", "nodes:", ...lines, ""].join("\n"))
+      const { client, modes } = recording()
+
+      expect(
+        await workflowApprovals(file).then(
+          () => "listed",
+          (error: unknown) => String(error),
+        ),
+      ).toContain(`permissions must be "reject" or "auto"`)
+      const outcome = await loadWorkflow(file).then(
+        (workflow) => run({ client, trusted: true, workflow, file, directory: root }),
+        (error: unknown) => error,
+      )
+      expect(outcome).toBeInstanceOf(Error)
+      expect(modes).toEqual([])
+    }
+  })
+
+// The suite-task cell (§2.1 "Eval"): an eval hands its tasks the run's default, so without `--auto` every task session,
+// and every judge's, asks for default by name. Mutation: leave the explicit `default` out of the create, and the row
+// fails.
+test("an eval run without permissions auto creates every task and judge session in default, asked for by name", async () => {
+  const file = path.join(root, "default-suite.json")
+  const suite = {
+    name: "default",
+    models: ["ollama/a"],
+    tasks: [
+      { id: "judged", prompt: "say ok", checks: [], judge: true },
+      { id: "plain", prompt: "say ok", checks: [] },
+    ],
+  }
+  await Bun.write(file, JSON.stringify(suite))
+  const { client, modes } = recording()
+
+  const result = await evaluate({ client, trusted: true, suite, file, directory: root })
+
+  expect(result.scores?.map((score) => [score.task, score.passed])).toEqual([
+    ["judged", true],
+    ["plain", true],
+  ])
+  expect(modes.map((item) => [nodeOf(item.title), item.mode]).toSorted()).toEqual([
+    ["ollama/a.judged#1.judge", "default"],
+    ["ollama/a.judged", "default"],
+    ["ollama/a.plain", "default"],
+  ])
+})
