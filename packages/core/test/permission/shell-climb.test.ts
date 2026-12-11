@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import path from "path"
 import { Effect, Layer } from "effect"
+import { stallLimit } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
 import { replace, step, token, tokenFiles, type Call } from "../lib/path-rules"
 import { rule, runner, slashed, type Runner } from "../lib/permission-runner"
@@ -26,7 +27,8 @@ import { rule, runner, slashed, type Runner } from "../lib/permission-runner"
 // logical `cd`, `cd` into the link and PowerShell rows, and the Git Bash `cat olnk/../secret.txt` row, ran.
 
 const it = testEffect(Layer.empty)
-setDefaultTimeout(300_000)
+// Each table starts a server and runs a shell for every row: the slowest took 23.35 s on Windows.
+setDefaultTimeout(stallLimit(23.35))
 
 const windows = process.platform === "win32"
 // The PowerShell host the shell tool starts: Windows PowerShell on Windows, pwsh elsewhere where it is installed.

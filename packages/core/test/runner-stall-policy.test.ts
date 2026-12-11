@@ -335,9 +335,16 @@ test("the watchdog's deadline for each file of every package outlasts its rows a
 // default, the slowest row of the file. The row fails when its limit
 // is below the stall limit of that time, and a `stallLimit` of a number that is not listed here fails too. The ACP
 // approval rows (`APPROVAL_ROW_LIMIT`) and acp-row.ts's import rows, whose limits reach `test` through a spread that the
-// scan does not read, are pinned by approval-limit.test.ts and acp-row.test.ts (R6).
+// scan does not read, are pinned by approval-limit.test.ts and acp-row.test.ts (R6). The files of permissions-3a part 2
+// (`permission/shell-climb.test.ts`, `permission/spellings*.test.ts`) came after those runs: their slowest rows are from
+// the Windows JUnit of the eight runs of its branch, 48794215228 to 48891679807 (the slowest, 49.57 s, in 48819436033).
 const measured: ReadonlyArray<{ readonly file: string; readonly title?: string; readonly seconds: number }> = [
   { file: "packages/core/test/tool-grep-read-rules.test.ts", seconds: 32.96 },
+  { file: "packages/core/test/permission/shell-climb.test.ts", seconds: 23.35 },
+  { file: "packages/core/test/permission/spellings.test.ts", seconds: 40.21 },
+  { file: "packages/core/test/permission/spellings-part2.test.ts", seconds: 45.5 },
+  { file: "packages/core/test/permission/spellings-part3.test.ts", seconds: 45.18 },
+  { file: "packages/core/test/permission/spellings-part4.test.ts", seconds: 49.57 },
   {
     file: "packages/core/test/tool-shell.test.ts",
     title: "delivers a command that finishes near its deadline exactly once",

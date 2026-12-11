@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -406,9 +406,9 @@ const TOOLS: ReadonlyArray<Tool> = ["Read", "Edit", "Write", "Grep", "Glob", "Ba
 // (S30, S42), and Git Bash reads the ruled file through `//localhost/C$/…` (S42); on POSIX `cat lnk2/../…` reads it
 // (S68). Mutations (§5 test 11): restore the lexical `..` for shell words (S68 fails); skip `FSUtil` long names (S18
 // fails on a volume with 8.3 names); drop the shell's refusal of a share or stream word (S30, S42 fail).
+// Each test starts a server over a new git repository and makes several steps: the file that runs a part sets the
+// stall limit of its own slowest row as its default.
 export function describeSpellingTable(part: number, parts: number) {
-  // Each test starts a server over a new git repository and makes several steps.
-  setDefaultTimeout(300_000)
   describe(`permissions-3a test 11: every spelling of a ruled path (§4.1, P12), part ${part + 1} of ${parts}`, () => {
     for (const spelling of spellings.filter((_, index) => index % parts === part))
       (spelling.runs ? it.live : it.live.skip)(

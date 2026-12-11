@@ -5,6 +5,7 @@ import { Effect, Layer } from "effect"
 import type { Permission } from "@orbit/schema/permission"
 import { shortPath } from "../fixture/short-name"
 import { runProgram } from "../fixture/run-program"
+import { stallLimit } from "../fixture/runner-stall"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { fromDocument, native, replace, rooted, step, token, tokenFiles } from "../lib/path-rules"
@@ -16,8 +17,8 @@ import { describeSpellingTable } from "./spelling-table"
 
 const it = testEffect(Layer.empty)
 
-// Each test starts a server over a new git repository and makes several steps.
-setDefaultTimeout(300_000)
+// Each test starts a server over a new git repository and makes several steps: its slowest row took 40.21 s on Windows.
+setDefaultTimeout(stallLimit(40.21))
 
 const windows = process.platform === "win32"
 
