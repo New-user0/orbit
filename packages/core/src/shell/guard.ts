@@ -67,6 +67,11 @@ export type Input = {
    * about but a spelling FileAccess cannot name never fails the call.
    */
   loose?: readonly string[]
+  /**
+   * The literal words of input that could not be analysed, absolute: what a command in it may open as a file. Each is a
+   * place the command may read, so a place outside the project is asked about and a Read deny meets it.
+   */
+  words?: readonly string[]
   /** The folders the command may write when it runs inside the sandbox. Unset when it runs without one. */
   writable?: readonly string[]
 }
@@ -231,7 +236,10 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   const guessed = yield* Effect.forEach(input.loose ?? [], (directory) =>
     resolvePlace({ candidates: [directory], kind: "directory", role: "read", removal: false, change: false, level: 0 }),
   )
-  const everything = [...resolved, ...extra, ...guessed]
+  const worded = yield* Effect.forEach(input.words ?? [], (word) =>
+    resolvePlace({ candidates: [word], kind: "file", role: "read", removal: false, change: false, level: 0 }),
+  )
+  const everything = [...resolved, ...extra, ...guessed, ...worded]
 
   const git = ShellSafety.runsGit(input.analysis, input.ctx.platform)
   const probed = git ? yield* probeGit(all, input.cwd.absolute, input.ctx) : { bare: [], dynamic: false }
@@ -439,6 +447,21 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   const loose = fragmentary
     ? locations(input.command, analysis.dialect, process.platform, input.cwd.absolute, input.shell, true)
     : []
+  // The words of input that cannot be analysed (a PowerShell parse host that is not ready yet, a parse error): nothing
+  // else places what such a command opens, so each is placed as a file it may read, but for the folders it changes to,
+  // which are placed as folders above, and the null sinks, which open nothing. The order of its commands is not known,
+  // so a relative word is placed from the working folder and from every folder the input changes to.
+  const fragments = fragmentary ? [...fragmentWords(input.command, ps), ...fragmentWords(input.command, ps, true)] : []
+  const changes = [...directories, ...loose]
+  const files = fragments
+    .map(redirected)
+    .filter((word) => word !== "" && !changes.includes(word) && !ShellReadOnly.nullSink(word))
+  const relative = (word: string) =>
+    !word.startsWith("~") && !path.isAbsolute(FSUtil.windowsPath(native(word), process.platform))
+  const opensFiles = distinct([
+    ...files,
+    ...changes.flatMap((folder) => files.filter(relative).map((word) => `${folder}/${word}`)),
+  ])
   const gathered = yield* facts({
     analysis,
     text: input.command,
@@ -446,14 +469,12 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     cwd: input.cwd,
     directories: yield* read(directories),
     loose: yield* read(loose.filter((folder) => !directories.includes(folder))),
+    words: yield* read(opensFiles),
     writable: input.writable,
   })
   // A plain word of the command that a link in an untrusted project leads out of it, such as `cfg/orbit.json` in
   // `cat cfg/orbit.json`, is asked about as the folder it really is in. A path the command builds as it runs is not.
-  const literal = [
-    ...(ps ? words(analysis) : yield* ShellParse.operands(input.command, input.shell)),
-    ...(fragmentary ? [...fragmentWords(input.command, ps), ...fragmentWords(input.command, ps, true)] : []),
-  ]
+  const literal = [...(ps ? words(analysis) : yield* ShellParse.operands(input.command, input.shell)), ...fragments]
   // pwsh on Linux and macOS starts a program that is no cmdlet (`cat`, `rm`) with the word as written, so its words are
   // placed too, as every word is: both ways, and the stricter answer wins (class 3).
   const opened =
@@ -1169,6 +1190,11 @@ export function fragmentWords(text: string, ps = false, raw = false) {
       })
     })),
   )
+}
+
+// The file a word with a redirect fused to it names (`2>/dev/null`, `>|out`, `*>log`).
+function redirected(word: string) {
+  return word.replace(/^[\d*]*(?:&>>?|>>|>\||>&|<&|<>|>|<)/, "")
 }
 
 // The text that is split into fragments. The raw reading is the text as written: it models no strings or comments, so

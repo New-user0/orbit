@@ -1133,17 +1133,19 @@ describe("ShellGuard.authorize", () => {
     ["Write-Output x<#", misread[0][0]],
     ["$h = @'\nit's <#\n'@", misread[1][0]],
   ] as const)
+    // The words of unreadable input are placed from every folder it changes to (re-plan round 3), so `outside\s`, which
+    // `Remove-Item` takes from `..\`, asks about `outside` beside the folder above.
     for (const [line, why, folder] of [
-      ["Set-Location ..\\outside\\\nRemove-Item s", "a trailing backslash", /\/outside\/\*$/],
-      ["Set-Location ..\\\nRemove-Item outside\\s", "a bare trailing backslash", /^[^]*\/\*$/],
-      ["Set-Location <# c #> ../outside\nRemove-Item s", "a block comment before the folder", /\/outside\/\*$/],
+      ["Set-Location ..\\outside\\\nRemove-Item s", "a trailing backslash", [/\/outside\/\*$/]],
+      ["Set-Location ..\\\nRemove-Item outside\\s", "a bare trailing backslash", [/\/orbit-core-test-[^/]+\/\*$/, /\/outside\/\*$/]],
+      ["Set-Location <# c #> ../outside\nRemove-Item s", "a block comment before the folder", [/\/outside\/\*$/]],
     ] as const)
       it.live(
         `asks for the folder of padded input after ${name} and ${why}`,
         () =>
           Effect.gen(function* () {
             yield* run(`${opener}\n${line} ${pad}`, () => false, { shell: "pwsh" })
-            expect(folders()).toEqual([expect.stringMatching(folder)])
+            expect(folders()).toEqual(folder.map((item) => expect.stringMatching(item)))
             expect(folders().join("")).not.toMatch(/Remove-Item/)
           }),
       )
@@ -1783,6 +1785,83 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
       const scanned = yield* prepare(`cd ${slash(own)}/lnk/.. && cat a\\ b`, project, home, true)
       expect(scanned.external?.resources?.toSorted()).toEqual(
         [slash(path.join(named, "*")), slash(path.join(real, "*"))].toSorted(),
+      )
+    }),
+  )
+})
+
+// permissions-3a (re-plan round 3, the not-ready point of the class): input that cannot be analysed (PowerShell whose
+// parse host is not ready yet, as on a cold start; bash the analysis does not read) has no operands, so its words are
+// placed as files it may read, both ways: a place outside the project is asked about, and a Read deny of it is met, in a
+// trusted project too, from the working folder and from every folder the input changes to. The PowerShell parse here
+// answers that its host is not there. Mutations: leave the words out of the guard's places (`words` not passed): the
+// outside rows lose their folder and their Read probe; place them from the working folder only: the folder-change rows
+// lose their Read probe.
+describe("ShellGuard.prepare: the words of input that cannot be analysed", () => {
+  const prepare = (command: string, cwd: string, shell: string) =>
+    Effect.gen(function* () {
+      const access = yield* FileAccess.Service
+      return yield* ShellGuard.prepare({
+        command,
+        shell,
+        cwd: yield* access.resolve({ path: cwd, kind: "directory" }),
+        env: {},
+        portable: true,
+        base: { sessionID },
+      })
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(
+          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          [
+            Location.node.replace(
+              Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(cwd) }))),
+            ),
+            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+            PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost)),
+          ],
+        ),
+      ),
+    )
+
+  it.live("are placed both ways and asked about where they land (trusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside } = yield* layout
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(outside, "deep"))
+        await fs.mkdir(path.join(project, "plain"))
+        await link(path.join(outside, "deep"), path.join(project, "olnk"))
+      })
+      const out = slash(yield* Effect.promise(() => fs.realpath(outside)))
+      const secret = path.join(out, "secret.txt")
+      const placed = (command: string, shell: string) =>
+        prepare(command, project, shell).pipe(
+          Effect.map((prepared) => [
+            command,
+            prepared.analysis.opaque !== undefined,
+            prepared.external?.resources ?? [],
+            prepared.requests.some(
+              (request) =>
+                request.action === "Read" && request.resources.some((resource) => slash(resource) === slash(secret)),
+            ),
+          ]),
+        )
+      const rows: [string, string, boolean][] = [
+        ["Get-Content olnk/../secret.txt", "pwsh", true],
+        ["Get-Content ../outside/secret.txt", "pwsh", true],
+        ["Get-Content plain/../secret.txt", "pwsh", false],
+        ["cat olnk/../secret.txt && echo a\\ b", "sh", true],
+        ["cat plain/../secret.txt && echo a\\ b", "sh", false],
+        // The order of its commands is not known, so a word is placed from every folder the input changes to too.
+        ["Set-Location olnk/..; Get-Content secret.txt", "pwsh", true],
+        ["Set-Location plain/..; Get-Content secret.txt", "pwsh", false],
+        ["cd olnk/.. && cat secret.txt && echo a\\ b", "sh", true],
+        ["cd plain/.. && cat secret.txt && echo a\\ b", "sh", false],
+      ]
+      const seen: unknown[] = []
+      for (const [command, shell] of rows) seen.push(yield* placed(command, shell))
+      expect(seen).toEqual(
+        rows.map(([command, , leads]) => [command, true, leads ? [`${out}/*`] : [], leads]),
       )
     }),
   )
