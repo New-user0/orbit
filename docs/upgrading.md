@@ -4315,6 +4315,133 @@ empty or not a policy, and organizations whose managed settings turn bypass off.
 change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
 take the run's default. Otherwise nothing.
 
+### Rules can be written as `Tool(pattern)` in allow, ask and deny lists
+
+`permissions` in a config document, in `agents.<id>.permissions` and in an agent file's front matter may now be an
+object of three lists of rule strings instead of the array of `{ action, resource, effect }` objects:
+
+```json
+{ "permissions": { "allow": ["Bash(npm run *)"], "ask": ["Bash(git push:*)"], "deny": ["Bash(npm run danger)"] } }
+```
+
+A rule is `Tool` (the whole tool) or `Tool(pattern)`; inside the parentheses `\(`, `\)` and `\\` stand for a
+parenthesis and a backslash. In one document a deny wins over an ask and an ask over an allow, whatever the order of the
+lists (`config/permission-lists.test.ts`, "N1" and "N2"). The entries of an agent's own list join that agent's rules
+after Orbit's built-in ones, so an allow there can lift a built-in ask, as a legacy entry can ("N16"). The array form
+keeps working as it did.
+
+Each family reads its pattern its own way (`permission/native.test.ts`, test 4, and `permission/web-rules.test.ts`):
+
+| Rule | Matches |
+|---|---|
+| `Bash(npm run build)` | that exact command |
+| `Bash(npm:*)` | `npm` alone, or `npm` followed by a space and more; not `npmx` |
+| `Bash(git * main)`, `Bash(ls *)` | `*` is any text, `\*` a star; a single trailing ` *` also matches the command without it |
+| `PowerShell(Remove-Item *)` | a command that runs in PowerShell, with case ignored |
+| `WebFetch(domain:example.com)`, `WebFetch(domain:*.example.com)` | the host of the URL, however it is spelled (case, a trailing dot, an IDN, an address spelling); `*.` covers the subdomains and not the domain itself; never a write |
+| `WebSearch(query)`, `Agent(explore)`, `Grep(TODO*)` | that exact query, agent or text |
+| `Skill(review)`, `Skill(review:*)` | that skill, or every skill whose name starts with `review`; a leading `/` is ignored |
+| `Read(…)`, `Edit(…)` | the path rules of the earlier note "On Windows, every spelling of a file meets the rules written for it" |
+| `mcp__docs`, `mcp__docs__*`, `mcp__docs__search` | every tool of the MCP server `docs`, or its tool `search` |
+
+A rule names its tool exactly, case included: `READ(x)` and `bash` match nothing and are reported with the name they
+mean, while an old Orbit name such as `read(x)` is read as `Read(x)` (`permission/native.test.ts`, "N4"). A deny of
+the whole tool (`Glob`) leaves the tool out of the step.
+
+Each entry is checked on its own. One that is not a string, does not parse (an unclosed parenthesis), names a tool in
+the wrong case, gives an MCP rule a pattern, or puts a URL in a WebFetch rule or a wildcard in a WebSearch rule, is
+reported once at its path, such as `$.permissions.deny.1`, with its value
+written out and the characters that act on a terminal escaped, and is left out; the rules beside it, and the other
+lists, still load. The same holds in an agent file, whose report names the file and the path
+(`config/permission-lists.test.ts`, test 7, at the person's and the project's documents, `ORBIT_CONFIG_CONTENT`, a
+`--settings` file and an agent file). `defaultMode`, `additionalDirectories` and `disableBypassPermissionsMode` in the
+object are reported once each, naming the keys Orbit reads instead: `permission_mode`, `additional_directories` and
+`managed.disable_bypass_permissions` ("N14"). An agent file in a folder that is not trusted keeps only the deny list of
+the object (`config/agent-entry-denies.test.ts`, test 10).
+
+**Affects:** anyone who writes permission rules in a config document or an agent file.
+
+**What to do:** Nothing; the array form is unchanged. To use the new form, move rules into `allow`, `ask` and `deny`
+lists and read `orb doctor` or the server log for entries it reports.
+
+### Host and URL rules no longer allow a write, and a URL deny meets other spellings of its path
+
+A legacy WebFetch pattern now meets the `METHOD url` resource of a write (a POST from Code Mode `fetch`) only when it
+is `*` or starts with a method and a space (`POST https://example.com/*`, `* https://example.com/*`). Before, a pattern
+that started with a wildcard, such as `*example.com/*` or `*://example.com/*`, also allowed a POST
+(`permission/web-rules.test.ts`, "none of *example.com/*, *://example.com/*, http://example.com/* and example.com allows
+the POST"). A deny written for a host or a URL still blocks a write, through the write's URL resource.
+
+A legacy WebFetch deny or ask now also meets the path of the URL with every percent escape decoded, each run of `/`
+made one, the `;` parameters cut from each part and the letters in lower case, so a deny of
+`https://example.com/admin/*` refuses `/%61dmin/x`, `//admin/x`, `/admin;x/y` and `/ADMIN/x`. An allow never meets
+those spellings, and a legacy WebFetch allow now names its URL with its case on Windows too
+(`permission/web-rules.test.ts`, "a legacy deny refuses every spelling", "a legacy ask asks for every spelling" and "a
+legacy allow of /admin/* never sees the other spellings").
+
+**Affects:** people whose WebFetch allows start with a wildcard and who relied on them for a POST, and Windows users
+whose WebFetch allows differ in case from the URLs they meet.
+
+**What to do:** Add an allow that starts with the method (`POST https://example.com/*`) for each write you want to allow
+without a question, and write allows in the case of the URL.
+
+### Tool names in rules are matched with their case
+
+A legacy allow names its action with its case on every platform: on Windows an allow of `GLOB` or `task*` no longer
+covers `Glob` or `TaskOutput`. A legacy deny or ask still matches when only the case differs, so it can cover more than
+was meant but never less, and the first such match is reported once, naming the rule's action and the name it met, such
+as `Shell` and `shell` (`permission/native.test.ts`, "N5: a legacy allow is matched with its case on every platform"
+and "N5: a legacy Shell deny still refuses, with one report"). Native rules always name their tool exactly.
+
+**Affects:** Windows users whose allows spell a tool in another case.
+
+**What to do:** Write each tool name in an allow as the tool is named (`Glob`, `Bash`, `Read`).
+
+### PowerShell rules ignore case on every platform
+
+Every rule for a command that runs in PowerShell, a legacy `Bash` rule or a native `PowerShell` or `Bash` rule, now
+matches with case ignored on Linux and macOS too, as PowerShell reads its commands. Before, a deny of `Remove-Item`
+missed `remove-item` under `pwsh` off Windows (`tool-shell.test.ts`, "permissions-17 test 15", and
+`permission/native.test.ts`, "N9", both needing `pwsh`).
+
+**Affects:** people who run PowerShell on Linux or macOS.
+
+**What to do:** Nothing.
+
+### MCP rules by server and tool
+
+A native `mcp__<server>`, `mcp__<server>__*` or `mcp__<server>__<tool>` rule names the server and the tool apart, so
+server `a` with tool `b_c` and server `a_b` with tool `c` are two tools: `mcp__a` covers the first only and
+`mcp__a_b__c` the second only (`permission/native.test.ts`, test 5). A deny of a whole server leaves its tools out of the
+step and its instructions out of the prompt ("N7"). A legacy rule still matches the joined `<server>_<tool>` action, so a
+legacy `a_*` covers both servers ("N6 control"); the action name itself has not changed, so saved approvals keep
+working.
+
+**Affects:** people with MCP servers whose names share a prefix.
+
+**What to do:** Write MCP rules in the native form to name one server exactly.
+
+### An `agents.<id>` entry with a v1 `permission` key keeps its rules
+
+An `agents.<id>` entry in a config document that has a v1 `permission` key is now read as a legacy entry whether or not
+it has a `tools` map, as an agent file already was, and its `permission` key is migrated entry by entry: its denies
+hold, and a bad value beside them costs only itself. Before, without a `tools` map, the key was dropped with its denies
+(`config/agent-entry-denies.test.ts`, test 11).
+
+**Affects:** documents that kept a v1 `permission` object inside the v2 `agents` map.
+
+**What to do:** Nothing; consider moving the rules to `permissions`.
+
+### A config document's problems are logged once
+
+Each problem the config loader finds in a document is now logged once while the server runs, not again at each reload or
+when a session's creation reads the folder's config before its services start (`config/permission-lists.test.ts`, test
+7, which counts one line per entry).
+
+**Affects:** people who read the server log for config problems.
+
+**What to do:** Nothing.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.
