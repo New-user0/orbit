@@ -2,7 +2,7 @@ export * as Npm from "./npm.js"
 
 import path from "path"
 import { createHash, randomUUID } from "node:crypto"
-import { Clock, Effect, Schema, Context, Layer, Option, FileSystem } from "effect"
+import { Clock, Effect, Exit, Schema, Context, Layer, Option, FileSystem, Scope } from "effect"
 import { FSUtil } from "./fs-util.js"
 import { Global } from "./global.js"
 import { EffectFlock } from "./effect-flock.js"
@@ -137,6 +137,43 @@ const PackageLock = Schema.Struct({
 const retention = 7 * 24 * 60 * 60 * 1_000
 const stagingRetention = 60 * 60 * 1_000
 
+// How long an install that was interrupted may go on holding its folder's lock. Interrupting an install aborts its
+// fetches, so a registry install settles at once; what the signal may not stop, a Git spec's clone through
+// @npmcli/git's spawn and Arborist's writes, gets twice npm's own fetch timeout (300 s), far more than a working
+// install of one package takes. Past it the lock is let go with one log line: each install stages in a folder of its
+// own, so a later install never meets the files of the one still running.
+export const SETTLE_LIMIT = 600_000
+
+export interface ReifyInput {
+  readonly dir: string
+  readonly options: Record<string, unknown>
+  readonly add: string[]
+  readonly update?: boolean
+}
+
+// What runs an install, and how long an interrupted one may hold its folder's lock: Arborist and `SETTLE_LIMIT`. Only
+// tests replace them (core's npm.test.ts, with an install that ignores the abort).
+export const Runner = Context.Reference<{
+  readonly reify: (input: ReifyInput, signal: AbortSignal) => Promise<unknown>
+  readonly settleLimit: number
+}>("@orbit/Npm/Runner", { defaultValue: () => ({ reify: arboristReify, settleLimit: SETTLE_LIMIT }) })
+
+async function arboristReify(input: ReifyInput, signal: AbortSignal) {
+  const { Arborist } = await import("@npmcli/arborist")
+  // Arborist hands the signal to every registry fetch (pacote and npm-registry-fetch), and pacote's options, the signal
+  // among them, reach @npmcli/git's spawn options.
+  const arborist = new Arborist({
+    ...input.options,
+    signal,
+    path: input.dir,
+    binLinks: true,
+    progress: false,
+    savePrefix: "",
+    ignoreScripts: true,
+  })
+  return arborist.reify({ ...input.options, add: input.add, update: input.update, save: true, saveType: "prod" })
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -144,6 +181,9 @@ const layer = Layer.effect(
     const global = yield* Global.Service
     const fs = yield* FileSystem.FileSystem
     const flock = yield* EffectFlock.Service
+    // The scope of the service: an interrupted install's lock is let go in a fiber of its own here (`settle`), which
+    // the service's end also ends.
+    const scope = yield* Scope.Scope
     const directory = (pkg: string, target: Target | undefined) => path.join(global.cache, "npm", key(pkg, target))
     const generations = Effect.fnUntraced(function* (dir: string) {
       return yield* fs.readDirectory(dir).pipe(
@@ -212,9 +252,11 @@ const layer = Layer.effect(
         ...(revision ? { revision } : {}),
       }
     })
-    const reify = (input: { dir: string; config?: string; add?: string[]; update?: boolean }) =>
+    const reify = (
+      input: { dir: string; config?: string; add?: string[]; update?: boolean },
+      running: { settled?: Promise<void> },
+    ) =>
       Effect.gen(function* () {
-        const { Arborist } = yield* Effect.promise(() => import("@npmcli/arborist"))
         const add = input.add ?? []
         const options = {
           ...(yield* NpmConfig.load(input.config ?? input.dir)),
@@ -222,33 +264,24 @@ const layer = Layer.effect(
           // Audit reports are unused here, but Arborist waits for them before completing an install.
           audit: false,
         }
-        // An interrupted install (a trust revoke ends the activation that started it) stops its requests: Arborist
-        // hands the signal to every registry fetch. The interruption also waits until Arborist has settled, so the lock
-        // on the install folder, which the caller's scope holds, is let go only then, and a second install of the
+        const runner = yield* Runner
+        // An interrupted install (a trust revoke, or the server's end, ends the activation that started it) aborts the
+        // signal, which stops Arborist's fetches, and returns at once. It leaves behind what Arborist has yet to
+        // settle, and the caller keeps the install folder's lock until then (`settle`), so a second install of the
         // package never runs beside the first one's fetches and writes (docs/known-failures.md, stall-228s).
         return yield* Effect.callback<ArboristTree, InstallFailedError>((resume, signal) => {
-          const arborist = new Arborist({
-            ...options,
-            signal,
-            path: input.dir,
-            binLinks: true,
-            progress: false,
-            savePrefix: "",
-            ignoreScripts: true,
-          })
-          const running = arborist.reify({
-            ...options,
-            add,
-            update: input.update,
-            save: true,
-            saveType: "prod",
-          })
-          running.then(
+          const settling = runner.reify({ dir: input.dir, options, add, update: input.update }, signal)
+          settling.then(
             // Arborist's own types know less of the tree than ArboristTree reads.
-            (tree) => resume(Effect.succeed(tree as unknown as ArboristTree)),
+            (tree) => resume(Effect.succeed(tree as ArboristTree)),
             (cause) => resume(Effect.fail(new InstallFailedError({ cause, add, dir: input.dir }))),
           )
-          return Effect.promise(() => running.then(() => undefined, () => undefined))
+          return Effect.sync(() => {
+            running.settled = settling.then(
+              () => undefined,
+              () => undefined,
+            )
+          })
         })
       }).pipe(
         Effect.withSpan("Npm.reify", {
@@ -256,13 +289,35 @@ const layer = Layer.effect(
         }),
       )
 
+    // Waits, in a fiber of the service's scope, until the interrupted install's Arborist has settled or `settleLimit`
+    // has passed, removes its staging folder and lets go of the folder's lock. The interrupter does not wait for it.
+    const settle = (input: { settled: Promise<void>; staging: string; dir: string; lock: Scope.Closeable }) =>
+      Effect.gen(function* () {
+        const runner = yield* Runner
+        const settled = yield* Effect.promise(() => input.settled).pipe(Effect.timeoutOption(runner.settleLimit))
+        if (Option.isNone(settled))
+          yield* Effect.logWarning(
+            `An interrupted package install in ${input.dir} is still running after ${runner.settleLimit} ms; its lock is let go`,
+          )
+        yield* remove(input.staging, input.dir).pipe(Effect.ignore)
+      }).pipe(Effect.ensuring(Scope.close(input.lock, Exit.void)), Effect.forkIn(scope), Effect.asVoid)
+
     const install = Effect.fnUntraced(function* (
       pkg: string,
       target: Target | undefined,
       dir: string,
       update: boolean,
     ) {
-      yield* flock.acquire(`npm-install:${dir}`)
+      // The folder's lock lives in a scope of its own: an install that ends or fails lets go of it with its own scope,
+      // and one interrupted while Arborist still runs hands it to `settle`.
+      const lock = yield* Scope.make()
+      const running: { settled?: Promise<void>; staging?: string } = {}
+      yield* Effect.addFinalizer(() =>
+        running.settled === undefined || running.staging === undefined
+          ? Scope.close(lock, Exit.void)
+          : settle({ settled: running.settled, staging: running.staging, dir, lock }),
+      )
+      yield* flock.acquire(`npm-install:${dir}`).pipe(Scope.provide(lock))
       const active = yield* current(dir)
       const name = yield* installedName(pkg, active ?? dir, target)
       if (active && !update && (yield* afs.existsSafe(path.join(active, "node_modules", name)))) {
@@ -278,8 +333,9 @@ const layer = Layer.effect(
       // resolved directory so the root path and real path agree.
       const root = yield* fs.realPath(dir).pipe(Effect.mapError((cause) => new InstallFailedError({ dir, cause })))
       const staging = path.join(root, `.staging-${startedAt}-${randomUUID()}`)
+      running.staging = staging
       const staged = yield* Effect.gen(function* () {
-        const tree = yield* reify({ dir: staging, config: dir, add: [pkg], update })
+        const tree = yield* reify({ dir: staging, config: dir, add: [pkg], update }, running)
         const installed = tree.edgesOut.values().next().value?.to
         const installedNameValue = installed?.name ?? (yield* installedName(pkg, staging, target))
         const result = yield* metadata(
@@ -297,7 +353,11 @@ const layer = Layer.effect(
               )
             : []
         return { result, links }
-      }).pipe(Effect.onError(() => remove(staging, dir).pipe(Effect.ignore)))
+      }).pipe(
+        // An install interrupted while Arborist still runs leaves its staging folder to `settle`, which removes it once
+        // Arborist has stopped writing there.
+        Effect.onError(() => (running.settled === undefined ? remove(staging, dir).pipe(Effect.ignore) : Effect.void)),
+      )
 
       if (active) {
         const activeEntry = yield* metadata(active, name, path.join(active, "node_modules", name), target)

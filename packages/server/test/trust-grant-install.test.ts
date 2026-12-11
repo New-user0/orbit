@@ -61,9 +61,13 @@ const server = http.createServer((request, response) => {
     entry.closed = true
   })
   held.set(name, [...(held.get(name) ?? []), entry])
+  // Each waiter is resolved once its count is reached, and dropped.
   waiting
     .filter((item) => item.name === name && (held.get(name)?.length ?? 0) >= item.count)
-    .forEach((item) => item.resolve())
+    .forEach((item) => {
+      waiting.splice(waiting.indexOf(item), 1)
+      item.resolve()
+    })
   if (released.has(name)) answer(response)
 })
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -80,7 +84,6 @@ afterAll(() => {
     if (value !== undefined) process.env[key] = value
   })
   Array.from(held.keys()).forEach((name) => registry.release(name))
-  waiting.forEach((item) => item.resolve())
   server.closeAllConnections()
   server.close()
 })

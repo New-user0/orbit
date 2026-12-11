@@ -4,7 +4,7 @@ import net from "node:net"
 import path from "path"
 import { pathToFileURL } from "url"
 import { describe, expect, test } from "bun:test"
-import { Effect, Fiber } from "effect"
+import { Effect, Fiber, Logger } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
@@ -441,6 +441,111 @@ describe("Npm.add interrupted", () => {
         return seen
       }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
       expect(seen).toEqual({ requests: 2, open: 1 })
+    },
+    CORE_STALL_LIMIT,
+  )
+
+  // An install that the abort does not stop (a Git clone the signal cannot reach, a write that hangs) stands in for
+  // Arborist here: it settles only when the row says so.
+  const ignoring = (settleLimit: number) => {
+    const events: string[] = []
+    const pending: PromiseWithResolvers<unknown>[] = []
+    const waiting: { readonly count: number; readonly resolve: () => void }[] = []
+    const runner = {
+      settleLimit,
+      reify: () => {
+        const install = Promise.withResolvers<unknown>()
+        pending.push(install)
+        events.push(`install ${pending.length}`)
+        waiting
+          .filter((item) => pending.length >= item.count)
+          .forEach((item) => {
+            waiting.splice(waiting.indexOf(item), 1)
+            item.resolve()
+          })
+        return install.promise
+      },
+    }
+    const started = (count: number) =>
+      new Promise<void>((resolve) => {
+        if (pending.length >= count) return resolve()
+        waiting.push({ count, resolve })
+      })
+    return { events, pending, runner, started }
+  }
+
+  // The interruption returns at once, without waiting for an install it cannot stop, and the install folder's lock
+  // stays held until that install settles, so a second install of the package starts only then. Mutation: make the
+  // interruption wait until the install settles (`Effect.promise` of it as the callback's cleanup), and the first
+  // interruption never returns, so the row fails at its limit.
+  test(
+    "an interrupted install returns at once, and a second install of the package waits until the first has settled",
+    async () => {
+      await using tmp = await tmpdir()
+      const cache = path.join(tmp.path, "cache")
+      const fake = ignoring(Npm.SETTLE_LIMIT)
+      await Effect.gen(function* () {
+        const npm = yield* Npm.Service
+        const first = yield* npm.add("fixture-ignoring-plugin@1.0.0").pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.promise(() => fake.started(1))
+        yield* Fiber.interrupt(first)
+        fake.events.push("interrupted")
+        const second = yield* npm
+          .add("fixture-ignoring-plugin@1.0.0")
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        // A window in which a second install that did not wait for the lock would start. A correct one never does,
+        // however long the window is.
+        yield* Effect.sleep("1 second")
+        fake.events.push("settled")
+        fake.pending[0]!.reject(new Error("aborted"))
+        yield* Effect.promise(() => fake.started(2))
+        fake.pending[1]!.reject(new Error("aborted"))
+        yield* Fiber.interrupt(second)
+      }).pipe(
+        Effect.provideService(Npm.Runner, fake.runner),
+        Effect.scoped,
+        Effect.provide(npmLayer(cache)),
+        Effect.runPromise,
+      )
+      expect(fake.events).toEqual(["install 1", "interrupted", "settled", "install 2"])
+    },
+    CORE_STALL_LIMIT,
+  )
+
+  // An install that never settles holds the lock only until the bound (`settleLimit`, `Npm.SETTLE_LIMIT` in the
+  // product, 200 ms here), and then lets go of it with one log line naming the folder, so a second install goes on.
+  test(
+    "the lock of an interrupted install that never settles is let go at the bound, with one log line",
+    async () => {
+      await using tmp = await tmpdir()
+      const cache = path.join(tmp.path, "cache")
+      const spec = "fixture-never-plugin@1.0.0"
+      const root = path.join(cache, "npm", await Npm.cacheKey(spec))
+      const fake = ignoring(200)
+      const logs: string[] = []
+      const logger = Logger.make((entry) => {
+        logs.push(Array.isArray(entry.message) ? entry.message.join(" ") : String(entry.message))
+      })
+      await Effect.gen(function* () {
+        const npm = yield* Npm.Service
+        const first = yield* npm.add(spec).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.promise(() => fake.started(1))
+        yield* Fiber.interrupt(first)
+        const second = yield* npm.add(spec).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.promise(() => fake.started(2))
+        fake.pending[1]!.reject(new Error("aborted"))
+        yield* Fiber.interrupt(second)
+      }).pipe(
+        Effect.provideService(Npm.Runner, fake.runner),
+        Effect.provide(Logger.layer([logger])),
+        Effect.scoped,
+        Effect.provide(npmLayer(cache)),
+        Effect.runPromise,
+      )
+      expect(fake.events).toEqual(["install 1", "install 2"])
+      expect(logs.filter((line) => line.startsWith("An interrupted package install"))).toEqual([
+        `An interrupted package install in ${root} is still running after 200 ms; its lock is let go`,
+      ])
     },
     CORE_STALL_LIMIT,
   )
