@@ -3042,7 +3042,8 @@ test.each([
 // one log line, and busy stays as it was (class 7). Control: a read that answers is applied, marked as a read. Whatever
 // the read answers, the chat is told the connection was lost when the stream dropped, and open again when it connected
 // again. Mutations: take a failed read as idle, and the chat says the run stopped; take any answer as running, and an
-// idle session is busy; drop the check of the answer's shape, and the read of `null` rejects with no log line; say
+// idle session is busy; drop the check of the answer's shape, and the read of `null` rejects with no log line; drop
+// only the check that it is an object, and the read of a string rejects with no log line; say
 // nothing when the stream connects again, and the chat stays lost.
 test.each([
   ["fails", () => new Response("down", { status: 500 }), [], 1],
@@ -3050,6 +3051,7 @@ test.each([
   ["answers that it is idle", () => Response.json({ data: {} }), [{ type: "busy", busy: false, read: true }], 0],
   ["answers with no map of sessions", () => Response.json({ data: null }), [], 1],
   ["answers with a list", () => Response.json({ data: ["ses_old"] }), [], 1],
+  ["answers with a string", () => Response.json({ data: "ses_old" }), [], 1],
 ] as const)("a reconnect read that %s", async (_name, answer, shown, logged) => {
   await using chat = await reconnecting(answer)
   chat.drop()
