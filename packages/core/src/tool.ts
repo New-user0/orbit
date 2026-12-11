@@ -231,6 +231,7 @@ const layer = Layer.effect(
     ) {
       const execution = yield* execute(tool, input, context, gate).pipe(
         Effect.provideService(CurrentCall, { tool: name, input }),
+        Effect.provideService(Permission.CallTool, { name, action: tool.options?.permission ?? effectiveName(tool) }),
         Effect.map((value) => ({ value })),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
       )
@@ -433,7 +434,9 @@ const layer = Layer.effect(
           const active = new Map<string, Tool.Info>()
           const hidden = given ?? (() => false)
           for (const [name, tool] of data.tools) {
-            if (hidden(tool.options?.permission ?? name, undefined, tool.options?.mcp)) continue
+            // A tool is asked about by its action and by its own name, which a native rule may name when the two differ
+            // (`Write` asks as Edit).
+            if (hidden(tool.options?.permission ?? name, undefined, tool.options?.mcp, { tool: name })) continue
             const offered = availableTo(tool, sessionID)
             if (Result.isFailure(offered))
               yield* Effect.logError("Hiding a tool whose availability could not be read", {

@@ -11,6 +11,7 @@ import { build, check, documents, loaded } from "../lib/permission-floor"
 import { inSession, select, until } from "../lib/permission-mode-transform"
 import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
+import { ToolNames } from "@orbit/schema/tool-names"
 
 // permissions-17 tests 4, 5, 6 and 8a (§2.3, §2.4, §2.5, §2a B, §4.0 N4 to N9, §4.3): each family of native rules
 // matches as the reference does, MCP rules name a server and a tool, and rules name tools exactly. Every row drives the
@@ -443,15 +444,18 @@ describe("permissions-17: what Permission reads of an MCP call besides its actio
 })
 
 describe("permissions-17: a pending question is decided again with the facts it was asked with (test gate)", () => {
-  // Three questions pend in default mode: an MCP call and a PowerShell command that a native ask names only by the call's
-  // server and tool or by its shell, then an MCP call that no rule names. Selecting bypass decides each again in the
-  // order they were asked: no mode lifts a written ask, so the first two stay pending, and the third settles, which shows
-  // the pass has reached the first two. Mutation: leave `mcp` or `powershell` out of the pending item or out of `asked`
-  // (the native ask then misses on the re-check, and bypass settles that question too).
+  // Four questions pend in default mode: an MCP call, a PowerShell command and Write's Edit question, which a native ask
+  // names only by the call's server and tool, by its shell or by the tool that asks, then a question that no rule names.
+  // Selecting bypass decides each again in the order they were asked: no mode lifts a written ask, so the first three stay
+  // pending, and the last settles, which shows the pass has reached the first three. Mutation: leave `mcp`, `powershell`
+  // or `tool` out of the pending item or out of `asked` (the native ask then misses on the re-check, and bypass settles
+  // that question too).
   const traits = { readOnly: false, requiresUserInteraction: false, mcp: true }
   it.live("a native ask on an MCP identity or on PowerShell holds a pending question when bypass is selected", () =>
     Effect.gen(function* () {
-      const made = yield* documents({ user: { permissions: { ask: ["mcp__a__b_c", "PowerShell(Get-Item *)"] } } })
+      const made = yield* documents({
+        user: { permissions: { ask: ["mcp__a__b_c", "PowerShell(Get-Item *)", "Write"] } },
+      })
       yield* Effect.gen(function* () {
         const sessions = yield* Session.Service
         const session = yield* sessions.create({ location: made.location, allowBypass: true })
@@ -480,6 +484,12 @@ describe("permissions-17: a pending question is decided again with the facts it 
           resources: ["Get-Item secret.txt"],
           traits: { ...traits, mcp: false },
         })
+        const write = yield* question({
+          action: "Edit",
+          tool: "Write",
+          resources: [path.join(made.root, "written.txt")],
+          traits: { ...traits, mcp: false },
+        })
         const unnamed = yield* question({
           action: "external_directory",
           resources: [path.join(made.root, "elsewhere", "*")],
@@ -487,12 +497,13 @@ describe("permissions-17: a pending question is decided again with the facts it 
         })
         yield* select(session.id, "bypass")
         expect(Exit.isSuccess(yield* Fiber.join(unnamed.fiber))).toBe(true)
-        expect({ mcp: yield* pending(mcp.id), powershell: yield* pending(powershell.id) }).toEqual({
-          mcp: true,
-          powershell: true,
-        })
-        // Turning one question down may end the other, so either reply may find nothing to settle.
-        yield* Effect.forEach([mcp.id, powershell.id], (requestID) =>
+        expect({
+          mcp: yield* pending(mcp.id),
+          powershell: yield* pending(powershell.id),
+          write: yield* pending(write.id),
+        }).toEqual({ mcp: true, powershell: true, write: true })
+        // Turning one question down may end another, so any reply may find nothing to settle.
+        yield* Effect.forEach([mcp.id, powershell.id, write.id], (requestID) =>
           inSession(
             session.id,
             Permission.Service.use((permission) => permission.reply({ requestID, reply: "reject" })),
@@ -528,5 +539,191 @@ describe("permissions-17: a managed rule reads the command's shell (test gate)",
         }).toEqual({ powershell: "deny", bash: process.platform === "win32" })
       }).pipe(Effect.provide(made.stack))
     }),
+  )
+})
+
+describe("permissions-17: a rule names a tool that asks under another action (coordinator, 12 Dec)", () => {
+  const write = (s: { readonly repo: string }, id: string): Call => ({
+    id,
+    name: "Write",
+    input: { file_path: path.join(s.repo, `${id}.txt`), content: id },
+    wrote: path.join(s.repo, `${id}.txt`),
+  })
+
+  // Write asks as Edit, so a rule that names Write decides Write's own question beside every Edit rule: in one list the
+  // ask of Write is the last rule that matches Write's call, after the allow of Edit. Control: with the allow alone Write
+  // runs. Mutation: leave the calling tool off the check (`withTool` in permission.ts); Write then runs.
+  it.live("an ask of Write asks for Write's call, which an allow of Edit lets run without it", () =>
+    Effect.gen(function* () {
+      const asked = yield* withRules({ allow: ["Edit"], ask: ["Write"] })
+      const allowed = yield* withRules({ allow: ["Edit"] })
+      expect({
+        asked: yield* decidedEach(asked, [write(asked, "asked")]),
+        allowed: yield* decidedEach(allowed, [write(allowed, "allowed")]),
+      }).toEqual({ asked: { asked: "asked" }, allowed: { allowed: "ran" } })
+    }),
+  )
+
+  // A rule that names a tool decides that tool's own question and no other the call asks: the folder question a shell
+  // command asks for a place outside the project is not Bash's, so an allow of Bash does not lift it. Mutation: give the
+  // calling tool to every check its call makes (drop the action test in `withTool`); the command then runs unasked.
+  it.live("an allow of Bash does not lift the folder question its command asks", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ allow: ["Bash"] }, { files: { "outside/note.txt": "OUTSIDE-NOTE" } })
+      const outside = path.join(s.root, "outside", "note.txt").replaceAll("\\", "/")
+      expect(yield* decidedEach(s, [bash("outside", `cat "${outside}"`), bash("inside", "echo inside")])).toEqual({
+        outside: "asked",
+        inside: "ran",
+      })
+    }),
+  )
+
+  // A deny of Write leaves Write out of the step while Edit is still offered: the registry asks by the tool's own name
+  // too. Mutation: drop the name from the registry's question (`snapshot` in tool.ts); Write is then offered and its call
+  // refused.
+  it.live("a deny of Write hides Write and leaves Edit", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny: ["Write"] })
+      const outcome = yield* decidedEach(s, [write(s, "write")])
+      const offered = toolNames((yield* s.requests).at(-1))
+      expect({ outcome, write: offered.includes("Write"), edit: offered.includes("Edit") }).toEqual({
+        outcome: { write: "hidden" },
+        write: false,
+        edit: true,
+      })
+    }),
+  )
+
+  // `Task` is the reference's old name of Agent, so `Task(explore)` scopes Agent to that agent. Mutation: drop `Task` from
+  // `PermissionRule.renamed`; the rule then names no tool and explore runs.
+  it.live("Task(explore) refuses the explore agent and lets general run", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny: ["Task(explore)"] })
+      const start = (id: string, agent: string): Call => ({
+        id,
+        name: "Agent",
+        input: { agent, description: "look", prompt: "Look around." },
+      })
+      expect(yield* decidedEach(s, [start("explore", "explore"), start("general", "general")])).toEqual({
+        explore: "refused",
+        general: "ran",
+      })
+    }),
+  )
+
+  // A path rule for writing is an Edit rule, as the reference matches it: `Write(secrets/**)` names no file and is
+  // reported once at its place, saying what to write, and never decides. Mutation: accept a writer's content (the rule is
+  // then kept silently and no line names its place).
+  it.live("Write(secrets/**) is reported with what to write and decides nothing", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const outcome = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* withRules({ deny: ["Write(secrets/**)"] })
+          return yield* decidedEach(s, [write(s, "kept")])
+        }),
+      )
+      const found = at(lines, "permissions.deny.0")
+      expect({
+        outcome,
+        lines: found.length,
+        edit: found.some((line) => strings(line).some((text) => text.includes("Edit rule"))),
+      }).toEqual({ outcome: { kept: "ran" }, lines: 1, edit: true })
+    }),
+  )
+})
+
+describe("permissions-17: a whole-tool PowerShell deny hides the shell in a PowerShell session (coordinator, 12 Dec)", () => {
+  // The session shell is PowerShell 7 where it is installed, else Windows PowerShell on Windows. Nothing runs in it: the
+  // rows read only what the first step offers.
+  const powershell = pwsh ? "pwsh" : process.platform === "win32" ? "powershell" : undefined
+  const offered = (shell: string, permissions: unknown) =>
+    Effect.gen(function* () {
+      const s = yield* runner({ user: { shell, permissions } })
+      yield* s.push(done("look"))
+      yield* s.prompt("look")
+      return toolNames((yield* s.requests)[0]).filter((name) => name === "Bash" || name === "PowerShell")
+    })
+
+  // Mutation: pass no shell facts to `hiddenBy` (`Permission.hidden`); the native row then offers PowerShell. The legacy
+  // row hides it either way, as it did before. Control: with no deny PowerShell is offered.
+  ;(powershell ? it.live : it.live.skip)("native and legacy PowerShell denies hide the shell (needs PowerShell)", () =>
+    Effect.gen(function* () {
+      const shell = powershell ?? "pwsh"
+      expect({
+        none: yield* offered(shell, []),
+        native: yield* offered(shell, { deny: ["PowerShell"] }),
+        legacy: yield* offered(shell, [rule("PowerShell", "*", "deny")]),
+      }).toEqual({ none: ["PowerShell"], native: [], legacy: [] })
+    }),
+  )
+
+  // Control: in a bash session a native PowerShell rule names no tool, so Bash stays. Mutation: hide for a PowerShell
+  // rule whatever the shell (Bash is then gone).
+  it.live("a native PowerShell deny leaves Bash in a bash session", () =>
+    Effect.gen(function* () {
+      expect(yield* offered("bash", { deny: ["PowerShell"] })).toEqual(["Bash"])
+    }),
+  )
+})
+
+describe("permissions-17: a whole-tool deny of every tool name and every old name hides that tool (coordinator, 12 Dec)", () => {
+  // A generated table over every built-in tool name and every old name of the reference: a whole-tool deny of the name
+  // leaves its tool out of the next step, and with it the tools that ask under that tool's action (a deny of Edit still
+  // covers Write), and nothing else.
+
+  // The tools that ask under another tool's action, by that action: what a deny of the action also hides.
+  const askUnder: Readonly<Record<string, ReadonlyArray<string>>> = {
+    Edit: ["Write", "Patch", "NotebookEdit"],
+    Agent: ["Workflow"],
+  }
+  // The reference's old names and the tools they stand for.
+  const old = [
+    ["Task", "Agent"],
+    ["KillShell", "TaskStop"],
+    ["AgentOutputTool", "TaskOutput"],
+    ["BashOutputTool", "TaskOutput"],
+  ] as const
+  const names = [...[...new Set<string>(Object.values(ToolNames.tools))].map((name) => [name, name] as const), ...old]
+
+  const offered = (deny: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny })
+      yield* s.push(done("look"))
+      yield* s.prompt("look")
+      return toolNames((yield* s.requests)[0])
+    })
+  // What the first step offers with no rule, read once: the rows run one after another.
+  const control: { offered?: ReadonlyArray<string> } = {}
+  const all = Effect.suspend(() =>
+    control.offered === undefined
+      ? offered([]).pipe(Effect.tap((names) => Effect.sync(() => (control.offered = names))))
+      : Effect.succeed(control.offered),
+  )
+
+  // The table reaches the tools that ask under another action and the tools the old names stand for, so it cannot pass
+  // vacuously.
+  it.live("control: the first step offers the tools the table is about", () =>
+    Effect.gen(function* () {
+      const found = yield* all
+      expect(
+        ["Edit", "Write", "Agent", "Workflow", "TaskOutput", "TaskStop"].filter((name) => !found.includes(name)),
+      ).toEqual([])
+    }),
+  )
+
+  // Mutations: drop one entry of `PermissionRule.renamed` (its row then hides nothing); ask the registry's question
+  // without the tool's own name (the Write, NotebookEdit and Workflow rows then hide nothing).
+  names.forEach(([name, tool]) =>
+    it.live(`a deny of ${name} hides ${tool} and the tools that ask under it, and nothing else`, () =>
+      Effect.gen(function* () {
+        const before = yield* all
+        const left = yield* offered([name])
+        expect(before.filter((item) => !left.includes(item))).toEqual(
+          before.filter((item) => item === tool || (askUnder[tool] ?? []).includes(item)),
+        )
+      }),
+    ),
   )
 })

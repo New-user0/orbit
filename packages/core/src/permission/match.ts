@@ -156,9 +156,15 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
 /**
  * What a step leaves out (`hiddenBy`): with an action alone, whether the tool is denied as a whole; with a name too,
  * whether that one agent or skill of the action is denied. An MCP server's tool is asked with its server and tool
- * (`mcp`), which the native `mcp__server` rules name.
+ * (`mcp`), which the native `mcp__server` rules name, and a tool with its own name and the session's shell (`facts`),
+ * which a native `Write` or `PowerShell` rule names.
  */
-export type Hidden = (action: string, name?: string, mcp?: Facts["mcp"]) => boolean
+export type Hidden = (
+  action: string,
+  name?: string,
+  mcp?: Facts["mcp"],
+  facts?: Pick<Facts, "tool" | "powershell">,
+) => boolean
 
 /**
  * What `lists` leave out, each list decided on its own so that no list shows what another denies (the floor). A list
@@ -168,11 +174,11 @@ export type Hidden = (action: string, name?: string, mcp?: Facts["mcp"]) => bool
  * its last rule that matches the name is a deny.
  */
 export function hiddenBy(lists: ReadonlyArray<Permission.Ruleset>): Hidden {
-  return (action, name, mcp) =>
+  return (action, name, mcp, facts) =>
     lists.some((rules) => {
       if (name !== undefined) return last(action, [name], rules)?.effect === "deny"
       const rule = rules.findLast(
-        (rule) => names(action, rule, { mcp }) && !(rule.effect === "deny" && rule.resource !== "*"),
+        (rule) => names(action, rule, { ...facts, mcp }) && !(rule.effect === "deny" && rule.resource !== "*"),
       )
       return rule?.effect === "deny" && rule.resource === "*"
     })

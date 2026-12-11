@@ -7,8 +7,9 @@ import { ToolNames } from "./tool-names.js"
  * The native rule syntax: `Tool` or `Tool(content)`. The content runs from the first `(` that is not escaped to the last
  * `)`, which ends the rule; inside it `\(`, `\)` and `\\` stand for a parenthesis and a backslash, and every other
  * character is kept as written. `Tool()` and `Tool(*)` name the whole tool. An old Orbit tool name (`read`, `shell`) is
- * read as the current one. These are pure functions: the families that match a rule, and those that check one beyond
- * its text (path patterns, domain patterns), live in core.
+ * read as the current one, and so is a name the reference gave a tool before it renamed it (`Task` is `Agent`). These
+ * are pure functions: the families that match a rule, and those that check one beyond its text (path patterns, domain
+ * patterns), live in core.
  */
 
 /** One rule: the tool it names and, unless it names the whole tool, its content with the escapes taken out. */
@@ -48,12 +49,24 @@ const MCP = "mcp__"
 // The current names of Orbit's built-in tools, which a rule must spell with their case.
 const builtins = [...new Set<string>([...Object.values(ToolNames.tools), ToolNames.powershell])]
 
+/** The names the reference gave tools before it renamed them, each to the tool's current name. */
+export const renamed: Readonly<Record<string, string>> = {
+  Task: ToolNames.tools.subagent,
+  KillShell: ToolNames.tools.shell_stop,
+  AgentOutputTool: ToolNames.tools.shell_output,
+  BashOutputTool: ToolNames.tools.shell_output,
+}
+
+// The tools that ask under the Edit action. A rule with no content names one of them, while the files any of them writes
+// are named by an Edit rule alone, as the reference matches them.
+const writers = new Set<string>([ToolNames.tools.write, ToolNames.tools.patch, ToolNames.tools.notebook_edit])
+
 export function parse(text: string): Parsed | Invalid {
   const escaped = escapes(text)
   const open = unescapedIndex(text, escaped, "(")
   if (open === -1) {
     if (unescapedIndex(text, escaped, ")") !== -1) return { invalid: text, reason: "a `)` that no `(` opens" }
-    return { tool: ToolNames.canonical(text) }
+    return { tool: current(text) }
   }
   const last = text.length - 1
   if (text[last] !== ")" || escaped.has(last)) return { invalid: text, reason: "the `(` is never closed by a `)` at the end" }
@@ -67,7 +80,7 @@ export function parse(text: string): Parsed | Invalid {
   }, 0)
   if (closes < 0) return { invalid: text, reason: "a `)` inside the content closes nothing" }
   const content = unescape(text.slice(open + 1, last))
-  const name = ToolNames.canonical(tool)
+  const name = current(tool)
   return content === "" || content === "*" ? { tool: name } : { tool: name, content }
 }
 
@@ -169,10 +182,22 @@ function mcp(tool: string, text: string): ReadonlyArray<Problem> {
   return []
 }
 
+// The current name of a tool written by an old name, Orbit's or the reference's.
+function current(name: string) {
+  return Object.hasOwn(renamed, name) ? renamed[name]! : ToolNames.canonical(name)
+}
+
 // The checks of the families whose content the schema can read on its own.
 function content(rule: Parsed): ReadonlyArray<Problem> {
   const text = rule.content
   if (text === undefined) return []
+  if (writers.has(rule.tool))
+    return [
+      {
+        kind: "writer",
+        message: `${rule.tool} takes no content: write ${rule.tool} for the whole tool, or an Edit rule for the files it writes`,
+      },
+    ]
   if (rule.tool === ToolNames.tools.shell || rule.tool === ToolNames.powershell) {
     const at = text.indexOf(":*")
     if (at === -1) return []

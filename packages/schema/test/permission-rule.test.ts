@@ -86,6 +86,13 @@ describe("permissions-17 test 1: round-trip", () => {
     ["read(x)", "Read(x)"],
     ["shell(ls -la)", "Bash(ls -la)"],
     ["webfetch(domain:example.com)", "WebFetch(domain:example.com)"],
+    // The reference's old names are read as the tools they stand for (coordinator, 12 Dec). Mutation: drop an entry of
+    // `renamed`; its row then keeps the old name.
+    ["Task(explore)", "Agent(explore)"],
+    ["Task", "Agent"],
+    ["KillShell", "TaskStop"],
+    ["AgentOutputTool", "TaskOutput"],
+    ["BashOutputTool", "TaskOutput"],
     // A parenthesis inside the content that is not escaped is content, from the first `(` to the last `)`.
     ["Bash(echo (x))", "Bash(echo \\(x\\))"],
     // `\\` before `(` is a backslash, and the `(` after it is content: unescaping `\\` first would eat the escape.
@@ -172,6 +179,11 @@ describe("permissions-17 test 3: invalid rules", () => {
     ["a domain: with a wildcard inside the host", "WebFetch(domain:exa*mple.com)"],
     ["a domain: with a scheme", "WebFetch(domain:https://example.com)"],
     ["a wildcard in a WebSearch rule", "WebSearch(orbit *)"],
+    // The files a tool writes are named by an Edit rule, as the reference matches them (coordinator, 12 Dec). Mutation:
+    // accept a writer's content; these rows are then accepted.
+    ["content for Write", "Write(secrets/**)"],
+    ["content for Patch", "Patch(src/*)"],
+    ["content for NotebookEdit", "NotebookEdit(a.ipynb)"],
   ]
   for (const [problem, text] of invalid)
     test(`refuses ${problem}: ${JSON.stringify(text)}`, async () => {
@@ -193,6 +205,9 @@ describe("permissions-17 test 3: invalid rules", () => {
     "WebFetch(domain:127.0.0.1)",
     "WebSearch(orbit release notes)",
     "Agent(explore)",
+    "Task(explore)",
+    "Write",
+    "Workflow(explore)",
     "Skill(review)",
     "Skill(review:*)",
     "read(x)",
@@ -204,6 +219,11 @@ describe("permissions-17 test 3: invalid rules", () => {
       expect("invalid" in PermissionRule.parse(text)).toBe(false)
       expect(PermissionRule.validate(text)).toEqual([])
     })
+
+  test("content for a tool that writes files is reported with what to write instead", async () => {
+    const PermissionRule = await load()
+    expect(JSON.stringify(PermissionRule.validate("Write(secrets/**)"))).toContain("Edit rule")
+  })
 
   test("a name that differs from a built-in only by case is reported with the name it means", async () => {
     const PermissionRule = await load()

@@ -4433,8 +4433,25 @@ Each family reads its pattern its own way (`permission/native.test.ts`, test 4, 
 | `mcp__docs`, `mcp__docs__*`, `mcp__docs__search` | every tool of the MCP server `docs`, or its tool `search` |
 
 A rule names its tool exactly, case included: `READ(x)` and `bash` match nothing and are reported with the name they
-mean, while an old Orbit name such as `read(x)` is read as `Read(x)` (`permission/native.test.ts`, "N4"). A deny of
-the whole tool (`Glob`) leaves the tool out of the step.
+mean, while an old Orbit name such as `read(x)` is read as `Read(x)` (`permission/native.test.ts`, "N4"). So are the
+reference's old names: `Task` is `Agent`, `KillShell` is `TaskStop`, and `AgentOutputTool` and `BashOutputTool` are
+`TaskOutput`, so `Task(explore)` refuses the explore agent and lets general run ("Task(explore) refuses the explore
+agent and lets general run"). A deny of the whole tool (`Glob`) leaves that tool, and the tools that ask under it, out
+of the step and no other tool, for every built-in tool the step offers and every old name ("a whole-tool deny of every tool name and every old name hides that tool").
+
+Write, Patch and NotebookEdit ask as Edit, and Workflow asks as Agent. A rule that names one of them decides that tool's
+own calls beside every Edit or Agent rule: `deny: ["Write"]` leaves Write out of the step while Edit is still offered,
+and `ask: ["Write"]` asks for Write's calls even where `allow: ["Edit"]` lets Edit run ("a deny of Write hides Write and
+leaves Edit", "an ask of Write asks for Write's call, which an allow of Edit lets run without it"). A deny of Edit or
+Agent still covers the tools that ask under it. Such a rule decides only the tool's own question, not another question
+its call asks: `allow: ["Bash"]` does not lift the question a command asks for a folder outside the project ("an allow
+of Bash does not lift the folder question its command asks"). The files a tool writes are named by an Edit rule, so
+`Write(secrets/**)`, `Patch(…)` and `NotebookEdit(…)` are reported at their path with what to write instead and decide
+nothing ("Write(secrets/**) is reported with what to write and decides nothing").
+
+In a session whose shell is PowerShell, a native deny of `PowerShell` leaves the shell tool out of the step, as a legacy
+one does; in a bash session it names no tool, and Bash stays ("native and legacy PowerShell denies hide the shell" and
+"a native PowerShell deny leaves Bash in a bash session").
 
 Each entry is checked on its own. One that is not a string, does not parse (an unclosed parenthesis), names a tool in
 the wrong case, gives an MCP rule a pattern, or puts a URL in a WebFetch rule or a wildcard in a WebSearch rule, is
@@ -4450,7 +4467,8 @@ the object (`config/agent-entry-denies.test.ts`, test 10).
 **Affects:** anyone who writes permission rules in a config document or an agent file.
 
 **What to do:** Nothing; the array form is unchanged. To use the new form, move rules into `allow`, `ask` and `deny`
-lists and read `orb doctor` or the server log for entries it reports.
+lists and read `orb doctor` or the server log for entries it reports. Write a path rule for Write, Patch or NotebookEdit
+as `Edit(…)`.
 
 ### Host and URL rules no longer allow a write, and a URL deny meets other spellings of its path
 

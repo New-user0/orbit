@@ -18,7 +18,8 @@ import { PathRules } from "./rules.js"
 // - `Skill` takes a skill's name or `name:*`, a leading `/` ignored;
 // - `Read` and `Edit` are path rules (`PathRules`), matched by `PermissionMatch`;
 // - every other tool, `WebSearch` and `Agent` among them, takes its resource text exactly.
-// A rule with no content names the whole tool.
+// A rule with no content names the whole tool. A rule names a tool that asks under another tool's action (Write, Patch and
+// NotebookEdit under Edit, Workflow under Agent) by the tool's own name too (`Facts.tool`), beside every rule of the action.
 
 /** What a request says beyond its action and resources that a native rule may name. */
 export interface Facts {
@@ -26,6 +27,8 @@ export interface Facts {
   readonly mcp?: { readonly server: string; readonly tool: string }
   /** The command runs in PowerShell. */
   readonly powershell?: boolean
+  /** The tool whose own question this is, by its registry name, when it asks under another action (Write as Edit). */
+  readonly tool?: string
 }
 
 /** The families whose rules are path rules, by tool name. */
@@ -38,6 +41,7 @@ export function names(rule: Permission.Rule, action: string, facts?: Facts) {
     return (
       facts?.mcp !== undefined && mcp.server === facts.mcp.server && (mcp.tool === undefined || mcp.tool === facts.mcp.tool)
     )
+  if (facts?.tool !== undefined && rule.action === ToolNames.canonical(facts.tool)) return true
   const tool = ToolNames.canonical(action)
   if (rule.action === ToolNames.powershell) return tool === ToolNames.tools.shell && facts?.powershell === true
   return rule.action === tool
