@@ -289,6 +289,9 @@ describe("forms and flags", () => {
     expect(bash("cat ~/a/../x").paths.files[0]?.climb).toBe("/home/u/a/../x")
     expect(bash("cat lnk/x").paths.files[0]?.climb).toBeUndefined()
     expect(bash("cat lnk/../x", windows()).paths.files[0]?.climb).toBeUndefined()
+    // On Windows a `~/` word that climbs is joined by its name, so the place shown is the folder it names. Mutation: keep
+    // the `..` after `~/` on Windows too (`expandHome` without its platform check), and the raw climb is shown.
+    expect(bash("cat ~/a/../x", windows()).paths.files[0]?.spelled).toBe("C:\\Users\\u\\x")
   })
 
   test("what is shown has control and bidi characters replaced", () => {
