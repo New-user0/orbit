@@ -10,11 +10,12 @@ import {
   type SessionRewindFiles,
   type TrustStatus,
 } from "@orbit/client"
-import { plain } from "@orbit/flow/plain"
+import { body, plain } from "@orbit/flow/plain"
 import { PermissionView } from "@orbit/schema/permission-view"
 import { trustCommand } from "@orbit/util/trust-advice"
 import path from "node:path"
 import {
+  formInlineLimit,
   modeNames,
   type FileChange,
   type FormRequest,
@@ -100,6 +101,9 @@ export class Controller {
   private unloaded: string | undefined
   private readonly started = new Map<string, number>()
   private readonly items = new Map<string, Item>()
+  // The streamed parts whose last delta ended in a carriage return. A stream can split a CRLF across two deltas, so that
+  // return waits for the next delta: `body` reads the pair as one line break, and writes out only a return that is alone.
+  private readonly returns = new Set<string>()
   // A failed step waits here: a later step of the same run usually recovers from it, and then it is not shown.
   private held: { readonly id: string; readonly text: string; readonly message: string } | undefined
   // The text item drawn last, with the assistant message it came from, while nothing else has been drawn after it.
@@ -242,7 +246,8 @@ export class Controller {
       throw loaded.error
     }
     const [session, messages] = loaded.found
-    if (session.title) this.emit({ type: "title", title: session.title })
+    // A title is the model's, a plugin's or a client's: it is drawn on one line, written out (class 9).
+    if (session.title) this.emit({ type: "title", title: plain(session.title) })
     // An attempt that stopped at the output limit and was asked again at the model's maximum is named by the notice that
     // replaced it, and only the reply that replaced it is shown.
     const replaced = new Set(
@@ -295,8 +300,8 @@ export class Controller {
           const failed = message.error !== undefined
           last =
             index === 0 && joined
-              ? { message: message.id, id: joined.id, text: joined.text + part.text, failed }
-              : { message: message.id, id: `text:${message.id}:${index}`, text: part.text, failed }
+              ? { message: message.id, id: joined.id, text: joined.text + body(part.text), failed }
+              : { message: message.id, id: `text:${message.id}:${index}`, text: body(part.text), failed }
           // A reply still streaming draws the rest of this text where the history drew it.
           if (index === 0 && joined) this.joined.set(`text:${message.id}:0`, joined)
           this.update({ type: "text", id: last.id, text: last.text })
@@ -305,7 +310,7 @@ export class Controller {
           this.update({
             type: "reasoning",
             id: `reasoning:${message.id}:${index}`,
-            text: part.text,
+            text: body(part.text),
             seconds: part.time?.completed ? Math.round((part.time.completed - part.time.created) / 1000) : undefined,
           })
         if (part.type !== "tool") return
@@ -325,9 +330,9 @@ export class Controller {
           input,
           output:
             "content" in state && state.content
-              ? state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
+              ? body(state.content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n"))
               : undefined,
-          error: state.status === "error" ? state.error.message : undefined,
+          error: state.status === "error" ? plain(state.error.message) : undefined,
           files: changes(metadata),
           exit: typeof metadata?.exit === "number" ? metadata.exit : undefined,
           agents: agents(metadata?.agents),
@@ -402,7 +407,7 @@ export class Controller {
       (admitted) => this.update({ ...user, messageID: admitted.id }),
       (error: unknown) => {
         this.busy(false)
-        this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: message(error), tone: "error" })
+        this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: plain(message(error)), tone: "error" })
       },
     )
   }
@@ -594,6 +599,7 @@ export class Controller {
     this.items.clear()
     this.owned.clear()
     this.started.clear()
+    this.returns.clear()
   }
 
   // Whether a call that boots the folder's location may go out: the server has answered a trust read, and it is new enough
@@ -612,7 +618,7 @@ export class Controller {
       this.update({
         type: "note",
         id: `trust:${crypto.randomUUID()}`,
-        text: `Could not trust the folder: ${message(error)}`,
+        text: `Could not trust the folder: ${plain(message(error))}`,
         tone: "error",
       })
       return undefined
@@ -1030,7 +1036,7 @@ export class Controller {
   handle(event: OrbitEvent) {
     switch (event.type) {
       case "session.renamed":
-        if (event.data.sessionID === this.session) this.emit({ type: "title", title: event.data.title })
+        if (event.data.sessionID === this.session) this.emit({ type: "title", title: plain(event.data.title) })
         return
       // The mode changed, here, in another client, or by entering or leaving plan: the server says what it is now.
       case "session.permission.mode.selected":
@@ -1054,8 +1060,8 @@ export class Controller {
           id,
           text:
             event.type === "session.text.delta"
-              ? (current?.type === "text" ? current.text : "") + event.data.delta
-              : (joined?.text ?? "") + event.data.text,
+              ? (current?.type === "text" ? current.text : "") + this.delta(own, event.data.delta)
+              : (joined?.text ?? "") + body(event.data.text),
         })
         this.last = { message: event.data.assistantMessageID, id }
         return
@@ -1063,7 +1069,11 @@ export class Controller {
       case "session.reasoning.delta": {
         const id = `reasoning:${event.data.assistantMessageID}:${event.data.ordinal}`
         const current = this.items.get(id)
-        this.update({ type: "reasoning", id, text: (current?.type === "reasoning" ? current.text : "") + event.data.delta })
+        this.update({
+          type: "reasoning",
+          id,
+          text: (current?.type === "reasoning" ? current.text : "") + this.delta(id, event.data.delta),
+        })
         return
       }
       case "session.reasoning.ended": {
@@ -1071,7 +1081,7 @@ export class Controller {
         this.update({
           type: "reasoning",
           id: `reasoning:${event.data.assistantMessageID}:${event.data.ordinal}`,
-          text: event.data.text,
+          text: body(event.data.text),
           seconds: started === undefined ? undefined : Math.round((event.created - started) / 1000),
         })
         return
@@ -1097,7 +1107,7 @@ export class Controller {
         const current = this.tool(event.data)
         const plan = legacyToolName(current.name).startsWith("task_") ? todos(event.data.metadata?.todos) : undefined
         if (plan) this.emit({ type: "plan", todos: plan })
-        const output = event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+        const output = body(event.data.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"))
         const exit = event.data.metadata?.exit
         this.update({
           ...current,
@@ -1111,22 +1121,14 @@ export class Controller {
       }
       case "session.tool.failed": {
         const current = this.tool(event.data)
-        this.update({ ...current, status: "error", error: event.data.error.message })
+        this.update({ ...current, status: "error", error: plain(event.data.error.message) })
         return
       }
       case "permission.asked":
         this.update(permissionItem(event.data))
         return
       case "form.created":
-        this.emit({
-          type: "form",
-          form: {
-            id: event.data.form.id,
-            sessionID: event.data.form.sessionID,
-            title: event.data.form.title,
-            fields: event.data.form.fields,
-          },
-        })
+        this.emit({ type: "form", form: formRequest(event.data.form) })
         return
       case "permission.replied": {
         const current = this.items.get(event.data.requestID)
@@ -1136,7 +1138,11 @@ export class Controller {
         return
       }
       case "session.step.failed":
-        this.held = { id: `error:${event.id}`, text: event.data.error.message, message: event.data.assistantMessageID }
+        this.held = {
+          id: `error:${event.id}`,
+          text: plain(event.data.error.message),
+          message: event.data.assistantMessageID,
+        }
         return
       case "session.step.started":
         this.held = undefined
@@ -1158,7 +1164,7 @@ export class Controller {
         if (event.data.sessionID === this.session) {
           // What ended the run replaces the failure of a step that was held back.
           this.held = undefined
-          this.update({ type: "note", id: `error:${event.id}`, text: event.data.error.message, tone: "error" })
+          this.update({ type: "note", id: `error:${event.id}`, text: plain(event.data.error.message), tone: "error" })
           this.busy(false)
         }
         return
@@ -1225,6 +1231,13 @@ export class Controller {
     }
   }
 
+  // A streamed part's delta, written out. A return that ends the delta waits in `returns` for the next one.
+  private delta(part: string, text: string) {
+    const delta = (this.returns.delete(part) ? "\r" : "") + text
+    if (delta.endsWith("\r")) this.returns.add(part)
+    return body(delta.replace(/\r$/, ""))
+  }
+
   private busy(busy: boolean) {
     this.shifts++
     this.emit({ type: "busy", busy })
@@ -1262,6 +1275,46 @@ function replacedBy(metadata: Readonly<Record<string, unknown>> | undefined) {
 function loopNotice(metadata: Readonly<Record<string, unknown>> | undefined, description: string | undefined) {
   if (typeof metadata?.notice !== "string" || description === undefined) return undefined
   return plain(description) || undefined
+}
+
+/**
+ * A form as VS Code asks it. The question tool's questions, the plan the model asks to have approved and an MCP
+ * server's elicitation are text from the model or a tool server, and VS Code draws a picker's title, placeholder and
+ * items as they are given. So the title, each field's title (or its key, where it has none) and each option's label and
+ * description are written out on one line, and so is a description whose one line fits the picker; any other opens
+ * beside the chat as a document, where it keeps its lines (class 9). Keys and option values stay, as the answer names
+ * them.
+ */
+export function formRequest(form: Extract<OrbitEvent, { type: "form.created" }>["data"]["form"]): FormRequest {
+  return {
+    id: form.id,
+    sessionID: form.sessionID,
+    title: plain(form.title),
+    fields: form.fields.map((field) => ({
+      ...field,
+      title: plain(field.title ?? field.key),
+      ...formDescription(field.description),
+      options:
+        "options" in field
+          ? field.options?.map((option) => ({
+              value: option.value,
+              label: plain(option.label),
+              description: option.description === undefined ? undefined : plain(option.description),
+            }))
+          : undefined,
+    })),
+  }
+}
+
+// The picker shows a description as the one line `plain` writes, so that line's length decides: one that fits is the
+// picker's, and one past the limit opens beside the chat with the lines `body` keeps. `plain` writes a line break, a tab
+// or a format character longer than `body` does, and trims the ends, so neither form's length stands in for the other's.
+// Both keys are always set, so the server's own description never passes on.
+function formDescription(text: string | undefined) {
+  if (text === undefined) return { description: undefined, document: undefined }
+  const line = plain(text)
+  if (line.length <= formInlineLimit) return { description: line, document: undefined }
+  return { description: undefined, document: body(text) }
 }
 
 /** The chat item for a permission request: every place, file, method, URL and diff it shows is the request's own. */
@@ -1319,14 +1372,16 @@ function agents(value: unknown): ReadonlyArray<WorkflowAgent> | undefined {
     if (typeof item.sessionID !== "string" || typeof item.description !== "string" || typeof item.agent !== "string")
       return []
     if (status !== "running" && status !== "completed" && status !== "failed") return []
+    // A workflow script names its agents and phases, and the model writes a subagent's description: each is drawn on one
+    // line, written out (class 9).
     return [
       {
         sessionID: item.sessionID,
-        description: item.description,
-        agent: item.agent,
+        description: plain(item.description),
+        agent: plain(item.agent),
         status,
-        phase: typeof item.phase === "string" && item.phase ? item.phase : undefined,
-        model: typeof item.model === "string" ? item.model : undefined,
+        phase: typeof item.phase === "string" && item.phase ? plain(item.phase) : undefined,
+        model: typeof item.model === "string" ? plain(item.model) : undefined,
         started: number(item.started),
         ended: number(item.ended),
         tokens: number(item.tokens),
@@ -1335,7 +1390,8 @@ function agents(value: unknown): ReadonlyArray<WorkflowAgent> | undefined {
   })
 }
 
-// The todo tool's input as the model sent it; malformed entries are dropped.
+// The todo tool's input as the model sent it, each entry on one line, written out (class 9); malformed entries are
+// dropped.
 function todos(value: unknown): ReadonlyArray<Todo> | undefined {
   if (!Array.isArray(value)) return undefined
   return value.flatMap((item: unknown) =>
@@ -1345,7 +1401,7 @@ function todos(value: unknown): ReadonlyArray<Todo> | undefined {
     typeof item.content === "string" &&
     "status" in item &&
     (item.status === "pending" || item.status === "in_progress" || item.status === "completed")
-      ? [{ content: item.content, status: item.status }]
+      ? [{ content: plain(item.content), status: item.status }]
       : [],
   )
 }

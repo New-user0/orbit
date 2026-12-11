@@ -261,11 +261,11 @@ test("concurrent service processes elect one server", async () => {
   try {
     // Ten cold starts at once is the point of the row, and the winner registers only after the CPU has been shared among
     // all of them: a loaded Windows runner needs more than the usual 20 s for that.
-    const info = await waitForInfo(registration, undefined, processes, 90_000)
+    const info = await waitForInfo(registration, undefined, processes)
     const winner = processes.find((process) => process.pid === info.pid)
     const losers = processes.filter((process) => process.pid !== info.pid)
     const exited = await Promise.all(
-      losers.map((process) => Promise.race([process.exited.then(() => true), Bun.sleep(60_000).then(() => false)])),
+      losers.map((process) => Promise.race([process.exited.then(() => true), Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => false)])),
     )
 
     expect(exited).toEqual(losers.map(() => true))
@@ -315,7 +315,7 @@ test("concurrent service processes elect one server", async () => {
     await Promise.all(processes.map((process) => process.exited))
     await fs.rm(root, { recursive: true, force: true })
   }
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("configured managed service port overrides the channel default", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-service-port-"))
@@ -447,7 +447,7 @@ test("unresponsive managed port occupancy reports a bounded conflict", async () 
   })
 
   try {
-    expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(20_000).then(() => false)])).toBe(true)
+    expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => false)])).toBe(true)
     const exitCode = await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])
     expect(exitCode).toBe(1)
     const output = (await new Response(contender.stdout).text()) + (await new Response(contender.stderr).text())
@@ -498,7 +498,7 @@ test("port contender recognizes an incumbent registered during the bind race", a
   })
 
   try {
-    expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(20_000).then(() => false)])).toBe(true)
+    expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => false)])).toBe(true)
     await Bun.sleep(8_000)
     const info = {
       id: "incumbent",
@@ -591,7 +591,7 @@ async function waitForInfo(
   file: string,
   accept: (info: Info) => boolean = () => true,
   children: ReadonlyArray<Bun.Subprocess<"ignore" | "pipe", "ignore" | "pipe", "pipe">> = [],
-  timeout = 20_000,
+  timeout = CLI_STALL_LIMIT - 10_000,
 ) {
   for (const deadline = Date.now() + timeout; Date.now() < deadline; ) {
     const value = await Bun.file(file)

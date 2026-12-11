@@ -34,9 +34,10 @@ import { it } from "./lib/effect"
 import { readInitial, readUpdate, state } from "./lib/instructions"
 import { globalProjectNode } from "./lib/project"
 import { insertSession } from "./lib/session-row"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
-const timeout = { timeout: 120_000 }
+const timeout = { timeout: CORE_STALL_LIMIT }
 const project = AbsolutePath.make(path.resolve("/project"))
 const place = Location.Ref.make({ directory: project })
 

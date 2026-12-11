@@ -17,6 +17,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 import { scriptedModel, type ScriptedReply } from "./fixture/scripted-model"
 import { ended, entry, sourceEnv, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const windows = process.platform === "win32"
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-input-file-")))
@@ -121,7 +122,7 @@ const linkedRows = [
 
 type Observed = { code: number | null; stdout: string; stderr: string }
 
-const run = (args: string[], env: Record<string, string | undefined> = {}, ms = 240_000) =>
+const run = (args: string[], env: Record<string, string | undefined> = {}, ms = CLI_STALL_LIMIT - 10_000) =>
   startSlot(() =>
     ended(
       spawnIn(folder, home, ["-p", "--standalone", "--model", model.model, ...args], { env: { PWD: folder, ...env } }),
@@ -273,7 +274,7 @@ describe("CLI file inputs refuse anything but a regular file without blocking", 
         try {
           // The stream is live once a first prompt has its result, so the deadline below measures only the bad file.
           stream.send({ type: "user", text: "warm up", files: ["regular.txt"] })
-          await stream.until((line) => line.type === "result", 0, 120_000)
+          await stream.until((line) => line.type === "result", 0, CLI_STALL_LIMIT - 10_000)
           const before = model.requests.length
           const from = stream.lines.length
           stream.send({ type: "user", text: "read it", files: [input] })
@@ -496,7 +497,7 @@ function streamRun(directory = folder, env: Record<string, string | undefined> =
         await Bun.sleep(50)
       }
     },
-    async finish(ms = 120_000) {
+    async finish(ms = CLI_STALL_LIMIT - 10_000) {
       const late = Symbol("late")
       const code = await Promise.race([child.exited, Bun.sleep(ms).then(() => late)])
       if (code === late) throw new Error(`The run did not exit. Lines: ${JSON.stringify(lines)}`)

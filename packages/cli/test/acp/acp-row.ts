@@ -2,6 +2,7 @@ import path from "node:path"
 import { isolatedEnv } from "../fixture/environment"
 import { takeStartSlot } from "../fixture/start-gate"
 import { APPROVAL_ROW_LIMIT, approvalRowTimes } from "./approval-harness"
+import { CLI_STALL_LIMIT, stallLimit } from "../../../core/test/fixture/runner-stall"
 
 // The rows of additional-directories.subprocess.test.ts start a real `orb acp`, and some `orb session import` and
 // `export` too. Each row runs through `row` below, which takes its limit from what the row starts and stops the row's
@@ -13,7 +14,7 @@ import { APPROVAL_ROW_LIMIT, approvalRowTimes } from "./approval-harness"
 
 /** The slowest loaded time, in seconds, measured for what a row starts. */
 export const measured = {
-  // One `orb acp` and its turns: the slowest of 4,274 loaded Windows approval rows (approval-harness.ts).
+  // One `orb acp` and its turns: the slowest of 4,550 loaded Windows approval rows (approval-harness.ts).
   acp: approvalRowTimes.slowest,
   // Two plain `orb` starts, as `orb session import` and `export`: the slowest of 50 loaded runs
   // (session-import-refusal.test.ts).
@@ -21,10 +22,11 @@ export const measured = {
 }
 
 /**
- * The limit of each kind of row: twice the measured time of what it starts, rounded up to 5 s. One `orb acp` takes the
- * approval rows' 120 s (above its 110 s); an `orb acp` with an import and an export takes 2 x (54.89 + 35.1) = 180 s.
+ * The limit of each kind of row: the stall limit of the measured time of what it starts (core/test/fixture/runner-stall.ts),
+ * twice the stall and that time, rounded up to 5 s. One `orb acp` takes the approval rows' 2 x (120 + 79.61) = 400 s; an
+ * `orb acp` with an import and an export takes 2 x (120 + 79.61 + 35.1) = 470 s.
  */
-export const limits = { acp: APPROVAL_ROW_LIMIT, import: 180_000 } as const
+export const limits = { acp: APPROVAL_ROW_LIMIT, import: stallLimit(79.61 + 35.1) } as const
 
 // What a row may still take once its limit has passed. Every wait of its body ends at the abort, so this is its
 // fixture's cleanup: the folder gets 30 s to be removed (`removeTree`'s deadline), and 15 s more covers the rest.
@@ -73,8 +75,8 @@ export const acpEnv = (root: string) => ({
  * records it. It starts in a start slot, and not at all once `signal` has aborted (`takeStartSlot`). Every wait on the
  * child ends with it: the first of `signal`'s abort (which kills the child) and the end of the child's output rejects
  * every request still waiting, makes every later request reject at once, and settles `closed`, the only thing `close`
- * waits for once the child has exited. `command` replaces `orb acp`, and `requestLimit` the per-request 60 s, for the
- * rows that test this function.
+ * waits for once the child has exited. `command` replaces `orb acp`, and `requestLimit` the per-request limit (10 s under
+ * the stall limit), for the rows that test this function.
  */
 export async function startAcp(input: {
   readonly root: string
@@ -160,7 +162,7 @@ export async function startAcp(input: {
       const timer = setTimeout(() => {
         pending.delete(id)
         reject(new Error(`timed out waiting for ${method}`))
-      }, input.requestLimit ?? 60_000)
+      }, input.requestLimit ?? CLI_STALL_LIMIT - 10_000)
       pending.set(id, {
         resolve: (message) => {
           clearTimeout(timer)

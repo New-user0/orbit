@@ -848,7 +848,7 @@ describe("memory notes saved before trust, through a real Location", () => {
           expect(out.text).toContain("(pretrust.md)")
           expect(out.text).toContain("Saved before trust")
         }),
-      90_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -925,7 +925,7 @@ describe("memory notes under an earlier project of a folder, through a real Loca
           expect(moved).toBe(true)
           expect(out.text).toContain("(earlier-note.md)")
         }),
-      90_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -1092,6 +1092,6 @@ describe("memory notes follow a folder's own earlier name, through a real Locati
           expect(moved).toBe(true)
           expect(out.text).toContain("(earlier-note.md)")
         }),
-      90_000,
+      CORE_STALL_LIMIT,
     )
 })

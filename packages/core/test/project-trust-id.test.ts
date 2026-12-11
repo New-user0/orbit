@@ -19,6 +19,7 @@ import { git, repository } from "./fixture/git"
 import { tempGlobalLayer } from "./fixture/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Review of #118: a repository with no remote is named by its path while it is not trusted and by its first commit once it
 // is. One ID per repository has to hold across the decision, or the sessions made before it drop out of the project, and a
@@ -31,7 +32,7 @@ const it = testEffect(
   ]),
 )
 const abs = AbsolutePath.make
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 const pathID = (folder: string) => Project.ID.make(Hash.fast(`directory:${folder}`))
 const real = (file: string) => Effect.sync(() => abs(realpathSync.native(file)))
 

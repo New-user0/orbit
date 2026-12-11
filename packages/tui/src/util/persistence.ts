@@ -10,20 +10,15 @@ export async function readJson<T>(filePath: string) {
   return JSON.parse(await readFile(filePath, "utf8")) as T
 }
 
+/**
+ * Replaces the file whole, by renaming a finished temporary file over it. Other TUI processes read these files while
+ * they change, and Bun's writeFile on Windows overwrites a file in place and cuts the old tail off only afterwards, so a
+ * reader in between met the new lines followed by the end of the old file.
+ */
 export async function writeText(filePath: string, content: string) {
   await mkdir(path.dirname(filePath), { recursive: true })
-  await writeFile(filePath, content)
-}
-
-export async function appendText(filePath: string, content: string) {
-  await mkdir(path.dirname(filePath), { recursive: true })
-  await appendFile(filePath, content)
-}
-
-export async function writeJsonAtomic(filePath: string, value: unknown) {
-  await mkdir(path.dirname(filePath), { recursive: true })
   const temporary = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`
-  await writeFile(temporary, JSON.stringify(value)).catch(async (error) => {
+  await writeFile(temporary, content).catch(async (error) => {
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
   })
@@ -31,4 +26,13 @@ export async function writeJsonAtomic(filePath: string, value: unknown) {
     await rm(temporary, { force: true }).catch(() => undefined)
     throw error
   })
+}
+
+export async function appendText(filePath: string, content: string) {
+  await mkdir(path.dirname(filePath), { recursive: true })
+  await appendFile(filePath, content)
+}
+
+export function writeJsonAtomic(filePath: string, value: unknown) {
+  return writeText(filePath, JSON.stringify(value))
 }

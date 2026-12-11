@@ -34,7 +34,7 @@ import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 // "asks git again and logs a refusal again after a trust event".
 
 const it = testEffect(Layer.empty)
-const SLOW = 120_000
+const SLOW = CORE_STALL_LIMIT
 const abs = AbsolutePath.make
 
 // A Location whose project is `folder`, a git repository, in a graph where nothing is trusted until the test grants it.

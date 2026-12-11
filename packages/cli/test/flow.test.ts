@@ -11,6 +11,7 @@ import { type Feed, modeFiles, modeOf, scriptedModel, startModeServer } from "..
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // `orb flow` end to end: a real standalone server, a scripted local model and a real git repository. Each agent node
 // asks to write <node>.txt, so the merged checkout shows exactly which nodes ran and merged.
@@ -174,7 +175,7 @@ test("parallel agents run in separate worktrees and merge into the checkout", as
     ["c", "succeeded"],
     ["merge", "succeeded"],
   ])
-}, 180_000)
+}, stallLimit(27.09))
 
 // The project of a folder inside a repository is the repository. The runner's git looks for the repository no further
 // up than the project's folder, which the command takes from the server, so the run still gets its worktrees there.
@@ -191,7 +192,7 @@ test("orb flow run in a folder inside a repository runs its agents in worktrees 
   expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
   expect(JSON.parse(result.stdout)).toMatchObject({ status: "merged", merged: expect.any(Array) })
   expect(await files(repository)).toEqual(["a.txt", "b.txt", "c.txt", "readme.md"])
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // Classes 1 and 3: a folder whose `.git` file names the git directory of the repository around it. Git would apply that
 // repository's config and hooks to the worktree commands of `clean`, and the decision for the folder does not cover that
@@ -208,7 +209,7 @@ test("orb flow clean stops in a folder whose .git leads into another repository'
   expect(refused.stderr).toContain("orb flow clean does not use git here")
   const control = await orb(repository, ["flow", "clean", "--standalone", "--trust"])
   expect({ code: control.code, stderr: control.code === 0 ? "" : control.stderr }).toEqual({ code: 0, stderr: "" })
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("resume reruns only the node that failed", async () => {
   const repository = await repo("resume")
@@ -234,7 +235,7 @@ test("resume reruns only the node that failed", async () => {
   expect(await files(repository)).toEqual(["a.txt", "b.txt", "c.txt", "readme.md"])
   const listed = JSON.parse((await orb(repository, ["flow", "ls", "--standalone", "--format", "json"])).stdout)
   expect(listed.map((run: { id: string; status: string }) => [run.id, run.status])).toEqual([[id, "succeeded"]])
-}, 240_000)
+}, stallLimit(34.74))
 
 async function repo(name: string) {
   const directory = path.join(root, name)
@@ -329,7 +330,7 @@ test("a failing model is retried, then the fallback model completes the node", a
   expect(await Bun.file(path.join(repository, "r.txt")).text()).toBe("r\n")
   const status = Bun.spawn(["git", "status", "--porcelain"], { cwd: repository, stdout: "pipe", env: gitEnv() })
   expect(await new Response(status.stdout).text()).toBe("?? r.txt\n")
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("a merge conflict is reported and leaves the checkout clean", async () => {
   const repository = await repo("conflict")
@@ -357,7 +358,7 @@ test("a merge conflict is reported and leaves the checkout clean", async () => {
   const status = Bun.spawn(["git", "status", "--porcelain"], { cwd: repository, stdout: "pipe", env: gitEnv() })
   expect(await new Response(status.stdout).text()).toBe("")
   expect(await Bun.file(path.join(repository, "same.txt")).text()).toMatch(/^[xy]\r?\n$/)
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("a gate pauses the run until a person approves it, then resume continues past it", async () => {
   const repository = await repo("gate")
@@ -399,7 +400,7 @@ test("a gate pauses the run until a person approves it, then resume continues pa
   expect(JSON.parse(resumed.stdout)).toEqual({ shipped: true, note: "looks good" })
   expect(requests.slice(calls).map((request) => request.node)).toEqual(["after", "after"])
   expect(await files(repository)).toEqual(["g.txt", "readme.md"])
-}, 180_000)
+}, stallLimit(44.77))
 
 test("a budget pauses the run before it overspends, and cost reports spend by node", async () => {
   const repository = await repo("budget")
@@ -437,7 +438,7 @@ test("a budget pauses the run before it overspends, and cost reports spend by no
   expect(cost.total).toMatchObject({ attempts: 3, input: 6000, output: 600 })
   expect(cost.total.cost).toBeCloseTo(0.0072, 6)
   expect((await orb(repository, ["flow", "cost", "--standalone", id])).stdout).toContain("total")
-}, 240_000)
+}, stallLimit(44.78))
 
 test("a model that does not exist is named in the error, and the fallback model runs", async () => {
   const repository = await repo("missing-model")
@@ -464,7 +465,7 @@ test("a model that does not exist is named in the error, and the fallback model 
     "! m attempt 1: invalid: Model ollama/no-such-model is not available. Available ollama models: ollama/spare:1b, ollama/tiny:1b.",
   )
   expect(JSON.parse(result.stdout)).toMatchObject({ status: "succeeded", model: "ollama/tiny:1b", attempts: 2 })
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("uncommitted changes stop the merge with a clear message, and resume merges once they are committed", async () => {
   const repository = await repo("dirty")
@@ -486,7 +487,7 @@ test("uncommitted changes stop the merge with a clear message, and resume merges
   expect({ code: resumed.code, stderr: resumed.code === 0 ? "" : resumed.stderr }).toEqual({ code: 0, stderr: "" })
   expect(requests.length).toBe(calls)
   expect(await files(repository)).toEqual(["a.txt", "b.txt", "c.txt", "readme.md"])
-}, 240_000)
+}, stallLimit(29.48))
 
 test("replay re-runs a recorded run without models, reports changed inputs, and stops where the workflow diverges", async () => {
   const repository = await repo("replay")
@@ -526,7 +527,7 @@ test("replay re-runs a recorded run without models, reports changed inputs, and 
   expect(watched.code).toBe(0)
   expect(watched.stdout).toContain(`${id}  three  succeeded`)
   expect(watched.stdout).toContain("✓ merge")
-}, 240_000)
+}, stallLimit(41.29))
 
 test("a YAML workflow runs nodes as their needs finish, fills templates, and pauses at its gate", async () => {
   const repository = await repo("yaml")
@@ -587,7 +588,7 @@ output: merge
   expect({ code: resumed.code, stderr: resumed.code === 0 ? "" : resumed.stderr }).toEqual({ code: 0, stderr: "" })
   expect(JSON.parse(resumed.stdout)).toMatchObject({ status: "merged", merged: expect.any(Array) })
   expect(await files(repository)).toEqual(["a.txt", "b.txt", "c.txt", "readme.md"])
-}, 240_000)
+}, stallLimit(31.99))
 
 test("ctx.map runs an agent for every item", async () => {
   const repository = await repo("map")
@@ -607,7 +608,7 @@ test("ctx.map runs an agent for every item", async () => {
 
   expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
   expect(JSON.parse(result.stdout)).toEqual(["Wrote m.txt", "Wrote n.txt"])
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("a model whose breaker is open is skipped for its fallback", async () => {
   const repository = await repo("breaker")
@@ -639,7 +640,7 @@ test("a model whose breaker is open is skipped for its fallback", async () => {
   expect(result.stderr).toContain("! k: skipping ollama/tiny:1b, which failed 3 times in the last minute")
   expect(requests.map((request) => request.model)).toEqual(["spare:1b", "spare:1b"])
   expect(JSON.parse(result.stdout)).toMatchObject({ status: "succeeded", model: "ollama/spare:1b" })
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb flow trace shows a timeline, prints OTLP, and sends it only to a collector it is given", async () => {
   const repository = await repo("trace")
@@ -694,7 +695,7 @@ test("orb flow trace shows a timeline, prints OTLP, and sends it only to a colle
   await collector.stop(true)
   expect(sent.stdout).toContain(`Sent 4 spans of ${id}`)
   expect(received).toEqual([exported])
-}, 120_000)
+}, stallLimit(34.6))
 
 // A clone brings its own .orbit/runs.db, so what the run store says is not to be trusted, and `orb flow clean` acts on
 // it without any trust check: removing worktrees and branches is all it does, and only inside .orbit/worktrees.
@@ -726,7 +727,7 @@ test("orb flow clean in a clone whose run store names runs like paths leaves eve
   expect(await Bun.file(path.join(victim, "precious.txt")).text()).toBe("keep\n")
   expect(await Bun.file(path.join(repository, "readme.md")).text()).toBe("fixture\n")
   expect(await Bun.file(path.join(repository, ".orbit", "runs.db")).exists()).toBe(true)
-}, 120_000)
+}, stallLimit(23.95))
 
 // A clone can ship a run's folder under .orbit/worktrees as a link to a folder outside it. `orb flow clean` leaves that
 // run alone, with its branch and the folder the link leads to, says so in one line, and still cleans the other run.
@@ -757,7 +758,7 @@ test("orb flow clean leaves a run whose folder is a link alone, says so, and cle
   const branches = await runProgram(["git","for-each-ref", "--format=%(refname:short)", "refs/heads/orbit/"], { cwd: repository })
   expect(branches.stdout.toString().trim()).toBe(`orbit/${linked}/build`)
   expect(await Bun.file(path.join(side, "precious.txt")).text()).toBe("keep\n")
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("orb flow prints what a run store says without the characters that act on a terminal", async () => {
   const repository = await repo("hostile-text")
@@ -837,7 +838,7 @@ test("orb flow prints what a run store says without the characters that act on a
   expect(traced.resourceSpans[0].scopeSpans[0].spans.map((span: { name: string }) => span.name)).toContain(
     `run ${workflow}`,
   )
-}, 180_000)
+}, stallLimit(43.28))
 
 // The text of a file is not the person's own: what a suite or a workflow says is printed as the run goes, and a clone
 // brings its own files. No line may hold a character that moves the cursor, sets the title of the window, erases text
@@ -906,7 +907,7 @@ test("orb eval prints the task IDs of a suite without the characters that act on
   expect(failed.code).toBe(1)
   expectNoControl(failed.stdout, failed.stderr)
   expect(failed.stderr).toContain(`did not finish: Node id ollama/tiny:1b.${shown} is used twice`)
-}, 240_000)
+}, stallLimit(44.98))
 
 // A YAML workflow is data, so one that defines no command, approval or agent runs without the trust check as well. Its
 // node IDs are printed as the run goes, and the person who decides at a gate reads the text that the workflow gives it.
@@ -936,7 +937,7 @@ test("orb flow run prints YAML workflow nodes and gates without the characters t
   expectNoControl(paused.stderr)
   expect(paused.stderr).toContain(`> work${shown}`)
   expect(paused.stderr).toContain(`  ship${shown}: Merge${shown}?`)
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("orb flow replay prints the nodes of a YAML workflow without the characters that act on a terminal", async () => {
   const repository = await repo("hostile-replay")
@@ -985,7 +986,7 @@ test("orb flow replay prints the nodes of a YAML workflow without the characters
   expect(diverged.code).toBe(1)
   expectNoControl(diverged.stderr)
   expect(diverged.stderr).toContain(`Replay diverged: b${shown} is not in the recording of ${id}`)
-}, 240_000)
+}, stallLimit(28.93))
 
 // The failure of a command names text from a file as well. An invalid workflow lists its node IDs and types in the
 // message, and it is read before the trust check, so a clone only has to ship one.
@@ -1013,7 +1014,7 @@ test("orb flow run prints the failure of an invalid workflow without the charact
   // What the file said is still there, written out, and the lines of the message stay apart.
   expect(failed.stderr).toContain("is not a valid workflow:")
   expect(failed.stderr).toContain(`- a${shown}: unknown type t${shown}`)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // A resumed or replayed run loads the file that its row in the run store names, and a clone brings its own run store.
 test("orb flow resume and replay print the failure for a workflow file that the run store names without the characters that act on a terminal", async () => {
@@ -1037,7 +1038,7 @@ test("orb flow resume and replay print the failure for a workflow file that the 
     expectNoControl(output.stdout, output.stderr)
     expect(output.stderr).toContain(`w${shown}.yaml`)
   }
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // clients-ux-19-p2 (class 7): a `permissions` without a template that is not exactly `reject` or `auto` fails `orb flow
 // run`, and `orb flow resume` of a run whose store row names the file, at the trust check, with one line that names the
@@ -1076,7 +1077,7 @@ test("orb flow run and resume refuse a workflow whose permissions is not a polic
     expect(result.stderr).toContain(`- b: permissions must be "reject" or "auto", not "maybe"`)
     expect(result.stderr).not.toMatch(/^(started|resuming) run_/m)
   }
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // The runner titles each session `<workflow name> · <node>`. The title stays in the server's database after the clone is
 // gone, and `orb session list` and the terminal UI show it, so it is what a person reads later.
@@ -1106,7 +1107,7 @@ test("orb flow run titles the sessions it opens without the characters that act 
   ).map((row) => row.title)
   database.close()
   expect(titles).toEqual([`titled${shown} · a${shown}`])
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // clients-ux-19-p2 (§2.8, §2a.4, §5.0 rows 22, 23 and 26): `orb flow run` against a real server with a scripted model,
 // through a port-0 address in front of it that records each request the command sends and how it was answered, so a row
@@ -1295,7 +1296,7 @@ for (const row of autoRows)
     expect(t.replies()).toEqual([])
     expect((await modeOf(t.server, sessionID)).body.data).toMatchObject({ mode: "bypass" })
     await feed.close()
-  }, 180_000)
+  }, CLI_STALL_LIMIT)
 
 // P2-T1 control (§5.0 row 23): a `reject` node, without `--auto`, asks before the edit, and the runner rejects the ask
 // with the unattended feedback; the file is not written and the session is not in bypass.
@@ -1319,7 +1320,7 @@ test("P2-T1 control: orb flow run rejects the ask of a reject node, and its edit
   expect(await t.file("marker.txt")).toBe(false)
   expect((await modeOf(t.server, sessionID)).body.data).toMatchObject({ mode: "default" })
   await feed.close()
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // P2-T4 (§5.0 row 26, §2a.4 step 4): managed settings that turn bypass off refuse the `auto` node's bypass create with
 // 403. The runner creates the node's session again in default, the ask is published, and the runner rejects it with the
@@ -1372,7 +1373,7 @@ for (const [managed, args] of [
     expect(replies.some((reply) => String(reply?.message).includes("runs unattended"))).toBe(false)
     expect(await t.file("marker.txt")).toBe(false)
     await feed.close()
-  }, 180_000)
+  }, CLI_STALL_LIMIT)
 
 // Class 12, the `orb eval --auto` door (§2.8): the command hands the run `auto`, so each task's session is created in the
 // bypass mode with bypass available, and without `--auto` it is not. Mutation: hand the run `reject` whatever `--auto`
@@ -1401,4 +1402,4 @@ test("orb eval --auto creates each task's session in bypass, and without it none
     { permission_mode: "bypass", allow_bypass: 1 },
     { permission_mode: null, allow_bypass: null },
   ])
-}, 180_000)
+}, CLI_STALL_LIMIT)

@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, execute, runStore } from "./execute"
+import { connect, directory, execute, refuseShares, runStore } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.resume,
@@ -22,5 +22,5 @@ export default Runtime.handler(
         new Error(`${input.run} is an eval; resume it with \`orb eval ${plain(recorded.file)} --resume ${input.run}\``),
       )
     yield* execute(client, { ...input, file: recorded.file, resume: recorded.id })
-  }),
+  }, refuseShares),
 )

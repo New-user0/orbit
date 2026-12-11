@@ -27,6 +27,7 @@ import {
   succeeded,
   setShowDelay
 } from "./fixture/trust-harness"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test.each([50, 250, 700])(
   "orb flow run --trust runs a permissions: auto workflow on its default model when /api/show takes %i ms",
@@ -44,7 +45,7 @@ test.each([50, 250, 700])(
     }
     expect(runs).toBeGreaterThan(before)
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 test("a YAML workflow that sets permissions to auto is not run in an untrusted folder that holds nothing back, and runs with --trust", async () => {
@@ -246,6 +247,12 @@ test("a workflow or suite that picks a model or a limit on attempts is not run i
       "attempts.yaml",
       `name: m\nnodes:\n  - id: work\n    prompt: say ok\n    retry: { maxAttempts: 50 }\n`,
       "  work  retry.maxAttempts: 50",
+    ],
+    // clients-ux-52 T7 (FU-M2-084): which errors a node retries on decides which failures spend another attempt.
+    [
+      "retryon.yaml",
+      `name: m\nnodes:\n  - id: work\n    prompt: say ok\n    retry: { retryOn: [content] }\n`,
+      '  work  retry.retryOn: ["content"]',
     ],
     [
       "judge.yaml",

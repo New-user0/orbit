@@ -12,6 +12,7 @@ import {
   type WorkflowAgent,
   type Workspace,
 } from "../protocol.js"
+import { body, plain } from "@orbit/flow/plain"
 import { answeredLabel, approvalCard } from "./approval.js"
 import { agentsOf, chips, describe, duration, phases, rearms, segments, tokens } from "./present.js"
 import { legacyToolName } from "../tool-name.js"
@@ -323,7 +324,8 @@ function workflow(item: Extract<Item, { type: "tool" }>) {
   const node = element("div", `workflow ${item.status}`)
   const head = element("div", "wf-head")
   const glyph = item.status === "running" ? SPIN[state.tick % 4] : item.status === "completed" ? "✓" : "✕"
-  const description = typeof item.input?.description === "string" ? item.input.description : "Workflow"
+  // The model wrote the description: it is drawn on one line, written out (class 9).
+  const description = typeof item.input?.description === "string" ? plain(item.input.description) : "Workflow"
   const total = tokens(agents)
   head.append(
     element("span", "glyph", glyph),
@@ -435,8 +437,10 @@ function tool(item: Extract<Item, { type: "tool" }>) {
   row.addEventListener("click", () => flip(item))
   node.append(row)
   if (open.has(item.id)) {
-    const body = item.error ?? (item.files?.length ? item.files.map((file) => file.patch).join("\n") : item.output)
-    if (body) node.append(element("pre", "out", body.trim()))
+    // The controller writes out the error and the output. A patch holds the text a tool wrote into a file, which keeps
+    // its lines and has its controls written out here, as the approval card's excerpt has (class 9).
+    const detail = item.error ?? (item.files?.length ? body(item.files.map((file) => file.patch).join("\n")) : item.output)
+    if (detail) node.append(element("pre", "out", detail.trim()))
   }
   return node
 }

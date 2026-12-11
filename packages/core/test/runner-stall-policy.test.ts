@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import path from "path"
 import { fileDefaults, programRows, testFiles } from "./fixture/program-rows"
-import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, TUI_STALL_LIMIT } from "./fixture/runner-stall"
+import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, stallLimit, TUI_STALL_LIMIT } from "./fixture/runner-stall"
+import { FILE_DEADLINE, fileDeadline, LONGEST_ROW_LIMIT } from "../../../tools/test/watchdog"
 
 // A stall of a Windows runner's C: disk holds a program's start (fixture/runner-stall.ts). Each package's default limit,
 // the `--timeout` of its test script, is its measured stall limit, so a row that sets no limit has it. A row that can
@@ -86,6 +87,15 @@ test("each package's stall limit is twice the measured stall and its slowest row
     cli: limit(runnerStall.slowest.cli),
     tui: limit(runnerStall.slowest.tui),
   })
+  // The stall of run 48594845986 and the limits it gives (docs/known-failures.md, server-load-timeouts).
+  expect({ stall: runnerStall.seconds, core: CORE_STALL_LIMIT, cli: CLI_STALL_LIMIT, tui: TUI_STALL_LIMIT }).toEqual({
+    stall: 120,
+    core: 285_000,
+    cli: 280_000,
+    tui: 280_000,
+  })
+  // A row slower than its package's slowest takes the same formula over its own time.
+  expect([20.91, 79.61, 82.47].map(stallLimit)).toEqual([limit(20.91), limit(79.61), limit(82.47)])
 })
 
 test("each row that starts a process under a fixed limit has its package's stall limit", async () => {
@@ -161,6 +171,301 @@ test("no row of core, cli or tui that can start a program, and no file default, 
   expect(short.flat()).toEqual([])
 })
 
+// A row that hangs fails by its own limit, not by the watchdog of tools/test/watchdog.ts: each file's deadline holds
+// twice its time in the Windows timings and the longest limit of its rows. `LONGEST_ROW_LIMIT`, which the watchdog adds
+// to twice a file's time, is the longest row limit of each package. The scan's modules are read already, by the row
+// above when the file runs whole.
+test("the watchdog's deadline for each file of core, cli and tui outlasts its rows and its longest row limit", async () => {
+  const seen = await Promise.all(
+    (["core", "cli", "tui"] as const).map(async (pkg) => {
+      const fallback = (await packageDefaults(pkg)).test
+      const timings: Record<string, number> = (
+        await Bun.file(path.join(repo, "packages", pkg, "test", "timings.windows.json")).json()
+      ).files
+      const rows = programRows(testFiles(pkg))
+      const limitOf = (row: (typeof rows)[number]) => (Number.isFinite(row.limit) ? row.limit! : fallback)
+      const short = [...Map.groupBy(rows, (row) => row.file)].flatMap(([file, rows]) => {
+        const limit = Math.max(...rows.map(limitOf))
+        const time = timings[path.relative(path.join("packages", pkg), file).split(path.sep).join("/")] ?? 0
+        const deadline = fileDeadline(FILE_DEADLINE, time, LONGEST_ROW_LIMIT[pkg])
+        return deadline >= 2 * time + limit ? [] : [`${file}: ${2 * time + limit} ms past a deadline of ${deadline} ms`]
+      })
+      return { pkg, longest: rows.reduce((most, row) => Math.max(most, limitOf(row)), 0), short }
+    }),
+  )
+  expect(seen).toEqual(
+    (["core", "cli", "tui"] as const).map((pkg) => ({ pkg, longest: LONGEST_ROW_LIMIT[pkg], short: [] })),
+  )
+})
+
+// Each `stallLimit` written with a number in a test file of core, cli or tui: the row, or the file default, whose limit
+// it is, and that row's slowest time in the Windows JUnit of the ten green runs 48489115858 to 48510111811 (for a table
+// or a `test.each`, the slowest of its cases; for a default, the slowest row of the file). The row fails when its limit
+// is below the stall limit of that time, and a `stallLimit` of a number that is not listed here fails too. The ACP
+// approval rows (`APPROVAL_ROW_LIMIT`) and acp-row.ts's import rows, whose limits reach `test` through a spread that the
+// scan does not read, are pinned by approval-limit.test.ts and acp-row.test.ts (R6).
+const measured: ReadonlyArray<{ readonly file: string; readonly title?: string; readonly seconds: number }> = [
+  { file: "packages/core/test/tool-grep-read-rules.test.ts", seconds: 32.96 },
+  {
+    file: "packages/core/test/tool-shell.test.ts",
+    title: "delivers a command that finishes near its deadline exactly once",
+    seconds: 23.14,
+  },
+  {
+    file: "packages/cli/test/config-overlay-flags.test.ts",
+    title: "--mcp-config adds the tools of the server it names",
+    seconds: 25.01,
+  },
+  {
+    file: "packages/cli/test/config-overlay-flags.test.ts",
+    title: "--mcp-config naming a server stops the run when managed settings run only their own servers",
+    seconds: 155.49,
+  },
+  {
+    file: "packages/cli/test/config-overlay-flags.test.ts",
+    title: "an overlay run in a folder that is not trusted is refused, and --trust and a trusting server get past the check",
+    seconds: 22.54,
+  },
+  { file: "packages/cli/test/config-overlay-flags.test.ts", title: "orb --agents --continue, %s", seconds: 46.87 },
+  {
+    file: "packages/cli/test/config-overlay-flags.test.ts",
+    title: "the run's overlay folder is removed while the interface is still up",
+    seconds: 30.07,
+  },
+  {
+    file: "packages/cli/test/flow-team.test.ts",
+    title: "a team's lead assigns work, members message each other, and the lead finishes",
+    seconds: 36.69,
+  },
+  {
+    file: "packages/cli/test/flow-team.test.ts",
+    title: "a team resumed through another spelling of its folder sends its lead no message of its own",
+    seconds: 26.73,
+  },
+  {
+    file: "packages/cli/test/flow-team.test.ts",
+    title: "a team resumed after its process stopped during a lead turn asks the lead once, with no recovered message",
+    seconds: 26.48,
+  },
+  {
+    file: "packages/cli/test/flow-team.test.ts",
+    title: "a resumed team reuses the turns that ran and continues from the failed one",
+    seconds: 29.39,
+  },
+  {
+    file: "packages/cli/test/flow-verify.test.ts",
+    title: "a verify loop feeds failed checks back to the author until they pass, then merges",
+    seconds: 30.8,
+  },
+  {
+    file: "packages/cli/test/flow-verify.test.ts",
+    title: "orb eval compares models on a suite, and orb flow clean removes what the runs left",
+    seconds: 32.97,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "parallel agents run in separate worktrees and merge into the checkout",
+    seconds: 27.09,
+  },
+  { file: "packages/cli/test/flow.test.ts", title: "resume reruns only the node that failed", seconds: 34.74 },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "a gate pauses the run until a person approves it, then resume continues past it",
+    seconds: 44.77,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "a budget pauses the run before it overspends, and cost reports spend by node",
+    seconds: 44.78,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "uncommitted changes stop the merge with a clear message, and resume merges once they are committed",
+    seconds: 29.48,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title:
+      "replay re-runs a recorded run without models, reports changed inputs, and stops where the workflow diverges",
+    seconds: 41.29,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "a YAML workflow runs nodes as their needs finish, fills templates, and pauses at its gate",
+    seconds: 31.99,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "orb flow trace shows a timeline, prints OTLP, and sends it only to a collector it is given",
+    seconds: 34.6,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title:
+      "orb flow clean in a clone whose run store names runs like paths leaves everything outside .orbit/worktrees alone",
+    seconds: 23.95,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "orb flow prints what a run store says without the characters that act on a terminal",
+    seconds: 43.28,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "orb eval prints the task IDs of a suite without the characters that act on a terminal",
+    seconds: 44.98,
+  },
+  {
+    file: "packages/cli/test/flow.test.ts",
+    title: "orb flow replay prints the nodes of a YAML workflow without the characters that act on a terminal",
+    seconds: 28.93,
+  },
+  { file: "packages/cli/test/permission-mode-in-process.test.ts", seconds: 21.5 },
+  {
+    file: "packages/cli/test/print-output.test.ts",
+    title: "five wrong hand-ins fail the run with the retry subtype, and the override changes the count",
+    seconds: 22.01,
+  },
+  {
+    file: "packages/cli/test/print-output.test.ts",
+    title: "a flag of a printed run without -p is a usage error",
+    seconds: 89.68,
+  },
+  {
+    file: "packages/cli/test/print.test.ts",
+    title: "-p --resume fails with one failed result for a session that does not exist, and creates none",
+    seconds: 32.59,
+  },
+  {
+    file: "packages/cli/test/print.test.ts",
+    title: "-p --bare runs as orb run --bare does: on a private server, with no project instructions",
+    seconds: 20.47,
+  },
+  {
+    file: "packages/cli/test/print.test.ts",
+    title:
+      "--json-schema: text prints only the JSON, json and stream-json carry structured_output, run keeps its result object",
+    seconds: 26.57,
+  },
+  {
+    file: "packages/cli/test/print.test.ts",
+    title: "--json-schema takes inline JSON, and files with a byte order mark or in UTF-16",
+    seconds: 20.23,
+  },
+  {
+    file: "packages/cli/test/rewind-files.test.ts",
+    title: "rewinds the file a prompt's Write created, through orb run and orb -p, and refuses misuse",
+    seconds: 31.04,
+  },
+  {
+    file: "packages/cli/test/settings-flag.test.ts",
+    title: "a relative name is taken from where the command was typed, not from the folder the interface opens",
+    seconds: 20.09,
+  },
+  {
+    file: "packages/cli/test/trust-doors-workflows.test.ts",
+    title: "orb flow run --trust and orb flow resume --trust grant for their own run only",
+    seconds: 31.76,
+  },
+  {
+    file: "packages/cli/test/trust-doors.test.ts",
+    title: "the interface hands --add-dir and --append-system-prompt to its private server",
+    seconds: 38.71,
+  },
+  {
+    file: "packages/cli/test/trust-runs.test.ts",
+    title:
+      "orb flow clean runs no hook of an untrusted repository, and the commands that read the run store start no git",
+    seconds: 46.73,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title: "a session is checked and trusted in the folder it lives in, wherever the command starts",
+    seconds: 27.35,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title: "every door names the refused folder in its advice only when it is not the start folder",
+    seconds: 39.04,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title: "a session in a trusted folder is not refused for the repository the command starts in",
+    seconds: 34.67,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title:
+      "--continue continues the newest session of the folder the command starts in, so that is the folder that is checked",
+    seconds: 22.63,
+  },
+  {
+    file: "packages/cli/test/trust-sessions.test.ts",
+    title:
+      "orb trust --revoke ends the grant of a folder that was deleted, by its name, and says plainly when there is none",
+    seconds: 26.09,
+  },
+  {
+    file: "packages/cli/test/trust.test.ts",
+    title: "orb run --trust runs once, and the next plain run stops again",
+    seconds: 23.56,
+  },
+  {
+    file: "packages/cli/test/trust.test.ts",
+    title: "the hook of a repository trusted for a run is in force from the first step, as it is once trusted for good",
+    seconds: 22.2,
+  },
+  { file: "packages/cli/test/trust.test.ts", title: "%s in %s", seconds: 28.62 },
+  {
+    file: "packages/cli/test/trust.test.ts",
+    title: "after orb trust a plain orb run proceeds, and orb trust --revoke takes the grant back",
+    seconds: 30.32,
+  },
+  {
+    file: "packages/cli/test/trust.test.ts",
+    title:
+      "orb trust --revoke of a folder that a parent's grant covers names that parent, and orb trust gives the folder a grant of its own",
+    seconds: 25.13,
+  },
+  // `LIMIT`, which both rows of the file take; the second is the slower.
+  {
+    file: "packages/cli/test/acp/image-fuzz.test.ts",
+    title: "the model's Markdown: the same over the seeds that found a definition that a second `[` line starts",
+    seconds: 82.47,
+  },
+  {
+    file: "packages/cli/test/acp/trust-first.subprocess.test.ts",
+    title: "session/load and session/resume of a session in an untrusted folder are refused with the same typed error",
+    seconds: 31.26,
+  },
+]
+
+test("each row slower than its package's slowest has the stall limit of its own measured time", async () => {
+  const files = (["core", "cli", "tui"] as const).flatMap((pkg) => testFiles(pkg))
+  const named = (file: string) => path.relative(repo, file).split(path.sep).join("/")
+  const written = await Promise.all(
+    files.map(async (file) =>
+      [...(await Bun.file(file).text()).matchAll(/stallLimit\((\d+(?:\.\d+)?)\)/g)].map(
+        (match) => `${named(file)} ${Number(match[1])}`,
+      ),
+    ),
+  )
+  expect(written.flat().toSorted()).toEqual(measured.map((entry) => `${entry.file} ${entry.seconds}`).toSorted())
+  const listed = [...new Set(measured.map((entry) => path.join(repo, entry.file)))]
+  const rows = programRows(listed)
+  const defaults = fileDefaults(listed)
+  const short = measured.flatMap((entry) => {
+    const limits =
+      entry.title === undefined
+        ? defaults.filter((item) => item.file === entry.file).map((item) => item.limit)
+        : rows.filter((row) => row.file === entry.file && row.title === entry.title).map((row) => row.limit)
+    return limits.length > 0 && limits.every((limit) => limit !== undefined && limit >= stallLimit(entry.seconds))
+      ? []
+      : [`${entry.file} ${entry.title ?? "setDefaultTimeout"} (${limits.join(", ") || "not found"}, ${entry.seconds} s)`]
+  })
+  expect(short).toEqual([])
+})
+
 test("the scan finds a program however a row starts it, and the limit it has", () => {
   const sample = path.join(import.meta.dir, "fixture", "program-rows", "sample.ts")
   expect(
@@ -181,6 +486,8 @@ test("the scan finds a program however a row starts it, and the limit it has", (
     // A function other than core/test/lib/effect.ts's that passes its limit through is not followed to its callers.
     { title: "name", limit: NaN, orDefault: undefined, starts: true },
     { title: "starts one through @lydell/node-pty", limit: CORE_STALL_LIMIT, orDefault: undefined, starts: true },
+    // A row slower than its package's slowest takes the stall limit of its own time: 2 x (120 + 80) = 400 s.
+    { title: "has the stall limit of its own slowest time", limit: 400_000, orDefault: undefined, starts: true },
   ])
   expect(fileDefaults([sample])).toEqual([
     { file: "packages/core/test/fixture/program-rows/sample.ts", limit: CORE_STALL_LIMIT, topLevel: true },

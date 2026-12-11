@@ -104,6 +104,10 @@ const FEEDBACK = {
   auto: "This action needs permission even though this node skips permission prompts, and nobody is here to give it, so this request was rejected. Continue without this action, or explain what you would need.",
 }
 
+// What the model is told when a node asks a question, which nobody is here to answer.
+const QUESTION_CANCELLED =
+  "This workflow runs unattended, so nobody can answer this question and it was cancelled. Continue without an answer; make reasonable assumptions and state them."
+
 // What the person running the workflow is told, once a run, when the first node is kept out of bypass that way (class 13).
 const MANAGED_NOTICE =
   "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
@@ -954,8 +958,9 @@ const RECONNECT = 500
  * nearest of its parents). The run learns of an ask from its event stream and, for what the stream did not carry, from a
  * sweep of the asks pending in a folder its sessions run in, which holds those of their subagents as well: at each
  * `server.connected`, for every such folder, so a stream that ended once it was live and is opened again misses nothing;
- * and when the run continues a session of an earlier run (class 7). `connected` answers once the stream is first live,
- * with nothing, or with the error that ended it before that.
+ * and when the run continues a session of an earlier run (class 7). Forms are heard the same way, through `hearForm`
+ * and the same sweep, and each one of the run's is cancelled at once (`cancelForm`). `connected` answers once the stream
+ * is first live, with nothing, or with the error that ended it before that.
  */
 function answerPermissions(client: OrbitClient, signal: AbortSignal, log: (line: string) => void) {
   const policies = new Map<string, Policy>()
@@ -971,17 +976,22 @@ function answerPermissions(client: OrbitClient, signal: AbortSignal, log: (line:
     const policy = await owner(session)
     if (policy) await refuse(client, session, request, policy)
   }
+  const hearForm = async (form: Form) => {
+    if (await owner(form.sessionID)) await cancelForm(client, form)
+  }
   // A read that fails, however it fails (a server or a client without the list), costs only what it would have found,
   // with one log line.
+  const pending = <T>(what: string, directory: string, read: () => Promise<ReadonlyArray<T>>) =>
+    Promise.try(read).catch((error: unknown) => {
+      log(`! the pending ${what} in ${plain(directory)} could not be read: ${errorText(error)}`)
+      return []
+    })
   const sweep = async (directory: string) => {
-    const pending = await Promise.try(() => client.permission.request.list({ location: { directory } })).then(
-      (answer) => answer.data,
-      (error: unknown) => {
-        log(`! the pending asks in ${plain(directory)} could not be read: ${errorText(error)}`)
-        return []
-      },
-    )
-    await Promise.all(pending.map((request) => hear(request.sessionID, request.id)))
+    const [asks, forms] = await Promise.all([
+      pending("asks", directory, async () => (await client.permission.request.list({ location: { directory } })).data),
+      pending("forms", directory, async () => (await client.form.list({ location: { directory } })).data),
+    ])
+    await Promise.all([...asks.map((request) => hear(request.sessionID, request.id)), ...forms.map(hearForm)])
   }
   let live = false
   const listen = async () => {
@@ -992,6 +1002,7 @@ function answerPermissions(client: OrbitClient, signal: AbortSignal, log: (line:
         await Promise.all([...places].map(sweep))
       }
       if (event.type === "permission.asked") await hear(event.data.sessionID, event.data.id)
+      if (event.type === "form.created") await hearForm(event.data.form)
     }
   }
   void (async () => {
@@ -1036,6 +1047,22 @@ function answerPermissions(client: OrbitClient, signal: AbortSignal, log: (line:
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error)
+}
+
+type Form = { readonly id: string; readonly sessionID: string; readonly metadata?: { readonly kind?: string } }
+
+// Nobody can fill in a form in an unattended run, so each one is cancelled at once, and the tool that opened it fails
+// with output the model reads: a question with a message that tells the model to go on without an answer, a consent
+// form with no message, so the tool answers as it does to a person who declined. A cancel that fails (the form was
+// already answered, or its session ended) changes nothing here.
+function cancelForm(client: OrbitClient, form: Form) {
+  return client.session.form
+    .cancel({
+      sessionID: form.sessionID,
+      formID: form.id,
+      ...(form.metadata?.kind === "question" ? { message: QUESTION_CANCELLED } : {}),
+    })
+    .catch(() => undefined)
 }
 
 // An answer that fails (the ask was already answered, or its session ended) changes nothing here.

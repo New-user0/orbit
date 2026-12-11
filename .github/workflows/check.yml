@@ -59,7 +59,7 @@ jobs:
     name: test (${{ matrix.package }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
     # In the parallel packages (core, cli, tui, server, vscode) a stuck test file fails the run within its deadline
-    # (tools/test/watchdog.ts, ten minutes by default). A serial package's run has no watchdog, so a stuck file there
+    # (tools/test/watchdog.ts, `fileDeadline`). A serial package's run has no watchdog, so a stuck file there
     # holds the job until this limit.
     timeout-minutes: 45
     strategy:
@@ -146,7 +146,7 @@ jobs:
       # Uploaded even when tests fail: a failure on a known row still leaves the coverage the gate needs.
       - name: Upload coverage
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: lcov-linux-${{ matrix.package }}${{ matrix.part }}
           path: packages/${{ matrix.package }}/coverage/lcov.info
@@ -156,7 +156,7 @@ jobs:
       # row took on a loaded runner (AGENTS.md, Testing).
       - name: Upload test durations
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: junit-linux-${{ matrix.package }}${{ matrix.part }}
           path: packages/${{ matrix.package }}/junit.xml
@@ -174,7 +174,7 @@ jobs:
           if [ -f "$file" ] && [ -n "$(git status --porcelain -- "$file")" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
       - name: Upload timings
         if: ${{ !cancelled() && steps.timings.outputs.changed == 'true' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: timings-linux-${{ matrix.package }}${{ matrix.part }}
           path: packages/${{ matrix.package }}/test/timings.json
@@ -561,7 +561,7 @@ jobs:
           exit 0
       - name: Upload coverage
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: lcov-windows-${{ matrix.package }}${{ matrix.part }}
           path: packages/${{ matrix.package }}/coverage/lcov.info
@@ -571,7 +571,7 @@ jobs:
       # row took on a loaded runner (AGENTS.md, Testing).
       - name: Upload test durations
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: junit-windows-${{ matrix.package }}${{ matrix.part }}
           path: packages/${{ matrix.package }}/junit.xml
@@ -580,7 +580,7 @@ jobs:
       # Also when the job's time limit cancels it, as a stall that lasts does.
       - name: Upload the runner trace
         if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: trace-windows-${{ matrix.package }}${{ matrix.part }}
           path: |
@@ -598,7 +598,7 @@ jobs:
           if [ -f "$file" ] && [ -n "$(git status --porcelain -- "$file")" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
       - name: Upload timings
         if: ${{ !cancelled() && steps.timings.outputs.changed == 'true' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: timings-windows-${{ matrix.package }}${{ matrix.part }}
           path: packages/${{ matrix.package }}/test/timings.windows.json

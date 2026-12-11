@@ -3018,6 +3018,94 @@ text.
 
 **What to do:** Nothing.
 
+### Session titles, VS Code notices and the VS Code chat write out control characters
+
+Every session title is now stored on one line, with control and format characters written out as text (`\x1b`,
+`\u{202e}`), the way `plain` writes them, whoever names the session: a title given through the API's create and update
+routes (and so `orb run --title`, the SDK and ACP), the title model or a plugin's `session.title` hook, the
+`session_rename` tool, the child sessions that an Agent call, a workflow agent or a subagent command starts, an imported
+session, and a plugin that creates or renames a session. The migration of an older database stores the titles it copies
+the same way. Before, each was stored as it came, so an escape sequence or a right-to-left override reached every client
+and the session list. Titles already in the database are not changed.
+
+The VS Code extension writes the same characters out in every piece of text it hands VS Code or the chat: a session's
+title (in the tab, the side bar and the history list), the model's text and thinking, a tool's output and error, the
+line that says what a tool did, the diff a clicked-open tool shows, a workflow's agents, the agent map, the to-do list,
+the chat's notes and setup lines, notifications and dialogs (the trust question and the restore question included),
+the status bar's model name and tooltips, the Runs view's items, notices and input boxes, review tab titles, the output
+channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
+approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
+chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's
+description stays in the picker when it fits there on one line of 200 characters, written out; one that does not opens
+beside the chat with its lines, however short it is with them. The answer a form sends back is unchanged. A notification also puts a backslash before every `[`, `]`, `(`, `)` and backtick, so it can
+no longer show a link or a command link. Ask, Explain and Fix write the file's name and a diagnostic's message and
+source out in the prompt.
+
+**Affects:** VS Code users, and anyone who names sessions or reads stored session titles through the API, the CLI or
+the terminal UI.
+
+**What to do:** Nothing. A control character in those places now shows as its code, and a bracket, parenthesis or
+backtick in a notification shows with a backslash before it. A title given with spaces at either end is stored without
+them.
+
+### The VS Code chat sends the problems after the reminder, not inside it
+
+With the problems chip on, the hidden message the VS Code chat sends used to put the file's name and the problem rows
+inside the `<system-reminder>` envelope, the block the base prompt calls Orbit's own. Now the envelope holds only the
+extension's sentence and the number of problems, and the file's name and the rows follow it in a block labelled
+`Problems in <file>`. A diagnostic that quotes the repository's code is now plainly data to the model. The rows, their
+order, their 4,000-character limit and their escaping are unchanged. This is a deliberate departure from the
+reference, which puts diagnostics in its reminder.
+
+**Affects:** VS Code users who send problems with a message.
+
+**What to do:** Nothing.
+
+### `orb flow` and `orb eval` say in one line why a file on a network share is refused
+
+A workflow or suite file on a network share (`\\host\share\...`, `\\?\UNC\host\share\...`, or a link to either) is still
+refused before it is opened, because even checking that it is there connects to the share. The refusal is now one plain
+line on stderr, with no colour, that says so and tells you to copy the file to a local folder and run it from there.
+Under `orb eval --format json` the same line is on stderr, and the error is also one JSON line on stdout,
+`{"type":"error","error":{"type":"share","path":...,"message":...}}`. A workflow file that `orb flow replay --file`
+names, and the one that a run in the folder's run store names, which `orb flow resume` and `orb flow replay` read, is
+refused the same way. A run store (`.orbit/runs.db`, or its `-wal`, `-shm` or `-journal` file) that leads to a share is
+refused the same way by every command that opens it: `orb flow run`, `flow resume`, `flow replay`, `flow ls`,
+`flow show`, `flow cost`, `flow trace`, `flow watch`, `flow approve`, `flow clean` and `orb eval`, with that JSON line as
+well under `--format json` for `orb flow ls`, `flow show`, `flow cost` and `orb eval`. The exit status is 1. Before,
+each of these printed the error with a stack trace, `orb eval --format json` printed no JSON for it, and the message for
+a workflow or a suite did not say what to do.
+
+The VS Code Runs view shows that line when it cannot list or read the runs, approve a gate or clean up, and the terminal
+UI's Orbit Flow runs dialogs close with it in an error toast, as they do for a run store that cannot be opened at all.
+
+**Affects:** people who keep workflows, suites or a run store on a network share, and programs that read the JSON
+output of `orb eval` or `orb flow ls`, `flow show` or `flow cost`.
+
+**What to do:** Copy the workflow or suite to a local folder and run it from there.
+
+### A workflow step's text does not raise the reasoning effort
+
+`orb flow run`, `orb flow resume` and `orb eval` now send the prompt of each node as an agent's prompt, as the workflow
+tool already sends its own, so a keyword in it that raises the reasoning effort when a person types it in a session no
+longer does. Before, a step whose text held such a keyword ran with the raised effort.
+
+**Affects:** workflows whose step text relied on the keyword.
+
+**What to do:** Nothing, unless a workflow relied on it; such a node can name a model that reasons more in its `model`.
+
+### A workflow's `retry.retryOn` waits for its folder to be trusted
+
+`orb flow run` and `orb flow resume` now count the `retry.retryOn` of an agent or verify node among the fields that
+decide what a run spends, because it chooses which failures spend another attempt. A YAML workflow in an untrusted
+folder that sets it stops with the usual untrusted-folder message, which lists the field as written, before anything
+runs, even in a folder that holds nothing back. Before, such a file ran without a grant. `--trust`, or trusting the
+folder, runs it as before.
+
+**Affects:** workflows in untrusted folders that set `retry.retryOn`.
+
+**What to do:** Run the workflow with `--trust`, or trust the folder with `orb trust`.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -4341,6 +4429,25 @@ empty or not a policy, and organizations whose managed settings turn bypass off.
 **What to do:** A workflow that relied on `auto` to approve what an ask rule asks about now has that ask rejected:
 change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
 take the run's default. Otherwise nothing.
+
+### Flow and eval runs cancel forms at once, and the web search consent form waits for its answer
+
+A form that a node of `orb flow run`, `orb flow resume` or `orb eval` opens, or that one of the node's subagents opens,
+is now cancelled as soon as the run hears of it, the way the run rejects asks. A question is cancelled with a message
+that tells the model to go on without an answer and state what it assumed. The web search consent form is cancelled
+as a decline, so the search fails with `websearch.not-enabled` and the node goes on. Before, the run answered no form:
+a question waited until the node's timeout, and the consent form was cancelled after a minute.
+
+The web search consent form no longer has that one-minute limit: a client that shows it, such as the terminal UI, waits
+until the person answers it. `orb run`, `-p` and stream-json runs still cancel it at once, as flows now do. A program
+that drives sessions through the SDK and leaves forms unanswered now leaves the search waiting until the form is
+answered or cancelled, where before the search failed after a minute.
+
+**Affects:** workflows and eval suites whose agents search the web or ask questions, and SDK programs that ignore forms.
+
+**What to do:** To let unattended runs search, choose a web search provider once in an interactive client, or set
+`websearch` in your own config. An SDK program that does not show forms should cancel them
+(`session.form.cancel`).
 
 ## Plugins and SDK
 

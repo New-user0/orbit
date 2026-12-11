@@ -1,3 +1,4 @@
+import { CORE_STALL_LIMIT } from "./runner-stall.js"
 // Runs a program the way a test used to with Bun.spawnSync, but asynchronously and under a deadline.
 //
 // A synchronous spawn holds its test worker until it returns, and bun's per-test timeout is a timer that cannot fire
@@ -27,7 +28,7 @@ export async function runProgram(
   })
   const stdout = collect(child.stdout)
   const stderr = collect(child.stderr)
-  const limit = options.deadline ?? 60_000
+  const limit = options.deadline ?? CORE_STALL_LIMIT - 10_000
   const late = Promise.withResolvers<"late">()
   const timer = setTimeout(() => late.resolve("late"), limit)
   const exitCode = await Promise.race([

@@ -21,6 +21,7 @@ import {
   write,
 } from "../lib/path-rules"
 import { resultOf, rule, runner } from "../lib/permission-runner"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3a-p1 (§2a A, §4.0 P0 to P9, §5 tests 1 to 8): native `Read(…)` and `Edit(…)` rules follow `.gitignore`
 // rules (the `ignore` library, default options), anchored by the document they come from, ignoring case on every
@@ -37,7 +38,7 @@ import { resultOf, rule, runner } from "../lib/permission-runner"
 const it = testEffect(Layer.empty)
 
 // Each test starts a server over a new git repository.
-setDefaultTimeout(120_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The session's own rule that lets a read outside the project go without the folder question, so that only the Read and
 // Edit rules decide it.

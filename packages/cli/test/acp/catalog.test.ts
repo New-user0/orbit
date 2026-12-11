@@ -16,6 +16,7 @@ import {
   testModel,
   type Wire,
 } from "./wire-fixture"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 describe("acp catalog and config options over the wire", () => {
   test("creates sessions from a catalog shared by concurrent callers in the same cwd", async () => {
@@ -367,7 +368,7 @@ describe("orb acp refuses a folder it cannot start a session in", () => {
       expect(JSON.stringify(answer.response.error).toLowerCase()).not.toContain("internal error")
       expect(answer.elapsed).toBeLessThan(answer.attempt === "first" ? 15_000 : 2_000)
     }
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 
   // LM Studio needs no config: it is asked at its default port, and its models are what it answers. The catalog reads
   // the model list once, so the first `session/new` of a folder whose only model comes from LM Studio has to find it,
@@ -408,7 +409,7 @@ describe("orb acp refuses a folder it cannot start a session in", () => {
 
     expect(currentValue(created, "model")).toBe("lmstudio/slow-model")
     expect(asked.count).toBeGreaterThan(0)
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 })
 
 // Each change waits on a catalog reload over HTTP, so a stray update for an earlier change lands before the next one.

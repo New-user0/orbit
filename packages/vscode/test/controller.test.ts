@@ -8,6 +8,8 @@ import { isolatedEnv } from "../../cli/test/fixture/environment"
 import { Controller, limits, type Update } from "../src/controller"
 import { createNoticeTracker } from "../src/notify"
 import type { Item, ModeView } from "../src/protocol"
+import { legacyToolName } from "../src/tool-name"
+import { describe } from "../src/webview/present"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { serve } from "./fixture/serve"
 
@@ -17,6 +19,9 @@ import { serve } from "./fixture/serve"
 // steps, so a row whose prompt did not go out (FU-M4-226) cannot hand its Write call to the next row. A prompt that
 // carries a marker a test registered in `holds` waits at its first step until the test releases it (clients-ux-21 T9).
 const steps: unknown[] = []
+const hostileBody = "First line\nx‮y\x9bz"
+const hostileFile = "gone-‮\x9b.txt"
+const hostileLine = "refused ‮\x9b here"
 const holds = new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
 // clients-ux-21 part 4. `CUT-OFF`: the first attempt stops at the output limit with a draft, and the runner asks again at
 // the model's maximum (an output-escalation notice that replaces the draft). `INCOMPLETE`: the first attempt's stream
@@ -82,6 +87,17 @@ const llm = Bun.serve({
       attempts.set(cut, attempt)
       return cuts[cut]?.(attempt) ?? sse([], "stop")
     }
+    // clients-ux-21 part 2 (P2-T3): text a model wrote, a tool's failure and a provider's refusal, each carrying a
+    // right-to-left override and a C1 control (U+009B starts an escape sequence on a terminal that takes 8-bit controls).
+    if (asked.includes("BIDI-TEXT")) return sse([{ delta: { content: hostileBody } }], "stop")
+    if (asked.includes("BIDI-TOOL")) return sse([call("Read", { file_path: hostileFile })], "tool_calls")
+    if (asked.includes("PLAIN-TOOL")) return sse([call("Read", { file_path: "plain-tool.txt" })], "tool_calls")
+    // The model's thinking, and a file whose text a tool reads back, carry the same characters.
+    if (asked.includes("BIDI-THINK"))
+      return sse([{ delta: { reasoning_content: hostileBody } }, { delta: { content: "Thought." } }], "stop")
+    if (asked.includes("BIDI-READ")) return sse([call("Read", { file_path: "bidi-read.txt" })], "tool_calls")
+    if (asked.includes("BIDI-FAIL"))
+      return Response.json({ error: { message: hostileLine, type: "invalid_request_error" } }, { status: 400 })
     const named = /Create (OUT:)?([\w-]+\.txt)/.exec(asked)
     const file = named?.[1] ? path.join(outside, named[2] ?? "") : named?.[2]
     if (file)
@@ -484,6 +500,16 @@ async function until<T>(read: () => T | undefined, timeout = 30_000): Promise<T 
     await Bun.sleep(50)
   }
   return undefined
+}
+
+// One tool call from the scripted model.
+function call(name: string, input: Record<string, unknown>) {
+  return {
+    delta: {
+      role: "assistant",
+      tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name, arguments: JSON.stringify(input) } }],
+    },
+  }
 }
 
 function sse(deltas: Array<{ delta: Record<string, unknown> }>, finish: string) {
@@ -1392,3 +1418,212 @@ test("continue-synthetic recovery draws one reply", async () => {
   expect([...chat.items.values()].filter((item) => item.type === "note" && item.tone === "error")).toEqual([])
   chat.controller.dispose()
 }, 60_000)
+
+// clients-ux-21 part 2: text from a model, a tool, a provider or a session's title reaches the chat written out (class 9).
+// A chat on the server of this file whose event stream is known to be connected, so no event a row waits for is missed.
+// `answer`, when given, answers each request in the server's place, as an older server would.
+async function watched(answer: (request: Request) => Promise<Response> = fetch) {
+  const stream = { connected: false }
+  const client = Orbit.make({
+    baseUrl: server.url ?? "",
+    headers: { authorization: `Basic ${btoa("orbit:secret")}` },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const response = await answer(request)
+      if (new URL(request.url).pathname !== "/api/event" || !response.body) return response
+      const decoder = new TextDecoder()
+      const read = { text: "" }
+      return new Response(
+        response.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, output) {
+              if (!stream.connected) read.text += decoder.decode(chunk, { stream: true })
+              if (read.text.includes('"server.connected"')) stream.connected = true
+              output.enqueue(chunk)
+            },
+          }),
+        ),
+        { status: response.status, headers: response.headers },
+      )
+    }) as typeof fetch,
+  })
+  const items = new Map<string, Item>()
+  const titles: string[] = []
+  const busy: boolean[] = []
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "busy") return void busy.push(update.busy)
+      if (update.type === "title") return void titles.push(update.title)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  if ((await until(() => stream.connected || undefined)) !== true)
+    throw new Error("The chat's event stream did not connect")
+  return { client, controller, items, titles, busy }
+}
+
+// No raw character of the attack is left: each comes back as its written-out form.
+function writtenOut(text: string | undefined) {
+  expect(text).toBeDefined()
+  expect(text).not.toContain("‮")
+  expect(text).not.toContain("\x9b")
+  expect(text).not.toContain("\x1b")
+  expect(text).toContain("\\u{202e}")
+}
+
+// P2-T1, matrix row 15, FU-M2-023: a session's title is drawn written out when a session is opened and when it is renamed
+// while open; the escape that sets a terminal's title and the right-to-left override come back as text. Control: a plain
+// title is drawn as it is. Mutation: emit the title without `plain` at `open` or at `session.renamed`, and its entry fails.
+test("titles are written out", async () => {
+  const chat = await watched()
+  const created = await chat.client.session.create({
+    title: "Open \x1b]0;x\x07 ‮title",
+    location: { directory: workspace },
+  })
+  await chat.controller.open(created.id)
+  await chat.client.session.update({ sessionID: created.id, title: "Renamed \x1b]0;x\x07 ‮title" })
+  await until(() => (chat.titles.length >= 2 ? true : undefined))
+  await chat.client.session.update({ sessionID: created.id, title: "Plain title" })
+  await until(() => (chat.titles.length >= 3 ? true : undefined))
+  expect(chat.titles).toEqual([
+    "Open \\x1b]0;x\\x07 \\u{202e}title",
+    "Renamed \\x1b]0;x\\x07 \\u{202e}title",
+    "Plain title",
+  ])
+  chat.controller.dispose()
+}, 60_000)
+
+// The server of this file stores a title written out already, so these rows stand in for an older server, which stores
+// and sends a title as it was given: the title of a session the chat opens and of a rename it hears of are drawn on one
+// line, written out, and so is the reason a prompt was not admitted. Mutation: drop `plain` where the controller draws the
+// opened session's title, the renamed one, or the refused prompt's note, and its row fails.
+test("an older server's raw titles and a refused prompt's reason are written out", async () => {
+  const raw = "Old \x1b]0;x\x07 ‮title\nnext"
+  const opened = { id: "" }
+  const chat = await watched(async (request) => {
+    const url = new URL(request.url)
+    if (request.method === "POST" && url.pathname === `/api/session/${opened.id}/prompt`)
+      throw new Error(`refused ${raw}`)
+    const response = await fetch(request)
+    if (request.method !== "GET" || url.pathname !== `/api/session/${opened.id}`) return response
+    const found = (await response.json()) as { data: Record<string, unknown> }
+    return Response.json({ data: { ...found.data, title: raw } }, { status: response.status })
+  })
+  const created = await chat.client.session.create({ title: "Plain title", location: { directory: workspace } })
+  opened.id = created.id
+  await chat.controller.open(created.id)
+  chat.controller.handle({
+    type: "session.renamed",
+    data: { sessionID: created.id, title: `Renamed ${raw}` },
+  } as Parameters<Controller["handle"]>[0])
+  expect(chat.titles).toEqual([
+    "Old \\x1b]0;x\\x07 \\u{202e}title\\nnext",
+    "Renamed Old \\x1b]0;x\\x07 \\u{202e}title\\nnext",
+  ])
+  await chat.controller.send("hello")
+  const notes = [...chat.items.values()].flatMap((item) =>
+    item.type === "note" && item.tone === "error" ? [item.text] : [],
+  )
+  expect(notes).toHaveLength(1)
+  writtenOut(notes[0])
+  expect(notes[0]).not.toContain("\n")
+  chat.controller.dispose()
+}, 60_000)
+
+// P2-T3, matrix row 17, FU-M2-083: text a model wrote keeps its line breaks and is written out; a tool's failure and a
+// provider's refusal are written out. The live chat and a chat that opens the session later draw the same. Control: the
+// model's line break stays a line break. Mutation: drop `body` where the controller builds a text item, or `plain` where it
+// builds a tool's error or the run's failure note, and that row fails. The thinking and output rows close the other
+// members of the class: drop `body` where the controller builds a reasoning item or a tool's output, and its row fails.
+test.each([
+  ["the model's text", "BIDI-TEXT"],
+  ["the model's thinking", "BIDI-THINK"],
+  ["a tool's output", "BIDI-READ"],
+  ["a tool's failure", "BIDI-TOOL"],
+  ["a provider's refusal", "BIDI-FAIL"],
+] as const)(
+  "notes, tool errors and model text are written out (%s)",
+  async (name, marker) => {
+    const chat = await watched()
+    if (name === "a tool's output") await Bun.write(path.join(workspace, "bidi-read.txt"), hostileBody)
+    const first = steps.length
+    await chat.controller.send(`${marker} please`)
+    await until(() => (chat.busy.at(-1) === false && steps.length > first ? true : undefined))
+    const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+    const drawn = (items: ReadonlyMap<string, Item>) => {
+      const all = [...items.values()]
+      if (name === "the model's text") return all.flatMap((item) => (item.type === "text" ? [item.text] : [])).at(-1)
+      if (name === "the model's thinking")
+        return all.flatMap((item) => (item.type === "reasoning" ? [item.text] : [])).at(-1)
+      if (name === "a tool's output")
+        return all.flatMap((item) => (item.type === "tool" && item.output ? [item.output] : [])).at(-1)
+      if (name === "a tool's failure")
+        return all.flatMap((item) => (item.type === "tool" ? [item.error ?? ""] : [])).at(-1)
+      return all.flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : [])).at(-1)
+    }
+    const live = await until(() => drawn(chat.items))
+    writtenOut(live)
+    expect(live).toContain("\\x9b")
+    if (name === "the model's text" || name === "the model's thinking")
+      expect(live).toBe("First line\nx\\u{202e}y\\x9bz")
+    // The file's two lines stay two lines.
+    if (name === "a tool's output") expect(live).toMatch(/First line\n.*x\\u\{202e\}y\\x9bz/)
+
+    // A run's failure is not part of the transcript a later chat replays.
+    if (name === "a provider's refusal") return chat.controller.dispose()
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      chat.client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    expect(drawn(replayed)).toBe(live)
+    other.dispose()
+    chat.controller.dispose()
+  },
+  60_000,
+)
+
+// FU-M2-083 (class 9): the row that says what a tool did names the file the model's Read call asked for, written out on
+// one line, in the live chat and in a chat that opens the session later. Control: a plain file name is drawn as it is.
+// Mutation: drop `plain` from the target in `describe`, and the hostile row fails.
+test.each([
+  ["a file name with a right-to-left override", "BIDI-TOOL", "gone-\\u{202e}\\x9b.txt"],
+  ["a plain file name", "PLAIN-TOOL", "plain-tool.txt"],
+] as const)(
+  "the tool row draws the model's call written out (%s)",
+  async (_, marker, target) => {
+    const chat = await watched()
+    const first = steps.length
+    await chat.controller.send(`${marker} please`)
+    await until(() => (chat.busy.at(-1) === false && steps.length > first ? true : undefined))
+    const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+    const row = (items: ReadonlyMap<string, Item>) =>
+      [...items.values()]
+        .flatMap((item) => (item.type === "tool" && legacyToolName(item.name) === "read" ? [item] : []))
+        .map((item) => describe(item, path.basename(workspace)))
+        .at(-1)
+    expect(await until(() => row(chat.items))).toMatchObject({ verb: "Read", target })
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      chat.client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    expect(row(replayed)).toMatchObject({ verb: "Read", target })
+    other.dispose()
+    chat.controller.dispose()
+  },
+  60_000,
+)

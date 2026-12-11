@@ -4,6 +4,7 @@ import { Gitignore } from "@orbit/core/permission/gitignore"
 import { PermissionMatch } from "@orbit/core/permission/match"
 import { PathRules } from "@orbit/core/permission/rules"
 import type { Permission } from "@orbit/schema/permission"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3a-p1 (§4.0 P11, §5 test 10, forced timing, class 7): a pathological native path rule stays bounded.
 // `compile` and `matches` run synchronously, so the test runner's own timeout cannot fire on a loop in them: they run in a
@@ -78,7 +79,7 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
         { name: "**/a/ parts, a deep path, a match", matched: true },
       ],
     })
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   // Coordinator decision of 9 Dec (after review round 2): a list's `!` rules add to the cost of a check and do not
   // multiply it, and the legacy wildcard is matched in time linear in the path (FU-M6-012). Through
@@ -104,14 +105,14 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
         { name: "a legacy deny with six * parts, a match", length: 401, found: "*/*/*/*/*/*b" },
       ],
     })
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   // A list's `!` rules are read once per list, not once for each rule that matches. With 2,500 denies and 2,500 `!` denies
   // that each take one back, a read for each match walks the whole list 2,500 times. Mutation: read the `!` rules again
   // for each rule that matches (`??=` as `=` in `PathRules.list`); the deadline fires.
   test("a list of 2,500 rules and 2,500 ! rules, each match taken back, finishes inside the Worker deadline", async () => {
     expect(await run("list-deadline.ts")).toEqual({ type: "done", rules: 5_000, found: null })
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // The budgets of a check (class 7; coordinator decision of 10 Dec after review round 14: no single formula, each row
@@ -167,7 +168,7 @@ describe("Gitignore: writing and compiling are linear in the pattern", () => {
     } finally {
       worker.close()
     }
-  }, 120_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // `shape-deadline.ts` holds 1,000 native denies of each shape (coordinator decisions of 9 Dec after review round 4, and
@@ -281,7 +282,7 @@ describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (
     } finally {
       worker.close()
     }
-  }, 120_000)
+  }, CORE_STALL_LIMIT)
 
   test("each check against 4,096-character paths counts no more than K, and a rule over the caps is never run", async () => {
     const worker = await open("shape-deadline.ts")
@@ -298,7 +299,7 @@ describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (
     } finally {
       worker.close()
     }
-  }, 120_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // The bound holds for generated lists, not only for named shapes (coordinator decisions of 9 Dec after review round 5,
@@ -309,14 +310,15 @@ describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (
 // caps of 256 characters and 8 wildcards (one in sixteen past the wildcard cap) and kept only when lint finds no
 // problem but the budget's, and checks it through `PermissionMatch.last` for Read and Edit against 14 paths of 200 code
 // units, four of them names of codes drawn from wide ranges. Each of 50 seeds runs in a child process of its own, three at
-// a time, and must finish inside `SEED`; each check runs once, from nothing kept (`fresh`: the units kept before the
+// a time; each check runs once, from nothing kept (`fresh`: the units kept before the
 // first check, 0), counts no more than `K` (`Gitignore.work` per character of its subject and per rule of the list) and
 // takes no more than `SANE`, at most a fifth of the rules are over the budget (so the budget is the work of rules that
 // run), and the heap grows by no more than 20 MB from before the list is made to after its checks. Mutation: run two
 // seeds in one process, sharing what the first kept (the second's `fresh` is then above 0).
 // `SANE` is the loose wall-clock deadline of one check, a measured limit: twice the worst check measured under load,
-// rounded up to 5 s (see the PR body).
-const SEED = 20_000
+// rounded up to 5 s (see the PR body). `SEED` only stops a child that has lost its budget, which fails on `K` and `SANE`
+// first; the child's start waits on the runner's C: disk, so it is 10 s under the stall limit (fixture/runner-stall.ts).
+const SEED = CORE_STALL_LIMIT - 10_000
 const SANE = 5_000
 
 describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decision of 9 Dec, after review round 5)", () => {
@@ -409,8 +411,9 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
 // each and no check runs it: the check counts what the deny of `*` alone counts and two steps a rule more (`extra` is
 // `OVER_STEPS`). In both, each check takes no
 // more than `SANE` and the heap grows by no more than 20 MB over the six. Mutation: no caps in `build` (the rows over
-// the caps then run every rule, and `extra` is millions).
-const CLASS_CHILD = 30_000
+// the caps then run every rule, and `extra` is millions). `CLASS_CHILD` only stops a child that has lost its budget, 10 s
+// under the stall limit, as `SEED` does.
+const CLASS_CHILD = CORE_STALL_LIMIT - 10_000
 
 describe("permissions-3a: 1,000 rules of character classes, the first check from nothing their patterns kept (class 7)", () => {
   type Shape = {
@@ -881,8 +884,8 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
 
 // The deadline of a check of the lists in `takers-deadline.ts`, a measured limit (see its row).
 const TAKERS = 10_000
-// Only stops a child that has lost its budget; the row fails on `TAKERS` first.
-const TAKERS_CHILD = 90_000
+// Only stops a child that has lost its budget; the row fails on `TAKERS` first. 10 s under the stall limit, as `SEED` is.
+const TAKERS_CHILD = CORE_STALL_LIMIT - 10_000
 
 // The steps `PathRules.list` takes around the engine (class 7; review round 10). The counter counts every step a check of
 // a native path rule takes (`Gitignore.work`), including those of the list: one for each rule it is asked about, one for
@@ -967,7 +970,7 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
       { name: "20,000 pairs", rules: 40_000, found: null, work: true, ms: true },
       { name: "160,000 pairs", rules: 320_000, found: null, work: true, ms: true },
     ])
-  }, 120_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // Review round 11 (class 7): what a rule supplies besides its pattern (the document it came from, at any depth; a

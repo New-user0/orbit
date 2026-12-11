@@ -58,7 +58,14 @@ export async function attempt(
   // that were not there before this prompt count toward its reply and usage.
   const recent = () => client.message.list({ sessionID: session.id, limit: 200, order: "desc" })
   const before = new Set(input.session ? (await recent()).data.map((message) => message.id) : [])
-  const admitted = await client.session.prompt({ sessionID: session.id, text: input.prompt, delivery: "steer" })
+  // A step's text comes from the workflow file, not from a person typing in the session, so it goes in as an agent's
+  // prompt, as the workflow tool sends its own: a keyword in it does not raise the reasoning effort.
+  const admitted = await client.session.prompt({
+    sessionID: session.id,
+    text: input.prompt,
+    delivery: "steer",
+    metadata: { origin: "agent" },
+  })
   // A command the model moved to the background outlives its step, and its notice starts another one, so the reply
   // is read only once those have ended too. The timeout covers both waits.
   let abandoned = false
