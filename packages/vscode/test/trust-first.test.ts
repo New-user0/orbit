@@ -8,6 +8,7 @@ import type { TrustView } from "../src/protocol"
 import { serve, until } from "./fixture/serve"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // trust-first: the chat asks before the first message in any folder that is not trusted, whatever the folder holds, and
 // without an answer of "trust" it starts nothing there: no session, no model request. Against a real `orb serve` that
@@ -58,7 +59,7 @@ const opened: Controller[] = []
 beforeAll(async () => {
   await Bun.write(path.join(root, "config", "orbit.json"), JSON.stringify(user))
   main = await serve(root)
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 afterEach(() => {
   for (const controller of opened.splice(0)) controller.dispose()
@@ -70,7 +71,7 @@ afterAll(async () => {
   await removeTree(root)
 })
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(VSCODE_STALL_LIMIT)
 const patient = { read: 20_000, grant: 20_000 }
 
 let count = 0

@@ -5,8 +5,9 @@ import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // trust-first: no work starts in a folder that is not trusted, and that covers the work no request route asks for. A
 // drain checks the session's folder before the runner starts, so work admitted before a revoke and woken after it asks
@@ -141,7 +142,7 @@ for (const revoked of [true, false])
           else expect(llm.requests.length).toBeGreaterThan(0)
         })
       }),
-    60_000,
+    SERVER_STALL_LIMIT,
   )
 
 it.live(
@@ -203,5 +204,5 @@ it.live(
         }),
       )
     }),
-  90_000,
+  SERVER_STALL_LIMIT,
 )

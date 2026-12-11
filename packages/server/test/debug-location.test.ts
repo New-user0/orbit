@@ -5,8 +5,9 @@ import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // Evicting a Location names it as every other Location route does, so it reads the name through the same check: a
 // name that is not absolute is refused with the typed 400 rather than read from the server's own folder (class 3,

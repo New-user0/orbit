@@ -10,6 +10,7 @@ import { EnvironmentStop, run } from "../src/runner"
 import { Store } from "../src/store"
 import type { Context, Workflow } from "../src/workflow"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-permissions-"))
 
@@ -443,7 +444,7 @@ for (const source of noticeSources)
         answer === noticeAnswers[0] ? [MANAGED_NOTICE] : [],
       )
       expect(lines.filter((line) => line === BYPASS_NOTICE)).toHaveLength(answer === noticeAnswers[1] ? 1 : 0)
-    }, 30_000)
+    }, FLOW_STALL_LIMIT)
 
 // The notices as the person reads them: `orb flow run`, `orb flow resume` and `orb eval` print the run's log on stderr.
 const MANAGED_NOTICE =
@@ -776,7 +777,7 @@ for (const row of policyRows)
       ])
       // The folder read is the one the continued session runs in, as the server reports it.
       expect(t.swept).toEqual([LOCATION])
-    }, 30_000)
+    }, FLOW_STALL_LIMIT)
 
 // clients-ux-19-p2 (class 7), forced timing: the run's event stream ends after it was live, at the moment a node's session
 // asks, so the ask reaches only the server's pending list. The run opens the stream again, and its `server.connected`
@@ -807,7 +808,7 @@ test("a run whose event stream ends after it was live opens it again and rejects
     },
   ])
   expect(t.swept).toEqual([path.resolve(directory)])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // A continued session the server cannot report (its `session.get` fails) costs only the asks it left, with one line, and
 // the run goes on (class 7). Mutation: let the failure through, and the run fails.
@@ -828,7 +829,7 @@ test("a resumed team run whose continued session cannot be read says so in one l
     "! the pending asks of ses_run could not be read: no such session",
   ])
   expect(t.replies.map((reply) => reply.requestID)).toEqual(["per_1"])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // Forced timing (class 7): the continued session asks while the resumed run reads it, and that read then fails, so the
 // run never sweeps its folder and hears the ask only on the stream. The policy the store keeps for the session is in
@@ -847,7 +848,7 @@ test("a resumed team run rejects with the stored policy what the continued sessi
     ["ses_run", "old_1", "reject", expect.stringMatching(/skips permission prompts, and nobody is here/)],
     ["ses_run", "per_1", "reject", expect.stringMatching(/skips permission prompts, and nobody is here/)],
   ])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // In a folder that is not trusted the session the store names, which may be any session, is not continued, so its
 // pending asks are left alone (class 5). Mutation: read them in a folder that is not trusted, and `old_1` is rejected.
@@ -866,7 +867,7 @@ test("a resumed team run in a folder that is not trusted leaves the pending asks
 
   expect(outcome).not.toBe("late")
   expect(t.replies.map((reply) => [reply.sessionID, reply.requestID])).toEqual([["ses_run", "per_1"]])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // A read that fails, whether its promise rejects or the call throws before it returns one, costs only those asks, with
 // one log line (class 7). Mutations: let a rejection through, and both rows fail; catch only a rejection, and the
@@ -895,7 +896,7 @@ for (const at of ["later", "once"] as const)
       `! the pending asks in ${LOCATION} could not be read: list refused`,
     ])
     expect(t.replies.map((reply) => reply.requestID)).toEqual(["per_1"])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // clients-ux-19-p2, the coordinator decision of 10 Dec (class 7): a `permissions` value that is not `reject` or `auto`
 // fails with one line naming the node and the value, as early as the value is known, and nothing runs after it. A value
@@ -979,7 +980,7 @@ for (const surface of surfaces)
       // The trust listers read the file as the load does, so the run is refused before anything is asked.
       await expect(workflowApprovals(file)).rejects.toThrow(line)
       expect(t.creates).toEqual([])
-    }, 30_000)
+    }, FLOW_STALL_LIMIT)
 
 const inputRows = [
   { mode: "", shown: '""' },
@@ -997,7 +998,7 @@ for (const surface of surfaces)
 
       expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not ${row.shown}`)
       expect(t.creates).toEqual([])
-    }, 30_000)
+    }, FLOW_STALL_LIMIT)
 
 // `a` replies `done`, so a template that names it fills to a word that is not a policy.
 for (const surface of surfaces)
@@ -1009,7 +1010,7 @@ for (const surface of surfaces)
 
     expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "done"`)
     expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // A template that names a node as well as the input is known only when that node starts, so `a` runs and the line shows
 // the value as `b` filled it. Mutation: check at the start of the run a value whose templates only include the input,
@@ -1023,7 +1024,7 @@ for (const surface of surfaces)
 
     expect(outcome).toBe(`${surface.id}: permissions must be "reject" or "auto", not "xdone"`)
     expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // The controls: a valid value, written or filled in from the input, runs every node, `b` in bypass under `--auto`. `a`
 // and `c` write `reject`, so that they do not take the run's `auto`.
@@ -1040,7 +1041,7 @@ for (const surface of surfaces)
         { mode: "bypass", allowBypass: true },
         { mode: "default", allowBypass: undefined },
       ])
-    }, 30_000)
+    }, FLOW_STALL_LIMIT)
 
 // A workflow written in TypeScript can pass any value, which is known only when the node starts, and fails the same way.
 for (const value of [1, null, "Auto"])
@@ -1067,7 +1068,7 @@ for (const value of [1, null, "Auto"])
       error: `work: permissions must be "reject" or "auto", not ${JSON.stringify(value)}`,
     })
     expect(t.creates).toEqual([])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // Nothing starts once a node's permissions was not a policy, even when a module catches that node's failure and goes on:
 // each kind of node it then reaches ends the run with the line, records nothing, runs no command and opens no session.
@@ -1118,7 +1119,7 @@ for (const row of after)
     expect(laterEvents(directory)).toEqual([])
     expect(await Bun.file(path.join(directory, "marker")).exists()).toBe(false)
     expect(t.creates).toEqual([])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // Forced timing: another node's permissions fails while a team member's first turn waits on its prompt, so the team's
 // next turn is the first thing to start after it. It does not start: the team fails with the line, and the member is
@@ -1173,7 +1174,7 @@ test("a team member's next turn after another node's permissions failure does no
   expect(outcome).toMatchObject({ status: "failed", error: `work: permissions must be "reject" or "auto", not "Auto"` })
   expect(prompts).toBe(1)
   expect(laterEvents(directory).filter((event) => event.node === "later/lead#2")).toEqual([])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // The client of `t`, whose sessions answer each prompt with a message of their own, so a continued session's later turn
 // has a reply as well. Each reply is a team message from the lead to itself, so the lead has something pending every
@@ -1308,7 +1309,7 @@ for (const item of stopped)
       error: `The server's event stream stopped before it was live (${item.reason}), so no node could be heard asking`,
     })
     expect(t.creates).toEqual([])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // A replay answers every node from the recording and opens no session, so it neither opens the event stream nor waits
 // for it to go live, even when it is given a client. Mutation: open the stream on a replay as well, and the stream here,
@@ -1747,7 +1748,7 @@ for (const row of refusalTable)
     )
     expect(named.length).toBeGreaterThan(0)
     expect(named.filter((entry) => !entry.found)).toEqual([])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // Every other place that describes a refused bypass links to the table instead of saying an outcome again.
 test("the refusal table in docs/flow.md is linked from every other place that describes a refused bypass", async () => {
@@ -1889,7 +1890,7 @@ for (const surface of heldSurfaces)
             ]
           : [],
       )
-    }, 30_000)
+    }, FLOW_STALL_LIMIT)
 
 // The same decision on a resumed run: the first run stops at a gate before `second`, which writes `auto`, and the resume
 // starts it in bypass only with its own `--auto`; without it `second` runs in default and the resume names it. A replay of
@@ -1935,7 +1936,7 @@ for (const auto of [true, false])
     ])
     expect(heldLines(lines)).toHaveLength(auto ? 0 : 1)
     expect(heldLines(lines).join("")).toContain(auto ? "" : ": second.")
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 test("a replay of a run whose auto node ran without --auto names no node, since it opens no session", async () => {
   const file = await flowFile([
@@ -2038,7 +2039,7 @@ for (const surface of reusedSurfaces)
     expect(heldLines(lines)).toEqual([
       "! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: second. Run with --auto to let them run in bypass.",
     ])
-  }, 30_000)
+  }, FLOW_STALL_LIMIT)
 
 // The other ways a node held out of bypass opens no session in default in this run (class 9). An attempt whose model is
 // not available ends before its session exists, so the node is not named, and `second`, which runs, is. A resumed team
@@ -2081,7 +2082,7 @@ test("a run without --auto does not name an auto node whose attempt ends before 
   expect(heldLines(lines)).toEqual([
     "! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: second. Run with --auto to let them run in bypass.",
   ])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 test("a resume without --auto does not name a team member whose continued session kept bypass", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
@@ -2121,7 +2122,7 @@ test("a resume without --auto does not name a team member whose continued sessio
   expect(t.creates).toEqual([])
   expect(t.replies.map((reply) => reply.message)).toEqual([expect.stringMatching(/nobody is here/)])
   expect(heldLines(lines)).toEqual([])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // The root pre-check runs whenever a node would start in bypass (the coordinator decision of 11 Dec, §2a.1 step 2,
 // class 7): `--auto` and a node that writes `auto` or sets nothing, as `workflowBypass` lists them for a YAML file, which
@@ -2413,4 +2414,4 @@ test("an ask published before the subscription is live is still answered", async
   // No node session is opened before the stream is live (§2.8, step 1 of §2a.4).
   expect(server.order.indexOf("connected")).toBeGreaterThanOrEqual(0)
   expect(server.order.indexOf("connected")).toBeLessThan(server.order.indexOf("create"))
-}, 30_000)
+}, FLOW_STALL_LIMIT)

@@ -12,6 +12,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 import { scriptedModel } from "./fixture/scripted-model"
 import { ended, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-usage-before-files-")))
 const project = path.join(home, "work", "project")
@@ -49,7 +50,7 @@ async function run(args: string[]) {
           { env: { PWD: project } },
         ),
         `orb -p --json-schema bad.json ${args.join(" ")}`,
-        240_000,
+        CLI_STALL_LIMIT - 10_000,
       ),
     )
     return { code: result.code, output: result.stdout + result.stderr, requests: model.requests.length }
@@ -76,7 +77,7 @@ test.each([
     expect(result.output).not.toContain(SCHEMA_ERROR)
     expect(result.requests).toBe(0)
   },
-  300_000,
+  CLI_STALL_LIMIT,
 )
 
 // The control: with overlay values that are fine, the same schema file is the error.
@@ -85,4 +86,4 @@ test("an unusable --json-schema file alone is the schema error", async () => {
   expect(result.code).toBe(1)
   expect(result.output).toContain(SCHEMA_ERROR)
   expect(result.requests).toBe(0)
-}, 300_000)
+}, CLI_STALL_LIMIT)

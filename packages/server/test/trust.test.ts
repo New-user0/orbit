@@ -7,8 +7,9 @@ import { withEnv } from "../../core/test/fixture/env"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // Servers here never trust a folder on their own, so a repository is untrusted until a request says otherwise.
 const untrusted = { trust: { implicit: false } }

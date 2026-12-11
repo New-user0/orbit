@@ -11,8 +11,9 @@ import os from "node:os"
 import path from "node:path"
 import { startServer } from "./fixture/server"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // The scripted model: a prompt `CALL {"name":…,"arguments":…}` makes it call that tool once, and a tool result ends the
 // step with a line of text.
@@ -93,7 +94,7 @@ beforeAll(async () => {
     }),
   )
   server.url = (await Effect.runPromise(startServer(path.join(root, "config")).pipe(Scope.provide(scope)))).base
-}, 60_000)
+}, SERVER_STALL_LIMIT)
 
 afterAll(async () => {
   await Effect.runPromise(Scope.close(scope, Exit.void))
