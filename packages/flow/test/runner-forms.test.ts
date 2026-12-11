@@ -9,7 +9,7 @@ import { TestLLM } from "../../ai/src/testing"
 import { modeFiles, startModeServer } from "../../server/test/fixture/mode-http"
 import { run } from "../src/runner"
 import { runProgram } from "../../core/test/fixture/run-program"
-import { CORE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { FLOW_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 import { cleanup, consentForm, roots, servers, start, within, workflow } from "./runner-forms-fixture"
 
 // clients-ux-52 T5 (FU-M3-106, FU-M3-109; §2a.2): a flow run is unattended, so the runner cancels every form of its own
@@ -73,7 +73,7 @@ test("a form published before the listener subscribes is still cancelled at once
   expect(JSON.stringify(messages)).toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
   expect(form.sessionID).toBe(node.sessions[0])
   expect(started.searches).toEqual([])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // The consent form is cancelled with no message, so the tool answers as it does to a person who declined; only a question
 // gets the message that tells the model to go on. Mutation: every form cancelled with the question's message.
@@ -122,7 +122,7 @@ test("a form published while the listener is live is cancelled at once", async (
   const messages = await started.client.message.list({ sessionID: node.sessions[0], limit: 200 })
   expect(JSON.stringify(messages)).toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
   expect(started.searches).toEqual([])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // A cancel that fails (here because the form is already settled, as when a person answered it first) changes nothing: the
 // run keeps the stream it hears its sessions on. The run goes on for longer after its node than the runner waits before
@@ -174,7 +174,7 @@ test("a cancel that fails leaves the run's stream open", async () => {
   expect(finished.status).toBe("succeeded")
   expect(failed).toBeGreaterThan(0)
   expect(streams).toBe(1)
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // A question form gets a message that tells the model to go on without an answer, so the question tool fails as output
 // the model reads instead of ending the step. Mutation: cancel every form without a message, and the model is handed
@@ -223,7 +223,7 @@ test("a question a node asks is cancelled at once with a message that lets the m
   expect(node.text).toBe("Done.")
   const messages = JSON.stringify(await client.message.list({ sessionID: node.sessions[0], limit: 200 }))
   expect(messages).toContain("nobody can answer this question")
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // The run cancels only the forms of its own sessions and their subagents: a form that another session in the same folder
 // opens while the run listens is left for whoever attends that session. The other session opens it between the run's two
@@ -264,7 +264,7 @@ test("a form of a session the run does not own is left pending", async () => {
   expect(pending.map((item) => item.id)).toEqual(others.map((item) => item.form))
   await client.session.form.cancel({ sessionID: others[0].session, formID: others[0].form })
   await client.session.wait({ sessionID: others[0].session })
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // A form a subagent of the node opens is the run's too: `hearForm` walks the form's session up to the node's, as `hear`
 // does for an ask, and cancels it at once. The node starts a subagent through the Agent tool, and the subagent's one
@@ -313,7 +313,7 @@ test("a form a node's subagent opens is cancelled at once", async () => {
   const messages = await started.client.message.list({ sessionID: created[0].sessionID, limit: 200 })
   expect(JSON.stringify(messages)).toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
   expect(started.searches).toEqual([])
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 // A consent form another session leaves open does not hold the node's search: the node gets its own form, which the
 // runner cancels at once, and the other session's form stays pending for whoever attends it. Two sessions searching at
@@ -321,14 +321,16 @@ test("a form a node's subagent opens is cancelled at once", async () => {
 // which holds even for a wait that blocks its process. Mutation: one consent wait for the whole process in the WebSearch
 // tool (`providerSelectionLock`, a single semaphore, or `RcMap.get(selections, "all")`), and the node's search waits for
 // the other session's form, so it never opens one the runner could cancel and the child's node fails its 5 s deadline.
-// Starting the child is a program start, which a stalled Windows runner holds, so the row takes the measured stall
-// limit (core's test/fixture/runner-stall.ts) and the deadline stays under it, as core's program-start rows do.
+// Starting the child is a program start, which a stalled Windows runner holds, so the row takes the stall limit of its
+// own slowest time, 82.53 s in the Windows JUnit of the ten green runs 48769052246 to 48803840195, above flow's slowest
+// row (core's test/fixture/runner-stall.ts), and the deadline stays under it, as core's program-start rows do.
+const CONSENT_ROW_LIMIT = stallLimit(82.53)
 test(
   "another session's pending consent form does not hold a node's search",
   async () => {
     const child = await runProgram([process.execPath, "test", "./test/runner-forms-sessions.child.ts"], {
       cwd: path.join(import.meta.dir, ".."),
-      deadline: CORE_STALL_LIMIT - 10_000,
+      deadline: CONSENT_ROW_LIMIT - 10_000,
     })
     const log = child.stdout.toString() + child.stderr.toString()
     expect({ code: child.exitCode, passed: /\b1 pass\b/.test(log), log: child.success ? "" : log }).toEqual({
@@ -337,7 +339,7 @@ test(
       log: "",
     })
   },
-  CORE_STALL_LIMIT,
+  CONSENT_ROW_LIMIT,
 )
 
 test("a client that answers the consent form gets the search (control)", async () => {
@@ -354,4 +356,4 @@ test("a client that answers the consent form gets the search (control)", async (
   expect(started.searches).toEqual(["orbit release notes"])
   const messages = await started.client.message.list({ sessionID: session.id, limit: 200 })
   expect(JSON.stringify(messages)).not.toContain(JSON.stringify(WebSearchTool.NOT_ENABLED).slice(1, -1))
-}, 30_000)
+}, FLOW_STALL_LIMIT)

@@ -21,6 +21,7 @@ import { Effect, Layer } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-5: code-only rewind. `POST /api/session/:id/revert/files` puts back, as they were when a prompt's work
 // began, the files that the session's own file tools (Edit, Write, Patch, NotebookEdit) changed: a shell command's or a
@@ -28,7 +29,7 @@ import { ServerFetch } from "../src/fetch"
 // change without changing it. The steps here are driven the way the runner records them (a start and an end checkpoint
 // around the tool calls and their recorded files), without a model; the checkpoints are real git snapshots.
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 type Status = "added" | "modified" | "deleted"
 type Recorded = { readonly file: string; readonly status: Status; readonly from?: string }

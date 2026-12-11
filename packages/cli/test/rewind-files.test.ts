@@ -148,7 +148,7 @@ test("rewinds through --continue, in the folder's latest session", async () => {
   const rewound = await orb(["run", "--standalone", "--continue", "--rewind-files", prompt!.id])
   expect({ code: rewound.code, mentions: rewound.stdout.includes(prompt!.id) }).toEqual({ code: 0, mentions: true })
   expect(await Bun.file(path.join(repo, "created.txt")).exists()).toBe(false)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 async function orb(args: string[]) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {

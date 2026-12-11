@@ -6,6 +6,7 @@ import { Controller, type TrustAnswer, type Update } from "../src/controller"
 import type { TrustView } from "../src/protocol"
 import { serve, until } from "./fixture/serve"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // trust-first part 2, D8 (owner, 2026-10-21: "match refrence"): as the reference does, a folder that is trusted is never
 // asked about again. Its config loads as it is now, so a change after the grant neither asks the person nor holds the
@@ -55,7 +56,7 @@ const opened: Controller[] = []
 beforeAll(async () => {
   await Bun.write(path.join(root, "config", "orbit.json"), JSON.stringify(user))
   main = await serve(root)
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 afterEach(() => {
   for (const controller of opened.splice(0)) controller.dispose()
@@ -67,7 +68,7 @@ afterAll(async () => {
   await removeTree(root)
 })
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(VSCODE_STALL_LIMIT)
 const patient = { read: 20_000, grant: 20_000 }
 
 function chat(directory: string, answer: TrustAnswer) {
@@ -109,7 +110,11 @@ test("a trusted folder whose config changed after the grant is not asked about a
   await Bun.sleep(500)
   const asked = steps.length
   await controller.send("hello")
-  await until(() => (updates.some((update) => update.type === "busy" && !update.busy) ? true : undefined), 20_000)
+  // The turn runs the folder's hook, a program that a stall of the runner's C: disk holds.
+  await until(
+    () => (updates.some((update) => update.type === "busy" && !update.busy) ? true : undefined),
+    VSCODE_STALL_LIMIT - 10_000,
+  )
 
   expect(questions).toEqual([])
   expect(steps.length).toBeGreaterThan(asked)

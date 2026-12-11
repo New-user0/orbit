@@ -142,7 +142,7 @@ test("orb -p is a door that starts work: it stops in an untrusted repository, in
 
   succeeded(trusted)
   expect(trusted.stdout).toContain("ran fine")
-}, 300_000)
+}, stallLimit(28.62))
 
 // A fresh clone that holds nothing back still steers the model through its instructions, and the default rules let the
 // model's tool calls run without asking, so orb -p is stopped by any untrusted folder, whatever way it is started. One

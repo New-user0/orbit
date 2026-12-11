@@ -8,6 +8,7 @@ import path from "node:path"
 import { modeFiles, scriptedModel, startModeServer, type ModeServer } from "../../server/test/fixture/mode-http"
 import { run } from "../src/runner"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-52 T10 (FU-M4-146, §2.4): the text of a workflow step is not something the person typed in the session, so
 // the runner sends a node's prompt as the workflow tool does, from an agent, and the effort keyword in it does not raise
@@ -60,7 +61,7 @@ test("node prompts carry origin agent, so the effort keyword in a step does not 
   // The step reached the model, and without the note that a person's keyword adds.
   expect(requests.every((request) => request.includes("ultrathink about the release"))).toBe(true)
   expect(requests.filter((request) => request.includes(SessionEffort.note)).length).toBe(0)
-}, 30_000)
+}, FLOW_STALL_LIMIT)
 
 test("the same text typed in a session raises the effort (control)", async () => {
   const started = await start()
@@ -73,4 +74,4 @@ test("the same text typed in a session raises the effort (control)", async () =>
   const requests = await started.requests()
   expect(requests.length).toBeGreaterThan(0)
   expect(requests.every((request) => request.includes(SessionEffort.note))).toBe(true)
-}, 30_000)
+}, FLOW_STALL_LIMIT)

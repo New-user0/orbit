@@ -27,7 +27,7 @@ import {
   succeeded,
   setShowDelay
 } from "./fixture/trust-harness"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 test.each([50, 250, 700])(
   "orb flow run --trust runs a permissions: auto workflow on its default model when /api/show takes %i ms",
@@ -133,7 +133,7 @@ test("a YAML workflow that sets permissions to auto is not run in an untrusted f
     expect(plain.stderr).toContain(`${repository} is not trusted`)
     expect(plain.stderr).not.toContain("approves actions without asking you")
   }
-}, 480_000)
+}, stallLimit(51))
 
 test("a recorded run whose agents were set to approve is not run again by resume in an untrusted folder, and a trusted replay asks no model", async () => {
   const repository = await bare("recorded-approvals")
@@ -157,7 +157,7 @@ test("a recorded run whose agents were set to approve is not run again by resume
   expect(runs).toBe(before)
 
   succeeded(await orb(repository, ["flow", "resume", "--trust", "--standalone", id]))
-}, 360_000)
+}, stallLimit(30.58))
 
 test("a YAML workflow that names an agent is not run in an untrusted folder that holds nothing back, and runs with --trust", async () => {
   const repository = await bare("agent-named")
@@ -226,7 +226,7 @@ test("a YAML workflow that names an agent is not run in an untrusted folder that
   expect(replayed.stderr).not.toContain("is not trusted")
   expect(runs).toBe(settled)
   expect(await Bun.file(written).exists()).toBe(false)
-}, 480_000)
+}, stallLimit(40.04))
 
 // A file in a clone that picks a model replaces the --model the person passed, so a folder that holds nothing back must
 // not run it before it is trusted: the clone would choose what the person's money is spent on.
@@ -295,7 +295,7 @@ test("a workflow or suite that picks a model or a limit on attempts is not run i
   // The control: with --trust the file's model is the one that is asked, over the person's own --model.
   succeeded(await orb(repository, ["flow", "run", "--trust", "--model", model, "node.yaml"]))
   expect(askedFor.slice(asked)).toEqual(["pricey:70b"])
-}, 480_000)
+}, stallLimit(32.62))
 
 test("every agent that a run of a workflow is made as is one that the refusal lists, whichever node or member names it", async () => {
   const repository = await bare("agent-roles")
@@ -342,7 +342,7 @@ test("every agent that a run of a workflow is made as is one that the refusal li
   succeeded(await orb(repository, ["flow", "run", "--trust", "--standalone", file], user))
   expect([...askedAs].toSorted()).toEqual(["autopilot", "captain", "reviewer"])
   for (const agent of askedAs) expect(listed.map((item) => item[1])).toContain(agent)
-}, 360_000)
+}, CLI_STALL_LIMIT)
 
 test("a suite whose task has a judge that names an agent is not run in an untrusted folder that holds nothing back, and runs with --trust", async () => {
   const repository = await bare("agent-judges")
@@ -405,7 +405,7 @@ test("a suite whose task has a judge that names an agent is not run in an untrus
   expect(resumed.code).toBe(1)
   expect(resumed.stderr).toContain(`${repository} is not trusted`)
   expect(resumed.stderr).toContain("goes on from a run that the folder's run store")
-}, 480_000)
+}, stallLimit(27.52))
 
 test("a YAML workflow or a suite whose checks are empty defines no command, and keeps the check that orb run has", async () => {
   const empty = await bare("no-commands")
@@ -432,7 +432,7 @@ test("a YAML workflow or a suite whose checks are empty defines no command, and 
   succeeded(await orb(empty, ["flow", "run", "--trust", "--standalone", flowFile]))
   succeeded(await orb(empty, ["eval", suiteFile, "--trust", "--standalone"]))
   expect(runs).toBeGreaterThan(before)
-}, 360_000)
+}, stallLimit(21.18))
 
 // The code, the commands, the approvals and the agents are the file's, and the file can sit in a folder that the command
 // does not run in: a clone beside the repository, a download, a submodule. Each project is trusted on its own, so the
@@ -491,7 +491,7 @@ test("a workflow or suite module from another project's folder is not imported b
   succeeded(await orb(home, ["trust", "--standalone", away]))
   succeeded(await orb(home, ["flow", "run", "--standalone", flowModule.file]))
   expect(await Bun.file(flowModule.marker).exists()).toBe(true)
-}, 480_000)
+}, stallLimit(49.04))
 
 test("a workflow or suite that defines commands, approvals or agents in another project's folder is not run by a command that runs in a trusted one, and runs with --trust", async () => {
   const home = await trustedFolder("holder-defines-run")
@@ -607,7 +607,7 @@ test("resume and replay do not import a module from another project's folder, th
   succeeded(trustedReplay)
   expect(trustedReplay.stderr).toContain(`replay matches the recorded output of ${id}`)
   expect(await Bun.file(copy.marker).exists()).toBe(true)
-}, 480_000)
+}, stallLimit(48.98))
 
 test("a workflow in another folder of the trusted project, or in the home directory, is held to the trust of the project it is in", async () => {
   // A git repository shares one decision between its folders, so a workflow in a folder of it needs nothing more.
@@ -631,4 +631,4 @@ test("a workflow in another folder of the trusted project, or in the home direct
   expect(refused.stderr).toContain("--trust")
   expect(refused.stderr).not.toContain("Look the file over")
   succeeded(await orb(repository, ["flow", "run", "--trust", "--standalone", workflow]))
-}, 360_000)
+}, stallLimit(23.11))

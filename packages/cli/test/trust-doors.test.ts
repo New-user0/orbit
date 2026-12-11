@@ -113,7 +113,7 @@ test("orb --add-dir asks about an untrusted folder before anything runs, and run
 
   expect(ran.stdout).not.toContain("Trust this folder?")
   expect(runs).toBeGreaterThan(before)
-}, 300_000)
+}, stallLimit(22.68))
 
 // clients-ux-3-p2 (§2.9: the interface takes both flags through the overlay): in a trusted folder, the interface's private
 // server holds the --add-dir folder, which the model is told about among its working folders, and the appended text,

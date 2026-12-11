@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { serviceFixture } from "./fixture/service-fixture"
 import { waitForExit } from "./fixture/service-timing"
+import { CLIENT_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Service.ensure starts a second contender when the first has not registered within the spawn delay, which the tests'
 // sped-up timing makes 200 ms: a cold `bun` start on a loaded runner takes longer. The real service lets one contender
@@ -33,5 +34,5 @@ for (const mode of ["environment", "coordinated"]) {
     expect(settled).toBe("running")
     expect(running.map((child) => child.pid)).toEqual([info.pid])
     for (const child of [first, second]) if (child.pid !== info.pid) await waitForExit(child.pid)
-  }, 30_000)
+  }, CLIENT_STALL_LIMIT)
 }

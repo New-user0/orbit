@@ -11,7 +11,7 @@
   },
   "scripts": {
     "typecheck": "tsgo --noEmit",
-    "test": "bun ../../tools/test/run.ts --serial"
+    "test": "bun ../../tools/test/run.ts --serial --timeout 490000"
   },
   "dependencies": {
     "@orbit/client": "workspace:*",

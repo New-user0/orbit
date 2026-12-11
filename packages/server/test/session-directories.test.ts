@@ -14,9 +14,10 @@ import { TestLLM } from "../../ai/src/testing"
 import { countedPipe, folderSpellings } from "../../core/test/fixture/folder-spellings"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { createSession, modeFiles, type ModeServer, startModeServer } from "./fixture/mode-http"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Each row starts a server over a new git repository and runs up to three scripted prompts.
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 interface Folders {
   readonly root: string

@@ -17,8 +17,9 @@ import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { embeddedServer } from "./fixture/embedded"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 /** What an embedded server whose process is `probe` reports about bypass, and the mode its first session starts in. */
 const bypassOn = (probe: PermissionMode.Process) =>

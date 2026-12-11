@@ -6,6 +6,7 @@ import { Session } from "@orbit/schema/session"
 import { locationSpellings } from "../../core/test/fixture/location-spellings"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // A Location names a folder that is read and run in, so its name must mean one folder whoever reads it. The server's own
 // working folder is no base for it (owner, 2026-10-22: "one resolver, an explicit base, never `process.cwd()` on the
@@ -55,7 +56,7 @@ beforeAll(async () => {
   }
   reader.releaseLock()
   base = (JSON.parse(text.slice(0, text.indexOf("\n"))) as { url: string }).url
-}, 60_000)
+}, SERVER_STALL_LIMIT)
 
 afterAll(async () => {
   child?.stdin.end()
@@ -160,7 +161,7 @@ test("refuses a Location that is not an absolute folder at every door, and never
     [],
   )
   expect((await loaded()).filter((item) => item !== trap && item !== repo)).toEqual([])
-}, 120_000)
+}, SERVER_STALL_LIMIT)
 
 const answerOf = async (response: Response) => {
   const body = (await response.json().catch(() => null)) as { _tag?: string; field?: string } | unknown[] | null
@@ -202,7 +203,7 @@ test("revokes a stored grant only by a folder named absolutely, never by one rea
     `200 ${JSON.stringify([repo])}`,
   )
   expect(await list()).toEqual([])
-}, 120_000)
+}, SERVER_STALL_LIMIT)
 
 test("starts a terminal for a session the server does not know only in a folder named absolutely", async () => {
   const create = async (cwd: string, sessionID: string = Session.ID.create()) =>
@@ -227,7 +228,7 @@ test("starts a terminal for a session the server does not know only in a folder 
   const sessionID = ((await owned.json()) as { data: { id: string } }).data.id
   expect(await create(".", sessionID)).toStartWith("503 ServiceUnavailableError")
   expect(await create("a".repeat(40_000), sessionID)).toBe("400 InvalidRequestError cwd")
-}, 120_000)
+}, SERVER_STALL_LIMIT)
 
 // Windows reads a name relative to a drive (`C:x`, `C:.`) from the reading process's own folder on that drive. With the
 // session on a drive made from the server's folder, and the server in `cwd-trap` on its own drive, such a name for the
@@ -270,5 +271,5 @@ test.skipIf(process.platform !== "win32")(
       await runProgram(["subst", drive, "/D"])
     }
   },
-  120_000,
+  SERVER_STALL_LIMIT,
 )
