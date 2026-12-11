@@ -39,8 +39,10 @@ export interface Setup {
   readonly permissions?: PermissionSchema.Ruleset
   /** The session's agent (`build` when not given). */
   readonly agent?: string
-  /** The folder the session starts in, relative to the root (`repo` when not given). */
+  /** The folder the session starts in, relative to the root or absolute (`repo` when not given). */
   readonly directory?: string
+  /** Orbit's temporary folder, relative to the root (the system's when not given). */
+  readonly tmp?: string
   /** The home folder, relative to the root (`home` when not given). */
   readonly home?: string
   /** The global config folder, relative to the root (`config` when not given). */
@@ -95,6 +97,7 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
               data: path.join(root, "data"),
               state: path.join(root, "state"),
               cache: path.join(root, "cache"),
+              ...(setup.tmp === undefined ? {} : { tmp: path.join(root, setup.tmp) }),
             }),
           ),
           ...(setup.watch ? [Watcher.node.replace(Watcher.testLayer)] : []),
@@ -107,7 +110,7 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     scope,
   )
   const sessions = Context.get(context, Session.Service)
-  const directory = AbsolutePath.make(path.join(root, setup.directory ?? "repo"))
+  const directory = AbsolutePath.make(path.resolve(root, setup.directory ?? "repo"))
   const created = yield* sessions.create({
     location: Location.Ref.make({ directory }),
     // A title, so that no title request reaches the scripted model.

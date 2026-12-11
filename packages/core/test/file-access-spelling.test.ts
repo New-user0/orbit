@@ -24,6 +24,52 @@ import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
+/**
+ * The recorded calls (`method path`) other than `readLink` that name `link` or a path below it: any of them follows the
+ * link and opens the share it leads to.
+ */
+const callsPast = (calls: readonly string[], link: string) => {
+  const at = link.toLowerCase()
+  return calls.filter((call) => {
+    const [method, ...rest] = call.split(" ")
+    const file = rest.join(" ").toLowerCase()
+    return method !== "readLink" && (file === at || file.startsWith(at + path.sep))
+  })
+}
+
+// permissions-3a test 17 (FU-M3-002): the filter above finds a call that names the link in any spelling the file
+// system takes for it: either separator, any case, a `\\?\` or `\\.\` prefix and a trailing separator, so a call that
+// spells the link another way cannot slip past the "only readLink" assertions. `readLink` itself and a sibling whose
+// name only starts with the link's are not found. On the base it compared the lower-case, backslash form only.
+// Mutation: filter on the lower-case backslash form only; a forward-slash row must fail.
+describe("callsPast", () => {
+  const link = process.platform === "win32" ? "C:\\work\\project\\shared0" : "/work/project/shared0"
+  const windowsOnly = process.platform === "win32"
+  const rows: ReadonlyArray<readonly [string, boolean]> = [
+    [`stat ${link}`, true],
+    [`stat ${link}${path.sep}a.txt`, true],
+    [`readLink ${link}`, false],
+    [`stat ${link}x${path.sep}a.txt`, false],
+    [`stat ${link}${path.sep}`, true],
+    ...(windowsOnly
+      ? ([
+          [`stat ${link.toUpperCase()}`, true],
+          [`stat ${link.replaceAll("\\", "/")}`, true],
+          [`stat ${link.replaceAll("\\", "/")}/a.txt`, true],
+          [`readDirectory ${link.replaceAll("\\", "/").toUpperCase()}/sub`, true],
+          [`stat \\\\?\\${link}\\a.txt`, true],
+          [`stat \\\\.\\${link}`, true],
+          [`stat //?/${link.replaceAll("\\", "/")}`, true],
+          [`stat ${link.replace("\\project", "/project")}\\a.txt`, true],
+        ] as const)
+      : []),
+  ]
+  for (const [call, found] of rows)
+    it.effect(`${found ? "finds" : "leaves"} ${JSON.stringify(call)}`, () =>
+      Effect.sync(() => expect(callsPast([call], link)).toEqual(found ? [call] : [])),
+    )
+})
+
 const provideProject = (directory: string, trusted: boolean, recorded?: ReturnType<typeof recordedFileSystem>) =>
   Effect.provide(
     AppNodeBuilder.build(LayerNode.group([FileAccess.node, Location.node, ProjectTrust.node]), [
@@ -39,44 +85,45 @@ const provideProject = (directory: string, trusted: boolean, recorded?: ReturnTy
 // The project with a folder `secret` and a link `docs` to a folder outside, and the other spellings of its folder that
 // this machine has: a link to it from outside (every platform) and the system junctions of Windows. The rows that go
 // through those spellings make the project where the junctions lead to it (`spelled`; fixture/legacy-junction.ts).
-const layout = (spelled = false) => Effect.gen(function* () {
-  const tmp = (yield* tmpdirScoped(undefined, spelled ? junctionTemporary() : undefined)).path
-  const project = path.join(tmp, "workspace-project")
-  const outside = path.join(tmp, "outside")
-  yield* Effect.promise(async () => {
-    await fs.mkdir(path.join(project, "secret"), { recursive: true })
-    await fs.mkdir(outside)
-    await fs.writeFile(path.join(project, "secret", "key.txt"), "key")
-    await fs.writeFile(path.join(outside, "notes.md"), "outside")
-    await fs.symlink(outside, path.join(project, "docs"), "junction")
-    await fs.symlink(project, path.join(tmp, "alias"), "junction")
-  })
-  // The 8.3 short names of the project's folder, and of it and the folders above it. Only where the volume makes them.
-  const shortened = shortPath(project) ?? project
-  const short =
-    shortened === project
-      ? []
-      : [
-          { name: "the short name of the project's folder", spelled: path.join(tmp, path.basename(shortened)) },
-          { name: "the short name of the project's folder and the ones above it", spelled: shortened },
-        ]
-  const spellings = [
-    { name: "a link to the project", spelled: path.join(tmp, "alias") },
-    ...junctionSpellings(project),
-    ...short,
-  ]
-  const existing = yield* Effect.promise(() =>
-    Promise.all(
-      spellings.map((item) =>
-        fs.stat(item.spelled).then(
-          () => [item],
-          () => [],
+const layout = (spelled = false) =>
+  Effect.gen(function* () {
+    const tmp = (yield* tmpdirScoped(undefined, spelled ? junctionTemporary() : undefined)).path
+    const project = path.join(tmp, "workspace-project")
+    const outside = path.join(tmp, "outside")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(path.join(project, "secret"), { recursive: true })
+      await fs.mkdir(outside)
+      await fs.writeFile(path.join(project, "secret", "key.txt"), "key")
+      await fs.writeFile(path.join(outside, "notes.md"), "outside")
+      await fs.symlink(outside, path.join(project, "docs"), "junction")
+      await fs.symlink(project, path.join(tmp, "alias"), "junction")
+    })
+    // The 8.3 short names of the project's folder, and of it and the folders above it. Only where the volume makes them.
+    const shortened = shortPath(project) ?? project
+    const short =
+      shortened === project
+        ? []
+        : [
+            { name: "the short name of the project's folder", spelled: path.join(tmp, path.basename(shortened)) },
+            { name: "the short name of the project's folder and the ones above it", spelled: shortened },
+          ]
+    const spellings = [
+      { name: "a link to the project", spelled: path.join(tmp, "alias") },
+      ...junctionSpellings(project),
+      ...short,
+    ]
+    const existing = yield* Effect.promise(() =>
+      Promise.all(
+        spellings.map((item) =>
+          fs.stat(item.spelled).then(
+            () => [item],
+            () => [],
+          ),
         ),
       ),
-    ),
-  )
-  return { project, outside, spellings: existing.flat() }
-})
+    )
+    return { project, outside, spellings: existing.flat() }
+  })
 
 // The rows that build their project with `layout(true)` keep it where the legacy junctions lead, which on Windows CI is
 // the runner's C: disk (fixture/legacy-junction.ts). That disk stops answering for up to 23 s at a time, so each such row
@@ -85,35 +132,37 @@ const layout = (spelled = false) => Effect.gen(function* () {
 const JUNCTION_ROW_LIMIT = CORE_STALL_LIMIT
 
 describe("FileAccess for another spelling of the project's folder", () => {
-  it.live("decides every spelling as the project's own name, and follows a repository link below it", () =>
-    Effect.gen(function* () {
-      const { project, outside, spellings } = yield* layout(true)
-      yield* Effect.gen(function* () {
-        const access = yield* FileAccess.Service
-        for (const spelling of spellings) {
-          const key = yield* access.resolve({ path: path.join(spelling.spelled, "secret", "key.txt") })
-          expect([spelling.name, key.absolute, key.resource, key.externalDirectory]).toEqual([
-            spelling.name,
-            AbsolutePath.make(path.join(project, "secret", "key.txt")),
-            "secret/key.txt",
-            undefined,
-          ])
-          // A file that is not there yet, in a folder that is not either.
-          const created = yield* access.resolve({ path: path.join(spelling.spelled, "secret", "new", "a.txt") })
-          expect([spelling.name, created.resource]).toEqual([spelling.name, "secret/new/a.txt"])
-          // The link of the repository leads out, as it does for the plain spelling.
-          for (const name of ["notes.md", "new.md"]) {
-            const through = yield* access.resolve({ path: path.join(spelling.spelled, "docs", name) })
-            expect([spelling.name, through.place, through.externalDirectory?.escaped]).toEqual([
+  it.live(
+    "decides every spelling as the project's own name, and follows a repository link below it",
+    () =>
+      Effect.gen(function* () {
+        const { project, outside, spellings } = yield* layout(true)
+        yield* Effect.gen(function* () {
+          const access = yield* FileAccess.Service
+          for (const spelling of spellings) {
+            const key = yield* access.resolve({ path: path.join(spelling.spelled, "secret", "key.txt") })
+            expect([spelling.name, key.absolute, key.resource, key.externalDirectory]).toEqual([
               spelling.name,
-              AbsolutePath.make(path.join(outside, name)),
-              true,
+              AbsolutePath.make(path.join(project, "secret", "key.txt")),
+              "secret/key.txt",
+              undefined,
             ])
-            expect(through.absolute).toBe(AbsolutePath.make(path.join(project, "docs", name)))
+            // A file that is not there yet, in a folder that is not either.
+            const created = yield* access.resolve({ path: path.join(spelling.spelled, "secret", "new", "a.txt") })
+            expect([spelling.name, created.resource]).toEqual([spelling.name, "secret/new/a.txt"])
+            // The link of the repository leads out, as it does for the plain spelling.
+            for (const name of ["notes.md", "new.md"]) {
+              const through = yield* access.resolve({ path: path.join(spelling.spelled, "docs", name) })
+              expect([spelling.name, through.place, through.externalDirectory?.escaped]).toEqual([
+                spelling.name,
+                AbsolutePath.make(path.join(outside, name)),
+                true,
+              ])
+              expect(through.absolute).toBe(AbsolutePath.make(path.join(project, "docs", name)))
+            }
           }
-        }
-      }).pipe(provideProject(project, false))
-    }),
+        }).pipe(provideProject(project, false))
+      }),
     JUNCTION_ROW_LIMIT,
   )
 
@@ -143,50 +192,59 @@ describe("FileAccess for another spelling of the project's folder", () => {
     JUNCTION_ROW_LIMIT,
   )
 
-  it.live("follows the link of a trusted project as for the plain spelling: the question is for the folder it leads to", () =>
-    Effect.gen(function* () {
-      const { project, outside, spellings } = yield* layout(true)
-      yield* Effect.gen(function* () {
-        const access = yield* FileAccess.Service
-        for (const spelling of spellings) {
-          const through = yield* access.resolve({ path: path.join(spelling.spelled, "docs", "notes.md") })
-          // Not marked as an escape: the owner trusted the folder, so Orbit's own allows still apply.
-          expect([spelling.name, through.place, through.externalDirectory?.directory, through.externalDirectory?.escaped]).toEqual([
-            spelling.name,
-            AbsolutePath.make(path.join(outside, "notes.md")),
-            AbsolutePath.make(outside),
-            undefined,
-          ])
-        }
-      }).pipe(provideProject(project, true))
-    }),
+  it.live(
+    "follows the link of a trusted project as for the plain spelling: the question is for the folder it leads to",
+    () =>
+      Effect.gen(function* () {
+        const { project, outside, spellings } = yield* layout(true)
+        yield* Effect.gen(function* () {
+          const access = yield* FileAccess.Service
+          for (const spelling of spellings) {
+            const through = yield* access.resolve({ path: path.join(spelling.spelled, "docs", "notes.md") })
+            // Not marked as an escape: the owner trusted the folder, so Orbit's own allows still apply.
+            expect([
+              spelling.name,
+              through.place,
+              through.externalDirectory?.directory,
+              through.externalDirectory?.escaped,
+            ]).toEqual([
+              spelling.name,
+              AbsolutePath.make(path.join(outside, "notes.md")),
+              AbsolutePath.make(outside),
+              undefined,
+            ])
+          }
+        }).pipe(provideProject(project, true))
+      }),
     JUNCTION_ROW_LIMIT,
   )
 
-  it.live("meets a person's deny and ask rules under the project's own name for every spelling", () =>
-    Effect.gen(function* () {
-      const { project, spellings } = yield* layout(true)
-      const rules = [
-        { action: "Read", resource: "*", effect: "allow" },
-        { action: "Read", resource: "secret/*", effect: "deny" },
-        { action: "Read", resource: "secret/new/*", effect: "ask" },
-      ] satisfies Permission.Ruleset
-      yield* Effect.gen(function* () {
-        const access = yield* FileAccess.Service
-        for (const spelling of spellings)
-          for (const [file, effect] of [
-            ["secret/key.txt", "deny"],
-            ["secret/new/a.txt", "ask"],
-          ] as const) {
-            const target = yield* access.resolve({ path: path.join(spelling.spelled, file) })
-            expect([spelling.name, file, Permission.evaluate("Read", target.resource, rules).effect]).toEqual([
-              spelling.name,
-              file,
-              effect,
-            ])
-          }
-      }).pipe(provideProject(project, false))
-    }),
+  it.live(
+    "meets a person's deny and ask rules under the project's own name for every spelling",
+    () =>
+      Effect.gen(function* () {
+        const { project, spellings } = yield* layout(true)
+        const rules = [
+          { action: "Read", resource: "*", effect: "allow" },
+          { action: "Read", resource: "secret/*", effect: "deny" },
+          { action: "Read", resource: "secret/new/*", effect: "ask" },
+        ] satisfies Permission.Ruleset
+        yield* Effect.gen(function* () {
+          const access = yield* FileAccess.Service
+          for (const spelling of spellings)
+            for (const [file, effect] of [
+              ["secret/key.txt", "deny"],
+              ["secret/new/a.txt", "ask"],
+            ] as const) {
+              const target = yield* access.resolve({ path: path.join(spelling.spelled, file) })
+              expect([spelling.name, file, Permission.evaluate("Read", target.resource, rules).effect]).toEqual([
+                spelling.name,
+                file,
+                effect,
+              ])
+            }
+        }).pipe(provideProject(project, false))
+      }),
     JUNCTION_ROW_LIMIT,
   )
 
@@ -269,15 +327,10 @@ describe("FileAccess for another spelling of the project's folder", () => {
             expect([link.name, sharesTouched(recorded.touched)]).toEqual([link.name, []])
             // A call on the link's own path follows the link and opens the share, which `sharesTouched` cannot see
             // (its path is a drive path), so only `readLink` may name the link or a path below it.
-            const at = path.join(project, `shared${index}`).toLowerCase()
-            expect([
+            expect([link.name, callsPast(recorded.calls, path.join(project, `shared${index}`))]).toEqual([
               link.name,
-              recorded.calls.filter((call) => {
-                const [method, ...rest] = call.split(" ")
-                const file = rest.join(" ").toLowerCase()
-                return method !== "readLink" && (file === at || file.startsWith(at + path.sep))
-              }),
-            ]).toEqual([link.name, []])
+              [],
+            ])
           }
         }).pipe(provideProject(project, false, recorded))
       }),
@@ -309,14 +362,7 @@ describe("FileAccess for another spelling of the project's folder", () => {
           expect(failure).toMatchObject({ code: "file.spelling" })
           expect(sharesTouched(recorded.touched)).toEqual([])
           // Only `readLink` may name the link or a path below it: any other call follows it and opens the share.
-          const at = path.join(project, "shared").toLowerCase()
-          expect(
-            recorded.calls.filter((call) => {
-              const [method, ...rest] = call.split(" ")
-              const file = rest.join(" ").toLowerCase()
-              return method !== "readLink" && (file === at || file.startsWith(at + path.sep))
-            }),
-          ).toEqual([])
+          expect(callsPast(recorded.calls, path.join(project, "shared"))).toEqual([])
         }).pipe(provideProject(project, false, recorded))
         // The owner trusted the folder: its link is followed as the reference follows one, but a share is asked about
         // before anything is opened, as a folder outside the project is, and the place is not read to draw the question.

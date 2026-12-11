@@ -7,6 +7,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Layer } from "effect"
 import { FSUtil } from "../src/fs-util.js"
 import { xdgBase } from "../src/path.js"
+import { shortPath } from "../../core/test/fixture/short-name.js"
 
 const windows = process.platform === "win32"
 
@@ -52,23 +53,26 @@ describe("FSUtil.resolveFrom on Windows spellings", () => {
 
 // The shell analysis asks for a platform that is not the host's, so Windows rules run on any host and POSIX rules on Windows.
 describe("FSUtil.resolveFrom with an injected platform", () => {
-  const rows: ReadonlyArray<readonly [platform: NodeJS.Platform, directory: string, input: string, expected: string]> = [
-    ["win32", "C:\\work", "/c/Users/u/x", "C:\\Users\\u\\x"],
-    ["win32", "C:\\work", "/cygdrive/d/x", "D:\\x"],
-    ["win32", "C:\\work", "/mnt/c/x", "C:\\x"],
-    ["win32", "C:\\work", "\\\\?\\C:\\x", "C:\\x"],
-    ["win32", "C:\\work", "x. ", "C:\\work\\x"],
-    ["win32", "C:\\work", "~/x", "C:\\Users\\u\\x"],
-    ["win32", "C:\\work", "..\\..\\x", "C:\\x"],
-    ["linux", "/work", "/c/Users/u/x", "/c/Users/u/x"],
-    ["linux", "/work", "x. ", "/work/x. "],
-    ["linux", "/work", "~/x", "/home/u/x"],
-    ["linux", "/work", "a/../../x", "/x"],
-    ["darwin", "/work", "//srv/x", "/srv/x"],
-  ]
+  const rows: ReadonlyArray<readonly [platform: NodeJS.Platform, directory: string, input: string, expected: string]> =
+    [
+      ["win32", "C:\\work", "/c/Users/u/x", "C:\\Users\\u\\x"],
+      ["win32", "C:\\work", "/cygdrive/d/x", "D:\\x"],
+      ["win32", "C:\\work", "/mnt/c/x", "C:\\x"],
+      ["win32", "C:\\work", "\\\\?\\C:\\x", "C:\\x"],
+      ["win32", "C:\\work", "x. ", "C:\\work\\x"],
+      ["win32", "C:\\work", "~/x", "C:\\Users\\u\\x"],
+      ["win32", "C:\\work", "..\\..\\x", "C:\\x"],
+      ["linux", "/work", "/c/Users/u/x", "/c/Users/u/x"],
+      ["linux", "/work", "x. ", "/work/x. "],
+      ["linux", "/work", "~/x", "/home/u/x"],
+      ["linux", "/work", "a/../../x", "/x"],
+      ["darwin", "/work", "//srv/x", "/srv/x"],
+    ]
   for (const [platform, directory, input, expected] of rows)
     test(`${platform} resolves ${JSON.stringify(input)}`, () => {
-      expect(FSUtil.resolveFrom(directory, input, platform === "win32" ? "C:\\Users\\u" : "/home/u", platform)).toBe(expected)
+      expect(FSUtil.resolveFrom(directory, input, platform === "win32" ? "C:\\Users\\u" : "/home/u", platform)).toBe(
+        expected,
+      )
     })
 
   test("windowsPath and windowsTrim take the platform too", () => {
@@ -142,6 +146,43 @@ describe("FSUtil.real", () => {
       expect(await answer(path.join(root, "missing", "deeper"))).toBeUndefined()
       expect(await answer(path.join(root, "a".repeat(40_000)))).toBe("error")
       if (process.platform === "win32") expect(await answer(folder.toUpperCase())).toBe(folder)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+// permissions-3a test 13 (FU-M3-125): `FSUtil.Service.resolve` gives the long name of each part of a path, as the sync
+// `FSUtil.resolve` does, so trust and containment code that compares what it resolved with a project folder never meets a
+// folder under its 8.3 short name as another folder. On the base it answers with the platform `realPath`, which keeps
+// the short names it was given. Mutation: revert to `realPath`; the short rows must fail. Windows only: elsewhere there
+// are no short names, and on a Windows volume that makes none the row fails visibly rather than pass.
+describe("FSUtil.Service.resolve", () => {
+  ;(windows ? test : test.skip)("resolve gives long names", async () => {
+    const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), "fs-long-")))
+    try {
+      const folder = path.join(root, "a-long-folder-name", "another-long-folder")
+      const file = path.join(folder, "a-long-file-name.txt")
+      await mkdir(folder, { recursive: true })
+      await Bun.write(file, "x")
+      const resolve = (spelled: string) =>
+        Effect.runPromise(
+          FSUtil.Service.use((fs) => fs.resolve(spelled)).pipe(
+            Effect.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))),
+          ),
+        )
+      const short = shortPath(file)
+      const shortFolder = shortPath(folder)
+      expect([short === undefined || short === file, shortFolder === undefined || shortFolder === folder]).toEqual([
+        false,
+        false,
+      ])
+      expect(await resolve(short!)).toBe(file)
+      expect(await resolve(shortFolder!)).toBe(folder)
+      // A name below a short folder that is not there yet keeps its own spelling, under the folder's long name.
+      expect(await resolve(path.join(shortFolder!, "missing.txt"))).toBe(path.join(folder, "missing.txt"))
+      // The control: a long path is given back as it is.
+      expect(await resolve(file)).toBe(file)
     } finally {
       await rm(root, { recursive: true, force: true })
     }

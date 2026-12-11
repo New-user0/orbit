@@ -28,6 +28,8 @@ import { ShellParse } from "@orbit/core/shell/parse"
 import { eq } from "drizzle-orm"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { read, replace, step, token, tokenFiles } from "./lib/path-rules"
+import { runner, slashed } from "./lib/permission-runner"
 
 const current = Layer.succeed(
   Location.Service,
@@ -373,12 +375,21 @@ describe("Permission", () => {
     Effect.gen(function* () {
       yield* setup()
       const saved = yield* PermissionSaved.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "bash", resources: ["env *", "ls *", "FOO=1 PATH=. ls"] })
+      yield* saved.add({
+        projectID: Project.ID.global,
+        action: "bash",
+        resources: ["env *", "ls *", "FOO=1 PATH=. ls"],
+      })
       const service = yield* Permission.Service
       // Controls: the wildcard grants still lift commands that do not steer, and the exact text lifts itself.
       expect((yield* service.ask(assertion({ action: "bash", resources: ["env A=1 ls"] }))).effect).toBe("allow")
       expect((yield* service.ask(assertion({ action: "bash", resources: ["FOO=1 PATH=. ls"] }))).effect).toBe("allow")
-      for (const [index, resource] of ["env PATH=. ls", "env -i A=1 ls", "FOO=1 PATH=./b ls", "env LD_PRELOAD=./x.so ls"].entries()) {
+      for (const [index, resource] of [
+        "env PATH=. ls",
+        "env -i A=1 ls",
+        "FOO=1 PATH=./b ls",
+        "env LD_PRELOAD=./x.so ls",
+      ].entries()) {
         const asked = yield* service.ask(
           assertion({ id: Permission.ID.create(`per_steer${index}`), action: "bash", resources: [resource] }),
         )
@@ -1458,7 +1469,8 @@ describe("Permission under managed settings", () => {
     },
     {
       name: "a session ask rule",
-      arrange: () => setup().pipe(Effect.andThen(sessionRules([{ action: "Read", resource: "secrets/*", effect: "ask" }]))),
+      arrange: () =>
+        setup().pipe(Effect.andThen(sessionRules([{ action: "Read", resource: "secrets/*", effect: "ask" }]))),
       resources: ["secrets/key"],
       effect: "ask",
     },
@@ -1522,37 +1534,35 @@ describe("Permission under managed settings", () => {
       effect: "ask",
     },
   ])
-    it.effect(`a managed external_directory allow over the production defaults and ${row.name} gives ${row.effect}`, () =>
-      Effect.gen(function* () {
-        yield* setup()
-        const agents = yield* Agent.Service
-        yield* agents.transform((editor) =>
-          {
+    it.effect(
+      `a managed external_directory allow over the production defaults and ${row.name} gives ${row.effect}`,
+      () =>
+        Effect.gen(function* () {
+          yield* setup()
+          const agents = yield* Agent.Service
+          yield* agents.transform((editor) => {
             // `setup` emptied the agent's rules; a new agent starts from the production defaults.
             editor.remove(Agent.ID.make("test"))
             editor.update(Agent.ID.make("test"), (agent) => {
               agent.permissions.push(...row.extra)
             })
-          },
-        )
-        yield* managed({ rules: [{ action: "external_directory", resource: "/shared/*", effect: "allow" }] })
-        const service = yield* Permission.Service
-        expect(yield* service.ask(outsideFile())).toMatchObject({ effect: row.effect })
-        // A place the managed rule does not name stays a question.
-        expect(yield* service.ask(outsideFile("/elsewhere/x.txt"))).toMatchObject({ effect: "ask" })
-      }),
+          })
+          yield* managed({ rules: [{ action: "external_directory", resource: "/shared/*", effect: "allow" }] })
+          const service = yield* Permission.Service
+          expect(yield* service.ask(outsideFile())).toMatchObject({ effect: row.effect })
+          // A place the managed rule does not name stays a question.
+          expect(yield* service.ask(outsideFile("/elsewhere/x.txt"))).toMatchObject({ effect: "ask" })
+        }),
     )
 
   it.effect("a managed external_directory allow does not lift a place that a link leads out to, nor a .env ask", () =>
     Effect.gen(function* () {
       yield* setup()
       const agents = yield* Agent.Service
-      yield* agents.transform((editor) =>
-        {
-          editor.remove(Agent.ID.make("test"))
-          editor.update(Agent.ID.make("test"), () => {})
-        },
-      )
+      yield* agents.transform((editor) => {
+        editor.remove(Agent.ID.make("test"))
+        editor.update(Agent.ID.make("test"), () => {})
+      })
       yield* managed({
         rules: [
           { action: "external_directory", resource: "/shared/*", effect: "allow" },
@@ -1561,7 +1571,9 @@ describe("Permission under managed settings", () => {
       })
       const service = yield* Permission.Service
       expect(
-        yield* service.ask(assertion({ ...next(), action: "external_directory", resources: ["/shared/*"], escaped: ["/shared/*"] })),
+        yield* service.ask(
+          assertion({ ...next(), action: "external_directory", resources: ["/shared/*"], escaped: ["/shared/*"] }),
+        ),
       ).toMatchObject({ effect: "ask" })
       expect(yield* service.ask(read(["prod.env"]))).toMatchObject({ effect: "ask" })
     }),
@@ -1796,9 +1808,9 @@ describe("Permission under managed settings", () => {
           { action: "Edit", resource: `${sessionDirectory.replaceAll("\\", "/")}/.orbit/plans/*`, effect: "allow" },
         ])
         const service = yield* Permission.Service
-        expect(
-          yield* service.ask(assertion({ ...next(), action: "Edit", resources: [row.resource] })),
-        ).toMatchObject({ effect: row.effect })
+        expect(yield* service.ask(assertion({ ...next(), action: "Edit", resources: [row.resource] }))).toMatchObject({
+          effect: row.effect,
+        })
       }),
     )
 
@@ -1982,9 +1994,19 @@ describe("Permission under managed network settings", () => {
     ["an IPv4 entry and its compatible spelling", "203.0.113.5", "http://[::203.0.113.5]/", true],
     ["an IPv4 entry and its translated spelling", "203.0.113.5", "http://[::ffff:0:203.0.113.5]/", true],
     ["an IPv4 entry and its NAT64 spelling", "203.0.113.5", "http://[64:ff9b::203.0.113.5]/", true],
-    ["an IPv4 entry and the shorthand of its mapped spelling", "203.0.113.5", "http://[0:0:0:0:0:ffff:cb00:7105]/", true],
+    [
+      "an IPv4 entry and the shorthand of its mapped spelling",
+      "203.0.113.5",
+      "http://[0:0:0:0:0:ffff:cb00:7105]/",
+      true,
+    ],
     ["a mapped entry and the dotted URL", ManagedNetwork.pattern("[::ffff:203.0.113.5]")!, "http://203.0.113.5/", true],
-    ["a NAT64 entry and the mapped URL", ManagedNetwork.pattern("[64:ff9b::203.0.113.5]")!, "http://[::ffff:203.0.113.5]/", true],
+    [
+      "a NAT64 entry and the mapped URL",
+      ManagedNetwork.pattern("[64:ff9b::203.0.113.5]")!,
+      "http://[::ffff:203.0.113.5]/",
+      true,
+    ],
     ["an IPv4 entry does not cover another address mapped", "203.0.113.5", "http://[::ffff:203.0.113.6]/", false],
     ["an IPv4 entry does not cover the address in a 6to4 prefix", "203.0.113.5", "http://[2002:cb00:7105::]/", false],
     ["the IPv6 loopback is no IPv4 address", "0.0.0.1", "http://[::1]/", false],
@@ -2098,7 +2120,9 @@ describe("Permission.denied", () => {
 
       yield* managed({ rules: [], restrictions: { network: { denied_domains: ["evil.example"] } } })
       expect(yield* service.denied(assertion({ action: "WebFetch", resources: ["https://evil.example/x"] }))).toBe(true)
-      expect(yield* service.denied(assertion({ action: "WebFetch", resources: ["https://fine.example/x"] }))).toBe(false)
+      expect(yield* service.denied(assertion({ action: "WebFetch", resources: ["https://fine.example/x"] }))).toBe(
+        false,
+      )
     }),
   )
 
@@ -2219,4 +2243,73 @@ describe("Permission.allowed", () => {
       yield* service.reply({ requestID: written.id, reply: "reject" })
     }),
   )
+})
+
+// permissions-3a test 18 (FU-M3-064): the absolute-place table above, with the resource each call names made by the real
+// `FileAccess.resolve` rather than written by hand. A prompt admitted through `Session.prompt` runs a Read and a Write
+// of the home key through the real `SessionRunner`, tools, `FileAccess` and `Permission`; the session starts in `repo/pkg/sub`
+// below the project's root `repo`, so a resource relative to the session folder and one relative to the root differ.
+// The person's rule is written with `~`, `$HOME` or the absolute path, expanded as the config loader expands it, as a
+// deny and as an ask. Mutation: make `FileAccess` ask relative to the project root; the rows of the first two homes
+// must fail.
+describe("the absolute-place table through FileAccess.resolve", () => {
+  // The runner builds its own server, so these rows run without the layer the rows above share.
+  const live = testEffect(Layer.empty)
+  const homes = [
+    { name: "the home folder", home: "repo/pkg/sub", file: ".ssh/id_rsa" },
+    { name: "a folder under a repository at home", home: "repo/pkg", file: "../.ssh/id_rsa" },
+    { name: "a folder outside home", home: "elsewhere", file: undefined },
+  ] as const
+  for (const where of homes)
+    live.live(
+      `denies and asks about a Read and a Write of the home key for ~, $HOME and the absolute path when the session is in ${where.name}`,
+      () =>
+        Effect.gen(function* () {
+          const key = `${where.home}/.ssh/id_rsa`
+          const s = yield* runner({
+            home: where.home,
+            directory: "repo/pkg/sub",
+            files: { ...tokenFiles([key]), "repo/pkg/sub/keep.txt": "keep\n" },
+            permissions: [{ action: "external_directory", resource: "*", effect: "allow" }],
+          })
+          const home = path.join(s.root, ...where.home.split("/"))
+          const secret = path.join(home, ".ssh", "id_rsa")
+          const named = where.file ?? secret
+          const seen: Array<readonly [string, string, string, string]> = []
+          for (const tool of ["Read", "Edit"] as const)
+            for (const spelling of ["~/.ssh/*", "$HOME/.ssh/*", `${slashed(path.join(home, ".ssh"))}/*`])
+              for (const effect of ["deny", "ask"] as const) {
+                const id = `${tool}-${seen.length}`
+                const rules = ConfigPermissionExpand.expandPermissions(
+                  [{ action: tool, resource: spelling, effect }],
+                  home,
+                )
+                const answer = yield* Effect.scoped(
+                  Effect.gen(function* () {
+                    yield* replace(s, () => true, rules)
+                    yield* Effect.promise(() => Bun.write(secret, `${token(key)}\n${id}\n`))
+                    // A Write is an Edit to the rules; it makes a new key beside the secret, named as the Read names it.
+                    const made = named.replace("id_rsa", `${id}.pub`)
+                    return (yield* step(s, [
+                      tool === "Read"
+                        ? read(id, named, token(key))
+                        : {
+                            id,
+                            name: "Write",
+                            input: { file_path: made, content: "key\n" },
+                            wrote: path.resolve(s.directory, made),
+                          },
+                    ]))[id]!
+                  }),
+                )
+                seen.push([
+                  tool,
+                  spelling.startsWith("/") || /^[A-Za-z]:/.test(spelling) ? "absolute" : spelling,
+                  effect,
+                  answer,
+                ])
+              }
+          expect(seen).toEqual(seen.map((row) => [row[0], row[1], row[2], row[2] === "deny" ? "refused" : "asked"]))
+        }),
+    )
 })

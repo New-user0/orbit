@@ -31,6 +31,8 @@ import { location } from "./fixture/location"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { read, replace, step } from "./lib/path-rules"
+import { runner } from "./lib/permission-runner"
 import { insertSession } from "./lib/session-row"
 import { agentHost, host } from "./plugin/host"
 
@@ -906,6 +908,57 @@ describe("the allows for a temporary folder that is not the user's own", () => {
         }).pipe(provide(l.project, { tmp, data: l.data, config: l.config }, true))
         expect(rules.some((rule) => rule.resource === path.join(tmp, "*"))).toBe(false)
         expect(rules.some((rule) => rule.origin?.mark === "scratchpad")).toBe(false)
+      }),
+    timeout,
+  )
+})
+
+// permissions-3a test 16 (§4.0 P16, D10, FU-M4-069): the reference checks no link count or file identity anywhere it
+// collects the paths of a call, so a hard link is a file of its own: a hard link in the scratchpad to a file outside it is
+// edited under the scratchpad's allow without a question, and the file outside changes, as in the reference. Through the
+// runner: a prompt admitted through `Session.prompt`, the real `SessionRunner`, Edit tool, `FileAccess` and `Permission`,
+// with the agent's allow of everything taken out so that the scratchpad's allow (sweep-m6-a-session-p1, ownership row 45)
+// decides. The control edits the outside file by its own name, which the allow does not decide, and is asked about.
+// Mutation: add a link-count check to the scratchpad's allow; the hard-link row then asks.
+describe("a hard link in the scratchpad", () => {
+  const everything = (rule: Permission.Rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow"
+  it.live(
+    "a hard link in the scratchpad is decided as the reference does",
+    () =>
+      Effect.gen(function* () {
+        // The session lets a call outside the project past the folder question, so that only the Edit rules decide.
+        const s = yield* runner({
+          tmp: "tmp",
+          files: { "outside/target.txt": "OUTSIDE-ORIGINAL\n" },
+          permissions: [{ action: "external_directory", resource: "*", effect: "allow" }],
+        })
+        const target = path.join(s.root, "outside", "target.txt")
+        const scratch = path.join(s.root, "tmp", "sessions", s.sessionID)
+        // The folders on the way are this user's own and closed to others, as the scratchpad makes them.
+        yield* Effect.promise(() => fs.mkdir(scratch, { recursive: true, mode: 0o700 }))
+        const linked = path.join(scratch, "linked.txt")
+        yield* Effect.promise(() => fs.link(target, linked))
+        // The Edit tool changes a file only once it has been read, with every rule of the agent in force.
+        expect(yield* step(s, [read("read-linked", linked, "OUTSIDE-ORIGINAL")])).toEqual({ "read-linked": "ran" })
+        expect(yield* step(s, [read("read-target", target, "OUTSIDE-ORIGINAL")])).toEqual({ "read-target": "ran" })
+        const edit = (id: string, file: string, to: string) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              yield* replace(s, (rule) => !everything(rule), [])
+              return (yield* step(s, [
+                {
+                  id,
+                  name: "Edit",
+                  input: { file_path: file, old_string: "OUTSIDE-ORIGINAL", new_string: to },
+                  marker: to,
+                },
+              ]))[id]
+            }),
+          )
+        expect(yield* edit("edit-target", target, "BY-NAME")).toBe("asked")
+        expect((yield* Effect.promise(() => fs.readFile(target, "utf8"))).trim()).toBe("OUTSIDE-ORIGINAL")
+        yield* edit("edit-linked", linked, "THROUGH-HARD-LINK")
+        expect((yield* Effect.promise(() => fs.readFile(target, "utf8"))).trim()).toBe("THROUGH-HARD-LINK")
       }),
     timeout,
   )
