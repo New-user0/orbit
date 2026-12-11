@@ -119,10 +119,11 @@ export interface Interface {
    */
   readonly holdNames?: (reader: string, held: readonly Named[]) => Effect.Effect<void>
   /**
-   * Reports, once each, the held rules whose tool `known` does not take either: no registered tool has that name, so the
-   * rule decides nothing. A session asks it at each step, once the tools of the step are known.
+   * Reports, once each, the held rules whose tool `registered` does not hold either: no registered tool has that name, so
+   * the rule decides nothing. `registered` is read only while a report is held. A session asks it at each step, once the
+   * tools of the step are known.
    */
-  readonly reportNames?: (known: (tool: string) => boolean) => Effect.Effect<void>
+  readonly reportNames?: (registered: Effect.Effect<ReadonlySet<string>>) => Effect.Effect<void>
 }
 
 /** A rule's report that waits until the tools are known: the tool it names, and the report, which logs once. */
@@ -811,12 +812,16 @@ export const layer = (options?: Options) =>
         update,
         rejected: () => Effect.sync(() => rejected),
         holdNames: (reader, held) => Effect.sync(() => void named.set(reader, held)),
-        reportNames: (known) =>
-          Effect.forEach(
-            [...named.values()].flat().filter((item) => !known(item.tool)),
+        reportNames: Effect.fnUntraced(function* (registered) {
+          const held = [...named.values()].flat()
+          if (held.length === 0) return
+          const known = yield* registered
+          yield* Effect.forEach(
+            held.filter((item) => !known.has(item.tool)),
             (item) => item.report,
             { discard: true },
-          ),
+          )
+        }),
         reload: () =>
           reload().pipe(
             Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause })),
