@@ -4509,6 +4509,20 @@ working.
 
 **What to do:** Write MCP rules in the native form to name one server exactly.
 
+### A deny of a whole tool hides it even when a deny with content follows
+
+A deny of a whole tool now leaves the tool out of the step wherever it stands in its list, in either syntax: a deny with
+content after it (`["Bash", "Bash(rm:*)"]` in a `deny` list, or `{ action: "Bash", resource: "*", effect: "deny" }`
+followed by `{ action: "Bash", resource: "rm *", effect: "deny" }` in an array) no longer brings the tool back. Before,
+the legacy array offered Bash to the model, although a rule refused each of its commands
+(`permission/native.test.ts`, test 4, "a whole-tool deny before a deny with content hides the tool" and "a whole-tool
+deny after a deny with content hides the tool", and `permission/legacy-hidden.test.ts`, the same rows for arrays). A deny
+with content alone still hides nothing ("control: a deny with content alone hides nothing" in both files).
+
+**Affects:** people whose arrays deny a whole tool and then deny some of its uses; the model no longer sees that tool.
+
+**What to do:** Nothing; every call of the tool was already refused.
+
 ### An `agents.<id>` entry with a v1 `permission` key keeps its rules
 
 An `agents.<id>` entry in a config document that has a v1 `permission` key is now read as a legacy entry whether or not
