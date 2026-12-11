@@ -328,11 +328,26 @@ describe("forms and flags", () => {
       }),
       ["fd --base-directory lnk x ../leak", linux(), [["lnk", ["/work/lnk"], []], ["lnk/../leak", ["/work/leak"], ["lnk/../leak"]]]],
       ["fd --base-directory lnk x ../leak", windows(), [["lnk", ["C:\\work\\lnk"], []], ["lnk\\../leak", ["C:\\work\\leak"], ["lnk\\../leak"]]]],
+      // A base spelled with a trailing separator is joined with one, so a base at the root stays the root and is not read
+      // as a share (`/\..`). Mutation: keep the base's trailing separator in `joined` (the root row becomes a share).
+      ["fd --base-directory lnk/ x ../leak", linux(), [["lnk/", ["/work/lnk"], []], ["lnk/../leak", ["/work/leak"], ["lnk/../leak"]]]],
+      ["fd --base-directory lnk/ x ../leak", windows(), [["lnk/", ["C:\\work\\lnk"], []], ["lnk\\../leak", ["C:\\work\\leak"], ["lnk\\../leak"]]]],
+      ["fd --base-directory / x ../leak", windows(), [["/", ["C:\\"], []], ["\\../leak", ["C:\\leak"], ["\\../leak"]]]],
+      // A share word is judged by its spelling alone, so it has no climb for the guard to place on the disk (class 6).
+      // Mutation: give a closed word its trails.
+      ["grep x '\\\\host\\share\\..\\y'", windows(), [["x", ["C:\\work\\x"], []], ["\\\\host\\share\\..\\y", [], []]]],
     ]
     for (const [text, ctx, expected] of rows) expect([text, ctx.platform, placed(bash(text, ctx))]).toEqual([text, ctx.platform, expected])
     // PowerShell, on Windows and on Linux, the same.
     expect(placed(powershell("Remove-Item a\\..\\..\\x", pwsh()))).toEqual([["a\\..\\..\\x", ["C:\\x"], ["a\\..\\..\\x"]]])
     expect(placed(powershell("Remove-Item a\\..\\..\\x", pwshLinux()))).toEqual([["a/../../x", ["/x"], ["a/../../x"]]])
+    // findstr joins each /D: folder onto a relative file and keeps its `..`. Mutation: join them with `path.join` (the
+    // joined word loses its climb).
+    expect(placed(powershell("findstr /D:lnk foo ..\\leak", pwsh()))).toEqual([
+      ["lnk", ["C:\\work\\lnk"], []],
+      ["..\\leak", ["C:\\leak"], ["..\\leak"]],
+      ["lnk\\..\\leak", ["C:\\work\\leak"], ["lnk\\..\\leak"]],
+    ])
   })
 
   // Each folder change can double the folders the shell may be in (it keeps the old one, as the change may fail), by name

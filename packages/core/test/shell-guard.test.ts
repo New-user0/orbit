@@ -1755,7 +1755,8 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
       expect([
         yield* escaped("cat lnk/../leak/secret"),
         yield* escaped("./run-me lnk/../leak/secret"),
-      ]).toEqual([[`${outside}/*`], [`${outside}/*`]])
+        yield* escaped("if (1) { cat lnk/../leak/secret }"),
+      ]).toEqual([[`${outside}/*`], [`${outside}/*`], [`${outside}/*`]])
     }),
   )
 
@@ -1863,6 +1864,62 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       expect(seen).toEqual(
         rows.map(([command, , leads]) => [command, true, leads ? [`${out}/*`] : [], leads]),
       )
+    }),
+  )
+
+  // A folder change that is the input's only word is placed both ways by the scanner's folders alone, and a redirect
+  // fused to its word (`2>`, `2>>`, `<>`, `<`, `*>`) is taken off before the word is placed. Mutations: place the
+  // scanner's folders by name only (the folder-change rows lose their folder); drop `<>`, `>>` or the `*` of the redirect
+  // pattern (that row's word stays in the project).
+  it.live("place a folder change alone both ways and a fused redirect's file (trusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside } = yield* layout
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(outside, "deep"))
+        await fs.mkdir(path.join(project, "plain"))
+        await link(path.join(outside, "deep"), path.join(project, "olnk"))
+      })
+      const out = slash(yield* Effect.promise(() => fs.realpath(outside)))
+      // Over the parse's length limit, so the input is split into fragments and nothing else reads it.
+      const pad = `#${"x".repeat(10_050)}`
+      const rows: [string, string, boolean][] = [
+        ["Set-Location olnk/..", "pwsh", true],
+        ["Set-Location plain/..", "pwsh", false],
+        [`cd olnk/.. ${pad}`, "sh", true],
+        [`cd plain/.. ${pad}`, "sh", false],
+        ["echo a 2>../outside/log && echo a\\ b", "sh", true],
+        ["echo a 2>>../outside/log && echo a\\ b", "sh", true],
+        ["echo a <>../outside/log && echo a\\ b", "sh", true],
+        ["cat <../outside/log && echo a\\ b", "sh", true],
+        ["Get-Content x *>../outside/log", "pwsh", true],
+        ["echo a 2>>plain/log && echo a\\ b", "sh", false],
+      ]
+      const seen: unknown[] = []
+      for (const [command, shell] of rows) {
+        const prepared = yield* prepare(command, project, shell)
+        seen.push([command, prepared.analysis.opaque !== undefined, prepared.external?.resources ?? []])
+      }
+      expect(seen).toEqual(rows.map(([command, , leads]) => [command, true, leads ? [`${out}/*`] : []]))
+    }),
+  )
+
+  // Only a relative word is placed from the folders the input changes to: `~/x` and an absolute path name one place
+  // whatever folder the shell is in. Mutations: place a `~` word, or an absolute one, under each folder change too (a
+  // Read of `plain/~/x`, or of the absolute path under `plain`, is probed).
+  it.live("place a home or absolute word once, not under each folder change (trusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside } = yield* layout
+      yield* Effect.promise(() => fs.mkdir(path.join(project, "plain")))
+      const secret = slash(path.join(yield* Effect.promise(() => fs.realpath(outside)), "secret.txt"))
+      const prepared = yield* prepare(`cd plain && cat ~/x ${secret} && echo a\\ b`, project, "sh")
+      const reads = prepared.requests
+        .filter((request) => request.action === "Read")
+        .flatMap((request) => request.resources.map(slash))
+      expect([
+        prepared.analysis.opaque !== undefined,
+        reads.filter((resource) => resource.endsWith("/secret.txt")),
+        reads.filter((resource) => resource.endsWith("/~/x")),
+      ]).toEqual([true, [secret], []])
     }),
   )
 })
