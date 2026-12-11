@@ -19,28 +19,105 @@ runs:
       with:
         node-version: "24"
 
-    - name: Get baseline download URL
-      id: bun-url
+    # Bun comes from its GitHub release: the version is the bun-version input or the root packageManager, and the build
+    # is the baseline one on x64. The binary is cached by OS, architecture, build and version, so a job whose cache
+    # hits downloads nothing. A miss downloads with its own retry: oven-sh/setup-bun tried three times over 38 s, and a
+    # 504 from the release host that lasted longer failed the job (run 48584125704). It lands in ~/.bun/bin, with bunx
+    # beside it, as setup-bun put it.
+    - name: Resolve Bun version
+      id: bun
       shell: bash
+      env:
+        BUN_VERSION_INPUT: ${{ inputs.bun-version }}
       run: |
-        if [ "$RUNNER_ARCH" = "X64" ]; then
-          V="${{ inputs.bun-version }}"
-          if [ -z "$V" ]; then V=$(node -p "require('./package.json').packageManager.split('@')[1]"); fi
-          TAG=$([ "$V" = "canary" ] && echo "canary" || echo "bun-v${V}")
-          case "$RUNNER_OS" in
-            macOS)   OS=darwin ;;
-            Linux)   OS=linux ;;
-            Windows) OS=windows ;;
-          esac
-          echo "url=https://github.com/oven-sh/bun/releases/download/${TAG}/bun-${OS}-x64-baseline.zip" >> "$GITHUB_OUTPUT"
-        fi
+        set -eu
+        version="$BUN_VERSION_INPUT"
+        if [ -z "$version" ]; then version=$(node -p "require('./package.json').packageManager.split('@')[1]"); fi
+        case "$RUNNER_OS" in
+          macOS)   os=darwin ;;
+          Linux)   os=linux ;;
+          Windows) os=windows ;;
+          *) echo "No Bun build for runner OS $RUNNER_OS" >&2; exit 1 ;;
+        esac
+        case "$RUNNER_ARCH" in
+          X64)   asset="bun-$os-x64-baseline" ;;
+          ARM64) asset="bun-$os-aarch64" ;;
+          *) echo "No Bun build for runner architecture $RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+        {
+          echo "version=$version"
+          echo "tag=$([ "$version" = "canary" ] && echo canary || echo "bun-v$version")"
+          echo "asset=$asset"
+          echo "exe=$([ "$RUNNER_OS" = "Windows" ] && echo bun.exe || echo bun)"
+        } >> "$GITHUB_OUTPUT"
 
-    - name: Setup Bun
-      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+    # canary names a build that moves, so it is never cached. The cache is saved from pull request runs too: push runs
+    # happen only on main, so without that a pull request into an integration branch would never hit.
+    - name: Restore Bun binary
+      id: bun-binary
+      if: steps.bun.outputs.version != 'canary'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        bun-version: ${{ !steps.bun-url.outputs.url && inputs.bun-version || '' }}
-        bun-version-file: ${{ !steps.bun-url.outputs.url && !inputs.bun-version && 'package.json' || '' }}
-        bun-download-url: ${{ steps.bun-url.outputs.url }}
+        path: ~/.bun/bin/${{ steps.bun.outputs.exe }}
+        key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.bun.outputs.asset }}-${{ steps.bun.outputs.version }}
+
+    # Six attempts with pauses of 20, 40, 60, 80 and 100 s ride out about five minutes of outage. Each attempt fetches
+    # the release's SHASUMS256.txt and the zip, and a zip that does not match its line there is fetched again.
+    - name: Download Bun
+      if: steps.bun-binary.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TAG: ${{ steps.bun.outputs.tag }}
+        ASSET: ${{ steps.bun.outputs.asset }}
+        EXE: ${{ steps.bun.outputs.exe }}
+      run: |
+        set -eu
+        base="https://github.com/oven-sh/bun/releases/download/$TAG"
+        dir="$RUNNER_TEMP/bun-download"
+        mkdir -p "$dir" "$HOME/.bun/bin"
+        fetch() { curl --silent --show-error --fail --location --connect-timeout 20 --max-time 180 --output "$1" "$2"; }
+        # Read from stdin: given a Windows path, sha256sum escapes its backslashes and puts a \ before the hash.
+        sha256() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi < "$1" | cut -d' ' -f1; }
+        for attempt in 1 2 3 4 5 6; do
+          if fetch "$dir/SHASUMS256.txt" "$base/SHASUMS256.txt" && fetch "$dir/$ASSET.zip" "$base/$ASSET.zip"; then
+            expected=$(tr -d '\r' < "$dir/SHASUMS256.txt" | awk -v name="$ASSET.zip" '$2 == name { print $1 }')
+            test -n "$expected" || { echo "SHASUMS256.txt of $TAG lists no $ASSET.zip" >&2; exit 1; }
+            actual=$(sha256 "$dir/$ASSET.zip")
+            if [ "$actual" = "$expected" ]; then break; fi
+            echo "$ASSET.zip has SHA-256 $actual, but SHASUMS256.txt of $TAG gives $expected" >&2
+          fi
+          test "$attempt" -lt 6 || { echo "Bun download failed after $attempt attempts" >&2; exit 1; }
+          echo "Bun download attempt $attempt failed, retrying in $((attempt * 20)) s" >&2
+          sleep $((attempt * 20))
+        done
+        echo "$ASSET.zip matches SHA-256 $actual from SHASUMS256.txt of $TAG"
+        unzip -o -q -j "$dir/$ASSET.zip" "$ASSET/$EXE" -d "$HOME/.bun/bin"
+        chmod +x "$HOME/.bun/bin/$EXE"
+
+    - name: Save Bun binary
+      if: steps.bun.outputs.version != 'canary' && steps.bun-binary.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.bun/bin/${{ steps.bun.outputs.exe }}
+        key: ${{ steps.bun-binary.outputs.cache-primary-key }}
+
+    # Running the binary fails the step when it is missing or is not the version asked for.
+    - name: Put Bun on PATH
+      shell: bash
+      env:
+        VERSION: ${{ steps.bun.outputs.version }}
+        EXE: ${{ steps.bun.outputs.exe }}
+      run: |
+        set -eu
+        bin="$HOME/.bun/bin"
+        ln -sf "$bin/$EXE" "$bin/bunx${EXE#bun}"
+        if [ "$RUNNER_OS" = "Windows" ]; then cygpath -w "$bin" >> "$GITHUB_PATH"; else echo "$bin" >> "$GITHUB_PATH"; fi
+        actual=$("$bin/$EXE" --version)
+        echo "Bun $actual"
+        if [ "$VERSION" != "canary" ] && [ "$actual" != "$VERSION" ]; then
+          echo "Bun reports version $actual, expected $VERSION" >&2
+          exit 1
+        fi
 
     - name: Get cache directory
       id: cache
