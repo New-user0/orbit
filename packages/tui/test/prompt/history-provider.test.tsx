@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { testRenderTimed } from "../fixture/render"
 import { expect, test } from "bun:test"
-import { appendFile, mkdir } from "node:fs/promises"
+import { appendFile, link, mkdir, readFile } from "node:fs/promises"
 import path from "node:path"
 import { ConfigProvider } from "../../src/config"
 import { TuiPathsProvider } from "../../src/context/runtime"
@@ -148,6 +148,56 @@ test("forgetting an entry keeps the lines another process appended since", async
     expect(setup.history.entries().map((item) => item.text)).toEqual(["first"])
     const saved = await savedHistory(tmp.path, (text) => !texts(text).includes("interrupted"))
     expect(texts(saved)).toEqual(["first", "other process"])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+// Forgetting rewrites the file that other TUI processes read: one loading its history, or forgetting its own entry. Run
+// 48627862661 read "other process" back twice: the rewrite went into the file in place, and a reader met the new lines
+// followed by the old file's tail. A reader must see the file whole before the forget or whole after it, so the forget
+// writes a new file and renames it over the old one. A hard link is a second name for the file a reader already holds:
+// it keeps the old content only when the forget left that file alone, which the rewrite in place never does.
+test("forgetting an entry replaces the history file whole instead of writing into the one readers hold", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+  const setup = await renderHistory(tmp.path, JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n")
+  try {
+    expect((await waitForHistory(setup.history))?.text).toBe("first")
+    setup.history.append({ text: "interrupted", files: [], agents: [], pasted: [] }, undefined, "msg_interrupted")
+    await savedHistory(tmp.path, (text) => texts(text).join() === "first,interrupted")
+    await appendFile(file, JSON.stringify({ text: "other process", files: [], agents: [], pasted: [] }) + "\n")
+    const before = await readFile(file, "utf8")
+    await link(file, path.join(tmp.path, "state", "held.jsonl"))
+
+    setup.history.forget("msg_interrupted")
+    expect(texts(await savedHistory(tmp.path, (text) => !texts(text).includes("interrupted")))).toEqual([
+      "first",
+      "other process",
+    ])
+    expect(await readFile(path.join(tmp.path, "state", "held.jsonl"), "utf8")).toBe(before)
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+// Two processes may send the same words; forgetting this process's entry keeps the other process's line of the same text.
+test("forgetting an entry keeps another process's line of the same text", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+  const setup = await renderHistory(tmp.path, JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n")
+  try {
+    expect((await waitForHistory(setup.history))?.text).toBe("first")
+    setup.history.append({ text: "same", files: [], agents: [], pasted: [] }, undefined, "msg_same")
+    await savedHistory(tmp.path, (text) => texts(text).join() === "first,same")
+    await appendFile(file, JSON.stringify({ text: "same", files: [], agents: [], pasted: [], time: 1 }) + "\n")
+
+    setup.history.forget("msg_same")
+    const saved = await savedHistory(tmp.path, (text) => texts(text).length === 2)
+    expect(saved.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      { text: "first", files: [], agents: [], pasted: [] },
+      { text: "same", files: [], agents: [], pasted: [], time: 1 },
+    ])
   } finally {
     setup.app.renderer.destroy()
   }
