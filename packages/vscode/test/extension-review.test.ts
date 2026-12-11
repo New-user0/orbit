@@ -1613,6 +1613,27 @@ test("the failed start's log line and the Runs view's failure to read a run writ
   expect(notice.replaceAll("\\[", "[").replaceAll("\\]", "]")).toStartWith("Could not read run-a\\x1b]0;x\\x07")
 })
 
+// clients-ux-21 part 2 (class 9): the line that says how the background service is started names `orbit.executable` as
+// the person set it when no program is there, written out with its lines kept. A path holds no line break on Windows, so
+// a missing one carries it on every platform. Mutation: log the start on one line, and the row fails (dropping `shown`
+// fails `shown-sinks.test.ts`).
+test("the start's log line names a missing program written out, with its lines kept", async () => {
+  const previous = { path: program.path, controller: chat().controller }
+  const before = logged.length
+  try {
+    program.path = path.join(folder, `missing-${hostile}\nnext`, "orb")
+    chat().controller = undefined
+    expect(await (chat() as unknown as { connect(): Promise<unknown> }).connect()).toBeUndefined()
+  } finally {
+    program.path = previous.path
+    chat().controller = previous.controller
+  }
+  const starting = logged.slice(before).filter((line) => line.startsWith("starting: "))
+  expect(starting).toHaveLength(1)
+  writtenOut(starting[0], "lines")
+  expect(starting[0]).toContain("\nnext")
+})
+
 // The output style the server could not change is told in Orbit's own words, with no code span, link or other markup
 // VS Code would draw in a notification. Mutation: put the command back in backticks, and the row fails.
 test("the output style that was not changed is a notice without markup", async () => {
