@@ -367,7 +367,7 @@ What changed:
   status names the folder whose grant applies as `granted`. The walk starts from where the folder really is: a folder
   that does not exist yet is placed by the part of its path that does, and one below a link that leads nowhere is
   covered by no folder above it. Revoking a folder that a parent's grant covers leaves it trusted, and `orb trust
---revoke` names the folder whose grant to end; `orb trust` on such a folder gives it a grant of its own. A grant for
+  --revoke` names the folder whose grant to end; `orb trust` on such a folder gives it a grant of its own. A grant for
   the home directory or a filesystem root still lasts only until Orbit restarts, and covers that folder alone.
 - `orb flow ls`, `show`, `cost`, `trace`, `watch` and `approve` need the folder trusted before they open its run store,
   and take `--trust`, `--standalone` and `--server` like `orb flow run`. `orb doctor` and `orb session import` take
@@ -908,6 +908,7 @@ whose `SHELL` or configured `shell` is a relative path with a folder part, SDK c
 `config.file` or `windows.gitbash`, and people who set an XDG base folder to a relative path.
 
 **What to do:** Give those an absolute path, or for a shell a bare name on `PATH`.
+
 
 ### The Windows managed settings folder is always `C:\Program Files\Orbit`
 
@@ -2706,7 +2707,7 @@ No line above Debug holds those arguments now, nor the text of a command from yo
   its arguments, where it used to hold the whole command line. So the lines for a formatter that fails or a hook that
   fails to run no longer show the command, and neither does any other line that logs such an error.
 - The lines for a formatter and a terminal give the number of arguments. Orbit's own start and failure lines (`cli
-starting`, `cli process failed`) no longer carry an `args` field; a `cli arguments` line at Debug holds the arguments.
+  starting`, `cli process failed`) no longer carry an `args` field; a `cli arguments` line at Debug holds the arguments.
   The failure line still holds the error that ended the command, and that error can name a value you passed, such as a
   project folder or a session file to import that does not exist.
 - A custom command that fails is logged with its name and the kind of failure.
@@ -4030,7 +4031,7 @@ Before, a later document, a session or a saved approval could lift an earlier de
 `Bash * allow` undid your own `Bash git push * deny`, a document's `Read * allow` undid the built-in ask before reading
 a `.env` file, an "Always" for `Bash *` undid your `Bash git push * ask`, and a top-level allow widened what a
 built-in agent such as Explore denies (`permission/floor.test.ts`, "every deny and every written ask holds against what
-comes below it (F1 to F24)", "the .env ask survives read \*" and "a saved always lifts only the default ask").
+comes below it (F1 to F24)", "the .env ask survives read *" and "a saved always lifts only the default ask").
 
 A question that a rule wrote no longer offers "Always": an approval saved from it could never lift it. The `.env` ask
 and a configured ask such as `Bash git push * ask` therefore carry no `save`, so the terminal UI, Mini, ACP and the VS
@@ -4105,7 +4106,7 @@ A client reads and sets a session's permission mode through the server (`server/
   bypass would be available with it, so under a policy that turns bypass off it records nothing and the session does
   not get bypass when the policy lifts (`core/test/permission/mode-select.test.ts`).
 - A subagent session follows its top-level session: setting its mode is a 400 `InvalidRequestError` with `kind:
-"child_session"` that names the top-level session, and its `GET` reads the top-level session's state.
+  "child_session"` that names the top-level session, and its `GET` reads the top-level session's state.
 - `POST /api/session` takes `permission_mode` and `allow_bypass` (`server/test/session-create-mode.test.ts`). A mode
   that cannot be used fails the create before any session is written. Creating in bypass with `allow_bypass: false` is a
   400 `InvalidRequestError` with `kind: "bypass_in_use"`, as the set answers it, decided before availability, so it is
@@ -4132,7 +4133,7 @@ A client reads and sets a session's permission mode through the server (`server/
   (`client/test/permission-mode-errors.test.ts`, `sdk/test/permission-mode.test.ts`), with one exception: the effect SDK
   host's `sessions.create` creates through core, past the route, so it fails with core's
   `PermissionMode.UnavailableError`, which carries the same `mode` and `reason`, or, for bypass with `allow_bypass:
-false`, core's `PermissionMode.BypassInUseError`, with the route's message.
+  false`, core's `PermissionMode.BypassInUseError`, with the route's message.
 - `PATCH /api/experimental/config` takes `permission_mode`, written to your own global config; `null` removes it
   (`server/test/config-permission-mode.test.ts`).
 
@@ -4378,9 +4379,11 @@ When the server's settings or its organization's policy turn bypass off, the nod
 it would have had without the request, and each of its asks is rejected with feedback that names that policy. The
 managed notice is now printed on stderr by the run of `orb flow run`, `orb flow resume` or `orb eval`, once, the first
 time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
-and the server turned bypass off. A run without `--auto` asks for bypass for no node, so it never prints it. Any
-other refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the
-server's reason.
+and the server turned bypass off. A run without `--auto` asks for bypass for no node, so it never prints it. A run
+with `--auto` on a server that runs as root without `ORBIT_SANDBOXED=1` now stops before its first node (see "Flow and
+eval nodes name their mode, say when they skip prompts, and stop as root before the first node" below), and a refusal
+for a reason this build does not know runs the node in default with the managed notice (same section). Any other
+refusal of bypass fails the node with the server's reason.
 
 A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
 stream stops before that, the run fails with one line that says so. When it ends later, the run opens it again and
@@ -6396,7 +6399,6 @@ string, such as `"5s"`, is still invalid input, and the tool's schema still asks
 **Affects:** models that send numbers as strings.
 
 **What to do:** Nothing.
-
 ### Memory is kept with the file tools, and the Memory tool is gone
 
 Before, the model saved notes with a `Memory` tool, and Orbit regenerated `MEMORY.md` from them after every save and
@@ -7789,7 +7791,6 @@ figures under new wording and names, and the usage line of `/cost` has a new for
 
   (`packages/cli/test/run/context-report.test.ts`, `packages/tui/test/component/dialog-context.test.tsx`,
   `packages/tui/test/context-suggestions.test.ts`).
-
 - **`/cost`.** The rows of `orb run "/cost"` are renamed, old to new: `Total cost` → `Spent`,
   `Total API duration` → `Model time`, `Total wall duration` → `Elapsed`, `Total code changes` → `Lines changed`
   (`+12 / -3 lines` where it read `12 lines added, 3 lines removed`), `Usage by model` → `Per model` and, with no
