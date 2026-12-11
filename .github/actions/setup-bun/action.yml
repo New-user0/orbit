@@ -91,7 +91,12 @@ runs:
           sleep $((attempt * 20))
         done
         echo "$ASSET.zip matches SHA-256 $actual from SHASUMS256.txt of $TAG"
-        unzip -o -q -j "$dir/$ASSET.zip" "$ASSET/$EXE" -d "$HOME/.bun/bin"
+        # Git Bash on the Windows runner has no unzip (run 48784856826); Windows' own tar reads a zip.
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -x -f "$(cygpath -w "$dir/$ASSET.zip")" -C "$(cygpath -w "$HOME/.bun/bin")" --strip-components 1 "$ASSET/$EXE"
+        else
+          unzip -o -q -j "$dir/$ASSET.zip" "$ASSET/$EXE" -d "$HOME/.bun/bin"
+        fi
         chmod +x "$HOME/.bun/bin/$EXE"
 
     - name: Save Bun binary

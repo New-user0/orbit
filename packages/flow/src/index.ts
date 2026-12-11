@@ -6,6 +6,7 @@ export {
   importsModule,
   loadSuite,
   loadWorkflow,
+  requireLocal,
   suiteAgents,
   suiteCommands,
   suiteModels,

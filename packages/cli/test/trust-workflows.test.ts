@@ -248,6 +248,12 @@ test("a workflow or suite that picks a model or a limit on attempts is not run i
       `name: m\nnodes:\n  - id: work\n    prompt: say ok\n    retry: { maxAttempts: 50 }\n`,
       "  work  retry.maxAttempts: 50",
     ],
+    // clients-ux-52 T7 (FU-M2-084): which errors a node retries on decides which failures spend another attempt.
+    [
+      "retryon.yaml",
+      `name: m\nnodes:\n  - id: work\n    prompt: say ok\n    retry: { retryOn: [content] }\n`,
+      '  work  retry.retryOn: ["content"]',
+    ],
     [
       "judge.yaml",
       `name: m\nnodes:\n  - id: work\n    type: verify\n    prompt: say ok\n    checks: []\n    judge: { model: ${pricey} }\n`,
