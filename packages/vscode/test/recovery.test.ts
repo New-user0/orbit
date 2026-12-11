@@ -3653,13 +3653,20 @@ async function asking(options: {
   readonly requests?: () => Response
   readonly forms?: () => Response
   readonly wait?: { read: number; grant: number }
+  // A server older than workspace trust: its trust route answers 404.
+  readonly trust?: "old"
+  // The read of `ses_child` waits until `child.release` is resolved, and `child.reached` says it came.
+  readonly child?: "held"
 }) {
   const reached = Promise.withResolvers<void>()
   const held = Promise.withResolvers<void>()
+  const child = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
   const streams: ReadableStreamDefaultController<Uint8Array>[] = []
   const probes = new Map<string, () => void>()
   const loads = { count: 0, sessions: 0 }
   const posts: string[] = []
+  // The pending lists the chat read, in order.
+  const listed: string[] = []
   const lists = { requests: options.requests ?? none, forms: options.forms ?? none }
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -3677,7 +3684,10 @@ async function asking(options: {
         return new Response("not found", { status: 404 })
       }
       if (url.pathname === "/api/location/trust")
-        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+        return options.trust === "old"
+          ? new Response("not found", { status: 404 })
+          : Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/permission/request" || url.pathname === "/api/form") listed.push(url.pathname)
       if (url.pathname === "/api/permission/request") return lists.requests()
       if (url.pathname === "/api/form") return lists.forms()
       if (request.method === "POST") {
@@ -3688,6 +3698,10 @@ async function asking(options: {
       const id = url.pathname.split("/")[3]
       if (url.pathname === `/api/session/${id}`) {
         if (id === "ses_old" && options.session === "stalls" && loads.sessions++ === 0) await held.promise
+        if (id === "ses_child" && options.child === "held") {
+          child.reached.resolve()
+          await child.release.promise
+        }
         return Response.json({ data: { id, title: "Running", ...(id === "ses_child" && { parentID: "ses_old" }) } })
       }
       if (url.pathname === `/api/session/${id}/permission-mode`)
@@ -3747,6 +3761,8 @@ async function asking(options: {
     views,
     posts,
     lists,
+    listed,
+    child,
     streams,
     send,
     settle,
@@ -3774,6 +3790,7 @@ async function asking(options: {
     [Symbol.asyncDispose]: async () => {
       controller.dispose()
       held.resolve()
+      child.release.resolve()
       await server.stop(true)
     },
   }
@@ -3783,8 +3800,10 @@ async function asking(options: {
 // read no pending list after a load that fails, or after one that loads, and rows 3 and 4 draw nothing; drop the check
 // that a listed question belongs to this chat, and rows 3 and 4 draw `per_3`; draw a listed question over the card drawn
 // already, and row 5 shows it pending again; ask a listed form again, or one that settled, and rows 6 and 7 ask it; take
-// a list's entries unchecked, and row 8 fails the open; leave out the log line of a list that is not one, and row 9 logs
-// nothing.
+// a list's entries unchecked, and row 8 fails the open; drop any one check of `isRequest` or `isForm` (each entry of row
+// 8 that is not a question fails exactly one), and row 8 draws or asks that entry, or fails the open; refuse a field
+// without options or an option without a description, and row 8 does not ask `form_2`; leave out the log line of a list
+// that is not one, and row 9 logs nothing.
 const questionRows: ReadonlyArray<{
   readonly name: string
   readonly history: ReadonlyArray<unknown> | "fails"
@@ -3865,20 +3884,52 @@ const questionRows: ReadonlyArray<{
     history: [],
     during: [],
     requests: listing(
+      null,
+      "per_10",
       { id: 7 },
+      { ...ask("per_11"), id: 11 },
+      { ...ask("per_12"), sessionID: ["ses_child"] },
+      { ...ask("per_13"), action: 13 },
       { ...ask("per_9"), resources: "a.ts" },
       { ...ask("per_7"), resources: [3] },
+      { ...ask("per_14"), save: "always" },
       { ...ask("per_8"), metadata: null },
+      { ...ask("per_15"), metadata: "files" },
       ask("per_1"),
+      { ...ask("per_2"), save: [{ action: "edit" }], metadata: {} },
     ),
     forms: listing(
-      { ...form("form_9"), fields: [{ key: 1 }] },
-      { ...form("form_8"), fields: [{ key: "pick", options: [{ value: "a" }] }] },
+      null,
+      "form_10",
+      { ...form("form_11"), id: 11 },
+      { ...form("form_12"), sessionID: ["ses_child"] },
       { ...form("form_7"), title: undefined },
+      { ...form("form_13"), fields: "pick" },
+      { ...form("form_14"), fields: [null] },
+      { ...form("form_9"), fields: [{ key: 1 }] },
+      { ...form("form_15"), fields: [{ key: "pick", title: 15 }] },
+      { ...form("form_16"), fields: [{ key: "pick", description: 16 }] },
+      { ...form("form_17"), fields: [{ key: "pick", options: "a" }] },
+      { ...form("form_6"), fields: [{ key: "pick", options: [null] }] },
+      { ...form("form_8"), fields: [{ key: "pick", options: [{ value: "a" }] }] },
+      { ...form("form_18"), fields: [{ key: "pick", options: [{ value: "a", label: "A", description: 18 }] }] },
       form("form_1"),
+      {
+        ...form("form_2"),
+        fields: [
+          { key: "note", title: "Note", description: "Anything else" },
+          {
+            key: "pick",
+            options: [
+              { value: "a", label: "A", description: "The first" },
+              { value: "b", label: "B" },
+            ],
+          },
+        ],
+      },
     ),
-    cards: { per_1: "pending" },
-    asked: ["form_1"],
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: ["form_1", "form_2"],
     logs: 0,
   },
   {
@@ -3898,6 +3949,43 @@ test.each(questionRows)("questions around a history load: $name", async (row) =>
   expect(chat.cards() as Record<string, string>).toEqual(row.cards)
   expect(chat.forms).toEqual([...row.asked])
   expect(chat.logs.filter((line) => line.startsWith("could not read the pending "))).toHaveLength(row.logs)
+})
+
+// Class 7: a server older than workspace trust has not said it is new enough, so the chat reads no pending list of the
+// folder, as for every call that boots the folder's location, and draws nothing from one. Mutation: read the lists all
+// the same, and `per_1` and `form_1` are drawn.
+test("a server older than workspace trust is read no pending list", async () => {
+  await using chat = await asking({
+    history: [],
+    trust: "old",
+    requests: listing(ask("per_1")),
+    forms: listing(form("form_1")),
+  })
+  expect(await chat.open()).toBe("opened")
+  expect(chat.listed).toEqual([])
+  expect(chat.cards()).toEqual({})
+  expect(chat.forms).toEqual([])
+})
+
+// The lists answer while the chat looks up whether their questions belong to it, and the chat starts over before that
+// answer comes: the questions were the earlier chat's, so none is drawn or asked. Forced: the read of the subagent's
+// session is held until the chat has started over, while the opened session's own ask was already known to be its.
+// Mutation: drop the check that the chat still shows the session, and `per_1` is drawn in the new chat.
+test("pending lists that answer after the chat started over draw nothing", async () => {
+  await using chat = await asking({
+    history: [],
+    child: "held",
+    requests: listing(ask("per_1")),
+    forms: listing(form("form_1", "ses_child")),
+  })
+  const opening = chat.open()
+  await chat.child.reached.promise
+  chat.controller.reset()
+  chat.child.release.resolve()
+  expect(await opening).toBe("opened")
+  expect(chat.listed.toSorted()).toEqual(["/api/form", "/api/permission/request"])
+  expect(chat.cards()).toEqual({})
+  expect(chat.forms).toEqual([])
 })
 
 // The ask a subagent sent during a load that failed is answered from its card, for the subagent's session, and the
