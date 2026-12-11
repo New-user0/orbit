@@ -131,6 +131,17 @@ export type Options = typeof Options.Type
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/Config") {}
 
+/**
+ * The normalization diagnostics that the configs of one server's Locations have logged (`LocationServices`), by source,
+ * path, kind and message, so a document is reported once and not again at each load: a session's creation reads its
+ * Location's config alone (`preview`), which logs what it finds and records it, and the Location's own config, started
+ * next, and each reload of it, log only what is new. Without a provider each config keeps its own record.
+ */
+export const Reports = Context.Reference<{ readonly seen?: Set<string>; readonly preview?: boolean }>(
+  "@orbit/Config/Reports",
+  { defaultValue: () => ({}) },
+)
+
 export interface TestInterface extends Interface {
   /** Replaces the entries returned by subsequent entries() calls. */
   readonly setEntries: (entries: Entry[]) => Effect.Effect<void>
@@ -209,6 +220,9 @@ export const layer = (options?: Options) =>
       // The documents of the load that is running that were not taken as written, and those of the last load.
       let rejecting: Rejected[] = []
       let rejected: readonly Rejected[] = []
+      // The normalization diagnostics already logged (`Reports`).
+      const reports = yield* Reports
+      const reported = reports.seen ?? new Set<string>()
       const parseInfo = Effect.fn("Config.parseInfo")(function* (text: string, source: string, scope: Scope) {
         const errors: ParseError[] = []
         const input: unknown = parse(text, errors, { allowTrailingComma: true })
@@ -223,14 +237,20 @@ export const layer = (options?: Options) =>
           return
         }
         const result = ConfigNormalize.normalize(input)
-        yield* Effect.forEach(result.diagnostics, (diagnostic) =>
-          Effect.logWarning("configuration normalization diagnostic", {
+        // A document is read again at each load, and more than once for a session, so each diagnostic of a source is
+        // logged once: a reload of an unchanged document reports nothing new (`Reports`).
+        yield* Effect.forEach(result.diagnostics, (diagnostic) => {
+          const at = diagnostic.path[0] === "$" ? "$" : `$.${diagnostic.path.join(".")}`
+          const key = [source, at, diagnostic.kind, diagnostic.message].join("\0")
+          if (reported.has(key) && !reports.preview) return Effect.void
+          reported.add(key)
+          return Effect.logWarning("configuration normalization diagnostic", {
             source,
-            path: diagnostic.path[0] === "$" ? "$" : `$.${diagnostic.path.join(".")}`,
+            path: at,
             kind: diagnostic.kind,
             action: diagnostic.message,
-          }),
-        )
+          })
+        })
         // A root that is not an object has no keys, so it counts as a document that did not parse.
         if (result.type === "rejected") {
           rejecting.push({ source, scope })

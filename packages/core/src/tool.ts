@@ -433,7 +433,7 @@ const layer = Layer.effect(
           const active = new Map<string, Tool.Info>()
           const hidden = given ?? (() => false)
           for (const [name, tool] of data.tools) {
-            if (hidden(tool.options?.permission ?? name)) continue
+            if (hidden(tool.options?.permission ?? name, undefined, tool.options?.mcp)) continue
             const offered = availableTo(tool, sessionID)
             if (Result.isFailure(offered))
               yield* Effect.logError("Hiding a tool whose availability could not be read", {

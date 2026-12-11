@@ -453,6 +453,8 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   const shell: Permission.AssertInput | undefined = requested && {
     action: "Bash",
     resources: requested.resources,
+    // A command that runs in PowerShell is named by `PowerShell` rules, and every rule for it ignores case.
+    ...(ps ? { powershell: true } : {}),
     ...(requested.save.length > 0 ? { save: requested.save } : {}),
     ...(requested.aliases ? { aliases: requested.aliases } : {}),
     ...(fileEdit ? { fileEdit } : {}),

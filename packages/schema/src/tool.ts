@@ -33,6 +33,12 @@ interface BaseOptions {
   readonly namespace?: string
   readonly permission?: string
   /**
+   * The MCP server and tool this tool calls, which Orbit's MCP bridge sets, so that a native `mcp__server` or
+   * `mcp__server__tool` deny leaves the tool out of a step. It hides, never allows: a call is still decided by what the
+   * tool asks.
+   */
+  readonly mcp?: { readonly server: string; readonly tool: string }
+  /**
    * Whether the tool asks about the call itself, in `execute` or before it. The registry asks for a call of a tool that
    * does not: it asserts the action `permission` names, or the tool's name, on every resource, after `validate` and
    * before `execute`, so a tool that forgets to ask is not a tool that runs unasked.

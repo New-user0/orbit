@@ -16,19 +16,15 @@ export function expandPermissions(rules: Permission.Ruleset, home: string): Perm
   // Expand only resources tools resolve as filesystem paths. Bash resources are raw shell text:
   // rewriting `$HOME/private/**` would miss `$HOME/private/key`, and safe expansion needs shell-aware parsing.
   return rules.flatMap((rule) => {
-    if (!matchesPathAction(rule.action)) return [rule]
+    // A native path rule reads `~/` as its own anchor (`PathRules`), and a native rule names one tool exactly.
+    if (rule.origin?.syntax === "native" || !matchesPathAction(rule)) return [rule]
     const expanded = { ...rule, resource: expandHome(rule.resource, home) }
     if (isPathAction(rule.action)) return [expanded]
-    // A pattern such as `*`, `Read*` or (on Windows) `READ` also names Bash, whose text stays as written. Keep the
-    // rule as written (it still decides Bash text such as `~/.ssh/run.sh`) and add one expanded copy for each path
+    // A pattern such as `*`, `Read*` or (for a deny or an ask) `READ` also names Bash, whose text stays as written. Keep
+    // the rule as written (it still decides Bash text such as `~/.ssh/run.sh`) and add one expanded copy for each path
     // action the pattern names, so the copy never decides Bash or any other tool.
     if (expanded.resource === rule.resource) return [rule]
-    return [
-      rule,
-      ...pathActions
-        .filter((item) => ToolNames.spellings(item).some((spelling) => Wildcard.match(spelling, rule.action)))
-        .map((item) => ({ ...expanded, action: item })),
-    ]
+    return [rule, ...pathActions.filter((item) => names(item, rule)).map((item) => ({ ...expanded, action: item }))]
   })
 }
 
@@ -36,9 +32,18 @@ function isPathAction(action: string) {
   return pathActions.some((item) => item === ToolNames.canonical(action))
 }
 
-// The same test the evaluator applies (`actionMatches` in permission.ts), without importing it back into the config.
-function matchesPathAction(pattern: string) {
-  return pathActions.some((item) => ToolNames.spellings(item).some((spelling) => Wildcard.match(spelling, pattern)))
+// The same test the evaluator applies (`PermissionMatch.names`), without importing it back into the config: an allow
+// names an action with its case, and a deny or an ask also with its case ignored.
+function matchesPathAction(rule: Permission.Rule) {
+  return pathActions.some((item) => names(item, rule))
+}
+
+function names(action: string, rule: Permission.Rule) {
+  return ToolNames.spellings(action).some(
+    (spelling) =>
+      Wildcard.match(spelling, rule.action, false) ||
+      (rule.effect !== "allow" && Wildcard.match(spelling, rule.action, true)),
+  )
 }
 
 function expandHome(resource: string, home: string) {

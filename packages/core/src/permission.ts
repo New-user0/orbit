@@ -25,6 +25,7 @@ import { ManagedPolicy } from "./managed-policy.js"
 import { ToolCurrentCall } from "./tool/current-call.js"
 import { MemoryStore } from "./memory/store.js"
 import { Bom } from "@orbit/util/bom"
+import { plain } from "@orbit/util/plain"
 import { fileDiff } from "./tool/plugin/file-diff.js"
 import { MemoryTeam } from "./memory/team.js"
 import { MemoryAgent } from "./memory/agent.js"
@@ -80,6 +81,12 @@ export const AssertInput = Schema.Struct({
   // prompt-free for the file tools only, so a command that reaches into it is asked about as it would be anywhere else.
   // It stays off the public Request.
   shell: Schema.Boolean.pipe(Schema.optional),
+  // Set on a shell command that runs in PowerShell, whose rules ignore case on every platform and which a native
+  // `PowerShell` rule names. It stays off the public Request.
+  powershell: Schema.Boolean.pipe(Schema.optional),
+  // The server and tool of an MCP call, each cleaned as the action's parts are, which a native `mcp__server__tool` rule
+  // names: two servers can share the joined action (`a` with `b_c`, `a_b` with `c`). It stays off the public Request.
+  mcp: Schema.Struct({ server: Schema.String, tool: Schema.String }).pipe(Schema.optional),
   // The file an Edit or Write question is about, as the tool read it before asking (`text` without its byte order mark),
   // with the name and place its preview shows. Its presence makes the question revisable: a person may answer it once
   // with their own version, which the server diffs against `text` and hands back to the tool (class 8). It stays off the
@@ -291,6 +298,8 @@ interface Pending {
   readonly escaped?: AssertInput["escaped"]
   readonly leads?: AssertInput["leads"]
   readonly shell?: AssertInput["shell"]
+  readonly powershell?: AssertInput["powershell"]
+  readonly mcp?: AssertInput["mcp"]
   readonly original?: AssertInput["original"]
   readonly traits?: AssertInput["traits"]
   readonly fileEdit?: AssertInput["fileEdit"]
@@ -419,10 +428,11 @@ const layer = Layer.effect(
     // to (`PermissionMatch.verdict`).
     const decide = (
       folders: readonly MemoryTeam.Folder[],
-      input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "probe">,
+      input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "probe" | "powershell" | "mcp">,
       resource: string,
       lists: ReadonlyArray<Permission.Ruleset>,
     ) => {
+      const facts = factsOf(input)
       const subjects = [
         resource,
         ...(input.aliases?.[resource] ?? []),
@@ -445,6 +455,7 @@ const layer = Layer.effect(
           leads,
           used.map((rules) => rules.filter((rule) => rule.effect !== "ask" && !Agent.isModeRule(rule))),
           anchors,
+          facts,
         )
         return ruled?.effect === "deny"
           ? ruled
@@ -481,6 +492,7 @@ const layer = Layer.effect(
         leads,
         used.map((rules) => rules.filter(usable)),
         anchors,
+        facts,
       )
     }
     let closed = false
@@ -552,7 +564,7 @@ const layer = Layer.effect(
     // the hooks and the rest.
     function managedRule(
       folders: readonly MemoryTeam.Folder[],
-      input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell">,
+      input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp">,
       resource: string,
       written: Permission.Ruleset,
     ) {
@@ -570,6 +582,7 @@ const layer = Layer.effect(
         (input.leads?.[resource] ?? []).map(leadSpellings),
         memoryFolder === undefined ? written : written.filter((rule) => rule.effect !== "ask"),
         anchors,
+        factsOf(input),
       )
     }
 
@@ -612,8 +625,26 @@ const layer = Layer.effect(
       return entries.length === 0 ? undefined : Object.fromEntries(entries)
     }
 
+    // A legacy deny or ask that names the action only with its case ignored (`Shell` for `shell`) still decides, and the
+    // person is told once for each such rule and spelling (`PermissionMatch.folded`).
+    const folds = new Set<string>()
+    const reportFolded = (action: string, rules: ReadonlyArray<Permission.Rule>) =>
+      Effect.forEach(
+        rules,
+        (rule) => {
+          const spelling = PermissionMatch.folded(action, rule)
+          const key = `${rule.action}\0${spelling}`
+          if (spelling === undefined || folds.has(key)) return Effect.void
+          folds.add(key)
+          return Effect.logWarning(
+            `a permission rule names ${plain(rule.action)}, which matched ${spelling} only with its case ignored; tool names are matched with their case, so write ${ToolNames.canonical(spelling)}`,
+          )
+        },
+        { discard: true },
+      )
+
     function relevant(input: AssertInput, rules: Permission.Ruleset) {
-      return rules.filter((rule) => PermissionMatch.actionMatches(input.action, rule.action))
+      return rules.filter((rule) => PermissionMatch.names(input.action, rule, factsOf(input)))
     }
 
     // What a policy is shown of a request: the hook's subject, in every spelling the rules try.
@@ -674,6 +705,7 @@ const layer = Layer.effect(
       const decisions = input.resources.map((resource) =>
         decide(folders, input, resource, [...configuredRules.lists, approvals]),
       )
+      yield* reportFolded(input.action, decisions)
       // The floor: a deny of any list denies, and nothing after it is asked.
       const floor = decisions.find((rule) => rule.effect === "deny")
       if (floor !== undefined) return { effect: "deny" as const, stage: "floor" as const, rule: floor, rules }
@@ -861,6 +893,8 @@ const layer = Layer.effect(
       escaped: item.escaped,
       leads: item.leads,
       shell: item.shell,
+      powershell: item.powershell,
+      mcp: item.mcp,
       traits: item.traits,
       fileEdit: item.fileEdit,
     })
@@ -883,8 +917,8 @@ const layer = Layer.effect(
       // A configuration policy that refuses one agent or skill refuses its call at `check`'s policy stage, so the
       // listings leave it out too (class 8). Only a name is asked: a policy's last match for the tool as a whole (`*`)
       // would hide a tool a later statement allows part of, as a list's deny of `*` followed by an allow hides nothing.
-      return ((action, name) =>
-        ruled(action, name) ||
+      return ((action, name, mcp) =>
+        ruled(action, name, mcp) ||
         (name !== undefined &&
           refusedByPolicy({ action, resources: [name] }) !== undefined)) satisfies PermissionMatch.Hidden
     })
@@ -910,7 +944,7 @@ const layer = Layer.effect(
       request: Request,
       input: Pick<
         AssertInput,
-        "agent" | "aliases" | "escaped" | "leads" | "shell" | "original" | "traits" | "fileEdit"
+        "agent" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "original" | "traits" | "fileEdit"
       >,
     ) =>
       Effect.uninterruptible(
@@ -923,6 +957,8 @@ const layer = Layer.effect(
             escaped: input.escaped,
             leads: input.leads,
             shell: input.shell,
+            powershell: input.powershell,
+            mcp: input.mcp,
             original: input.original,
             traits: input.traits,
             fileEdit: input.fileEdit,
@@ -1209,3 +1245,8 @@ export const node = makeLocationNode({
     WorkingDirectories.node,
   ],
 })
+
+// What a request says that a native rule may name beyond its action and resources (`PermissionMatch.Facts`).
+function factsOf(input: Pick<AssertInput, "powershell" | "mcp">): PermissionMatch.Facts {
+  return { powershell: input.powershell, mcp: input.mcp }
+}

@@ -11,6 +11,7 @@ import { ConfigAgentV1 } from "../../v1/config/agent.js"
 import { ConfigMigrateV1 } from "../../v1/config/migrate.js"
 import { LinkShare } from "@orbit/util/link-share"
 import { ConfigMarkdown } from "../markdown.js"
+import { ConfigPermissionLists } from "../permission-lists.js"
 import { LegacyAgent } from "../legacy-agent.js"
 
 const legacySources = [
@@ -29,12 +30,14 @@ const decodeOptions = { errors: "all", propertyOrder: "original" } as const
  * The agents that the Markdown files under `{agent,agents,mode,modes}` in a config directory define, as one document
  * each, in path order within each pattern. A file that cannot be read or decoded defines none, and neither does one that
  * `supplies` says may not be read, which is asked before the file is. This is read for the agents plugin and for what
- * trust holds back, so both see the same agents. Keep it in sync with `sourceDirectories` in that plugin.
+ * trust holds back, so both see the same agents. Keep it in sync with `sourceDirectories` in that plugin. A note already
+ * in `reported` is not logged again, so a file read again unchanged reports nothing new.
  */
 export const load = Effect.fn("AgentFile.load")(function* (
   fs: FSUtil.Interface,
   directory: string,
   supplies: (file: string) => Effect.Effect<boolean> = () => Effect.succeed(true),
+  reported = new Set<string>(),
 ) {
   const files = yield* Effect.filter(yield* discover(fs, directory), (file) => supplies(file.filepath))
   const decoded = yield* Effect.forEach(files, (file) =>
@@ -46,8 +49,8 @@ export const load = Effect.fn("AgentFile.load")(function* (
   const results = decoded.filter((result) => result !== undefined)
   // One line per field or file that was dropped; the rest of the file still defines its agent.
   yield* Effect.forEach(
-    results.flatMap((result) => result.notes),
-    (note) => Effect.logWarning(note),
+    results.flatMap((result) => result.notes).filter((note) => !reported.has(note)),
+    (note) => Effect.sync(() => reported.add(note)).pipe(Effect.andThen(Effect.logWarning(note))),
   )
   return results.flatMap((result) => (result.document === undefined ? [] : [result.document]))
 })
@@ -131,7 +134,8 @@ function migrate(filepath: string, name: string, front: Record<string, unknown>,
 
 // A field with a bad value costs only itself: the file still defines the agent without it.
 function native(filepath: string, given: Record<string, unknown>, notes: string[]) {
-  // The rules are a list of independent entries, so a bad rule costs only itself and the denies beside it stay.
+  // The rules are a list of independent entries, so a bad rule costs only itself and the denies beside it stay. The
+  // object of native lists is read entry by entry too (`ConfigPermissionLists`).
   const data = Array.isArray(given.permissions)
     ? {
         ...given,
@@ -141,7 +145,9 @@ function native(filepath: string, given: Record<string, unknown>, notes: string[
           return false
         }),
       }
-    : given
+    : ConfigPermissionLists.isLists(given.permissions)
+      ? { ...given, permissions: lists(filepath, given.permissions, notes) }
+      : given
   const whole = decodeAgent(data, decodeOptions)
   if (Option.isSome(whole)) return unescape(whole.value)
   const kept = Object.fromEntries(
@@ -155,6 +161,14 @@ function native(filepath: string, given: Record<string, unknown>, notes: string[
     onNone: () => undefined,
     onSome: unescape,
   })
+}
+
+// The rules of a file's object of native lists, each problem a note that names the file and the entry's path.
+function lists(filepath: string, value: Record<string, unknown>, notes: string[]) {
+  const diagnostics: ConfigPermissionLists.Diagnostic[] = []
+  const rules = ConfigPermissionLists.rules(value, ["permissions"], diagnostics)
+  diagnostics.forEach((diagnostic) => notes.push(`${filepath}: ${diagnostic.message} ("${diagnostic.path.join(".")}")`))
+  return rules
 }
 
 /** Whether `file` is a definition, which replaces an agent of the same id: a file under agent/ or agents/, not mode/ or modes/. */

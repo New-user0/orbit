@@ -2,38 +2,78 @@ export * as PermissionMatch from "./match.js"
 
 import { Permission } from "@orbit/schema/permission"
 import { Agent } from "../agent.js"
+import { ManagedNetwork } from "../managed-network.js"
 import { ToolNames } from "../tool/names.js"
 import { Wildcard } from "../util/wildcard.js"
+import { PermissionNative } from "./native.js"
 import { PathRules } from "./rules.js"
 
 /** The folders of the Location a request is decided in, which a native path rule's anchors stand for. */
 export type Folders = PathRules.Folders
 
-/**
- * The families whose rules written in the native syntax are path rules (`PathRules`), by the canonical name of the
- * family's tool. A rule in the legacy syntax, and a native rule of a family not listed, is matched as a wildcard.
- */
-const families = new Set(["Read", "Edit"])
+/** What a request says beyond its action and resources that a native rule may name (`PermissionNative.Facts`). */
+export type Facts = PermissionNative.Facts
 
 // The actions whose resource is a path. A legacy rule for one ignores case on every platform, as a native path rule does.
 const paths = new Set(["Read", "Edit", "external_directory"])
 
-// A rule names an action the way it was written: `edit` and `Edit` are one action, as `shell` and `Bash` are, so a rule
-// written before the tools took their current names still decides. Only the spellings of one tool are equal, never two tools.
+// A legacy rule names an action the way it was written: `edit` and `Edit` are one action, as `shell` and `Bash` are, so
+// a rule written before the tools took their current names still decides. Only the spellings of one tool are equal,
+// never two tools, and case counts on every platform.
 export function actionMatches(action: string, pattern: string) {
-  return ToolNames.spellings(action).some((spelling) => Wildcard.match(spelling, pattern))
+  return ToolNames.spellings(action).some((spelling) => Wildcard.match(spelling, pattern, false))
+}
+
+/**
+ * The spelling of `action` that the legacy deny or ask `rule` names only when case is ignored (`Shell` names `shell`
+ * so), or nothing. Such a rule still decides, since a deny or an ask may name more than was meant and an allow never
+ * does, and `Permission` tells the person once.
+ */
+export function folded(action: string, rule: Permission.Rule) {
+  if (rule.origin?.syntax === "native" || rule.effect === "allow" || actionMatches(action, rule.action)) return undefined
+  return ToolNames.spellings(action).find((spelling) => Wildcard.match(spelling, rule.action, true))
+}
+
+/** Whether `rule` names the tool of a request of `action`, in the rule's own syntax. */
+export function names(action: string, rule: Permission.Rule, facts?: Facts) {
+  if (rule.origin?.syntax === "native") return PermissionNative.names(rule, action, facts)
+  return actionMatches(action, rule.action) || folded(action, rule) !== undefined
 }
 
 /** The last rule of `rules` for `action` that matches any of `subjects`, which are the spellings of one resource. */
-export function last(action: string, subjects: ReadonlyArray<string>, rules: Permission.Ruleset, folders?: Folders) {
+export function last(
+  action: string,
+  subjects: ReadonlyArray<string>,
+  rules: Permission.Ruleset,
+  folders?: Folders,
+  facts?: Facts,
+) {
   // The list is read once for its native path rules, whose `!` rules can take back what an earlier one matched.
   const native = PathRules.list(rules, folders)
-  const ignoreCase = paths.has(ToolNames.canonical(action)) || undefined
+  const web = ManagedNetwork.bearsUrl(action)
+  // A legacy deny or ask of a URL also meets one more spelling of its path, the one a server that decodes escapes,
+  // collapses `/`, drops `;` parameters or ignores case reads. An allow never sees it, so it cannot widen an allow.
+  const respelled = web ? subjects.flatMap((subject) => normalizedUrl(subject) ?? []) : []
+  // A legacy rule for a path, or for a command that runs in PowerShell, ignores case on every platform. A legacy allow
+  // of a URL names it with its case on every platform; a deny or an ask of one keeps the platform's reading.
+  const ignoreCase = (rule: Permission.Rule) =>
+    paths.has(ToolNames.canonical(action)) || facts?.powershell === true
+      ? true
+      : web && rule.effect === "allow"
+        ? false
+        : undefined
   const matched = (rule: Permission.Rule, index: number) => {
-    if (!actionMatches(action, rule.action)) return false
-    if (rule.origin?.syntax === "native" && families.has(ToolNames.canonical(rule.action)))
-      return subjects.some((subject) => native(index, subject))
-    return subjects.some((subject) => Wildcard.match(subject, rule.resource, ignoreCase))
+    if (!names(action, rule, facts)) return false
+    if (rule.origin?.syntax === "native") {
+      if (rule.resource === "*") return true
+      if (PermissionNative.paths.has(rule.action)) return subjects.some((subject) => native(index, subject))
+      return subjects.some((subject) => PermissionNative.content(rule, subject, facts))
+    }
+    const own = ignoreCase(rule)
+    return (
+      subjects.some((subject) => legacy(rule, subject, web, own)) ||
+      (rule.effect !== "allow" && respelled.some((subject) => legacy(rule, subject, web, true)))
+    )
   }
   // A native deny or ask whose pattern is over the budget is never run: it matches every subject as an ask, and a deny
   // that the rules before it end in still holds over it (`PathRules.over`, class 7).
@@ -41,11 +81,45 @@ export function last(action: string, subjects: ReadonlyArray<string>, rules: Per
   for (let index = rules.length - 1; index >= 0; index--) {
     const rule = rules[index]!
     if (!matched(rule, index)) continue
-    if (!families.has(ToolNames.canonical(rule.action)) || !PathRules.over(rule))
+    if (!PermissionNative.paths.has(ToolNames.canonical(rule.action)) || !PathRules.over(rule))
       return asked === undefined || rule.effect === "deny" ? rule : asked
     asked ??= PathRules.asked(rule)
   }
   return asked
+}
+
+// A legacy rule's pattern against one subject. The `METHOD url` resource of a write is met only by a pattern that is `*`
+// or that starts with a method and a space (`POST https://…`, `* https://…`): a pattern written for a host or a URL,
+// however it starts, never allows a write, while a deny of the URL still blocks one through its URL resource.
+function legacy(rule: Permission.Rule, subject: string, web: boolean, ignoreCase: boolean | undefined) {
+  if (web && WRITE.test(subject) && rule.resource !== "*" && !METHOD.test(rule.resource)) return false
+  return Wildcard.match(subject, rule.resource, ignoreCase)
+}
+
+// A URL has no space, so a web subject with one is the `METHOD url` resource of a write.
+const WRITE = /^[A-Za-z][A-Za-z-]* \S/
+const METHOD = /^(?:\*|[A-Za-z][A-Za-z-]*) /
+
+// The URL of a `url` or `METHOD url` subject with its path written one way: every percent escape decoded, each run of
+// `/` one `/`, the `;` parameters cut from each segment, and the path in lower case. Nothing for any other subject, and
+// nothing when it is already written so.
+function normalizedUrl(subject: string) {
+  const split = /^([A-Za-z][A-Za-z-]* )?(.*)$/s.exec(subject)!
+  const text = split[2]!
+  if (!URL.canParse(text)) return undefined
+  const url = new URL(text)
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined
+  const path = url.pathname
+    .replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) =>
+      new TextDecoder().decode(Uint8Array.from(run.slice(1).split("%"), (hex) => parseInt(hex, 16))),
+    )
+    .split("/")
+    .map((segment) => segment.split(";")[0])
+    .join("/")
+    .replace(/\/{2,}/g, "/")
+    .toLowerCase()
+  const spelled = `${split[1] ?? ""}${url.origin}${path}${url.search}`
+  return spelled === subject ? undefined : spelled
 }
 
 // The resource and its own aliases form one combined subject: the last rule matching any of them decides, so a later
@@ -82,9 +156,10 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
 
 /**
  * What a step leaves out (`hiddenBy`): with an action alone, whether the tool is denied as a whole; with a name too,
- * whether that one agent or skill of the action is denied.
+ * whether that one agent or skill of the action is denied. An MCP server's tool is asked with its server and tool
+ * (`mcp`), which the native `mcp__server` rules name.
  */
-export type Hidden = (action: string, name?: string) => boolean
+export type Hidden = (action: string, name?: string, mcp?: Facts["mcp"]) => boolean
 
 /**
  * What `lists` leave out, each list decided on its own so that no list shows what another denies (the floor). A list
@@ -93,10 +168,10 @@ export type Hidden = (action: string, name?: string) => boolean
  * when its last rule that matches the name is a deny.
  */
 export function hiddenBy(lists: ReadonlyArray<Permission.Ruleset>): Hidden {
-  return (action, name) =>
+  return (action, name, mcp) =>
     lists.some((rules) => {
       if (name !== undefined) return last(action, [name], rules)?.effect === "deny"
-      const rule = rules.findLast((rule) => actionMatches(action, rule.action))
+      const rule = rules.findLast((rule) => names(action, rule, { mcp }))
       return rule?.effect === "deny" && rule.resource === "*"
     })
 }
@@ -117,16 +192,17 @@ export function verdict(
   leads: ReadonlyArray<ReadonlyArray<string>>,
   lists: ReadonlyArray<Permission.Ruleset>,
   folders: Folders | undefined,
+  facts?: Facts,
 ) {
   const decided = implied(
     action,
     subjects,
     lists,
     folders,
-    pick(lists.map((rules) => last(action, subjects, rules, folders))),
+    pick(lists.map((rules) => last(action, subjects, rules, folders, facts))),
   )
   if (decided?.effect === "deny") return decided
-  const led = strictest(action, leads, lists, folders)
+  const led = strictest(action, leads, lists, folders, facts)
   if (led === undefined || decided === undefined) return led ?? decided
   if (led.effect === "deny" || decided.effect !== "ask") return led
   // Both ask: an ask that someone wrote for the place holds over the question nobody wrote for the spelling.
@@ -140,8 +216,9 @@ export function managedVerdict(
   leads: ReadonlyArray<ReadonlyArray<string>>,
   rules: Permission.Ruleset,
   folders: Folders | undefined,
+  facts?: Facts,
 ) {
-  return verdict(action, subjects, leads, [rules], folders)
+  return verdict(action, subjects, leads, [rules], folders, facts)
 }
 
 // An Edit allow also allows a Read (D5): a Read that no list denies and no written ask holds is allowed when the lists
@@ -172,9 +249,10 @@ function strictest(
   leads: ReadonlyArray<ReadonlyArray<string>>,
   lists: ReadonlyArray<Permission.Ruleset>,
   folders: Folders | undefined,
+  facts: Facts | undefined,
 ) {
   const found = leads.flatMap((subjects) => {
-    const rule = pick(lists.map((rules) => last(action, subjects, rules, folders)))
+    const rule = pick(lists.map((rules) => last(action, subjects, rules, folders, facts)))
     return rule?.effect === "deny" || rule?.effect === "ask" ? [rule] : []
   })
   return found.find((rule) => rule.effect === "deny") ?? found.find((rule) => !Agent.isDefaultAsk(rule)) ?? found[0]
@@ -211,8 +289,9 @@ export function decide(
   leads: ReadonlyArray<ReadonlyArray<string>>,
   lists: ReadonlyArray<Permission.Ruleset>,
   folders?: Folders,
+  facts?: Facts,
 ) {
-  return verdict(action, subjects, leads, lists, folders) ?? fallthrough(action)
+  return verdict(action, subjects, leads, lists, folders, facts) ?? fallthrough(action)
 }
 
 // What each list's rule gives together, so that nothing one list says lifts a deny or an ask that another list wrote: a

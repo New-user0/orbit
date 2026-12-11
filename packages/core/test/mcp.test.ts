@@ -3133,6 +3133,8 @@ it.effect("waits for permission before calling an MCP tool", () =>
       .pipe(Effect.forkScoped)
     expect(yield* Deferred.await(assertion)).toEqual({
       action: "demo_search",
+      // The server and tool apart, which a native `mcp__demo__search` rule names (permissions-17).
+      mcp: { server: "demo", tool: "search" },
       resources: ["*"],
       save: ["*"],
       // The arguments the server receives, so a call through Code Mode is approved with them.

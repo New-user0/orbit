@@ -47,6 +47,15 @@ export function traits(tool: Mcp.Tool): Tool.Traits {
   }
 }
 
+/**
+ * The server and tool of an MCP tool as a native `mcp__server__tool` rule names them: each part cleaned as the action's
+ * parts are, kept apart, so server `a` with tool `b_c` and server `a_b` with tool `c` are two tools.
+ */
+export function identity(tool: Pick<Mcp.Tool, "server" | "name">) {
+  const server = namespace(tool.server)
+  return { server, tool: name(tool.server, tool.name).slice(server.length + 1) }
+}
+
 export interface Interface {
   /** Wait for the initial MCP tool registration to settle. */
   readonly flush: Effect.Effect<void>
@@ -73,7 +82,12 @@ export const layer = Layer.effect(
             for (const tool of discovered) {
               editor.add({
                 name: tool.name,
-                options: { authorizes: true, namespace: namespace(tool.server), codemode: tool.codemode !== false },
+                options: {
+                  authorizes: true,
+                  namespace: namespace(tool.server),
+                  codemode: tool.codemode !== false,
+                  mcp: identity(tool),
+                },
                 traits: traits(tool),
                 description: tool.description ?? "",
                 input: (tool.inputSchema ?? { type: "object", properties: {} }) as JsonSchema.JsonSchema,
@@ -82,6 +96,7 @@ export const layer = Layer.effect(
                   Effect.gen(function* () {
                     yield* permission.assert({
                       action: name(tool.server, tool.name),
+                      mcp: identity(tool),
                       resources: ["*"],
                       save: ["*"],
                       // The arguments the server receives, so an MCP call through Code Mode, whose caller is the Execute tool,
