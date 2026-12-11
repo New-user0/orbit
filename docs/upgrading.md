@@ -4330,13 +4330,15 @@ the real path.
 
 ### A shell command that names a share, a device or a data stream is refused
 
-On Windows a shell command whose words name a network share (`\\server\share\x`, `//server/share/x`,
-`\\?\UNC\…`), a device (`\\.\pipe\x`, `\\?\Volume{…}\x`) or a data stream (`x::$DATA`, `notes.txt:s`) is now
-refused before it runs, with the same message the file tools give for such a path. Before, the command was asked about,
-or ran where a rule allowed it, and a word such as `//localhost/C$/…` read a file that a Read deny covered. A `\\?\`
-or `\\.\` prefix before a drive path (`\\?\C:\x`) is now read as that drive path, so the Read and Edit rules for
-it decide the word. A share or device that only the raw text of a command names, where the command cannot be read word
-by word, is asked about as before.
+On Windows a shell command that opens as a file a word naming a network share (`\\server\share\x`,
+`//server/share/x`, `\\?\UNC\…`), a device (`\\.\pipe\x`, `\\?\Volume{…}\x`) or a data stream (`x::$DATA`,
+`notes.txt:s`), such as `cat '//server/share/x'`, is now refused before it runs, with the same message the file tools
+give for such a path. Before, the command was asked about, or ran where a rule allowed it, and a word such as
+`//localhost/C$/…` read a file that a Read deny covered. A `\\?\` or `\\.\` prefix before a drive path (`\\?\C:\x`) is
+now read as that drive path, so the Read and Edit rules for it decide the word. A word that the program may read as
+text rather than open, such as the pattern in `grep -rn '//TODO' src` or the revision in `git diff main:a.ts`, is asked
+about as before and not refused. So is a share or device that only the raw text of a command names, where the command
+cannot be read word by word.
 
 **Affects:** Windows users whose shell commands name shares, devices or data streams.
 
@@ -4349,6 +4351,13 @@ opens: the link is followed before the `..` is applied, so the deny or ask rules
 decide it. Before, the path was read by its name (`secret.txt` beside `lnk`), so a deny of the real file did not meet
 the command. The file tools still open the path by its name, as before. Windows applies `..` by the name, so nothing
 changes there.
+
+Bash's `cd` applies `..` by the name unless it is given `-P`, so a folder change such as `cd lnk/../..` is checked at
+both places, where bash goes and where the system would open it, and a folder outside the project at either place is
+asked about. In PowerShell on Linux and macOS, a program that is no cmdlet (`cat`, `./tool`) gets its words as
+written, so the system follows the link there too: such a word is checked at both places, and a link out of an
+untrusted project is asked about. A cmdlet's word (`Get-Content lnk/../x`) is still placed by its name, as PowerShell
+applies `..` itself.
 
 **Affects:** Linux and macOS users with Read or Edit deny rules and links in their projects.
 

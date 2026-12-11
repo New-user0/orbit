@@ -51,6 +51,11 @@ export type Operand = {
    * base (`FileAccess.opens`). Absent on Windows, in PowerShell, and for a spelling with no `..` or no candidates.
    */
   climb?: string
+  /**
+   * The analysis only guesses that the word is a path: it is a word of a read command whose program may take it as
+   * text, such as a `grep` pattern or a `git` revision. Absent for a word the program opens as a file.
+   */
+  guess?: true
   flags: Flag[]
 }
 
@@ -119,6 +124,7 @@ type Input = {
   glob?: boolean
   tilde?: boolean
   flags?: Flag[]
+  guess?: true
 }
 
 function start(ctx: Context, powershell: boolean, homeChanged: boolean): State {
@@ -230,6 +236,7 @@ function operand(state: State, input: Input): Operand {
     bases: [...state.bases],
     candidates,
     ...(!closed && !win && !state.powershell && place.split("/").includes("..") ? { climb: place } : {}),
+    ...(input.guess ? { guess: true as const } : {}),
     flags: [...flags],
   }
 }
@@ -256,13 +263,23 @@ function refuse(state: State, command: number, reason: Reason) {
   if (!state.facts.unvalidatable.some((item) => item.command === command && item.reason === reason)) state.facts.unvalidatable.push({ command, reason })
 }
 
-function word(state: State, command: number, role: Role, item: Word, via: "argument" | "redirect" = "argument") {
-  return add(state, { command, role, via, text: item.value, literal: item.literal, glob: item.glob, tilde: item.tilde })
+function word(state: State, command: number, role: Role, item: Word, via: "argument" | "redirect" = "argument", guess?: true) {
+  return add(state, { command, role, via, text: item.value, literal: item.literal, glob: item.glob, tilde: item.tilde, guess })
 }
 
 // The read paths the read-only check reported, already expanded by it.
-function reads(state: State, command: number, paths: string[]) {
-  for (const text of paths) add(state, { command, role: "read", text, literal: !text.includes(UNKNOWN), glob: true })
+function reads(state: State, command: number, paths: string[], guess?: true) {
+  for (const text of paths) add(state, { command, role: "read", text, literal: !text.includes(UNKNOWN), glob: true, guess })
+}
+
+// Programs that open every word they read as a file or a folder. Any other program's read words may be text (a pattern,
+// a revision, a filter), so they are only guessed to be paths.
+const OPENERS = new Set(
+  "cat head tail tac nl wc ls stat file strings hexdump od base64 md5sum sha1sum sha256sum less more cd chdir pushd".split(" "),
+)
+
+function guessed(name: string) {
+  return OPENERS.has(name) ? undefined : (true as const)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -645,10 +662,10 @@ export function bash(input: BashInput): Facts {
   input.commands.forEach((command, index) => {
     state.facts.scopes[index] = { bases: [...state.bases], lost: state.lost }
     const verdict = verdicts[index]
-    if (verdict.ok) reads(state, index, verdict.reads)
+    const name = headName(command.inner[0] ?? "", ctx)
+    if (verdict.ok) reads(state, index, verdict.reads, guessed(name))
     else operands(state, index, command, ctx)
     if (command.wrapper) refuse(state, index, "wrapper")
-    const name = headName(command.inner[0] ?? "", ctx)
     const words = command.argv.slice(command.argv.length - command.inner.length + 1)
     if (DIRECTORY.has(name)) {
       if (!(input.dropped && index === 0)) state.facts.directoryChanges++
@@ -689,7 +706,7 @@ function operands(state: State, index: number, command: Command, ctx: Context) {
       continue
     }
     if (found.skip.has(item)) continue
-    if (ended || !item.value.startsWith("-")) word(state, index, "read", item)
+    if (ended || !item.value.startsWith("-")) word(state, index, "read", item, "argument", guessed(name))
   }
 }
 

@@ -204,12 +204,19 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       operand.form === "glob" || operand.flags.includes("directory") || CD.has(command?.head ?? "")
         ? "directory"
         : "file"
-    // A POSIX shell follows a link before it applies a later `..`: the word is placed where the system opens it.
+    // A POSIX shell follows a link before it applies a later `..`: the word is placed where the system opens it. Bash's
+    // `cd` applies `..` to the name unless it is given `-P`, so a folder change is placed both ways, and the stricter
+    // answer wins (class 3).
     const climb = operand.climb
     const candidates =
       climb === undefined
         ? operand.candidates
-        : [...new Set(yield* Effect.forEach(operand.bases, (base) => access.opens(base, climb)))]
+        : [
+            ...new Set([
+              ...(CD.has(command?.head ?? "") ? operand.candidates : []),
+              ...(yield* Effect.forEach(operand.bases, (base) => access.opens(base, climb))),
+            ]),
+          ]
     return yield* resolvePlace(
       {
         candidates,
@@ -400,13 +407,14 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     Effect.provideService(PowerShellParse.Service, parser),
   )
   const ps = isPowerShell(analysis)
-  // A word that names a share, a device or a data stream is refused as a file tool's path in one is (`FileAccess`),
-  // before any disk is read: no rule is written for that spelling of a file, and opening a share connects to its host
-  // (classes 4 and 6). A device spelling (`\\.\pipe\x`) has the share flag too. A share or device the analysis could
-  // not read as a word is asked about, as before.
+  // A word that the command opens as a path and that names a share, a device or a data stream is refused as a file
+  // tool's path in one is (`FileAccess`), before any disk is read: no rule is written for that spelling of a file, and
+  // opening a share connects to its host (classes 4 and 6). A device spelling (`\\.\pipe\x`) has the share flag too. A
+  // word the analysis only guesses is a path (`grep '//TODO'`, `git diff main:a.ts`), and a share or device it could not
+  // read as a word, is asked about, as before.
   const spelled = levels(analysis, input.command)
     .flatMap((level) => level.analysis.paths.files)
-    .find((operand) => operand.flags.some((flag) => flag === "share" || flag === "stream"))
+    .find((operand) => !operand.guess && operand.flags.some((flag) => flag === "share" || flag === "stream"))
   if (spelled?.flags.includes("stream")) return yield* FileAccess.streamFailure(spelled.spelled)
   if (spelled !== undefined) return yield* FileAccess.shareFailure(spelled.spelled)
   // Every parse refuses an input over the length limit (`ShellParse.read`), so the scanners give up on it and it is split
@@ -446,14 +454,23 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     ...(ps ? words(analysis) : yield* ShellParse.operands(input.command, input.shell)),
     ...(fragmentary ? [...fragmentWords(input.command, ps), ...fragmentWords(input.command, ps, true)] : []),
   ]
-  // A word is placed where the shell opens it: bash follows a link before a later `..`, PowerShell climbs by the name.
-  const escaped = yield* access.escaped(
-    yield* Effect.forEach(literal, (operand) =>
+  // A word is placed where the shell opens it: bash follows a link before a later `..`, PowerShell's cmdlets climb by the
+  // name. pwsh on Linux and macOS starts a program that is no cmdlet (`cat`, `rm`) with the word as written, so the system
+  // follows the link there: such a word is placed both ways, and the stricter answer wins (class 3).
+  const opened =
+    ps && process.platform !== "win32"
+      ? analysis.commands.flatMap((command) =>
+          command.source && (command.application || !command.head.includes("-")) ? argumentWords(command.source) : [],
+        )
+      : []
+  const escaped = yield* access.escaped([
+    ...(yield* Effect.forEach(literal, (operand) =>
       ps
         ? Effect.succeed(FileAccess.resolvePath(input.cwd.absolute, native(operand)))
         : access.opens(input.cwd.absolute, operand),
-    ),
-  )
+    )),
+    ...(yield* Effect.forEach(opened, (operand) => access.opens(input.cwd.absolute, native(operand)))),
+  ])
   const folders = access.externalRequest([input.cwd, ...gathered.external, ...escaped], input.base)
   const external = folders && { ...folders, shell: true }
   const requested = request(analysis, input.command, scanned, gathered.findings)
@@ -1038,18 +1055,21 @@ function namesTarget(items: { parameter?: string; bound: boolean }[]) {
 export function words(analysis: Analysis) {
   return (analysis.summary?.statements ?? [])
     .flatMap((statement) => [
-      ...statement.elements.flatMap((element) =>
-        element.command.arguments.flatMap((argument) => [
-          ...(argument.parameter === undefined && argument.value !== undefined ? [argument.value] : []),
-          // -Path:value binds its value to the parameter.
-          ...(argument.bound?.value === undefined ? [] : [argument.bound.value]),
-          // The elements of `a,b`, which the parser keeps apart from the argument's own value.
-          ...(argument.elements ?? []).flatMap((item) => (item.value === undefined ? [] : [item.value])),
-        ]),
-      ),
+      ...statement.elements.flatMap((element) => argumentWords(element.command)),
       ...statement.redirects.flatMap((redirect) => (redirect.value === undefined ? [] : [redirect.value])),
     ])
     .filter((word) => word !== "")
+}
+
+/** The literal words a PowerShell command takes as arguments, with parameters left out. */
+function argumentWords(command: PowerShellParse.Command) {
+  return command.arguments.flatMap((argument) => [
+    ...(argument.parameter === undefined && argument.value !== undefined ? [argument.value] : []),
+    // -Path:value binds its value to the parameter.
+    ...(argument.bound?.value === undefined ? [] : [argument.bound.value]),
+    // The elements of `a,b`, which the parser keeps apart from the argument's own value.
+    ...(argument.elements ?? []).flatMap((item) => (item.value === undefined ? [] : [item.value])),
+  ])
 }
 
 

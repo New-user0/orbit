@@ -280,6 +280,42 @@ describe("ShellGuard.facts: places", () => {
   )
 })
 
+// permissions-3a (coordinator decision of 11 Dec, class 3): bash's `cd` applies `..` to the name (`-L`), so
+// `cd lnk/../..` goes to the folder above the project, while the system, following `lnk` first, lands in `deep`. A
+// folder change is placed both ways and the stricter answer wins: the folder bash goes to is asked about, and the place
+// the system opens (where `cd -P` goes) is judged too. `lnk` leads to `deep/a/b`, inside the project; `out` leads to
+// `outside/a`. Mutations: place a folder change only where the system opens it (the `lnk` rows lose their folder); place
+// it only by its name (the `deep` row loses it and the `out` row its folder).
+describe("ShellGuard.facts: a folder change that climbs after a link (POSIX)", () => {
+  ;(win ? it.live.skip : it.live)("is judged where bash goes and where the system opens it", () =>
+    Effect.gen(function* () {
+      const { tmp, project, outside } = yield* layout
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(project, "deep", "a", "b"), { recursive: true })
+        await fs.mkdir(path.join(outside, "a"))
+        await link(path.join(project, "deep", "a", "b"), path.join(project, "lnk"))
+        await link(path.join(outside, "a"), path.join(project, "out"))
+      })
+      const real = (file: string) => Effect.promise(() => fs.realpath(file))
+      const above = AbsolutePath.make(yield* real(tmp))
+      const deep = yield* real(path.join(project, "deep"))
+      yield* Effect.gen(function* () {
+        // The control: the folder above the project, named without a link.
+        expect(directories(yield* facts("cd ..", { cwd: project }))).toEqual([above])
+        expect(directories(yield* facts("cd lnk/../..", { cwd: project }))).toEqual([above])
+        expect(directories(yield* facts("cd lnk/../.. && ls", { cwd: project }))).toContain(above)
+        // The place the system opens is judged as well: `deep`, inside the project, asks nothing of its own.
+        const both = yield* facts("cd lnk/../..", { cwd: project })
+        expect(both.places[0]?.real).toEqual([above, deep])
+        // By its name `out/..` is the project, but the system opens `outside`: that folder is asked about.
+        expect(directories(yield* facts("cd out/..", { cwd: project }))).toEqual([
+          AbsolutePath.make(yield* real(outside)),
+        ])
+      }).pipe(provide(project, true))
+    }),
+  )
+})
+
 // A place FileAccess refuses is reported as unresolved, not looked up and not counted inside the sandbox's writable roots
 // (class 6): a link of the project that leads to a share is refused by name, and the writable root must not make it
 // internal. Only such a link reaches the guard's check, so the row needs a privileged account on Windows.
@@ -1655,6 +1691,23 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
     }),
   )
 
+  // pwsh on Linux and macOS starts a program that is no cmdlet with the word as written, so the system follows the link
+  // before the `..`: `cat lnk/../leak/secret` reads `inner/leak/secret`, which leads out. Such a word is placed both
+  // ways. A program named by its path is no cmdlet, whatever its name holds. Mutations: place a program's words by name
+  // only, as a cmdlet's (both rows have no question); take a hyphen in a path for a cmdlet's (the second row has none).
+  ;(win || !pwsh ? it.live.skip : it.live)("a PowerShell program's word climbs where the system opens it (untrusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside, home } = yield* climbing
+      yield* Effect.promise(() => pwshStarted(pwsh!))
+      const escaped = (command: string) =>
+        prepare(command, project, home, false, "pwsh").pipe(Effect.map((prepared) => prepared.external?.escaped))
+      expect([
+        yield* escaped("cat lnk/../leak/secret"),
+        yield* escaped("./run-me lnk/../leak/secret"),
+      ]).toEqual([[`${outside}/*`], [`${outside}/*`]])
+    }),
+  )
+
   // The read-only check expands `~/` from the home folder of the process, which the core tests make a folder of their
   // own, so the row's links live in a scoped folder there.
   ;(win ? it.live.skip : it.live)("a read through ~/ that climbs after a link is placed where it lands", () =>
@@ -1679,7 +1732,7 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
 // A device spelling has the share flag as well. Mutations: leave `share` out of the refused flags (the share and device
 // rows run); refuse a stream as a share (the stream row names a share); look only at the top level (the nested row runs).
 describe("ShellGuard.prepare: a word in a share, device or stream spelling (Windows)", () => {
-  const prepare = (command: string, cwd: string) =>
+  const run = (command: string, cwd: string) =>
     Effect.gen(function* () {
       const access = yield* FileAccess.Service
       return yield* ShellGuard.prepare({
@@ -1703,6 +1756,9 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
           ],
         ),
       ),
+    )
+  const prepare = (command: string, cwd: string) =>
+    run(command, cwd).pipe(
       Effect.flip,
       Effect.map((failure) => [
         "code" in failure ? failure.code : failure._tag,
@@ -1718,6 +1774,11 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
     [String.raw`bash -c "cat '\\\\.\\pipe\\x'"`, ["file.spelling", "share"]],
     ["cat a.txt", ["prepared"]],
     [String.raw`cat '\\?\C:\x'`, ["prepared"]],
+    // A word the program may read as text, a pattern or a revision, is only guessed to be a path: it is asked about.
+    ["grep -rn '//TODO' src", ["prepared"]],
+    ["rg '//TODO' src", ["prepared"]],
+    ["git diff main:a.ts b.ts", ["prepared"]],
+    ["git diff HEAD~1:src/a.ts", ["prepared"]],
   ]
   for (const [command, expected] of rows)
     (win ? it.live : it.live.skip)(command, () =>
@@ -1726,4 +1787,17 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
         expect(yield* prepare(command, project)).toEqual([...expected])
       }),
     )
+
+  // The guessed word is asked about, not passed: the command is asked about each time, as a place that cannot be resolved
+  // is. Mutation: refuse a guessed word as well (this row and the four above are refused).
+  ;(win ? it.live : it.live.skip)("a guessed word in a share spelling keeps the command's question", () =>
+    Effect.gen(function* () {
+      const { project } = yield* layout
+      const prepared = yield* run("rg '//TODO' src", project)
+      expect(prepared.shell).toMatchObject({
+        action: "Bash",
+        metadata: { findings: [{ reason: "unresolved-path", decision: "ask", exact: true }] },
+      })
+    }),
+  )
 })
