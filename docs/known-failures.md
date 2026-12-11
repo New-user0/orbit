@@ -695,8 +695,11 @@ this section was taken on 1.4.2.
   deadline (`FILE_DEADLINE` in `tools/test/watchdog.ts`, ten minutes) was shorter than a file's normal time and its
   longest row limit for eight files (`session-runner`, 333.4 s and 285 s; the cli files whose rows have 600 s, such as
   `trust-workflows`, 422.5 s and 600 s), so a hung row there would have been stopped by the watchdog and not by its own
-  limit. A file's deadline is now also at least twice its timings entry and the longest row limit of its package
-  (`LONGEST_ROW_LIMIT`: core 600 s, cli 600 s, tui 280 s). The longest is cli `config-overlay-flags`', 2 x 446.72 + 600
+  limit. A file that has a timings entry now also has at least twice that entry and the longest row limit of its
+  package (`LONGEST_ROW_LIMIT`: core 600 s, cli 600 s, tui 280 s); a file with no entry keeps the base, as
+  `test-runner-deadline.test.ts` needs for its stand-in files in core's folder (with the row term for them too, its
+  'synchronous loop in a core test file' row took 45.2 s against its 25 s in Windows core 3/3 of run 48757375703).
+  The longest is cli `config-overlay-flags`', 2 x 446.72 + 600
   = 1,493 s (its slowest time in the ten runs was 461.16 s, and its longest row has 555 s); a stuck file then holds a
   job at most about 25 minutes more than its normal time, inside the 45 and 90 minute job limits (the longest jobs of
   run 48623155810, this change's first green run, took 16.2 minutes on Linux, core, and 16.5 on Windows, cli 5/6).
@@ -707,7 +710,8 @@ this section was taken on 1.4.2.
   `acp-row.test.ts` (R6) and `approval-limit.test.ts`. Mutations: core's `test` script at `--timeout 280000` fails the
   default test and the row test, which names 4,978 core rows (default 280000); `managed-bypass.test.ts`'s 'the same
   flags print no notice when managed settings leave bypass open' at `90_000` fails the row test naming it;
-  `LONGEST_ROW_LIMIT.cli` at 555 s (3 files) or `fileDeadline` without its row term (23 files) fails the watchdog row;
+  `LONGEST_ROW_LIMIT.cli` at 555 s (3 files) or `fileDeadline` without its row term (23 files) fails the watchdog row,
+  and the row term for a file with no entry fails `test-runner-deadline.test.ts`;
   `image-fuzz`'s `LIMIT` at `stallLimit(1) + 45_000` fails the measured-row test, which names the `stallLimit` of 1
   where 82.47 is listed, and its slower row at `LIMIT - 120_000` fails it naming that row (285000, 82.47 s); and the
   scan not reading `stallLimit` fails the sample row and the measured-row test, and names 148 rows and 2 file defaults

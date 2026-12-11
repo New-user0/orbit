@@ -15,8 +15,10 @@ import path from "node:path"
 // writes nothing to the folder, so the watchdog never finds a stuck file in it and the run ends when bun ends it.
 //
 // The deadline of a file is the longest of ORBIT_TEST_FILE_DEADLINE_MS (FILE_DEADLINE, ten minutes, by default), three
-// times its entry in the timings file the run balances by, and twice that entry and the longest row limit of its
-// package (`LONGEST_ROW_LIMIT`, by the name of the folder the run starts in; none for another folder).
+// times its entry in the timings file the run balances by, and, for a file that has an entry, twice that entry and the
+// longest row limit of its package (`LONGEST_ROW_LIMIT`, by the name of the folder the run starts in; none for another
+// folder). A file with no entry keeps the base, so a test that sets a short ORBIT_TEST_FILE_DEADLINE_MS for a stand-in
+// file in a package's folder gets it (test-runner-deadline.test.ts).
 //
 // `output` says where the run's own report and bun's output go: the job log for a real run, elsewhere for a run that a
 // test starts in its own process, so a stand-in file stopped or failed on purpose never reads as a real one in CI.
@@ -30,7 +32,7 @@ export const FILE_DEADLINE = 600_000
 export const LONGEST_ROW_LIMIT: Record<string, number> = { core: 600_000, cli: 600_000, tui: 280_000 }
 
 export function fileDeadline(base: number, entry: number, longest = 0) {
-  return Math.max(base, 3 * entry, 2 * entry + longest)
+  return Math.max(base, 3 * entry, entry > 0 ? 2 * entry + longest : 0)
 }
 
 export async function runTests(
