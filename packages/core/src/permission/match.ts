@@ -97,7 +97,7 @@ function legacy(rule: Permission.Rule, subject: string, web: boolean, ignoreCase
 }
 
 // A URL has no space, so a web subject with one is the `METHOD url` resource of a write.
-const WRITE = /^[A-Za-z][A-Za-z-]* \S/
+const WRITE = /^[A-Za-z][A-Za-z-]* /
 const METHOD = /^(?:\*|[A-Za-z][A-Za-z-]*) /
 
 // The URL of a `url` or `METHOD url` subject with its path written one way: every percent escape decoded, each run of

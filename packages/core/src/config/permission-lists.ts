@@ -21,7 +21,7 @@ const renamed: Readonly<Record<string, string>> = {
 }
 
 /** Whether `value` is the native object of lists, which a `permissions` key may hold in place of the legacy array. */
-export const isLists = (value: unknown): value is Record<string, unknown> => isRecord(value) && !Array.isArray(value)
+export const isLists = (value: unknown): value is Record<string, unknown> => isRecord(value)
 
 /**
  * The rules of a `permissions` object of `allow`, `ask` and `deny` lists of rule strings, in the native syntax. Each entry

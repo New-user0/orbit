@@ -7,6 +7,10 @@ import { testEffect } from "../lib/effect"
 import { readAt, tokenFiles, type Call } from "../lib/path-rules"
 import { done, requestText, rule, runner, toolNames, type Setup } from "../lib/permission-runner"
 import { at, bash, decidedEach, denied, logged, script, strings, type Line } from "../lib/native-rules"
+import { build, documents, loaded } from "../lib/permission-floor"
+import { inSession } from "../lib/permission-mode-transform"
+import { Permission } from "@orbit/core/permission"
+import { Session } from "@orbit/core/session"
 
 // permissions-17 tests 4, 5, 6 and 8a (§2.3, §2.4, §2.5, §2a B, §4.0 N4 to N9, §4.3): each family of native rules
 // matches as the reference does, MCP rules name a server and a tool, and rules name tools exactly. Every row drives the
@@ -231,6 +235,14 @@ describe("permissions-17 test 5: MCP rules use the server and tool (decision 6, 
     }),
   )
 
+  // An ask hides nothing, so the call reaches the check, which must name the server and tool the call carries. Mutation:
+  // leave the MCP identity off the call's request, or off what the check reads (server a's tool then runs too).
+  it.live("N6: an ask of mcp__a asks for server a's tool at the check and lets server a_b's run", () =>
+    Effect.gen(function* () {
+      expect(yield* callTwins({ ask: ["mcp__a"] })).toEqual({ "a.b_c": "asked", "a_b.c": "ran" })
+    }),
+  )
+
   // The legacy joined action keeps its ambiguity, pinned and named in the upgrade note: `a_*` covers both servers.
   it.live("N6 control: a legacy a_* deny denies both", () =>
     Effect.gen(function* () {
@@ -367,6 +379,41 @@ describe("permissions-17 test 8a: a server deny hides its tools (N7, ownership r
   it.live("N7: a native mcp__a deny hides server a's tools and instructions and not server a_b's", () =>
     Effect.gen(function* () {
       expect(yield* look({ deny: ["mcp__a"] })).toEqual({ a: false, a_b: true, instructions: false })
+    }),
+  )
+})
+
+describe("permissions-17: what Permission reads of an MCP call besides its action (test gate)", () => {
+  // `Permission.assert` over the real config loader: a refusal lists the rules for the call, which a native MCP rule is
+  // one of by the identity the call carries. Mutation: list the rules by the joined action alone (the refusal then lists
+  // only the built-in rules of every action).
+  const call = (sessionID: Session.ID): Permission.AssertInput => ({
+    sessionID,
+    agent: build,
+    action: "a_b_c",
+    mcp: { server: "a", tool: "b_c" },
+    resources: ["*"],
+    save: ["*"],
+  })
+
+  it.live("a refusal by a native MCP deny names the rule", () =>
+    Effect.gen(function* () {
+      const made = yield* documents({ user: { permissions: { deny: ["mcp__a"] } } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location })
+        yield* loaded(session.id, ["build"], [{ action: "mcp__a", resource: "*", effect: "deny" }])
+        const refused = yield* inSession(
+          session.id,
+          Effect.gen(function* () {
+            const permission = yield* Permission.Service
+            return yield* permission.assert(call(session.id)).pipe(Effect.flip)
+          }),
+        )
+        expect(refused._tag === "Permission.BlockedError" ? refused.rules.map((item) => item.action) : []).toContain(
+          "mcp__a",
+        )
+      }).pipe(Effect.provide(made.stack))
     }),
   )
 })
