@@ -1339,7 +1339,7 @@ test.each([
   expect([...reopened.keys()].filter((id) => id.includes(String(replaced)) || id.startsWith("tool:"))).toEqual([])
   other.dispose()
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // P4-T3, row 29 (FU-M3-086), forced: the run is held at the model, so it is busy, when the event stream drops. A drop says
 // the connection was lost, never that the run finished: no busy false and no "Orbit finished" notice. On reconnect the
@@ -1397,7 +1397,7 @@ test("a dropped stream never says finished", async () => {
   expect(notices(chat.updates.slice(marked))).toEqual(["done"])
   expect(chat.texts()).toEqual(["Wrote hello.txt."])
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // P4-T4, row 30 (FU-M2-025): the first attempt's stream ends after "Hello " with no finish reason, and the server
 // continues the reply in a new message. The chat draws it as one reply with the joined text, and shows no error for the
@@ -1418,7 +1418,7 @@ test("continue-synthetic recovery draws one reply", async () => {
   expect(chat.texts()).toEqual(["Hello world."])
   expect([...chat.items.values()].filter((item) => item.type === "note" && item.tone === "error")).toEqual([])
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // clients-ux-21 part 2: text from a model, a tool, a provider or a session's title reaches the chat written out (class 9).
 // A chat on the server of this file whose event stream is known to be connected, so no event a row waits for is missed.
