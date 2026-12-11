@@ -106,15 +106,21 @@ const linkFile = (target: string, file: string) =>
     () => false,
   )
 
-// SQLite in WAL mode opens `runs.db-wal` and `runs.db-shm` as well, and a clone can ship either as a link to a share.
+// SQLite in WAL mode opens `runs.db-wal` and `runs.db-shm` as well, and a clone can ship either as a link to a share. The
+// typed refusal names the companion file that leads to the share, not `runs.db`. Mutation: `Store.at` naming `runs.db`
+// whichever file it found.
 for (const suffix of ["-wal", "-shm", "-journal"])
   test(`a run store whose runs.db${suffix} links to a share is refused and never opened`, async () => {
     if (!windows) return
     const project = path.join(root, `companion${suffix}`)
     await fs.mkdir(path.join(project, ".orbit"), { recursive: true })
-    if (!(await linkFile(share(), path.join(project, ".orbit", `runs.db${suffix}`)))) return
+    const companion = path.join(project, ".orbit", `runs.db${suffix}`)
+    if (!(await linkFile(share(), companion))) return
     const started = Date.now()
-    await expect(openStore(project, project)).rejects.toThrow("network share")
+    const refused = openStore(project, project)
+    await expect(refused).rejects.toThrow("network share")
+    await expect(refused).rejects.toBeInstanceOf(Store.ShareError)
+    await expect(refused).rejects.toMatchObject({ path: companion })
     expect(connections).toEqual([])
     expect(Date.now() - started).toBeLessThan(10_000)
   })
@@ -142,7 +148,12 @@ for (const [name, read, expected] of readers)
     const linked = path.join(root, `linked-${name}.${extension}`)
     if (!(await linkFile(share(), linked))) return
     const started = Date.now()
-    await expect(read(linked)).rejects.toThrow("network share")
+    // Typed and naming the file, so each command reports it in one line (`refuseShares` in the CLI). Mutation:
+    // `requireLocal` throwing a plain Error.
+    const refused = read(linked)
+    await expect(refused).rejects.toThrow("network share")
+    await expect(refused).rejects.toBeInstanceOf(Store.ShareError)
+    await expect(refused).rejects.toMatchObject({ path: linked })
     expect(connections).toEqual([])
     expect(Date.now() - started).toBeLessThan(10_000)
   })

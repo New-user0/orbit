@@ -286,16 +286,26 @@ test("a run store that cannot be opened closes each flow dialog with why in a to
   await new Promise<void>((resolve) => share.listen(0, "127.0.0.1", resolve))
   const port = (share.address() as net.AddressInfo).port
   const run = "run_20260101000011_0a1b2c"
+  const notAFolder = (directory: string) => Bun.write(path.join(directory, ".orbit"), "not a folder\n").then(() => true)
   const stores = [
-    {
-      store: "not a folder",
-      make: (directory: string) => Bun.write(path.join(directory, ".orbit"), "not a folder\n").then(() => true),
-      says: ".orbit",
-    },
+    { store: "not a folder", folder: "", make: notAFolder, says: ".orbit" },
+    // The error names the folder, which a clone can name with control characters where the file system allows them
+    // (not Windows), so the toast writes them out through `plain`. Mutation: the toast without `plain`.
+    ...(process.platform === "win32"
+      ? []
+      : [
+          {
+            store: "not a folder, named with escapes",
+            folder: "store\u001b[31m\u0007",
+            make: notAFolder,
+            says: ".orbit",
+          },
+        ]),
     ...(process.platform === "win32"
       ? [
           {
             store: "a link to a network share",
+            folder: "",
             // Making a link needs the right to make one (Developer Mode or an elevated shell); CI's Windows runner has it.
             make: (directory: string) =>
               fs.symlink(`\\\\127.0.0.1@${port}\\DavWWWRoot\\store`, path.join(directory, ".orbit"), "dir").then(
@@ -321,13 +331,15 @@ test("a run store that cannot be opened closes each flow dialog with why in a to
     for (const entry of dialogs) {
       const cell = { store: store.store, dialog: entry.dialog }
       await using dir = await tmpdir()
-      if (!(await store.make(dir.path))) continue
+      const directory = path.join(dir.path, store.folder)
+      await fs.mkdir(directory, { recursive: true })
+      if (!(await store.make(directory))) continue
       let toast!: ReturnType<typeof useToast>
       const Shown = () => {
         toast = useToast()
         return entry.show()
       }
-      await using setup = await renderLocal({ directory: dir.path, fetch: located(dir.path) })
+      await using setup = await renderLocal({ directory, fetch: located(directory) })
       setup.dialog.replace(() => <Shown />)
       // The gate opens the store only when it is decided.
       if (entry.decide) {
