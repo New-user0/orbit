@@ -3038,16 +3038,19 @@ test.each([
   ).toEqual([])
 })
 
-// A read that fails says nothing about the run: one log line, and busy stays as it was (class 7). Control: a read that
-// answers is applied, marked as a read. Whatever the read answers, the chat is told the connection was lost when the
-// stream dropped, and open again when it connected again. Mutations: take a failed read as idle, and the chat says the
-// run stopped; take any answer as running, and an idle session is busy; say nothing when the stream connects again, and
-// the chat stays lost.
+// A read that fails, or answers with something that is not a map of the running sessions, says nothing about the run:
+// one log line, and busy stays as it was (class 7). Control: a read that answers is applied, marked as a read. Whatever
+// the read answers, the chat is told the connection was lost when the stream dropped, and open again when it connected
+// again. Mutations: take a failed read as idle, and the chat says the run stopped; take any answer as running, and an
+// idle session is busy; drop the check of the answer's shape, and the read of `null` rejects with no log line; say
+// nothing when the stream connects again, and the chat stays lost.
 test.each([
-  ["fails", () => new Response("down", { status: 500 }), []],
-  ["answers", running, [{ type: "busy", busy: true, read: true }]],
-  ["answers that it is idle", () => Response.json({ data: {} }), [{ type: "busy", busy: false, read: true }]],
-] as const)("a reconnect read that %s", async (name, answer, shown) => {
+  ["fails", () => new Response("down", { status: 500 }), [], 1],
+  ["answers", running, [{ type: "busy", busy: true, read: true }], 0],
+  ["answers that it is idle", () => Response.json({ data: {} }), [{ type: "busy", busy: false, read: true }], 0],
+  ["answers with no map of sessions", () => Response.json({ data: null }), [], 1],
+  ["answers with a list", () => Response.json({ data: ["ses_old"] }), [], 1],
+] as const)("a reconnect read that %s", async (_name, answer, shown, logged) => {
   await using chat = await reconnecting(answer)
   chat.drop()
   await chat.wait(() =>
@@ -3060,7 +3063,7 @@ test.each([
   ])
   expect(chat.busy()).toEqual([...shown])
   const logs = chat.updates.filter((update) => update.type === "log" && update.text.includes("running"))
-  expect(logs).toHaveLength(name === "fails" ? 1 : 0)
+  expect(logs).toHaveLength(logged)
 })
 
 // Without a session there is no run to ask about, so a reconnect reads nothing. Mutation: read anyway, and the server is
@@ -3180,15 +3183,24 @@ test("a replaced attempt is not carried on", () => {
 })
 
 // A session opened while its run goes on is drawn on as the live chat would have drawn it: a step that fails after the
-// history's last text, a notice that continues it, and a reply that is still streaming, empty or begun, carry that text
-// on. Mutations: leave out the last text, the carried text or the reply's joined text that the history drew, or let an
-// empty reply take the carried text, and the reply is drawn on its own.
+// history's last text, a notice that continues it, live or in the history after the failed reply, and a reply that is
+// still streaming, empty or begun, carry that text on. Mutations: leave out the last text, the carried text or the
+// reply's joined text that the history drew, let an empty reply take the carried text, or let only a failure held live
+// carry the text on, and the reply is drawn on its own.
 test.each<[string, ReadonlyArray<Record<string, unknown>>, ReadonlyArray<readonly [string, Record<string, unknown>]>]>([
   [
     "its last text",
     [{ type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }] }],
     [
       ["session.step.failed", { assistantMessageID: "msg_1", ...failure }],
+      ["session.synthetic", { text: "Continue." }],
+      ["session.step.started", {}],
+    ],
+  ],
+  [
+    "its failed reply, before the notice that continues it",
+    [{ type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error }],
+    [
       ["session.synthetic", { text: "Continue." }],
       ["session.step.started", {}],
     ],

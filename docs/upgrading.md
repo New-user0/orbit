@@ -2997,8 +2997,10 @@ When the connection to the Orbit service dropped, the VS Code chat used to stop 
 with notifications on it said "Orbit finished" while the run was still going. Now a dropped connection is a line in the
 Orbit output channel ("lost the connection to the server; reconnecting") and a line in the chat ("Lost the connection to
 Orbit. Reconnecting…") until the chat is connected again. The chat stays busy, and once it is connected again it asks
-the service whether the session still runs and updates the spinner from the answer. Only the event that ends a run says
-"Orbit finished", so a run that ended while the chat was disconnected stops the spinner without that notice.
+the service whether the session still runs and updates the spinner from the answer. When that read fails, or answers
+with something that is not a list of running sessions, the output channel gets one line and the spinner stays as it was.
+Only the event that ends a run says "Orbit finished", so a run that ended while the chat was disconnected stops the
+spinner without that notice.
 
 A reply that stopped at the output limit and was asked again with a larger allowance used to show twice: the cut-off draft
 and then the whole reply. The chat now takes the whole draft away when the service's output-escalation notice says the

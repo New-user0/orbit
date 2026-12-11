@@ -106,8 +106,10 @@ export class Controller {
   private readonly returns = new Set<string>()
   // A failed step waits here: a later step of the same run usually recovers from it, and then it is not shown.
   private held: { readonly id: string; readonly text: string; readonly message: string } | undefined
-  // The text item drawn last, with the assistant message it came from, while nothing else has been drawn after it.
-  private last: { readonly message: string; readonly id: string } | undefined
+  // The text item drawn last, with the assistant message it came from, while nothing else has been drawn after it. `open`
+  // also hands on whether the history recorded that message's step as failed, which the live chat otherwise learns from
+  // the failure it holds.
+  private last: { readonly message: string; readonly id: string; readonly failed?: boolean } | undefined
   // A cut-off stream that the runner continues: the item its continuation's first text carries on, and that text so far.
   private carried: { readonly id: string; readonly text: string } | undefined
   // The text parts drawn in another part's item, as `carried` set them up.
@@ -1149,8 +1151,11 @@ export class Controller {
         return
       case "session.synthetic": {
         // The runner continues a stream that was cut off after the failed step's text with a notice that has no metadata,
-        // and the next reply carries that text on.
-        const cut = this.last && this.held?.message === this.last.message ? this.items.get(this.last.id) : undefined
+        // and the next reply carries that text on. The step failed live, or before `open` read the history.
+        const cut =
+          this.last && (this.held?.message === this.last.message || this.last.failed)
+            ? this.items.get(this.last.id)
+            : undefined
         if (event.data.metadata === undefined && cut?.type === "text") this.carried = { id: cut.id, text: cut.text }
         const notice = loopNotice(event.data.metadata, event.data.description)
         if (notice) this.update({ type: "note", id: `notice:${event.id}`, text: notice, tone: "muted" })
@@ -1250,12 +1255,17 @@ export class Controller {
     const sessionID = this.session
     if (!sessionID) return
     const at = this.shifts
+    // The client does not decode the answer, so its shape is checked here: anything but a map of the running sessions
+    // says nothing about the run (class 7).
     const read = await this.client.session.active().then(
-      (active) => ({ busy: sessionID in active }),
-      (error: unknown) => ({ error }),
+      (active: unknown) =>
+        typeof active === "object" && active !== null && !Array.isArray(active)
+          ? { busy: sessionID in active }
+          : { error: "the answer is not a list of active sessions" },
+      (error: unknown) => ({ error: message(error) }),
     )
     if ("error" in read)
-      return this.emit({ type: "log", text: `could not read whether the session is running: ${message(read.error)}` })
+      return this.emit({ type: "log", text: `could not read whether the session is running: ${read.error}` })
     if (at !== this.shifts) return
     this.emit({ type: "busy", busy: read.busy, read: true })
   }
