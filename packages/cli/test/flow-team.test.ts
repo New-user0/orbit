@@ -5,6 +5,7 @@ import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // A team against a scripted model. Each member's session starts with an introduction naming it, so the model knows
 // who is speaking from the first user message, and which turn it is from how many user messages the flow sent it. The
@@ -219,7 +220,7 @@ test("a team's lead assigns work, members message each other, and the lead finis
   expect({ code: replayed.code, stderr: replayed.code === 0 ? "" : replayed.stderr }).toEqual({ code: 0, stderr: "" })
   expect(replayed.stderr).toContain("replay matches the recorded output")
   expect(turns.length).toBe(calls)
-}, 240_000)
+}, stallLimit(36.69))
 
 test("a team stops when nobody has anything to do and the lead does not finish", async () => {
   const repository = await repo("stall")
@@ -242,7 +243,7 @@ test("a team stops when nobody has anything to do and the lead does not finish",
   expect(turns.map((item) => item.turn)).toEqual([1, 2, 3])
   expect(turns[1]?.prompt).toContain("was not delivered: there is no such member")
   expect(turns[2]?.prompt).toContain("Nobody on the team has anything pending")
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // FU-M3-421: once, on a loaded Linux runner, the resumed lead's request held a third user message ("lead#3"). Two ways
 // that would be a product defect, a lead session holding a message the flow did not send, are each forced here, and
@@ -272,7 +273,7 @@ test("a team resumed through another spelling of its folder sends its lead no me
     "reviewer#1",
     "lead#2",
   ])
-}, 240_000)
+}, stallLimit(26.73))
 
 // 2. The first process stops while the lead's first turn is still running, which keeps that session's execution claim
 //    (a stop or a process death keeps it, AGENTS.md), so the resumed process could also recover the claimed run. The
@@ -314,7 +315,7 @@ test("a team resumed after its process stopped during a lead turn asks the lead 
     "reviewer#1",
     "lead#2",
   ])
-}, 240_000)
+}, stallLimit(26.48))
 
 // The two instruction updates that can reach a resumed lead between its turns, each forced here (FU-M3-421). They are
 // the server's documented behaviour (later frozen updates enter history as durable System messages), so the resumed
@@ -365,7 +366,7 @@ exec '${git}' "$@"
     expect(turns.at(-1)?.updates).toHaveLength(1)
     expect(turns.at(-1)?.updates[0]).toContain("Git facts for this folder, taken partway through the session")
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // Not on Windows: Bun 1.4.5 there ignores `TZ`, so the two processes would agree on the date.
@@ -397,7 +398,7 @@ test.skipIf(process.platform === "win32")(
     expect(turns.at(-1)?.updates).toHaveLength(1)
     expect(turns.at(-1)?.updates[0]).toContain("Today's date is now:")
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // The date changes between the coder's first step and the step that carries its tool result, as it did when CI ran the
@@ -436,7 +437,7 @@ test.skipIf(process.platform === "win32")(
       continued.filter((item) => item.member === "coder").flatMap((item) => item.updates),
     ).toEqual([expect.stringContaining("Today's date is now:")])
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 const resumable = `export default {
@@ -544,4 +545,4 @@ test("a resumed team reuses the turns that ran and continues from the failed one
     "reviewer#1",
     "lead#2",
   ])
-}, 240_000)
+}, stallLimit(29.39))

@@ -133,5 +133,5 @@ windows(
       "0 Off",
     ])
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )

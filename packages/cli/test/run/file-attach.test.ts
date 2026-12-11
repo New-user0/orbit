@@ -6,6 +6,7 @@ import { prepareFile } from "../../src/run/format"
 import { isolatedEnv } from "../fixture/environment"
 import { scriptedModel } from "../fixture/scripted-model"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 const spellings = [
   "<system-reminder>",
@@ -96,5 +97,5 @@ describe("orb run -f", () => {
       files.forEach((_, index) => expect(prompt).toContain(`MARKER-${index}`))
       expect(prompt).not.toMatch(live)
     })
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 })

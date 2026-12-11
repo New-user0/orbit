@@ -35,8 +35,9 @@ import { requested } from "../src/permission-flags"
 import { managedNotice, refuseAsRoot, restoreMode, selectLaunchMode } from "../src/permission-launch"
 import { isolatedEnv } from "./fixture/environment"
 import { takeStartSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(240_000)
+setDefaultTimeout(CLI_STALL_LIMIT)
 
 const posture = path.join(import.meta.dir, "..", "..", "server", "test", "fixture", "posture-plugin")
 const AUTO_NOTICE = /--auto`? skips every permission prompt for now/
@@ -209,12 +210,12 @@ function model() {
       await Effect.runPromise(llm.serve(responder))
       return llm
     },
-    /** Resolves once the model was asked for `count` steps in all; fails after 90 s. */
+    /** Resolves once the model was asked for `count` steps in all; fails 10 s before the stall limit. */
     stepped: (count: number) =>
       new Promise<void>((resolve, reject) => {
         const timer = setTimeout(
           () => reject(new Error(`the model was asked for ${state.steps} of ${count} steps`)),
-          90_000,
+          CLI_STALL_LIMIT - 10_000,
         )
         const wake = () => {
           if (state.steps < count) return
@@ -284,8 +285,8 @@ function running(spawned: Promise<Bun.Subprocess<"pipe" | "ignore", "pipe", "pip
       const child = await spawned
       ;(child.stdin as FileSink).end()
     },
-    /** Waits for the first line that matches; fails when the child ends first, or after 90 s, with what it printed. */
-    until(match: (line: Record<string, any>) => boolean, ms = 90_000) {
+    /** Waits for the first line that matches; fails when the child ends first, or 10 s before the stall limit, with what it printed. */
+    until(match: (line: Record<string, any>) => boolean, ms = CLI_STALL_LIMIT - 10_000) {
       return during(
         new Promise<Record<string, any>>((resolve, reject) => {
           const timer = setTimeout(() => {
@@ -306,7 +307,7 @@ function running(spawned: Promise<Bun.Subprocess<"pipe" | "ignore", "pipe", "pip
     },
     during,
     /** Waits for the child to end within `ms`; a child still running then is killed and the wait fails. */
-    async finish(ms = 150_000) {
+    async finish(ms = CLI_STALL_LIMIT - 10_000) {
       const child = await spawned
       const late = Symbol("late")
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -934,7 +935,7 @@ for (const flags of [["--permission-mode", "accept-edits"], []])
     const state = await Promise.race([
       t.script.stepped(1).then(() => modeNow(t, t.created())),
       child.exited.then(() => undefined),
-      Bun.sleep(180_000).then(() => undefined),
+      Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => undefined),
     ]).finally(async () => {
       release()
       gate.resolve()
@@ -1220,7 +1221,7 @@ for (const [mode, selection] of [
     const state = await Promise.race([
       t.script.stepped(2).then(() => modeNow(t, sessionID)),
       child.exited.then(() => undefined),
-      Bun.sleep(180_000).then(() => undefined),
+      Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => undefined),
     ]).finally(async () => {
       release()
       gate.resolve()
@@ -1346,7 +1347,7 @@ for (const row of [
         terminal: { cols: 400, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
       },
     )
-    const code = await Promise.race([child.exited, Bun.sleep(120_000).then(() => "late" as const)]).finally(release)
+    const code = await Promise.race([child.exited, Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => "late" as const)]).finally(release)
     if (code === "late") child.kill("SIGKILL")
     await child.exited
     // The terminal can pass on what the process wrote after the process ended.

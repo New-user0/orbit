@@ -30,6 +30,7 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it, testEffect } from "./lib/effect"
 import { calls, done, resultOf, rule, runner, type Setup } from "./lib/permission-runner"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const sessionID = Session.ID.make("ses_owncfg")
 const agentID = Agent.ID.make("probe")
@@ -153,7 +154,7 @@ describe("Orbit's own folders reached through a link", () => {
               }).pipe(provide(l.project, { config: l.cfgLink, data: l.dataLink, tmp: path.join(l.tmp, "t") }, true))
               expect(out).toBe("deny")
             }),
-          { timeout: 120_000 },
+          { timeout: CORE_STALL_LIMIT },
         )
 
   it.live(
@@ -173,7 +174,7 @@ describe("Orbit's own folders reached through a link", () => {
         }).pipe(provide(l.project, { config: l.cfgLink, data: l.dataLink, tmp: path.join(l.tmp, "t") }, true))
         expect(out).toEqual(["allow", "allow", "allow", "allow", "ask"])
       }),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -190,7 +191,7 @@ describe("Orbit's own folders reached through a link", () => {
         }).pipe(provide(l.project, { config: l.cfgLink, data: l.dataLink, tmp: path.join(l.tmp, "t") }, false))
         expect(out).toEqual(["ask", "ask"])
       }),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 
@@ -257,7 +258,7 @@ describe("Orbit's own folders that cannot be resolved", () => {
           )
           expect(rules).toContain(path.join(config, "*"))
         }),
-      { timeout: 120_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 })
 
@@ -326,6 +327,6 @@ describe("Orbit's own folders through the runner: a person's ask and managed rul
           if (row.expected === "refused")
             expect(results.every((text) => /"type":"permission\.rejected"/.test(text))).toBe(true)
         }),
-      { timeout: 120_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 })

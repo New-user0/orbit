@@ -12,6 +12,7 @@ import {
   question,
   spawnOrb,
 } from "../fixture/stream-run"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 test("a question is a form_request, and form_reply answers it", async () => {
   await scripted([question, "thanks"], async (own, home) => {
@@ -27,7 +28,7 @@ test("a question is a form_request, and form_reply answers it", async () => {
     expect(JSON.stringify(own.steps.at(-1)?.body.messages)).toContain("Alpha")
     expect(results(run.lines)[0]).toMatchObject({ outcome: "succeeded", result: "thanks" })
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("form_cancel with a message lets the model carry on", async () => {
   await scripted([question, "thanks"], async (own, home) => {
@@ -42,7 +43,7 @@ test("form_cancel with a message lets the model carry on", async () => {
     expect(JSON.stringify(own.steps.at(-1)?.body.messages)).toContain("ask me later instead")
     expect(results(run.lines)[0]).toMatchObject({ outcome: "succeeded", result: "thanks" })
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("set_model changes the model of the next step", async () => {
   await scripted(
@@ -64,7 +65,7 @@ test("set_model changes the model of the next step", async () => {
     },
     ["scripted:2b"],
   )
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("an operation the server refuses costs only itself, and the request stays open", async () => {
   await scripted([question, "thanks"], async (own, home) => {
@@ -83,7 +84,7 @@ test("an operation the server refuses costs only itself, and the request stays o
     expect(results(run.lines)[0]).toMatchObject({ outcome: "succeeded", result: "thanks" })
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // Both are sent while the first message's model call is in flight.
 test.each([
@@ -105,7 +106,7 @@ test.each([
       expect(done.code).toBe(0)
     })
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 test("the same user id is admitted once", async () => {
@@ -123,7 +124,7 @@ test("the same user id is admitted once", async () => {
     expect(own.steps).toHaveLength(1)
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("end of input with nothing sent exits 0 without a result", async () => {
   await scripted(["unused"], async (own, home) => {
@@ -136,7 +137,7 @@ test("end of input with nothing sent exits 0 without a result", async () => {
     expect(done.code).toBe(0)
     expect(own.steps).toHaveLength(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a positional message is the first input, and the run ends with its result when the input closes", async () => {
   await scripted(["from the command line"], async (own, home) => {
@@ -149,7 +150,7 @@ test("a positional message is the first input, and the run ends with its result 
     expect(own.steps.map((step) => step.user)).toEqual(["say hi"])
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("end of input while an ask is open rejects it with feedback, and later asks are settled unseen", async () => {
   await scripted([write("eof-one.txt"), write("eof-two.txt"), "carried on"], async (own, home) => {
@@ -168,7 +169,7 @@ test("end of input while an ask is open rejects it with feedback, and later asks
     expect(await Bun.file(path.join(workspace, "eof-two.txt")).exists()).toBe(false)
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("end of input while a question is open cancels it", async () => {
   await scripted([question, "no answer needed"], async (own, home) => {
@@ -182,7 +183,7 @@ test("end of input while a question is open cancels it", async () => {
     expect(results(run.lines)[0]).toMatchObject({ outcome: "succeeded", result: "no answer needed" })
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("end stops what is running and exits after the result", async () => {
   await scripted([slow], async (own, home) => {
@@ -196,7 +197,7 @@ test("end stops what is running and exits after the result", async () => {
     expect(results(run.lines)[0]).toMatchObject({ outcome: "interrupted" })
     expect(done.code).toBe(1)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("the exit status follows the last result", async () => {
   const failing = { chunks: ["blocked"], finish: "content_filter" }
@@ -224,7 +225,7 @@ test("the exit status follows the last result", async () => {
     expect(results(run.lines).map((line) => line.is_error)).toEqual([false, true])
     expect(done.code).toBe(1)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("every line on standard output is one JSON object, with no raw separator inside", async () => {
   const hostile = "evil\u001b]0;pwned\u0007\u009b31m   ‮"
@@ -240,7 +241,7 @@ test("every line on standard output is one JSON object, with no raw separator in
     run.raw.forEach((line) => expect(/[\p{C}\p{Zl}\p{Zp}]/u.test(line)).toBe(false))
     expect(run.raw.some((line) => line.includes("evil"))).toBe(true)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a data URL attachment reaches the model, and a bad one costs only itself", async () => {
   await scripted(["seen"], async (own, home) => {
@@ -257,7 +258,7 @@ test("a data URL attachment reaches the model, and a bad one costs only itself",
     expect(own.steps).toHaveLength(1)
     expect(own.steps[0].user).toContain("ATTACHED-MARKER")
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // --yolo asks the server for the bypass mode, which the init line reports, and the client answers no ask by itself: an
 // ask that a rule keeps (this workspace's `edit: "ask"`) goes to the controller like any other (clients-ux-19 §2.4).
@@ -274,7 +275,7 @@ test("--yolo runs in bypass, and an ask that a rule keeps goes to the controller
     expect(run.lines[0]).toMatchObject({ type: "init", permission_mode: "bypass" })
     expect(await Bun.file(path.join(workspace, "yolo.txt")).exists()).toBe(true)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("orb run takes the same protocol", async () => {
   await scripted(["via run"], async (own, home) => {
@@ -288,7 +289,7 @@ test("orb run takes the same protocol", async () => {
     expect(results(run.lines)[0]).toMatchObject({ result: "via run" })
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("--input-format stream-json needs stream-json output, and starts no server", async () => {
   await scripted(["unused"], async (own, home) => {
@@ -308,7 +309,7 @@ test("--input-format stream-json needs stream-json output, and starts no server"
     })
     expect(own.requests).toHaveLength(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a refused --mcp-config through the stream door writes one result line and exits 1", async () => {
   await scripted(["unused"], async (own, home) => {
@@ -349,7 +350,7 @@ test("a refused --mcp-config through the stream door writes one result line and 
     })
     expect(own.requests).toHaveLength(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("--file with stream input needs a message", async () => {
   await scripted(["unused"], async (own, home) => {
@@ -365,7 +366,7 @@ test("--file with stream input needs a message", async () => {
     expect(run.code).toBe(1)
     expect(run.stderr).toContain("--file needs a message")
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test.skipIf(process.platform === "win32")(
   "SIGINT gives an interrupted result and exit 130",
@@ -382,7 +383,7 @@ test.skipIf(process.platform === "win32")(
       expect(done.code).toBe(130)
     })
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 test("a controller that stops reading standard output ends the run and interrupts what was running", async () => {
@@ -401,4 +402,4 @@ test("a controller that stops reading standard output ends the run and interrupt
     expect(typeof done.code).toBe("number")
     expect(own.steps).toHaveLength(1)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)

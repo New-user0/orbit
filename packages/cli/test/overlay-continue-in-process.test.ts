@@ -17,6 +17,7 @@ import path from "node:path"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { ended, entry, sourceEnv, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-overlay-continue-")))
 const A = path.join(root, "work", "start-a")
@@ -64,7 +65,7 @@ beforeAll(async () => {
     }),
   )
   const imported = await startSlot(() =>
-    ended(spawnIn(A, root, ["session", "import", `${id}.json`, "--standalone"]), "orb session import", 240_000),
+    ended(spawnIn(A, root, ["session", "import", `${id}.json`, "--standalone"]), "orb session import", CLI_STALL_LIMIT - 10_000),
   )
   expect({ code: imported.code, stderr: imported.code === 0 ? "" : imported.stderr }).toEqual({ code: 0, stderr: "" })
 })

@@ -518,7 +518,7 @@ describe("ShellTool output cap", () => {
           expect(shown).not.toMatch(/\ball of it\b|\bfull output\b/i)
         }),
       ),
-    { timeout: 180_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // A replay of the same call keeps the copy saved first: the link onto that name fails, and so does the copy after it.
@@ -725,7 +725,7 @@ describe("ShellTool output cap", () => {
           expect(yield* jobs.get(String(shellIDs[25]))).toBeDefined()
         }),
       ),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 8, the trusted control is "kills a command at its timeout ...". This passes on the base, where nothing reads the

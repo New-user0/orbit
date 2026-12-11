@@ -114,7 +114,7 @@ describe.skipIf(!canLinkFile)("the real loaders on a large config folder", () =>
       const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/link-share-bound.ts"), project], {
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 50_000,
+        timeout: CORE_STALL_LIMIT - 10_000,
         killSignal: "SIGKILL",
       })
       const [code, out, err] = yield* Effect.promise(() =>

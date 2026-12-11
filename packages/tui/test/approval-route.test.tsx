@@ -262,7 +262,7 @@ for (const screen of SCREENS)
       for (const part of ["AND-NO", "enterconfirm", "esccancel"])
         expect([...cell, part, typed.includes(part)]).toEqual([...cell, part, true])
       expect(app.replies).toEqual([])
-    }, 90_000)
+    }, TUI_STALL_LIMIT)
 
 for (const height of [6, 7, 8, 12, 24])
   test(`fullscreen at 80x${height} keeps the options and the end in reach of the keys`, async () => {
