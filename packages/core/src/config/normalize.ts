@@ -240,7 +240,11 @@ export function normalize(input: unknown): Result {
             ? {}
             : (ConfigMigrateV1.migrateAgent(legacy as ConfigAgentV1.Info) as Record<string, unknown>)
         const rules = splits[id]!.rules
-        // v1 let `permission` override `tools` key by key, so its rules come after the tools map's (last match wins).
+        // v1 put the `permission` key over the `tools` map key by key (write, edit and patch are one key), so the map's
+        // rules for an action the permission key names are dropped, allows and denies alike, as the `agent.<id>` door
+        // drops them. The map's other rules stay, and the permission key's come after them, so its `*` still decides
+        // over them (last match wins).
+        const named = new Set(rules.map((rule) => rule.action))
         return [
           id,
           canonical(
@@ -250,7 +254,12 @@ export function normalize(input: unknown): Result {
                 ? migrated
                 : {
                     ...migrated,
-                    permissions: [...(Array.isArray(migrated.permissions) ? migrated.permissions : []), ...rules],
+                    permissions: [
+                      ...(Array.isArray(migrated.permissions) ? migrated.permissions : []).filter(
+                        (rule: { action: string }) => !named.has(rule.action),
+                      ),
+                      ...rules,
+                    ],
                   },
               (legacyNative[id] ?? {}) as Record<string, unknown>,
             ),
