@@ -8,7 +8,7 @@ import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { model, runs, root, hooked, bare, orb, succeeded, askedAs } from "./fixture/trust-harness"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // The overlay and schema doors (--settings as a value and as a file, --mcp-config, --agents, --json-schema, and from
 // clients-ux-3-p2 --add-dir and --append-system-prompt, C2) add a private server and a value to a start; they must add no
@@ -139,7 +139,7 @@ test("the interface hands --add-dir and --append-system-prompt to its private se
   askedAs.clear()
   await drawn(folder, ["--append-system-prompt-file", appended, "--prompt", "say ok"], () => askedAs.size > 0)
   expect([...askedAs]).toEqual(["tuifile"])
-}, 300_000)
+}, stallLimit(38.71))
 
 /**
  * Starts the interface (`orb <args>`, no -p) from source in `folder`, as the harness's `orb` starts a command, and reads

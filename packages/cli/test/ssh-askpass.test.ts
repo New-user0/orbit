@@ -8,7 +8,8 @@ import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 // The child runs src/index.ts from source, whose imports load the whole CLI before the askpass branch answers. On a loaded
 // runner with no transpiler cache that start alone took longer than the test's 30 s. It now shares the run's transpiler
 // cache and takes a start slot like every other `orb` the tests start, and its deadline measures the start, not the queue.
-const START_DEADLINE = 60_000
+// The start waits on the runner's C: disk, so the deadline is 10 s under the stall limit (fixture/runner-stall.ts).
+const START_DEADLINE = CLI_STALL_LIMIT - 10_000
 
 test("the executable askpass branch returns only the response, without CLI output", async () => {
   const requests: string[] = []

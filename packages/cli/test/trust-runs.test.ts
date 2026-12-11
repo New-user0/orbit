@@ -23,7 +23,7 @@ import {
   succeeded,
   readOnNextReview
 } from "./fixture/trust-harness"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // `orb -p --trust false` once sent "false ..." as the message with the folder trusted, where `orb run --trust false`
 // refuses it. A word after a bare flag that widens what runs is a usage error before anything starts.
@@ -91,7 +91,7 @@ test("orb flow clean runs no hook of an untrusted repository, and the commands t
   // The control: trusted for this command, the same branch removal runs the hook.
   succeeded(await orb(repository, ["flow", "clean", "--trust", "--standalone"]))
   expect(await Bun.file(marker).exists()).toBe(true)
-}, 300_000)
+}, stallLimit(46.73))
 
 // Class 1 and class 12 (M4 round 4): `orb flow run`, `flow resume`, `eval` and `flow replay` started the folder's version
 // control to find its root, its head and its changes, which applies the config a clone ships. Each key below names a

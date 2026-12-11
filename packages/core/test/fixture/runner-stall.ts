@@ -17,9 +17,10 @@
 // three requests queued in 120 samples, 17:25:19 to 17:27:19 UTC, while D: stayed idle. dialog-memory.test.tsx's 'draws
 // a listing whose imports name each other without looping' started its child at 17:26:25 and killed it at its 45 s
 // limit at 17:27:10. C: stayed under 10% idle for 20 s more, to 17:27:40, after one sample (17:27:20) with nothing
-// queued; that run of 141 s still fits the limits below, which leave each row its stall twice. The owner, 10 December:
-// "Yes, raise to ~285 s", and "local fails then move that to github tests but nothing moves to D drive and nothing gets
-// skipped".
+// queued. Counted as #241 counted its 23 s, with that sample inside it, the span is 141 s, and the limits below, from
+// the strict 120 s, do not cover it (2 x (141 + 20.91) = 323.82 s for core); the owner decides whether they should. The
+// owner, 10 December: "Yes, raise to ~285 s", and "local fails then move that to github tests but nothing moves to D
+// drive and nothing gets skipped".
 //
 // A row's normal time is its slowest in the Windows JUnit of the ten green runs 48489115858 to 48510111811. The limit is
 // twice the stall and the slowest normal time of the rows that take it, rounded up to 5 s; a row whose own limit is above

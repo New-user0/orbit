@@ -313,7 +313,7 @@ test("a flag of a printed run without -p is a usage error", async () => {
     expect(result.stderr).toContain(`${flag === "--max-turns" ? "--max-steps" : flag} can only be used with -p`)
   }
   expect(model.requests.length).toBe(before)
-}, 300_000)
+}, stallLimit(89.68))
 
 // --model and --agent are flags of the interface too, so a plain run takes them and refuses only the rest.
 test("the flags that the interface also takes are not refused without -p", async () => {

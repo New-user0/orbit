@@ -168,12 +168,9 @@ test("--mcp-config naming a server stops the run when managed settings run only 
 
   // The root command refuses at its own door, before it starts the interface. The controls name no server, or run in
   // an organization without the rule, so the message is the rule and not what any root run without a terminal prints.
-  const rootRun = await orb(
-    ["--standalone", "--mcp-config", servers],
-    { ORBIT_MANAGED_DIR: onlyManaged },
-    undefined,
-    60_000,
-  )
+  // The refused run ends on its own exit, under `orb`'s default deadline (10 s under the stall limit). A control may go
+  // on to the interface, which has no terminal here, so each has a window of 60 s, at whose end it is stopped.
+  const rootRun = await orb(["--standalone", "--mcp-config", servers], { ORBIT_MANAGED_DIR: onlyManaged })
   expect(rootRun.code).toBe(1)
   expect(rootRun.stdout + rootRun.stderr).toContain("Managed settings run only the MCP servers they define")
   for (const control of [
@@ -193,7 +190,7 @@ test("--mcp-config naming a server stops the run when managed settings run only 
   const empty = await sent(["--mcp-config", '{"servers":{}}'], { ORBIT_MANAGED_DIR: onlyManaged })
   expect(tools(empty.requests)).not.toContain("fx_first")
   expect(await leftovers()).toEqual([])
-}, 300_000)
+}, stallLimit(155.49))
 
 test("an --agents payload over 40 KB arrives intact", async () => {
   // A file, because a command line holds less than that on Windows; the environment is what the overlay file avoids.
@@ -555,7 +552,6 @@ test("orb loop --settings never drives the session the service runs, and keeps t
       ["loop", "--model", model.model, "--settings", "{}", "--session", sessionID, "--times", "1", "10s", "say ok"],
       { ORBIT_DEV_DIRECTORY: workspace },
       workspace,
-      120_000,
     )
     expect(run.code).not.toBe(0)
     expect(run.stdout + run.stderr).toContain(`Session ${sessionID} is running in the background service`)

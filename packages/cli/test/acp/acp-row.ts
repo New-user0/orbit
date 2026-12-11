@@ -2,7 +2,7 @@ import path from "node:path"
 import { isolatedEnv } from "../fixture/environment"
 import { takeStartSlot } from "../fixture/start-gate"
 import { APPROVAL_ROW_LIMIT, approvalRowTimes } from "./approval-harness"
-import { stallLimit } from "../../../core/test/fixture/runner-stall"
+import { CLI_STALL_LIMIT, stallLimit } from "../../../core/test/fixture/runner-stall"
 
 // The rows of additional-directories.subprocess.test.ts start a real `orb acp`, and some `orb session import` and
 // `export` too. Each row runs through `row` below, which takes its limit from what the row starts and stops the row's
@@ -75,8 +75,8 @@ export const acpEnv = (root: string) => ({
  * records it. It starts in a start slot, and not at all once `signal` has aborted (`takeStartSlot`). Every wait on the
  * child ends with it: the first of `signal`'s abort (which kills the child) and the end of the child's output rejects
  * every request still waiting, makes every later request reject at once, and settles `closed`, the only thing `close`
- * waits for once the child has exited. `command` replaces `orb acp`, and `requestLimit` the per-request 60 s, for the
- * rows that test this function.
+ * waits for once the child has exited. `command` replaces `orb acp`, and `requestLimit` the per-request limit (10 s under
+ * the stall limit), for the rows that test this function.
  */
 export async function startAcp(input: {
   readonly root: string
@@ -162,7 +162,7 @@ export async function startAcp(input: {
       const timer = setTimeout(() => {
         pending.delete(id)
         reject(new Error(`timed out waiting for ${method}`))
-      }, input.requestLimit ?? 60_000)
+      }, input.requestLimit ?? CLI_STALL_LIMIT - 10_000)
       pending.set(id, {
         resolve: (message) => {
           clearTimeout(timer)

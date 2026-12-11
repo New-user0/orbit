@@ -671,6 +671,6 @@ describe("permissions-3a test 19: # and brackets in paths:", () => {
         expect(yield* readAll(["#h", "c", "f"])).toEqual([])
         expect(yield* readAll(["#e", "b", "d"])).toEqual(["ESCAPED MARKER", "BANG MARKER", "CARET MARKER"])
       }),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })

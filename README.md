@@ -112,8 +112,9 @@ children at once (`ORBIT_TEST_STARTS` changes the number). The runner also gives
 earlier one transpiled instead of transpiling the whole source tree again.
 
 A parallel run stops a test file that is still running past its deadline, names it on stderr and exits with code 1, instead of
-waiting for it forever. The deadline is `ORBIT_TEST_FILE_DEADLINE_MS` (ten minutes by default) or three times the file's
-measured time, whichever is longer (`tools/test/watchdog.ts`). Test code starts programs with `runProgram`
+waiting for it forever. The deadline is the longest of `ORBIT_TEST_FILE_DEADLINE_MS` (ten minutes by default), three times
+the file's measured time, and twice that time and the longest row limit of the file's package (`fileDeadline` in
+`tools/test/watchdog.ts`). Test code starts programs with `runProgram`
 (`packages/core/test/fixture/run-program.ts`) and never synchronously.
 
 Core, cli, tui, server and vscode each keep the time each test file took: `test/timings.json` measured on Linux and

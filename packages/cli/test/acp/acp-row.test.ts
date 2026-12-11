@@ -81,8 +81,8 @@ const marking = (marker: string) => [
 ]
 
 // What a wait came to within `LATE`: "answered", the error it rejected with, or "still waiting". A wait that is bound
-// to the abort ends within milliseconds of it; one that is not waits its own 60 s, or for ever. 10 s leaves the first
-// room on a loaded runner and still tells it from the second. A wait with its own bound gets `LATE` after that bound.
+// to the abort ends within milliseconds of it; one that is not waits its own request limit, or for ever. 10 s leaves
+// the first room on a loaded runner and still tells it from the second. A wait with its own bound gets `LATE` after that bound.
 const LATE = 10_000
 const settle = (work: Promise<unknown>, bound = 0) =>
   Promise.race([
@@ -258,7 +258,8 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
     "ACP exited before it answered request 2",
   ],
   // As W6, but a grandchild holds the child's output open after the child has gone, so the output does not end.
-  // Mutations: drop `end` on the abort, or the rejection of waiting requests in `end` (the request waits its 60 s).
+  // Mutations: drop `end` on the abort, or the rejection of waiting requests in `end` (the request waits its own
+  // limit).
   [
     "W7: a request waiting when the row's limit passes, the output held open",
     async (root) => {
@@ -276,7 +277,7 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
     "ACP exited before it answered request 2",
   ],
   // The review finding of round 7: the limit passes between two requests, so the next one is sent to a child that is
-  // gone. Mutation: drop the `ended` check in `send` (the request waits its 60 s).
+  // gone. Mutation: drop the `ended` check in `send` (the request waits its own limit).
   [
     "W8: a request sent after the row's limit has passed",
     async (root) => {

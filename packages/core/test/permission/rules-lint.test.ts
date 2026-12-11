@@ -7,6 +7,7 @@ import { pathRules } from "../fixture/path-rules-module"
 import { testEffect } from "../lib/effect"
 import { fromDocument, inject, native, readAt, step, tokenFiles } from "../lib/path-rules"
 import { runner } from "../lib/permission-runner"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3a-p1 (§2.5, §2a B, §4.3, §4.0 P10, §5 test 9, class 7): each bad native path rule is reported once and
 // costs only itself. `PathRules.lint` gives the problems of one rule; permissions-17's parser calls it for every native
@@ -18,7 +19,7 @@ import { runner } from "../lib/permission-runner"
 const it = testEffect(Layer.empty)
 
 // The runner row starts a server over a new git repository.
-setDefaultTimeout(120_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const document = path.resolve("/orbit-lint/config/orbit.json")
 const entry = (action: string, pattern: string) => native(action, pattern, "deny", fromDocument("user", document))

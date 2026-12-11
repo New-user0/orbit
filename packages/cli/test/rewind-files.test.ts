@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-5: `orb run --rewind-files <prompt id>` and `orb -p --rewind-files <prompt id>` put back the files that the
 // session's own file tools changed since that prompt's work began, through the server's code-only rewind, and exit. It
@@ -130,7 +130,7 @@ test("rewinds the file a prompt's Write created, through orb run and orb -p, and
   const printed = await orb(["-p", "--standalone", "--resume", prompt.session_id, "--rewind-files", prompt.id])
   expect(printed.code).toBe(0)
   expect(rows().length).toBe(count)
-}, 300_000)
+}, stallLimit(31.04))
 
 // Builder's row beside the spec's: --continue names the folder's latest session, the one a fresh run just created.
 test("rewinds through --continue, in the folder's latest session", async () => {

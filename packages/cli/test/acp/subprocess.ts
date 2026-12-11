@@ -160,7 +160,7 @@ export function initialize(
   // here: one sent with `request`'s 20 s default timed out while a loaded Windows runner was still starting the process.
   return startSlot(() => {
     acp.start()
-    return acp.request<InitializeResponse>("initialize", params, 60_000).then(expectOk)
+    return acp.request<InitializeResponse>("initialize", params, CLI_STALL_LIMIT - 10_000).then(expectOk)
   })
 }
 
