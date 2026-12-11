@@ -14,6 +14,7 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
 import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
+import { PermissionPolicy } from "@orbit/core/permission/policy"
 import { Permission } from "@orbit/core/permission"
 import { PermissionSaved } from "@orbit/core/permission/saved"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
@@ -26,6 +27,7 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
+import { installPolicy } from "./fixture/policy"
 import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -63,6 +65,7 @@ const provide = (project: string) =>
         Agent.node,
         PluginHooks.node,
         ManagedPolicy.node,
+        PermissionPolicy.node,
         Permission.node,
         Global.node,
         FileAccess.node,
@@ -374,13 +377,23 @@ const linked = Effect.gen(function* () {
 const decideAt = (
   directory: string,
   rules: Permission.Ruleset,
-  layer: "managed" | "configured",
+  layer: "managed" | "configured" | "policy",
   action: "Read" | "Edit",
   file: string,
 ) =>
   Effect.gen(function* () {
     yield* prepare(directory, layer === "configured" ? rules : [{ action: "*", resource: "*", effect: "allow" }])
     if (layer === "managed") yield* (yield* ManagedPolicy.Service).set("file", { statements: [], rules })
+    // A configuration policy (`experimental.policies`) holds a deny statement for each deny rule.
+    if (layer === "policy")
+      yield* installPolicy(
+        "user",
+        rules.flatMap((rule) =>
+          rule.effect === "deny"
+            ? [{ action: "permission" as const, resource: `${rule.action}:${rule.resource}`, effect: "deny" as const }]
+            : [],
+        ),
+      )
     const target = yield* (yield* FileAccess.Service).resolve({ path: file })
     return (yield* (yield* Permission.Service).ask({
       id: Permission.ID.create(),
@@ -435,8 +448,10 @@ describe("the session folder spelled directly or through a link", () => {
 
   // permissions-3a (FU-M3-058): a drive made with `subst` from a folder above the project is a spelling that no walk of
   // links sees, so a deny or an ask written for the real path meets a call there only through the lead that is the
-  // place under the session folder's real path, in the managed layer as in the configured one. Mutation: drop that lead
-  // (`unspelled` in permission.ts); the deny and ask rows fail and the control still allows.
+  // place under the session folder's real path, in the managed layer as in the configured one and in a configuration
+  // policy. Mutations: drop that lead (`unspelled` in permission.ts), and the deny and ask rows fail while the control
+  // still allows; leave it out of only one of the three checks that take it (`decide`, the managed rule, the policy
+  // subject), and the row fails.
   ;(process.platform === "win32" ? it.live : it.live.skip)(
     "a deny or an ask written for the real path decides a session on a subst drive",
     () =>
@@ -464,15 +479,86 @@ describe("the session folder spelled directly or through a link", () => {
                 "src/a.ts",
               ),
             ])
+        // A configuration policy has no ask, and it is shown the same lead (`policySubject`).
+        seen.push([
+          "policy",
+          "deny",
+          yield* decideAt(
+            session,
+            [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "Edit", resource: slash(path.join(project, "src", "*")), effect: "deny" },
+            ],
+            "policy",
+            "Edit",
+            "src/a.ts",
+          ),
+        ])
         seen.push(["control", "none", yield* decideAt(session, [{ action: "*", resource: "*", effect: "allow" }], "configured", "Edit", "src/a.ts")])
         expect(seen).toEqual([
           ["managed", "deny", "deny"],
           ["managed", "ask", "ask"],
           ["configured", "deny", "deny"],
           ["configured", "ask", "ask"],
+          ["policy", "deny", "deny"],
           ["control", "none", "allow"],
         ])
       }),
+  )
+
+  // A command is not a file: only a Read or an Edit has a place in the session folder, so a rule written for a path under
+  // the session folder's real spelling does not decide a command, whose text would be joined under it. The control is a
+  // Read asked with no leads of its own, which the real-folder lead alone decides. Mutation: give every action that lead
+  // (the Read and Edit check in `unspelled`), and the command is asked about.
+  it.live("a rule for the real path decides a Read in a linked session, never a command's text", () =>
+    Effect.gen(function* () {
+      const { project, projlink } = yield* linked
+      const real = slash(yield* Effect.promise(() => fs.realpath(project)))
+      const ask = (action: "Bash" | "Read", resource: string) =>
+        Effect.gen(function* () {
+          yield* prepare(projlink, [
+            { action: "*", resource: "*", effect: "allow" },
+            { action, resource: `${real}/*`, effect: "ask" },
+          ])
+          const permission = yield* Permission.Service
+          return (yield* permission.ask({ id: Permission.ID.create(), sessionID, action, resources: [resource] })).effect
+        }).pipe(provide(projlink))
+      expect([yield* ask("Read", "x"), yield* ask("Bash", "cat x")]).toEqual(["ask", "allow"])
+    }),
+  )
+
+  // A session reached by its own real path has no other spelling of its folder, so no real-folder lead repeats the
+  // place: the lead would be decided by the Read rules alone (`strictest`), and a native Edit allow implies the Read
+  // under a posture ask. Mutations: give a place the lead though it is in the real folder, or though it is outside the
+  // session folder (either `contains` check in `unspelled`), and that Read is asked about.
+  it.live("a session on its real path adds no lead, so an Edit allow still implies the Read", () =>
+    Effect.gen(function* () {
+      const { project } = yield* linked
+      const effect = yield* Effect.gen(function* () {
+        yield* prepare(project, [
+          Agent.postureRule({ action: "Read", resource: "*", effect: "ask" }),
+          // Every file below the root of the drive (`//c/` on Windows, `//` elsewhere): the project's and the one beside it.
+          {
+            action: "Edit",
+            resource: process.platform === "win32" ? `//${project[0]!.toLowerCase()}/**` : "//**",
+            effect: "allow",
+            origin: { source: "session", syntax: "native" },
+          },
+        ])
+        const target = yield* (yield* FileAccess.Service).resolve({ path: "src/a.ts" })
+        const permission = yield* Permission.Service
+        const read = (resources: string[], leads = {}) =>
+          permission
+            .ask({ id: Permission.ID.create(), sessionID, action: "Read", resources, ...leads })
+            .pipe(Effect.map((result) => result.effect))
+        // A place outside the session folder is no place in it under another spelling either.
+        return [
+          yield* read([target.resource], FileAccess.leadsOf([target])),
+          yield* read([path.join(path.dirname(project), "outside.txt")]),
+        ]
+      }).pipe(provide(project))
+      expect(effect).toEqual(["allow", "allow"])
+    }),
   )
 
   it.live("a deny for the folder a link outside the project leads to holds with the session folder linked", () =>
