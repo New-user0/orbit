@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import ts from "typescript"
-import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, TUI_STALL_LIMIT } from "./runner-stall"
+import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, stallLimit, TUI_STALL_LIMIT } from "./runner-stall"
 
 // Which test rows can start a program, read from the source, for runner-stall-policy.test.ts. A row (a `test` or `it`
 // call, or a hook) can start one when a name it uses leads to one of these, by the names each module declares and
@@ -500,8 +500,9 @@ function branchesOf(node: ts.Expression): (ts.Expression | undefined)[] {
 const stallLimits = new Map(Object.entries({ CORE_STALL_LIMIT, CLI_STALL_LIMIT, TUI_STALL_LIMIT }))
 
 // A limit: a number; arithmetic on numbers; a name bound to a limit by a `const` of the file, at any depth (the smallest
-// when the file binds it more than once), or exported by another test module; a stall limit; an object with such a
-// `timeout`; or `Number(process.env.NAME ?? limit)`, which counts as its default. Anything else is not a number.
+// when the file binds it more than once), or exported by another test module; a stall limit, or `stallLimit` of a number;
+// an object with such a `timeout`; or `Number(process.env.NAME ?? limit)`, which counts as its default. Anything else is
+// not a number.
 function evaluate(node: ts.Expression, module: Module, depth = 0): number {
   if (depth > 10) return NaN
   if (ts.isNumericLiteral(node)) return Number(node.text)
@@ -520,6 +521,14 @@ function evaluate(node: ts.Expression, module: Module, depth = 0): number {
     node.arguments.length === 1
   )
     return evaluate(node.arguments[0], module, depth + 1)
+  if (
+    ts.isCallExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.arguments.length === 1 &&
+    module.imports.get(node.expression.text)?.name === "stallLimit" &&
+    /runner-stall$/.test(module.imports.get(node.expression.text)!.from)
+  )
+    return stallLimit(evaluate(node.arguments[0], module, depth + 1))
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
     return evaluate(node.right, module, depth + 1)
   if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken)

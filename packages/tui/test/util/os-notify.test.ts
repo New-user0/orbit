@@ -157,7 +157,7 @@ describe("live programs", () => {
     const command = systemCommand({ platform: "win32", ...input, find: (name) => findProgram(name), home: os.homedir() })!
     process.env.ORBIT_NOTIFY_DRY = "1"
     try {
-      const result = await runSystemCommand(command, 60_000)
+      const result = await runSystemCommand(command, TUI_STALL_LIMIT - 10_000)
       expect(result.exitCode).toBe(0)
       const texts = [...result.stdout.matchAll(/<text>([\s\S]*?)<\/text>/g)].map((match) =>
         match[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&amp;", "&"),

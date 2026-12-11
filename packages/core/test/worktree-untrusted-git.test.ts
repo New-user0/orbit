@@ -14,13 +14,14 @@ import { traced } from "./fixture/git-trace"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 1 and class 6 (review of #118): the worktree list that the open dialog asks for ran `git worktree list` in the
 // folder, which applies the folder's config (hooks, `include.path`, `core.worktree`). A folder that is not trusted is
 // answered from its files: its main checkout, and nothing is added or removed in it. The oracle is git's trace of the
 // processes it starts, with a trusted folder as the control that the same call starts git.
 const it = testEffect(Layer.empty)
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 
 const within = <A, E>(root: string, implicit: boolean, body: (strategy: Strategy) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {

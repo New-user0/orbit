@@ -1018,7 +1018,7 @@ for (const sink of SINKS) {
         for (const frame of await sink.draw(request)) expect([blank, name, forgeries(frame)]).toEqual([blank, name, []])
       }
     }
-  }, 120_000)
+  }, TUI_STALL_LIMIT)
   test(`no length of padding makes a wrapped name read as a warning: ${sink.name}`, async () => {
     // The steps put the forged words on both sides of every place a line can wrap at.
     for (const pad of [8, 14, 20, 26, 32, 38, 44, 48, 50, 52, 54, 56, 58, 59, 60, 61, 62, 64, 66, 68, 72, 80, 96, 128]) {
@@ -1031,7 +1031,7 @@ for (const sink of SINKS) {
         }
       }
     }
-  }, 180_000)
+  }, TUI_STALL_LIMIT)
 }
 
 // The exact names of the review, read with the plainest rule: no row at all begins with the warning's words.
@@ -1241,7 +1241,7 @@ for (const action of ACTIONS)
               // What is out of sight is not out of mind: the bar says that there is more.
               if (first !== expected) expect([...cell, "bar", /[█▀▄]/.test(shots[0]!)]).toEqual([...cell, "bar", true])
             }
-      }, 120_000)
+      }, TUI_STALL_LIMIT)
 
 const SWEPT: Array<{ kind: string; request: (value: string) => PermissionRequest }> = [
   { kind: "command", request: (value) => asked("Bash", [value]) },
@@ -1267,7 +1267,7 @@ for (const swept of SWEPT)
         expect([count, readAll(shots).includes(flat(value))]).toEqual([count, true])
         for (const shot of shots) expect([count, forgeries(shot)]).toEqual([count, []])
       }
-    }, 120_000)
+    }, TUI_STALL_LIMIT)
 
 const FOCUSED = ["permission", "always"] as const
 // A long link whose rows are each one of a kind, as `scrolled` needs.
@@ -1414,7 +1414,7 @@ for (const compact of [false, true])
         expect([pad, flat(shots[0]!).includes("…"), flat(shots.join("\n")).includes("Path:")]).toEqual([pad, true, true])
         for (const shot of shots) expect([pad, forgeries(shot)]).toEqual([pad, []])
       }
-    }, 120_000)
+    }, TUI_STALL_LIMIT)
 
 test("a warning of characters two cells wide takes three rows at most in the reject stage (class 8)", async () => {
   // On an odd width a cell of each row is left over, which a count of cells alone does not see.
@@ -1426,7 +1426,7 @@ test("a warning of characters two cells wide takes three rows at most in the rej
       const said = rows.slice(rows.indexOf("△Rejectpermission") + 1)
       expect([width, length, said.indexOf("") >= 1 && said.indexOf("") <= 3]).toEqual([width, length, true])
     }
-}, 120_000)
+}, TUI_STALL_LIMIT)
 
 test("what does not fit is clipped inside the dialog, over no option or border, on a screen 24 columns by 7 rows", async () => {
   for (const entry of [out("a.txt"), farLink(400)]) {
@@ -1555,7 +1555,7 @@ for (const value of END_OF)
             // Where more was out of sight, the first screen named the keys.
             if (shots.length > 1) expect([...cell, shots[0]!.includes("pgup/pgdn scroll")]).toEqual([...cell, true])
           }
-    }, 120_000)
+    }, TUI_STALL_LIMIT)
 
 for (const stage of FOCUSED)
   test(`one long name is read with the keys alone in the compact prompt, ${stage} stage`, async () => {
@@ -1565,7 +1565,7 @@ for (const stage of FOCUSED)
         const all = readAll(await drawFull(request, stage, { width, height }, { compact: true, keys: true }))
         expect([width, height, length, all.includes("QEND")]).toEqual([width, height, length, true])
       }
-  }, 120_000)
+  }, TUI_STALL_LIMIT)
 
 test("the keys page by a screen less a row, and go to the first and last row", async () => {
   // Each row is named, so that a screen says which rows it holds.

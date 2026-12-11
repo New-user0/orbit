@@ -149,7 +149,7 @@ describe("the start gate", () => {
         expect(await fs.readdir(folder.path)).toEqual([])
       })
     },
-    120_000,
+    CLI_STALL_LIMIT,
   )
 })
 
@@ -215,7 +215,7 @@ describe("an `orb acp` child of the subprocess fixture", () => {
         expect(await fs.readdir(folder.path)).toEqual([])
       })
     },
-    120_000,
+    CLI_STALL_LIMIT,
   )
 })
 

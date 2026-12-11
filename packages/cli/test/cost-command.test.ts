@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-23 part 2: `orb run "/cost"` prints the whole session's cost block and sends nothing to the model. The
 // route reads database rows only (class 12), and each failure is one line and exit 1 (classes 7 and 13). A real private
@@ -181,11 +182,11 @@ async function orb(args: string[], env: Record<string, string | undefined> = {})
     stdout: "pipe",
     stderr: "pipe",
   })
-  return finished(child, `orb ${args.join(" ")}`, 120_000)
+  return finished(child, `orb ${args.join(" ")}`, CLI_STALL_LIMIT - 10_000)
 }
 
 const spawned = (command: string[], cwd: string) =>
-  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), 60_000)
+  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), CLI_STALL_LIMIT - 10_000)
 
 // Waits for a child for `limit` milliseconds at most, and names the command and what it printed when it does not end.
 async function finished(child: Bun.Subprocess<"ignore", "pipe", "pipe">, command: string, limit: number) {

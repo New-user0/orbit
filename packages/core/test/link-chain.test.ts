@@ -23,6 +23,7 @@ import { recordedFileSystem } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 6 and 7, task permissions-23: each row must finish in well under the 45 to 60 seconds the connection took before. Windows follows a chain of up to 63 links, so a chain of 41 to 63 links in a
 // repository that ends at a share, or at a file that is not there yet outside the project, has to be judged like a short
@@ -31,7 +32,7 @@ import { permissionLayer } from "./lib/permission"
 // a host that failed. Rows that need a link to a file end where the account cannot make one.
 
 // A parallel run shares the machine with other files, so a row gets time to finish; the bound below it is what pins the speed.
-setDefaultTimeout(90_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const win = process.platform === "win32"
 const noHost = PowerShellParse.Service.of({ parse: () => Effect.succeed({ valid: false, reason: "no-host" }) })
 const counts = [40, 41, 63, 85] as const

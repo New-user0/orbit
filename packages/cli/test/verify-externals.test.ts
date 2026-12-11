@@ -247,7 +247,7 @@ test("the cli build graph has no external outside the table", async () => {
     worker.terminate()
   })
   expect(result.error).toBeUndefined()
-}, 150_000)
+}, CLI_STALL_LIMIT)
 
 // The Worker above bundles the graph of this platform only, and a Worker's lines are not in the coverage report, so this
 // runs the plugins of build-plugins.ts in the test's own thread on a small graph, for the target of each kind. The TUI's
@@ -408,7 +408,7 @@ test("a static import of a // or URL specifier runs a file that the build does n
   const child = Bun.spawn([built.outputs[0].path], { cwd: repository, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
   expect(await child.exited).toBe(0)
   expect(await fs.readdir(repository)).toContain("static.marker")
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // Drift from the spec: a static import of a name that the build's `external` option names looks the same in the
 // metafile as a dropped one, so the check takes that option too and fails each name in it that the table does not hold.
@@ -652,7 +652,7 @@ test("a name the table holds because Bun carries it loads nothing from the folde
   expect(await child.exited).toBe(0)
   const ran = (await fs.readdir(repository)).filter((name) => name.endsWith(".marker"))
   expect(ran.toSorted()).toEqual(["node-fetch_lib_index.js.marker", "some-missing-pkg.marker"])
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // The bundler does not follow a lookup through `import.meta`, a `require` it cannot see called, `createRequire`, a
 // `Worker`, `dlopen` or another loader of runtime-surface.ts, and the metafile does not list one, so verifyExternals
@@ -2227,7 +2227,7 @@ test("a lookup that lookupsInDependencies holds loads nothing from the folder th
   expect(pty.replaceAll("\r\n", "\n")).toContain(
     `if (process.platform === "win32") {\n  const library = dlopen("kernel32.dll", {`,
   )
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // lookupsInDependencies holds the template lookups of fff's and bun-pty's native libraries because a compiled build
 // folds process.platform, process.arch and FFF_LIBC, and embeds the library. A binary built as build.ts builds it starts
@@ -2271,7 +2271,7 @@ test("a native library that lookupsInDependencies holds for being embedded loads
   const printed = (await new Response(child.stdout).text()).trim()
   expect(printed).toMatch(process.platform === "win32" ? /^B:[\\/]~BUN[\\/]/ : /^\/\$bunfs\//)
   expect(await new Response(child.stderr).text()).not.toContain("Failed to load lib")
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // The check reads each input from its file, so it fails an input that is not one, such as a plugin's virtual module.
 test("fails an input it cannot read", async () => {
@@ -2363,7 +2363,7 @@ test("each lookup that verifyRuntimeLookups refuses loads the folder's code in t
     )
     expect({ row: natives[index].source, error: present }).not.toEqual({ row: natives[index].source, error: missing })
   }
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // A WebAssembly program that imports `env.mark` and calls it: at its start, or, for WASI, from the `_start` it exports
 // with its memory.
@@ -2419,7 +2419,7 @@ test("a ModuleGraph of the compiled binary loads the folder's file, and fails fo
   expect(await Bun.file(path.join(repository, "missing-graph.js.error")).text()).toContain(
     "Cannot find module './missing-graph.js'",
   )
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // The Bun.Transpiler rows above run the folder's macro file in the compiled binary. Of its methods, scanImports runs
 // none, and a transpiler made with `macro: false` refuses the import, so the folder's file runs only through scan,
@@ -2469,4 +2469,4 @@ test("a Bun.Transpiler of the compiled binary runs the folder's macro file, exce
   const written = (await fs.readdir(repository)).filter((name) => !calls.some(([, , file]) => name === file))
   expect(written.toSorted()).toEqual(["async.ts.marker", "disabled.ts.error", "scan.ts.marker", "sync.ts.marker"])
   expect(await Bun.file(path.join(repository, "disabled.ts.error")).text()).toContain("Macros are disabled")
-}, 180_000)
+}, CLI_STALL_LIMIT)

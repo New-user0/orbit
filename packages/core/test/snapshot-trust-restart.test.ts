@@ -12,6 +12,7 @@ import { Global } from "@orbit/util/global"
 import { repository } from "./fixture/git"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // A Location keeps the project ID it was bound with, and a repository with no remote changes ID when trust is granted. A
 // grant without a reload therefore files its snapshots under the old ID, and the next process looks under the new one.
@@ -53,7 +54,7 @@ describe("a snapshot taken after a grant, restored by a later process", () => {
           expect(Exit.isSuccess(restored)).toBe(true)
           expect(yield* Effect.promise(() => fs.readFile(path.join(root, "a.txt"), "utf8"))).toBe("one\n")
         }),
-      90_000,
+      CORE_STALL_LIMIT,
     ),
   )
 })

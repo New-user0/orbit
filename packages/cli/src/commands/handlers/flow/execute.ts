@@ -1,7 +1,9 @@
 import { Orbit, type OrbitClient } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
-import { json, plain, progress } from "@orbit/flow/plain"
-import { Effect, Option, Schema } from "effect"
+import { json, jsonLine, plain, progress } from "@orbit/flow/plain"
+import { Cause, Effect, Option, Schema } from "effect"
+import { errorReported } from "effect/Runtime"
+import { EOL } from "node:os"
 import path from "node:path"
 import { ServerConnection } from "../../../services/server-connection"
 import { directory, requireTrust, trustedProject } from "../../../util/trust"
@@ -30,8 +32,43 @@ export const connect = Effect.fn("cli.flow.connect")(function* (input: {
 export const runStore = Effect.fn("cli.flow.store")(function* (client: OrbitClient) {
   const project = yield* trustedProject(client, directory())
   const { openStore } = yield* Effect.promise(() => import("@orbit/flow"))
-  return yield* Effect.promise(() => openStore(directory(), project?.directory ?? directory()))
+  return yield* Effect.tryPromise({
+    try: () => openStore(directory(), project?.directory ?? directory()),
+    catch: (cause) => cause,
+  })
 })
+
+/**
+ * Every `orb flow` command and `orb eval` hands its whole handler to this, as `Effect.fn` passes it the handler's effect
+ * and input, so a workflow, suite or run store that leads to a network share (`Store.ShareError`, class 6) stops the
+ * command the same way at every door, wherever in it the refusal came from, as a failure or as a defect. The refusal
+ * itself comes before anything opens the share; this only says why. It says it once on stderr, as one line through
+ * `plain` with no stack and no colour, whatever the format, so a program that reads stderr when a command fails, such as
+ * the VS Code Runs view, gets the reason too. Under `--format json` the typed JSON error goes to stdout as well (classes
+ * 9 and 13). The command exits with status 1. Any other failure goes on as it was.
+ */
+export function refuseShares<A, E, R>(effect: Effect.Effect<A, E, R>, input: Readonly<Record<string, unknown>>) {
+  return effect.pipe(
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        const error = Cause.squash(cause)
+        const { Store } = yield* Effect.promise(() => import("@orbit/flow"))
+        if (!(error instanceof Store.ShareError)) return yield* Effect.failCause(cause)
+        process.stderr.write(`${plain(error.message)}${EOL}`)
+        if (input.format === "json")
+          process.stdout.write(
+            `${jsonLine({ type: "error", error: { type: "share", path: error.path, message: error.message } })}${EOL}`,
+          )
+        return yield* Effect.fail(new Reported())
+      }),
+    ),
+  )
+}
+
+// A failure that the command has already reported, so the CLI prints nothing more for it.
+class Reported extends Error {
+  override readonly [errorReported] = false
+}
 
 // Shared by `orb flow run` and `orb flow resume`: load the workflow file and drive the run on the server `connect` gave.
 export const execute = Effect.fn("cli.flow.execute")(function* (
@@ -56,25 +93,27 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
   yield* requireTrust(client, directory(), { grant: input.trust, ...trust })
   const project = yield* trustedProject(client, directory())
   const workflow = yield* Effect.tryPromise({ try: () => load(file), catch: (cause) => cause })
-  const result = yield* Effect.promise(() =>
-    run({
-      client,
-      workflow,
-      file,
-      directory: directory(),
-      trusted: project !== undefined,
-      project,
-      input: input.input,
-      resume: input.resume,
-      permissions: input.auto ? "auto" : "reject",
-      model: Option.getOrUndefined(input.model),
-      budget:
-        Option.isSome(input.maxCost) || Option.isSome(input.maxTokens)
-          ? { maxCost: Option.getOrUndefined(input.maxCost), maxTokens: Option.getOrUndefined(input.maxTokens) }
-          : undefined,
-      log: (line) => process.stderr.write(`${progress(line)}\n`),
-    }),
-  )
+  const result = yield* Effect.tryPromise({
+    try: () =>
+      run({
+        client,
+        workflow,
+        file,
+        directory: directory(),
+        trusted: project !== undefined,
+        project,
+        input: input.input,
+        resume: input.resume,
+        permissions: input.auto ? "auto" : "reject",
+        model: Option.getOrUndefined(input.model),
+        budget:
+          Option.isSome(input.maxCost) || Option.isSome(input.maxTokens)
+            ? { maxCost: Option.getOrUndefined(input.maxCost), maxTokens: Option.getOrUndefined(input.maxTokens) }
+            : undefined,
+        log: (line) => process.stderr.write(`${progress(line)}\n`),
+      }),
+    catch: (cause) => cause,
+  })
   if (result.status === "failed") process.exitCode = 1
   // 2 means the run needs a person: it paused at a gate rather than failing. The person decides on what the workflow
   // says at the gate, so the text goes through `plain`, and cannot hide itself with a carriage return or an escape.
@@ -111,6 +150,7 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
 export const trustOptions = Effect.fn("cli.flow.trustOptions")(function* (file: string, kind: "workflow" | "suite") {
   const {
     importsModule,
+    requireLocal,
     suiteAgents,
     suiteCommands,
     suiteModels,
@@ -119,6 +159,12 @@ export const trustOptions = Effect.fn("cli.flow.trustOptions")(function* (file: 
     workflowCommands,
     workflowModels,
   } = yield* Effect.promise(() => import("@orbit/flow"))
+  // A module is read by none of the listers, so a file on a share is refused here for every kind of file, before the trust
+  // question asks about the folder that holds it.
+  yield* Effect.try({
+    try: () => requireLocal(file, kind === "workflow" ? "Workflow file" : "Eval suite"),
+    catch: (cause) => cause,
+  })
   const defines = yield* Effect.tryPromise({
     try: async () => ({
       file,

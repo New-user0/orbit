@@ -133,7 +133,7 @@ describe("orb with managed settings that turn bypass off", () => {
       const result = await orb(args, closed)
       expect(result.code).toBe(0)
       expect(occurrences(result.output)).toBe(1)
-    }, 90_000)
+    }, CLI_STALL_LIMIT)
   }
 
   for (const [name, start] of Object.entries(runs))
@@ -145,7 +145,7 @@ describe("orb with managed settings that turn bypass off", () => {
         const result = await start(settings.managed)
         expect(result.code).toBe(0)
         expect(occurrences(result.output)).toBe(settings.notices)
-      }, 90_000)
+      }, CLI_STALL_LIMIT)
 
   test("--format json puts the notice in a warning line of the same stream", async () => {
     const result = await orb(["run", "--standalone", ...useModel, "--auto", "--format", "json", "say ok"], closed)
@@ -158,7 +158,7 @@ describe("orb with managed settings that turn bypass off", () => {
       expect.objectContaining({ message: expect.stringContaining(notice) }),
     ])
     expect(occurrences(result.stderr)).toBe(0)
-  }, 90_000)
+  }, CLI_STALL_LIMIT)
 
   // The notice is printed before the interface starts, and the interface never ends by itself, so the row stops it 5 s
   // after it has switched to its own screen and drawn the home screen: a second notice printed in that time, as the
@@ -173,7 +173,7 @@ describe("orb with managed settings that turn bypass off", () => {
     })
     expect(drawn(result.stdout)).toBe(true)
     expect(occurrences(result.output)).toBe(1)
-  }, 90_000)
+  }, CLI_STALL_LIMIT)
 
   // Dropping the mode is never wider than refusing: the run keeps asking, and a question nobody can answer is declined.
   test("a managed ask in the run is declined where nothing can answer", async () => {
@@ -193,7 +193,7 @@ describe("orb with managed settings that turn bypass off", () => {
       asked.stop()
       await model.configure(root)
     }
-  }, 90_000)
+  }, CLI_STALL_LIMIT)
 
   // With bypass allowed the run is in bypass (no notice), and an ask that the managed rule keeps is still declined: the
   // client never answers an ask on the person's behalf (clients-ux-19 §2.4), so only the server's mode lifts an ask.
@@ -213,17 +213,17 @@ describe("orb with managed settings that turn bypass off", () => {
       await model.configure(root)
       await fs.rm(marker, { force: true })
     }
-  }, 90_000)
+  }, CLI_STALL_LIMIT)
 
   test("a run that does not ask to skip prompts prints no notice", async () => {
     const result = await orb(["run", "--standalone", ...useModel, "say ok"], closed)
     expect(occurrences(result.output)).toBe(0)
     expect(result.code).toBe(0)
-  }, 90_000)
+  }, CLI_STALL_LIMIT)
 
   test("the same flags print no notice when managed settings leave bypass open", async () => {
     const result = await orb(["run", "--standalone", ...useModel, "--auto", "say ok"], open)
     expect(occurrences(result.output)).toBe(0)
     expect(result.code).toBe(0)
-  }, 90_000)
+  }, CLI_STALL_LIMIT)
 })

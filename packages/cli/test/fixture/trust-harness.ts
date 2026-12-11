@@ -8,6 +8,7 @@ import path from "node:path"
 import { isolatedEnv } from "./environment"
 import { startSlot } from "./start-gate"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 
 // `orb run` and its siblings against a real private server and a scripted model, in repositories that hold something
@@ -248,8 +249,8 @@ export async function layered(name: string) {
 export async function orb(directory: string, given: string[], env: Record<string, string | undefined> = {}) {
   // A suite file in a clone cannot name its models, so an eval takes them from the flag unless the test passes its own.
   const args = given[0] === "eval" && !given.includes("--models") ? [...given, "--models", model] : given
-  // The child holds a start slot while it runs, so its 240 s limit measures the child and never the queue behind the
-  // other files' cold children. The refusal and the control of a door run the same way.
+  // The child holds a start slot while it runs, so its limit, 10 s under the stall limit, measures the child and never
+  // the queue behind the other files' cold children. The refusal and the control of a door run the same way.
   return startSlot(() => {
     const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
       cwd: path.join(import.meta.dir, "..", ".."),
@@ -266,7 +267,7 @@ export async function orb(directory: string, given: string[], env: Record<string
       stdout: "pipe",
       stderr: "pipe",
     })
-    return finished(child, `orb ${args.join(" ")} in ${directory}`, 240_000)
+    return finished(child, `orb ${args.join(" ")} in ${directory}`, CLI_STALL_LIMIT - 10_000)
   })
 }
 
@@ -274,7 +275,7 @@ export async function orb(directory: string, given: string[], env: Record<string
 // that does not return stops the event loop, so neither the limit below nor the runner's own can say which command hung
 // (CI runs held rows of this file for their whole limit with nothing in the log, and no `orb` limit fired).
 export const spawned = (command: string[], cwd?: string) =>
-  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), 60_000)
+  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), CLI_STALL_LIMIT - 10_000)
 
 // Waits for a child to print and end, for `limit` milliseconds at most. A child still running then is killed, and the
 // failure names the command, what it printed, the processes still running and the end of the newest logs, so that a

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
+import net from "node:net"
 import path from "node:path"
 import { InputRenderable } from "@opentui/core"
 import { Store } from "@orbit/flow"
-import { DialogFlowGate, DialogFlowRuns } from "../../src/component/dialog-flow-runs"
+import { DialogFlowGate, DialogFlowRun, DialogFlowRuns } from "../../src/component/dialog-flow-runs"
 import { useToast } from "../../src/ui/toast"
 import { tmpdir } from "../fixture/fixture"
 import { renderLocal } from "../fixture/local"
@@ -269,3 +270,103 @@ test("reads no run store of an untrusted folder or above the project's folder, a
   expect(after.nodes(run).get("ship")?.status).toBe("waiting")
   after.close()
 }, 60_000)
+
+// Class 6 and 13: a run store that cannot be opened closes the dialog that asked for it, with why in an error toast
+// through `plain`, and nothing throws, in each of the three dialogs that open the store. The store is one that is not a
+// folder, on every platform, and on Windows one that links to a network share, which `Store.open` refuses with a typed
+// `ShareError` before it contacts the share. Mutation: `open` without its catch. The error then stays in the resource
+// of the runs and the nodes, which throws where the dialog reads it (up to the root ErrorBoundary, which replaces the
+// whole UI), and the gate's decision fails into a toast that leaves the dialog open.
+test("a run store that cannot be opened closes each flow dialog with why in a toast, and nothing throws", async () => {
+  const contacts: string[] = []
+  const share = net.createServer((socket) => {
+    contacts.push(`${socket.remoteAddress}`)
+    socket.destroy()
+  })
+  await new Promise<void>((resolve) => share.listen(0, "127.0.0.1", resolve))
+  const port = (share.address() as net.AddressInfo).port
+  const run = "run_20260101000011_0a1b2c"
+  const notAFolder = (directory: string) => Bun.write(path.join(directory, ".orbit"), "not a folder\n").then(() => true)
+  const stores = [
+    { store: "not a folder", folder: "", make: notAFolder, says: ".orbit" },
+    // The error names the folder, which a clone can name with control characters where the file system allows them
+    // (not Windows), so the toast writes them out through `plain`. Mutation: the toast without `plain`.
+    ...(process.platform === "win32"
+      ? []
+      : [
+          {
+            store: "not a folder, named with escapes",
+            folder: "store\u001b[31m\u0007",
+            make: notAFolder,
+            says: ".orbit",
+          },
+        ]),
+    ...(process.platform === "win32"
+      ? [
+          {
+            store: "a link to a network share",
+            folder: "",
+            // Making a link needs the right to make one (Developer Mode or an elevated shell); CI's Windows runner has it.
+            make: (directory: string) =>
+              fs.symlink(`\\\\127.0.0.1@${port}\\DavWWWRoot\\store`, path.join(directory, ".orbit"), "dir").then(
+                () => true,
+                () => false,
+              ),
+            says: "network share",
+          },
+        ]
+      : []),
+  ]
+  const dialogs = [
+    { dialog: "runs", title: "Orbit Flow runs", show: () => <DialogFlowRuns />, decide: false },
+    { dialog: "a run", title: run, show: () => <DialogFlowRun run={run} />, decide: false },
+    {
+      dialog: "a gate",
+      title: "Approve with a note",
+      show: () => <DialogFlowGate run={run} gate="ship" message="Ship it?" />,
+      decide: true,
+    },
+  ]
+  for (const store of stores)
+    for (const entry of dialogs) {
+      const cell = { store: store.store, dialog: entry.dialog }
+      await using dir = await tmpdir()
+      const directory = path.join(dir.path, store.folder)
+      await fs.mkdir(directory, { recursive: true })
+      if (!(await store.make(directory))) continue
+      let toast!: ReturnType<typeof useToast>
+      const Shown = () => {
+        toast = useToast()
+        return entry.show()
+      }
+      await using setup = await renderLocal({ directory, fetch: located(directory) })
+      setup.dialog.replace(() => <Shown />)
+      // The gate opens the store only when it is decided.
+      if (entry.decide) {
+        await frameWhen(setup, (frame) => frame.includes(entry.title))
+        await pressUntil(
+          setup,
+          () => setup.mockInput.pressEnter(),
+          () => toast.currentToast !== null,
+        )
+      }
+      const frame = await frameWhen(setup, (frame) => toast.currentToast !== null && !frame.includes(entry.title))
+      expect({ ...cell, open: setup.dialog.stack.length, variant: toast.currentToast?.variant }).toEqual({
+        ...cell,
+        open: 0,
+        variant: "error",
+      })
+      expect({ ...cell, message: toast.currentToast?.message }).toEqual({
+        ...cell,
+        message: expect.stringContaining("Could not open the run store: "),
+      })
+      expect({ ...cell, message: toast.currentToast?.message }).toEqual({
+        ...cell,
+        message: expect.stringContaining(store.says),
+      })
+      expect(toast.currentToast?.message).not.toMatch(/\p{C}/u)
+      expectNoControl(frame)
+    }
+  expect(contacts).toEqual([])
+  await new Promise<void>((resolve) => share.close(() => resolve()))
+}, 120_000)

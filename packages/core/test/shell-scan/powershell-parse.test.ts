@@ -278,7 +278,7 @@ beforeAll(async () => {
   await pwshStarted(which("pwsh") ?? which("powershell")!)
   // Asked all at once, as callers that share a parser may ask: the parser answers them one at a time from one host.
   await Promise.all([...new Set(everything)].map(async (text) => rows.set(text, await parse(text))))
-}, 180_000)
+}, CORE_STALL_LIMIT)
 
 describe.skipIf(!hasHost)(`PowerShellParse real parser${hasHost ? "" : ` (${noHost})`}`, () => {
   test.each(hiddenCommand)("shows the command behind %s", (_label, text) => {

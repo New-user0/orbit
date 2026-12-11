@@ -3,7 +3,7 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, runStore } from "./execute"
+import { connect, directory, refuseShares, runStore } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.approve,
@@ -19,5 +19,5 @@ export default Runtime.handler(
     process.stdout.write(
       `${input.reject ? "Rejected" : "Approved"} ${input.gate}. Continue with \`orb flow resume ${input.run}\`.${EOL}`,
     )
-  }),
+  }, refuseShares),
 )

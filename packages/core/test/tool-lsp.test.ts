@@ -552,6 +552,6 @@ describe("permissions-3-p2: LSP results and Read rules (D7)", () => {
         expect(resultOf(next, "refs")).toBe("1 reference:\n  src/b.fake:3:5")
         expect(resultOf(next, "denied")).toMatch(/"type":"permission\.rejected"/)
       }),
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })
