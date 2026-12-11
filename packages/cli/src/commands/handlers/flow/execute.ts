@@ -89,7 +89,7 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
     readonly resume?: string
   },
 ) {
-  const { run } = yield* Effect.promise(() => import("@orbit/flow"))
+  const { run, workflowBypass } = yield* Effect.promise(() => import("@orbit/flow"))
   const file = path.resolve(directory(), input.file)
   // Before the workflow is loaded, so that a refusal that says no work was done comes before any code of the file runs.
   // It holds the folder that holds the file to the trust the file needs as well, which can be another project's than the
@@ -98,6 +98,8 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
   yield* requireTrust(client, directory(), { grant: input.trust, ...trust })
   const project = yield* trustedProject(client, directory())
   const workflow = yield* Effect.tryPromise({ try: () => load(file), catch: (cause) => cause })
+  // Whether a node can start in bypass, so that a run on a root server stops before its first node only then.
+  const bypass = yield* Effect.tryPromise({ try: () => workflowBypass(file), catch: (cause) => cause })
   const result = yield* Effect.tryPromise({
     try: () =>
       run({
@@ -110,6 +112,7 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
         input: input.input,
         resume: input.resume,
         permissions: input.auto ? "auto" : "reject",
+        bypass,
         model: Option.getOrUndefined(input.model),
         budget:
           Option.isSome(input.maxCost) || Option.isSome(input.maxTokens)
@@ -144,7 +147,8 @@ export const execute = Effect.fn("cli.flow.execute")(function* (
  * module is imported, which runs the code in it, so it needs a trusted folder whatever the folder holds back. A YAML or
  * JSON file is only read, which runs nothing, but a run of it carries out three things on the file's own account. It
  * executes the shell commands that its check nodes, verify nodes and suite tasks define, which no permission rule is
- * asked about. It runs the agents of its nodes in the bypass permission mode where they set `permissions` to `auto`. And it
+ * asked about. It runs the agents of its nodes in the bypass permission mode where they set `permissions` to `auto` and the
+ * person passed `--auto`. And it
  * runs nodes as the agents it names, in the `agent` of a node, of a team member or of a `judge`, whose own rules are added
  * after the user's global rules and win. The last two settle the user's own rules in the file's favour. And it runs the
  * models it picks, in the `model` of a node, of a team member or of a `judge`, in its fallback models and in a suite's

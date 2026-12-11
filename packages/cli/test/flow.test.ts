@@ -1349,13 +1349,20 @@ test("P2-T1 control: orb flow run rejects the ask of a reject node, and its edit
 // 403. The runner creates the node's session again in default, the ask is published, and the runner rejects it with the
 // managed feedback, which names policy and not the unattended run; the file is not written. The person running the
 // workflow is told once, on stderr, that policy turned bypass off (class 13, the coordinator decision of 10 Dec).
-// The node's `auto` is written on it, and the run passes `--auto` too or does not, so both ways a node's `auto` reaches
-// it are run against the real server. Control: without the managed switch the same node writes the file with no ask, and
-// nothing is printed about it. Mutations: stop the run on the 403, or reject with the unattended feedback, or print no
-// notice, and the managed rows fail; print it only for `--auto` (`options.permissions === "auto"` in the runner), and the
-// managed row without `--auto` fails.
+// The node's `auto` is written on it, and the run passes `--auto`. Without `--auto` the node never asks for bypass
+// (clients-ux-52-p2, the coordinator decision of 11 Dec: a workflow file cannot grant bypass alone), so under the managed
+// switch it is created once, in default, its ask is rejected with the unattended feedback, no managed notice is printed,
+// and the run ends with the one line that names the node and `--auto`. Control: without the managed switch the same node
+// writes the file with no ask, and nothing is printed about it. Mutations: stop the run on the 403, or reject with the
+// unattended feedback, or print no notice, and the managed row with `--auto` fails; let the file's `auto` ask for bypass
+// without `--auto`, and the row without it sees the 403 and the managed notice.
 const MANAGED_NOTICE =
   "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
+// The one line a run without `--auto` ends with when nodes set `auto` (clients-ux-52-p2, the coordinator decision of 11
+// Dec), and how a row finds it among the lines of stderr.
+const heldNotice = (nodes: string) =>
+  `! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: ${nodes}. Run with --auto to let them run in bypass.`
+const heldNotices = (stderr: string) => stderr.split(/\r?\n/).filter((line) => line.includes("started without --auto"))
 for (const [managed, args] of [
   [true, ["--auto"]],
   [true, []],
@@ -1371,10 +1378,22 @@ for (const [managed, args] of [
 
     expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
     const notices = done.stderr.split(/\r?\n/).filter((line) => line.includes("skipping permission prompts"))
-    expect(notices).toEqual(managed ? [MANAGED_NOTICE] : [])
+    expect(notices).toEqual(managed && args.length > 0 ? [MANAGED_NOTICE] : [])
     const made = t.creates().filter((create) => create.status === 200)
     expect(made).toHaveLength(1)
     const sessionID = made[0]!.id!
+    if (args.length === 0) {
+      expect(t.creates()).toEqual([expect.objectContaining({ mode: "default", status: 200 })])
+      expect((await modeOf(t.server, sessionID)).body.data).toMatchObject({ mode: "default" })
+      expect(t.replies().map((reply) => reply.body)).toEqual([
+        expect.objectContaining({ decision: "reject", message: expect.stringContaining("runs unattended") }),
+      ])
+      expect(heldNotices(done.stderr)).toEqual([heldNotice("work")])
+      expect(await t.file("marker.txt")).toBe(false)
+      await feed.close()
+      return
+    }
+    expect(heldNotices(done.stderr)).toEqual([])
     if (!managed) {
       expect(made[0]).toMatchObject({ mode: "bypass", allowBypass: true })
       expect(await t.file("marker.txt")).toBe(true)
@@ -1490,12 +1509,16 @@ for (const row of [
   }, CLI_STALL_LIMIT)
 
 // T2 (§5.0 rows 5 to 9, D6, class 8): every node session is created in the mode its value maps to, read from the
-// create the command sent and from the session's `ModeState` on the server. `--auto` gives `auto` to a node that sets
+// create the command sent and from the session's `ModeState` on the server. A node's written `auto` starts it in bypass
+// only with `--auto`; without it the node runs in default and the run ends with one line that names it and `--auto` (the
+// coordinator decision of 11 Dec: a workflow file cannot grant bypass alone). `--auto` gives `auto` to a node that sets
 // nothing; a `reject` written on a node keeps it out of bypass even with `--auto`; and a node out of bypass asks for
 // `default` by name, so the person's own `permission_mode: bypass` does not widen it ("config does not widen": the
 // edit the node makes asks and is rejected, and its file is not written). A team member's value maps the same way. The
 // bypass notice is printed once exactly when a node runs in bypass. Mutations: omit the explicit `default`, and the
-// default rows and the config row fail; print the notice for every run, or never, and the notice cells fail.
+// default rows and the config row fail; print the notice for every run, or never, and the notice cells fail; map a
+// written `auto` without `--auto` to bypass, and the "auto without --auto" row fails; print the line naming the nodes
+// for the control, or never, and its cells fail.
 const modeRows: ReadonlyArray<{
   readonly name: string
   readonly args: ReadonlyArray<string>
@@ -1503,16 +1526,24 @@ const modeRows: ReadonlyArray<{
   readonly user?: Record<string, unknown>
   readonly steps?: ReadonlyArray<TestLLM.Response>
   readonly expected: Record<string, "bypass" | "default">
+  readonly held?: string
 }> = [
-  { name: "auto with --auto", args: ["--auto"], lines: modeNodes.agent(false), expected: { work: "bypass" } },
-  { name: "auto without --auto", args: [], lines: modeNodes.agent(false), expected: { work: "default" } },
+  { name: "auto written, with --auto", args: ["--auto"], lines: modeNodes.agent(true), expected: { work: "bypass" } },
+  {
+    name: "auto written, without --auto",
+    args: [],
+    lines: modeNodes.agent(true),
+    expected: { work: "default" },
+    held: "work",
+  },
+  { name: "absent, with --auto", args: ["--auto"], lines: modeNodes.agent(false), expected: { work: "bypass" } },
   {
     name: "reject, with --auto",
     args: ["--auto"],
     lines: [...modeNodes.agent(false), "    permissions: reject"],
     expected: { work: "default" },
   },
-  { name: "absent", args: [], lines: modeNodes.agent(false), expected: { work: "default" } },
+  { name: "control: absent, without --auto", args: [], lines: modeNodes.agent(false), expected: { work: "default" } },
   {
     name: "config does not widen: the person's permission_mode bypass with a reject node",
     args: [],
@@ -1521,8 +1552,8 @@ const modeRows: ReadonlyArray<{
     expected: { work: "default" },
   },
   {
-    name: "team: an auto lead and a coder that sets nothing",
-    args: [],
+    name: "team, with --auto: an auto lead and a reject coder",
+    args: ["--auto"],
     lines: [
       "name: modes",
       "nodes:",
@@ -1533,7 +1564,7 @@ const modeRows: ReadonlyArray<{
       "    maxRounds: 3",
       "    members:",
       "      lead: { role: lead, permissions: auto }",
-      "      coder: { role: code }",
+      "      coder: { role: code, permissions: reject }",
     ],
     steps: [
       TestLLM.text('<message to="coder">go</message>', "text-lead-hands"),
@@ -1562,6 +1593,7 @@ for (const row of modeRows)
       expect((await modeOf(t.server, create.id!)).body.data).toMatchObject({ mode: row.expected[node(create.title)] })
     const inBypass = Object.values(row.expected).includes("bypass")
     expect(bypassNotices(done.stderr)).toHaveLength(inBypass ? 1 : 0)
+    expect(heldNotices(done.stderr)).toEqual(row.held ? [heldNotice(row.held)] : [])
     if (row.steps === undefined) expect(await t.file("marker.txt")).toBe(inBypass)
     await feed.close()
   }, CLI_STALL_LIMIT)
@@ -1588,16 +1620,26 @@ test("T2 orb eval: a suite task is created in the mode the run's default maps to
     expect(made.map((create) => create.mode)).toEqual([auto ? "bypass" : "default"])
     expect((await modeOf(t.server, made[0]!.id!)).body.data).toMatchObject({ mode: auto ? "bypass" : "default" })
     expect(bypassNotices(done.stderr)).toHaveLength(auto ? 1 : 0)
+    // A suite cannot set `permissions`, so no task is named as one that set `auto` without `--auto`.
+    expect(heldNotices(done.stderr)).toEqual([])
   }
 }, CLI_STALL_LIMIT)
 
 // T2 row "resume" (§5.0 rows 1 and 2): node `first` finished and the run waits at its gate; once the gate is approved,
-// `orb flow resume --auto` runs node `second`, which takes `auto` from `--auto`, in bypass: `first` is not run again, the
-// edit of `second` runs with no reply, and the bypass notice is printed once. The oracle is the same history resumed
-// without `--auto`: `second` runs in default, its edit asks, the runner rejects it with the unattended feedback, and its
-// file is not written. Mutation: print no bypass notice on resume, and the first row fails.
-for (const auto of [true, false])
-  test(`T2 orb flow resume${auto ? " --auto" : ""}: a waiting node of a resumed run ${auto ? "runs in bypass" : "runs in default (oracle)"}`, async () => {
+// `orb flow resume --auto` runs node `second`, which takes `auto` from `--auto` or writes it, in bypass: `first` is not
+// run again, the edit of `second` runs with no reply, and the bypass notice is printed once. The oracle is the same
+// history resumed without `--auto`: `second` runs in default, its edit asks, the runner rejects it with the unattended
+// feedback, and its file is not written; when `second` writes `auto`, the resume ends with the one line that names it
+// and `--auto` (the coordinator decision of 11 Dec), and when it sets nothing (the control) there is no such line.
+// Mutations: print no bypass notice on resume, and the `--auto` rows fail; map a written `auto` without `--auto` to
+// bypass, and the row that writes it without `--auto` fails.
+for (const [auto, written] of [
+  [true, false],
+  [false, false],
+  [true, true],
+  [false, true],
+] as const)
+  test(`T2 orb flow resume${auto ? " --auto" : ""}: a waiting node${written ? " that writes auto" : ""} of a resumed run ${auto ? "runs in bypass" : "runs in default (oracle)"}`, async () => {
     await using t = await modeFlow()
     const feed = await t.server.feed()
     const file = await t.workflow([
@@ -1615,6 +1657,7 @@ for (const auto of [true, false])
       "    needs: [wait]",
       "    prompt: write the marker",
       "    worktree: false",
+      ...(written ? ["    permissions: auto"] : []),
     ])
 
     const paused = await t.flow([file])
@@ -1636,6 +1679,8 @@ for (const auto of [true, false])
     const sessionID = made[0]!.id!
     expect((await modeOf(t.server, sessionID)).body.data).toMatchObject({ mode: auto ? "bypass" : "default" })
     expect(await t.file("marker.txt")).toBe(auto)
+    expect(heldNotices(paused.stderr)).toEqual([])
+    expect(heldNotices(resumed.stderr)).toEqual(written && !auto ? [heldNotice("second")] : [])
     if (auto) {
       expect(made[0]).toMatchObject({ mode: "bypass", allowBypass: true })
       expect(t.replies()).toEqual([])
@@ -1719,21 +1764,25 @@ const rootNodes = [
   "    prompt: write the marker",
   "    worktree: false",
 ]
-test("T4 orb flow run --auto: the root guard stops the run before its first node", async () => {
-  await using t = await modeFlow({ host: rootHost({}) })
-  t.steps.push(t.write("marker.txt"))
-  const file = await t.workflow(rootNodes)
+// The root pre-check runs whenever a node would start in bypass (the coordinator decision of 11 Dec): `--auto` and a
+// node that sets nothing, as above, or that writes `auto`. Mutation: key the stop on the run's default alone and ignore
+// what the file lists, and the `reject` row below stops.
+for (const written of [false, true])
+  test(`T4 orb flow run --auto: the root guard stops the run before its first node${written ? ", for a node that writes auto" : ""}`, async () => {
+    await using t = await modeFlow({ host: rootHost({}) })
+    t.steps.push(t.write("marker.txt"))
+    const file = await t.workflow([...rootNodes, ...(written ? ["    permissions: auto"] : [])])
 
-  const done = await t.flow(["--auto", file])
+    const done = await t.flow(["--auto", file])
 
-  expect(t.creates()).toEqual([])
-  expect(done.code).toBe(1)
-  const lines = done.stderr.split(/\r?\n/)
-  expect(lines.filter((line) => line.includes("ORBIT_SANDBOXED=1"))).toHaveLength(1)
-  expect(lines.filter((line) => /^\s+at /.test(line))).toEqual([])
-  expect(bypassNotices(done.stderr)).toEqual([])
-  expect(await t.file("marker.txt")).toBe(false)
-}, CLI_STALL_LIMIT)
+    expect(t.creates()).toEqual([])
+    expect(done.code).toBe(1)
+    const lines = done.stderr.split(/\r?\n/)
+    expect(lines.filter((line) => line.includes("ORBIT_SANDBOXED=1"))).toHaveLength(1)
+    expect(lines.filter((line) => /^\s+at /.test(line))).toEqual([])
+    expect(bypassNotices(done.stderr)).toEqual([])
+    expect(await t.file("marker.txt")).toBe(false)
+  }, CLI_STALL_LIMIT)
 
 test("T4 orb eval --auto --format json: the root guard stops the eval with a typed JSON error", async () => {
   await using t = await modeFlow({ host: rootHost({}), user: listedModel })
@@ -1761,6 +1810,30 @@ test("T4 orb eval --auto --format json: the root guard stops the eval with a typ
   expect(lines.filter((line) => line.includes("ORBIT_SANDBOXED=1"))).toHaveLength(1)
   expect(lines.filter((line) => /^\s+at /.test(line))).toEqual([])
 }, CLI_STALL_LIMIT)
+
+// The other side of the coordinator decision of 11 Dec, on the same root server: a run in which no node would start in
+// bypass is not stopped. With `--auto` and only `reject` nodes, both nodes run in default; without `--auto`, a node that
+// writes `auto` runs in default too, and the run ends with the one line that names it. Mutations: stop on `--auto`
+// alone, and the first row fails; stop on a written `auto` without `--auto`, and the second row fails.
+for (const row of [
+  { name: "--auto with only reject nodes runs every node in default", args: ["--auto"], last: "    permissions: reject" },
+  { name: "a node that writes auto, without --auto, runs in default", args: [], last: "    permissions: auto" },
+])
+  test(`T4 orb flow run on a root server: ${row.name}`, async () => {
+    await using t = await modeFlow({ host: rootHost({}) })
+    t.steps.push(TestLLM.text("ok", "text-first-ok"), t.write("marker.txt"))
+    const file = await t.workflow([...rootNodes, row.last])
+
+    const done = await t.flow([...row.args, file])
+
+    expect({ code: done.code, stderr: done.code === 0 ? "" : done.stderr }).toEqual({ code: 0, stderr: "" })
+    const made = t.creates().filter((create) => create.status === 200)
+    expect(made.map((create) => create.mode)).toEqual(["default", "default"])
+    expect(done.stderr).not.toContain("ORBIT_SANDBOXED=1")
+    expect(bypassNotices(done.stderr)).toEqual([])
+    expect(heldNotices(done.stderr)).toEqual(row.args.length === 0 ? [heldNotice("second")] : [])
+    expect(await t.file("marker.txt")).toBe(false)
+  }, CLI_STALL_LIMIT)
 
 test("T4 control: a root server in a sandbox runs every node, the auto one in bypass", async () => {
   await using t = await modeFlow({ host: rootHost({ ORBIT_SANDBOXED: "1" }) })

@@ -367,7 +367,7 @@ What changed:
   status names the folder whose grant applies as `granted`. The walk starts from where the folder really is: a folder
   that does not exist yet is placed by the part of its path that does, and one below a link that leads nowhere is
   covered by no folder above it. Revoking a folder that a parent's grant covers leaves it trusted, and `orb trust
-  --revoke` names the folder whose grant to end; `orb trust` on such a folder gives it a grant of its own. A grant for
+--revoke` names the folder whose grant to end; `orb trust` on such a folder gives it a grant of its own. A grant for
   the home directory or a filesystem root still lasts only until Orbit restarts, and covers that folder alone.
 - `orb flow ls`, `show`, `cost`, `trace`, `watch` and `approve` need the folder trusted before they open its run store,
   and take `--trust`, `--standalone` and `--server` like `orb flow run`. `orb doctor` and `orb session import` take
@@ -908,7 +908,6 @@ whose `SHELL` or configured `shell` is a relative path with a folder part, SDK c
 `config.file` or `windows.gitbash`, and people who set an XDG base folder to a relative path.
 
 **What to do:** Give those an absolute path, or for a shell a bare name on `PATH`.
-
 
 ### The Windows managed settings folder is always `C:\Program Files\Orbit`
 
@@ -2707,7 +2706,7 @@ No line above Debug holds those arguments now, nor the text of a command from yo
   its arguments, where it used to hold the whole command line. So the lines for a formatter that fails or a hook that
   fails to run no longer show the command, and neither does any other line that logs such an error.
 - The lines for a formatter and a terminal give the number of arguments. Orbit's own start and failure lines (`cli
-  starting`, `cli process failed`) no longer carry an `args` field; a `cli arguments` line at Debug holds the arguments.
+starting`, `cli process failed`) no longer carry an `args` field; a `cli arguments` line at Debug holds the arguments.
   The failure line still holds the error that ended the command, and that error can name a value you passed, such as a
   project folder or a session file to import that does not exist.
 - A custom command that fails is logged with its name and the kind of failure.
@@ -4031,7 +4030,7 @@ Before, a later document, a session or a saved approval could lift an earlier de
 `Bash * allow` undid your own `Bash git push * deny`, a document's `Read * allow` undid the built-in ask before reading
 a `.env` file, an "Always" for `Bash *` undid your `Bash git push * ask`, and a top-level allow widened what a
 built-in agent such as Explore denies (`permission/floor.test.ts`, "every deny and every written ask holds against what
-comes below it (F1 to F24)", "the .env ask survives read *" and "a saved always lifts only the default ask").
+comes below it (F1 to F24)", "the .env ask survives read \*" and "a saved always lifts only the default ask").
 
 A question that a rule wrote no longer offers "Always": an approval saved from it could never lift it. The `.env` ask
 and a configured ask such as `Bash git push * ask` therefore carry no `save`, so the terminal UI, Mini, ACP and the VS
@@ -4106,7 +4105,7 @@ A client reads and sets a session's permission mode through the server (`server/
   bypass would be available with it, so under a policy that turns bypass off it records nothing and the session does
   not get bypass when the policy lifts (`core/test/permission/mode-select.test.ts`).
 - A subagent session follows its top-level session: setting its mode is a 400 `InvalidRequestError` with `kind:
-  "child_session"` that names the top-level session, and its `GET` reads the top-level session's state.
+"child_session"` that names the top-level session, and its `GET` reads the top-level session's state.
 - `POST /api/session` takes `permission_mode` and `allow_bypass` (`server/test/session-create-mode.test.ts`). A mode
   that cannot be used fails the create before any session is written. Creating in bypass with `allow_bypass: false` is a
   400 `InvalidRequestError` with `kind: "bypass_in_use"`, as the set answers it, decided before availability, so it is
@@ -4133,7 +4132,7 @@ A client reads and sets a session's permission mode through the server (`server/
   (`client/test/permission-mode-errors.test.ts`, `sdk/test/permission-mode.test.ts`), with one exception: the effect SDK
   host's `sessions.create` creates through core, past the route, so it fails with core's
   `PermissionMode.UnavailableError`, which carries the same `mode` and `reason`, or, for bypass with `allow_bypass:
-  false`, core's `PermissionMode.BypassInUseError`, with the route's message.
+false`, core's `PermissionMode.BypassInUseError`, with the route's message.
 - `PATCH /api/experimental/config` takes `permission_mode`, written to your own global config; `null` removes it
   (`server/test/config-permission-mode.test.ts`).
 
@@ -4366,18 +4365,20 @@ change the rule to `allow` for the commands the script needs. Otherwise nothing.
 
 ### Flow and eval `auto` nodes run in the bypass mode, and the run approves no ask
 
-A node of `orb flow run`, `orb flow resume` or `orb eval` whose permissions are `auto` (an agent or verify node, a team
-member, or a node that takes the run's default from `--auto`) now has its session created in the bypass permission mode,
+A node of `orb flow run`, `orb flow resume` or `orb eval` whose permissions are `auto` in a run with `--auto` (an agent
+or verify node or a team member that sets `auto`, or a node that takes the run's default from `--auto`) now has its
+session created in the bypass permission mode,
 with bypass available to it. Before, the session was created in the default mode and the run answered each of its asks
 with "once". The run now answers no ask with an approval: an ask that bypass keeps, such as one an ask rule of yours asks,
 is rejected with feedback that tells the agent so. A judge of a verify node is never created in bypass, and neither is a
-node whose permissions resolve to `reject` (its own, or the run's without `--auto`).
+node whose own permissions are `reject`, nor any node of a run without `--auto` (see "A workflow file cannot start a
+node in bypass without `--auto`" below).
 
 When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
 it would have had without the request, and each of its asks is rejected with feedback that names that policy. The
 managed notice is now printed on stderr by the run of `orb flow run`, `orb flow resume` or `orb eval`, once, the first
 time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
-and the server turned bypass off. A run that sets `auto` only on its nodes, without `--auto`, now prints it too. Any
+and the server turned bypass off. A run without `--auto` asks for bypass for no node, so it never prints it. Any
 other refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the
 server's reason.
 
@@ -4436,9 +4437,13 @@ prompts and that deny rules and explicit ask rules still stop them.
 When the server refuses bypass with a 403 whose reason this build does not know, as a newer server may, the node now
 runs in default with the managed notice, as for `managed`. Before, the node failed with the server's reason.
 
-A run with `--auto` now asks the server before its first node whether bypass would be refused. When the server runs as
-root without `ORBIT_SANDBOXED=1`, the run stops there with one line that names `ORBIT_SANDBOXED=1` and exit status 1,
-and no node runs. Before, the nodes before the first `auto` one ran, and that node failed with the server's reason.
+A run with `--auto` in which a node would start in bypass now asks the server before its first node whether bypass
+would be refused. A node would start in bypass when a YAML workflow has an agent or verify node or a team member that
+sets `auto`, a template, or nothing; a workflow module and an eval suite cannot be read before they run, so a run of one
+with `--auto` always asks. When the server runs as root without `ORBIT_SANDBOXED=1`, the run stops there with one line
+that names `ORBIT_SANDBOXED=1` and exit status 1, and no node runs. Before, the nodes before the first `auto` one ran,
+and that node failed with the server's reason. A YAML workflow whose nodes all set `reject` runs with `--auto` on such a
+server, every node in default, and so does a run without `--auto`.
 `orb eval --format json` also prints the refusal on stdout as `{"type":"error","error":{"type":"environment",...}}`.
 `config.effective` now gives the reason beside `permissions.bypass`, as `permissions.bypass_reason`, whenever bypass is
 off.
@@ -4446,8 +4451,24 @@ off.
 **Affects:** people whose own config sets `permission_mode` and who run workflows or eval suites, runs with `--auto` on
 a server that runs as root, scripts that read the stderr of these commands, and SDK callers of `config.effective`.
 
-**What to do:** Nothing for most setups. To let a node run without its asks, mark it `permissions: auto` and run with
-`--auto`. On a root server that runs in a sandbox, set `ORBIT_SANDBOXED=1` in the server's environment.
+**What to do:** Nothing for most setups. To let a node run without its asks, mark it `permissions: auto`, or leave its
+`permissions` out, and run with `--auto`; a node that sets `reject` stays in default either way. On a root server that
+runs in a sandbox, set `ORBIT_SANDBOXED=1` in the server's environment.
+
+### A workflow file cannot start a node in bypass without `--auto`
+
+A node of `orb flow run` or `orb flow resume` that sets `permissions: auto` (an agent or verify node, a team member, or a
+template that fills in as `auto`) now starts in the bypass permission mode only when you pass `--auto`. Without it, the
+node runs in default, asked for by name, what it asks is rejected with the unattended feedback, and the run ends with one
+line on stderr that names each such node and says to run with `--auto`. Before, the file's `auto` alone started the node
+in bypass. An `orb eval` suite cannot set `permissions`, so its tasks run in bypass with `--auto` and in default without
+it, as before. The trust check of a folder that is not trusted still lists the nodes that set `auto`, and now says that
+they run in bypass in a run with `--auto`.
+
+**Affects:** workflows that set `permissions: auto` on a node and are run without `--auto`, and scripts that read the
+stderr of `orb flow run` and `orb flow resume`.
+
+**What to do:** Pass `--auto` to a run whose `auto` nodes should skip permission prompts.
 
 ## Plugins and SDK
 
@@ -6373,6 +6394,7 @@ string, such as `"5s"`, is still invalid input, and the tool's schema still asks
 **Affects:** models that send numbers as strings.
 
 **What to do:** Nothing.
+
 ### Memory is kept with the file tools, and the Memory tool is gone
 
 Before, the model saved notes with a `Memory` tool, and Orbit regenerated `MEMORY.md` from them after every save and
@@ -7765,6 +7787,7 @@ figures under new wording and names, and the usage line of `/cost` has a new for
 
   (`packages/cli/test/run/context-report.test.ts`, `packages/tui/test/component/dialog-context.test.tsx`,
   `packages/tui/test/context-suggestions.test.ts`).
+
 - **`/cost`.** The rows of `orb run "/cost"` are renamed, old to new: `Total cost` → `Spent`,
   `Total API duration` → `Model time`, `Total wall duration` → `Elapsed`, `Total code changes` → `Lines changed`
   (`+12 / -3 lines` where it read `12 lines added, 3 lines removed`), `Usage by model` → `Per model` and, with no

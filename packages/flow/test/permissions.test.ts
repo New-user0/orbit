@@ -5,14 +5,18 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { evaluate } from "../src/eval"
-import { loadWorkflow, workflowApprovals } from "../src/load"
+import { loadWorkflow, workflowApprovals, workflowBypass } from "../src/load"
 import { EnvironmentStop, run } from "../src/runner"
+import { Store } from "../src/store"
 import type { Context, Workflow } from "../src/workflow"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-permissions-"))
 
 afterAll(() => removeTree(root))
+
+// The run's default as `--auto` sets it. A node starts in bypass only in such a run (the coordinator decision of 11 Dec).
+const AUTO = "auto" as const
 
 type Reply = {
   readonly sessionID?: string
@@ -237,7 +241,9 @@ const cases = [
 ]
 
 for (const item of cases) {
-  for (const where of ["the node", "the run's default"] as const) {
+  // A node's `auto` reaches bypass only with `--auto`, the run's default `auto`, so both rows pass it: one node writes
+  // `auto` as well, and one takes the run's.
+  for (const where of ["the node, with --auto", "the run's default"] as const) {
     test(`an auto request by ${where} when ${item.name}`, async () => {
       const directory = await fs.mkdtemp(path.join(root, "run-"))
       const t = server({ refusal: item.refusal })
@@ -246,7 +252,7 @@ for (const item of cases) {
         directory,
         trusted: true,
         file: path.join(directory, "workflow.ts"),
-        ...(where === "the run's default" ? { permissions: "auto" as const } : {}),
+        permissions: "auto",
         workflow: {
           name: "permissions",
           run: (ctx) =>
@@ -254,7 +260,7 @@ for (const item of cases) {
               prompt: "go",
               worktree: false,
               retry: { maxAttempts: 1 },
-              ...(where === "the node" ? { permissions: "auto" as const } : {}),
+              ...(where === "the node, with --auto" ? { permissions: "auto" as const } : {}),
             }),
         },
       })
@@ -280,13 +286,14 @@ for (const item of cases) {
 // turned bypass off from one line of the run's log, the first time a node is kept out of it, however many are. The notice
 // is decided in one place, where the runner adopts a node's session (`adopt` in runner.ts), from the create's answer
 // alone, so where a node's `auto` came from cannot change it. This table pins that for every source of `auto` and every
-// entry that opens sessions: the run's default (`--auto`) on agent nodes, `auto` on the agent nodes alone, on team
-// members alone and on verify nodes alone, `--auto` on an eval's tasks, and `--auto` on a resumed run. Each source opens
+// entry that opens sessions: the run's default (`--auto`) on agent nodes, `auto` written on the agent nodes, on team
+// members and on verify nodes, each with `--auto` (without it no node asks for bypass, the coordinator decision of 11
+// Dec), `--auto` on an eval's tasks, and `--auto` on a resumed run. Each source opens
 // two sessions that ask for bypass, so "once" is tested, against every answer the server can give: a 403 `managed`
 // prints one line, and bypass granted, a 403 `not_allowed`, the root guard's 400 and a 400 whose reason reads `managed`
 // print none. Mutations: print nothing, and every `managed` row fails; print it for each node kept out, and they fail as
-// well; print it only when `auto` is the run's default (`options.permissions === "auto"`), and the `managed` rows of the
-// agent nodes, team members and verify nodes fail; adopt a node's or a member's session without the notice, and the
+// well; print it only for a node that takes the run's default, and the `managed` rows of the agent nodes, team members
+// and verify nodes that write `auto` fail; adopt a node's or a member's session without the notice, and the
 // `managed` rows of the sources that open it fail; take any 403, or any reason `managed`, as policy, and the
 // `not_allowed` or the 400 `managed` column fails.
 const noticeAnswers = [
@@ -324,22 +331,24 @@ const noticeSources: ReadonlyArray<{
       }),
   },
   {
-    name: "auto on the agent nodes alone",
+    name: "auto written on the agent nodes, with --auto",
     start: (entry) =>
       run({
         ...entry,
         trusted: true,
         file: path.join(entry.directory, "workflow.ts"),
+        permissions: "auto",
         workflow: { name: "permissions", run: (ctx) => ctx.parallel(twice((id) => () => agentNode(ctx, id, "auto"))) },
       }),
   },
   {
-    name: "auto on team members alone",
+    name: "auto written on team members, with --auto",
     start: (entry) =>
       run({
         ...entry,
         trusted: true,
         file: path.join(entry.directory, "workflow.ts"),
+        permissions: "auto",
         workflow: {
           name: "permissions",
           run: (ctx) =>
@@ -359,12 +368,13 @@ const noticeSources: ReadonlyArray<{
       }),
   },
   {
-    name: "auto on verify nodes alone",
+    name: "auto written on verify nodes, with --auto",
     start: (entry) =>
       run({
         ...entry,
         trusted: true,
         file: path.join(entry.directory, "workflow.ts"),
+        permissions: "auto",
         workflow: {
           name: "permissions",
           run: (ctx) =>
@@ -494,8 +504,8 @@ test("a refused default create fails the node, and is not read as policy", async
 // A team member keeps on its later turns, which continue its session, what its first turn's create found: in bypass,
 // each of its asks gets the bypass feedback; kept out of bypass by policy, each gets the policy feedback. Mutations: give
 // a continued turn the member's own `auto` again, and the policy row's second reply fails; count a continued session as
-// kept out by policy, and the bypass row's second reply fails. Each row runs with `auto` set on the member and, as
-// `--auto` sets it, as the run's default for a member that sets nothing. Mutation: take a member's policy without the
+// kept out by policy, and the bypass row's second reply fails. Each row runs with `--auto`, with `auto` set on the member
+// as well or taken from the run's default by a member that sets nothing. Mutation: take a member's policy without the
 // run's default, and the default rows create no bypass session.
 const teamRows = [
   { name: "in bypass", creates: [{ mode: "bypass", allowBypass: true }], feedback: /nobody is here/ },
@@ -519,7 +529,7 @@ for (const row of teamRows)
         directory,
         trusted: true,
         file: path.join(directory, "workflow.ts"),
-        ...(where === "the run's default" ? { permissions: "auto" as const } : {}),
+        permissions: "auto",
         workflow: {
           name: "permissions",
           run: (ctx) =>
@@ -610,7 +620,7 @@ for (const row of resumeRows)
           members: { lead: { role: "lead", permissions: "auto" } },
         }),
     })
-    const options = { directory, trusted: row.trusted, file: path.join(directory, "workflow.ts") }
+    const options = { directory, trusted: row.trusted, file: path.join(directory, "workflow.ts"), permissions: AUTO }
     const managed = refusal("PermissionModeForbiddenError", "managed")
     // The first run's create is granted bypass only for a session the resumed run's server reports in bypass.
     const first = await run({
@@ -653,7 +663,7 @@ test("a resumed team run keeps the policy an earlier reused turn restored when a
         members: { lead: { role: "lead", permissions: "auto" } },
       }),
   })
-  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts"), permissions: AUTO }
   const managed = refusal("PermissionModeForbiddenError", "managed")
   const first = await run({ ...options, client: replying(server({ refusal: managed })), workflow: workflow(2) })
   const database = new Database(path.join(directory, ".orbit", "runs.db"))
@@ -712,7 +722,7 @@ for (const row of policyRows)
   for (const asker of askers)
     test(`a resumed team run rejects what its killed run left pending for ${row.name}, asked by ${asker.name}`, async () => {
       const directory = await fs.mkdtemp(path.join(root, "run-"))
-      const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+      const options = { directory, trusted: true, file: path.join(directory, "workflow.ts"), permissions: AUTO }
       const first = await run({
         ...options,
         client: server({ refusal: row.refusal }).client,
@@ -773,7 +783,7 @@ test("a run whose event stream ends after it was live opens it again and rejects
 // the run goes on (class 7). Mutation: let the failure through, and the run fails.
 test("a resumed team run whose continued session cannot be read says so in one line and goes on", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
-  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts"), permissions: AUTO }
   const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
   const lines: string[] = []
 
@@ -796,7 +806,7 @@ test("a resumed team run whose continued session cannot be read says so in one l
 // once the read is done, and the ask finds no owner, stays pending, and the continued turn misses its 10 s deadline.
 test("a resumed team run rejects with the stored policy what the continued session asks while it is read", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
-  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts"), permissions: AUTO }
   const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
 
   const t = server({ getError: new Error("no such session"), askWhileRead: "old_1" })
@@ -813,7 +823,7 @@ test("a resumed team run rejects with the stored policy what the continued sessi
 // pending asks are left alone (class 5). Mutation: read them in a folder that is not trusted, and `old_1` is rejected.
 test("a resumed team run in a folder that is not trusted leaves the pending asks of the session the store names", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
-  const options = { directory, trusted: false, file: path.join(directory, "workflow.ts") }
+  const options = { directory, trusted: false, file: path.join(directory, "workflow.ts"), permissions: AUTO }
   const first = await run({ ...options, client: server().client, workflow: crew(1, "auto") })
   const database = new Database(path.join(directory, ".orbit", "runs.db"))
   database
@@ -909,6 +919,8 @@ const surfaces = [
   },
 ]
 const later = ["  - id: c", "    needs: [a]", "    prompt: go", "    worktree: false"]
+// The line that makes the node before it write `reject`.
+const REJECT = "    permissions: reject"
 
 // As written in the file, and as the line shows it.
 const staticRows = [
@@ -983,14 +995,15 @@ for (const surface of surfaces)
     expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
   }, 30_000)
 
-// The controls: a valid value, written or filled in from the input, runs every node, `b` in bypass.
+// The controls: a valid value, written or filled in from the input, runs every node, `b` in bypass under `--auto`. `a`
+// and `c` write `reject`, so that they do not take the run's `auto`.
 for (const surface of surfaces)
   for (const written of ["auto", '"{{input.mode}}"'])
     test(`a permissions ${written} that is a policy on ${surface.name} runs every node`, async () => {
       const t = server()
-      const file = await flowFile([...surface.lines(written), ...later])
+      const file = await flowFile([REJECT, ...surface.lines(written), ...later, REJECT])
 
-      await loadAndRun(file, { mode: "auto" }, t)
+      await loadAndRun(file, { mode: "auto" }, t, AUTO)
 
       expect(t.creates).toEqual([
         { mode: "default", allowBypass: undefined },
@@ -1186,11 +1199,16 @@ async function flowFile(lines: string[]) {
 }
 
 // Loads `file` and runs it as `orb flow run` does: the load's error, or the run's error or status.
-function loadAndRun(file: string, input: Record<string, unknown>, t: ReturnType<typeof server>) {
+function loadAndRun(
+  file: string,
+  input: Record<string, unknown>,
+  t: ReturnType<typeof server>,
+  permissions?: typeof AUTO,
+) {
   return loadWorkflow(file).then(
     async (workflow) => {
       const result = await deadline(
-        run({ client: t.client, trusted: true, directory: path.dirname(file), file, input, workflow }),
+        run({ client: t.client, trusted: true, directory: path.dirname(file), file, input, workflow, permissions }),
         t,
       )
       return result === "late" ? result : (result.error ?? result.status)
@@ -1394,6 +1412,264 @@ test("a replay with auto does not stop on the root guard, since it opens no sess
   expect(t.creates).toEqual([])
 })
 
+// clients-ux-52-p2, the coordinator decision of 11 Dec (a workflow file cannot grant bypass alone; §2.1, §2a.1 step 4,
+// §5.0 rows 5 to 7, class 2 and 8): a node that writes `auto` starts in bypass only when the person passed `--auto`.
+// Without it, each such node, written on an agent node, a verify node or a team member, is created in default, asked
+// for by name, its asks are rejected with the unattended feedback, and the run ends with one line that names every such
+// node and `--auto`. With `--auto` the same nodes start in bypass and the line is not printed. Control: nodes that set
+// nothing, without `--auto`, run in default and print no line. Mutations: map `auto` without `--auto` to bypass, and the
+// rows without `--auto` see bypass creates and the bypass feedback; print the line for each node, or never, and the
+// rows without `--auto` fail; print it for a run with `--auto`, or for nodes that set nothing, and those rows fail.
+const heldLines = (lines: ReadonlyArray<string>) => lines.filter((line) => line.includes("started without --auto"))
+const heldSurfaces = [
+  {
+    name: "agent nodes",
+    nodes: ["one", "two"],
+    lines: (value: string | undefined) =>
+      ["one", "two"].flatMap((id) => [
+        `  - id: ${id}`,
+        "    needs: [a]",
+        "    prompt: go",
+        "    worktree: false",
+        ...(value ? [`    permissions: ${value}`] : []),
+      ]),
+  },
+  {
+    name: "verify nodes",
+    nodes: ["one", "two"],
+    lines: (value: string | undefined) =>
+      ["one", "two"].flatMap((id) => [
+        `  - id: ${id}`,
+        "    type: verify",
+        "    needs: [a]",
+        "    prompt: go",
+        "    worktree: false",
+        "    checks: []",
+        "    maxIterations: 1",
+        ...(value ? [`    permissions: ${value}`] : []),
+      ]),
+  },
+  {
+    name: "team members",
+    nodes: ["one/lead", "two/lead"],
+    lines: (value: string | undefined) =>
+      ["one", "two"].flatMap((id) => [
+        `  - id: ${id}`,
+        "    type: team",
+        "    needs: [a]",
+        "    goal: go",
+        "    worktree: false",
+        "    maxRounds: 1",
+        "    members:",
+        value ? `      lead: { role: lead, permissions: ${value} }` : "      lead: { role: lead }",
+      ]),
+  },
+]
+const heldRows: ReadonlyArray<{
+  readonly name: string
+  readonly value?: string
+  readonly auto: boolean
+  readonly mode: "bypass" | "default"
+  readonly feedback: RegExp
+  readonly held: boolean
+}> = [
+  { name: "auto without --auto", value: "auto", auto: false, mode: "default", feedback: /runs unattended/, held: true },
+  { name: "auto with --auto", value: "auto", auto: true, mode: "bypass", feedback: /nobody is here/, held: false },
+  {
+    name: "control: nothing set, without --auto",
+    auto: false,
+    mode: "default",
+    feedback: /runs unattended/,
+    held: false,
+  },
+]
+for (const surface of heldSurfaces)
+  for (const row of heldRows)
+    test(`a node's auto starts it in bypass only under --auto: ${row.name}, on ${surface.name}`, async () => {
+      const t = server()
+      // `a`, the agent node the others need, takes the same value, as the stub gives every session one ID.
+      const file = await flowFile([
+        ...(row.value ? [`    permissions: ${row.value}`] : []),
+        ...surface.lines(row.value),
+      ])
+      const named = ["a", ...surface.nodes]
+      const lines: string[] = []
+
+      // Every reply ends a team, whose lead is done once it says so.
+      const message = {
+        list: async () => ({
+          data: [{ id: "msg_1", type: "assistant", content: [{ type: "text", text: "<done>ok</done>" }], tokens: {} }],
+        }),
+      }
+
+      const result = await deadline(
+        run({
+          client: { ...t.client, message } as unknown as OrbitClient,
+          trusted: true,
+          directory: path.dirname(file),
+          file,
+          workflow: await loadWorkflow(file),
+          ...(row.auto ? { permissions: AUTO } : {}),
+          log: (line) => lines.push(line),
+        }),
+        t,
+      )
+
+      expect(result).toMatchObject({ status: "succeeded" })
+      expect(t.creates).toEqual(
+        named.map(() =>
+          row.mode === "bypass" ? { mode: "bypass", allowBypass: true } : { mode: "default", allowBypass: undefined },
+        ),
+      )
+      expect(t.replies.map((reply) => reply.message)).toEqual(named.map(() => expect.stringMatching(row.feedback)))
+      expect(heldLines(lines)).toEqual(
+        row.held
+          ? [
+              `! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: ${named.join(", ")}. Run with --auto to let them run in bypass.`,
+            ]
+          : [],
+      )
+    }, 30_000)
+
+// The same decision on a resumed run: the first run stops at a gate before `second`, which writes `auto`, and the resume
+// starts it in bypass only with its own `--auto`; without it `second` runs in default and the resume names it. A replay of
+// a run without `--auto` opens no session, so it names no node. Mutations: take the first run's default on resume, and
+// the rows differ from their `--auto`; name the nodes of a replay, and the replay row fails.
+for (const auto of [true, false])
+  test(`a resumed run starts a waiting auto node in bypass only under its own --auto: ${auto ? "with" : "without"} it`, async () => {
+    const file = await flowFile([
+      REJECT,
+      "  - id: wait",
+      "    type: gate",
+      "    needs: [a]",
+      "    message: go on?",
+      "  - id: second",
+      "    needs: [wait]",
+      "    prompt: go",
+      "    worktree: false",
+      "    permissions: auto",
+    ])
+    const options = { trusted: true, directory: path.dirname(file), file, workflow: await loadWorkflow(file) }
+    const first = await run({ ...options, client: server().client })
+    expect(first.status).toBe("waiting")
+    const store = Store.at(path.dirname(file))
+    expect(store.decide(first.id, "wait", true)).toBeUndefined()
+    store.close()
+    const t = server()
+    const lines: string[] = []
+
+    const result = await deadline(
+      run({
+        ...options,
+        client: t.client,
+        resume: first.id,
+        ...(auto ? { permissions: AUTO } : {}),
+        log: (line) => lines.push(line),
+      }),
+      t,
+    )
+
+    expect(result).toMatchObject({ status: "succeeded" })
+    expect(t.creates).toEqual([
+      auto ? { mode: "bypass", allowBypass: true } : { mode: "default", allowBypass: undefined },
+    ])
+    expect(heldLines(lines)).toHaveLength(auto ? 0 : 1)
+    expect(heldLines(lines).join("")).toContain(auto ? "" : ": second.")
+  }, 30_000)
+
+test("a replay of a run whose auto node ran without --auto names no node, since it opens no session", async () => {
+  const file = await flowFile([
+    REJECT,
+    "  - id: second",
+    "    needs: [a]",
+    "    prompt: go",
+    "    worktree: false",
+    "    permissions: auto",
+  ])
+  const options = { trusted: true, directory: path.dirname(file), file, workflow: await loadWorkflow(file) }
+  const first = await deadline(run({ ...options, client: server().client }), { release: () => {} })
+  expect(first).toMatchObject({ status: "succeeded" })
+  const t = server()
+  const lines: string[] = []
+
+  const result = await run({
+    ...options,
+    client: t.client,
+    replay: (first as { id: string }).id,
+    log: (line) => lines.push(line),
+  })
+
+  expect(result.status).toBe("succeeded")
+  expect(t.creates).toEqual([])
+  expect(heldLines(lines)).toEqual([])
+})
+
+// The root pre-check runs whenever a node would start in bypass (the coordinator decision of 11 Dec, §2a.1 step 2,
+// class 7): `--auto` and a node that writes `auto` or sets nothing, as `workflowBypass` lists them for a YAML file, which
+// is what `orb flow run` passes as `bypass`; a run that cannot be listed (`bypass` left out, a module or a suite) is taken
+// to have one. A file-written `auto` with `--auto` stops before any session; `--auto` with only `reject` nodes runs; a
+// file-written `auto` without `--auto` runs too, every node in default, as no node would start in bypass. Mutations:
+// stop on `--auto` alone, and the `reject` row fails; drop `--auto` from the condition, and the row without it fails;
+// ignore the listing, and the listed row stops nothing or the empty row stops.
+const ROOT = { permissions: { bypass: false, bypass_reason: "environment" } }
+const listedRows: ReadonlyArray<{
+  readonly name: string
+  readonly lines: ReadonlyArray<string>
+  readonly auto: boolean
+  readonly listed: boolean
+  readonly stops: boolean
+}> = [
+  {
+    name: "a file-written auto with --auto",
+    lines: [REJECT, ...later, "    permissions: auto"],
+    auto: true,
+    listed: true,
+    stops: true,
+  },
+  { name: "a node that sets nothing, with --auto", lines: [REJECT, ...later], auto: true, listed: true, stops: true },
+  { name: "only reject nodes, with --auto", lines: [REJECT, ...later, REJECT], auto: true, listed: true, stops: false },
+  {
+    name: "a file-written auto without --auto",
+    lines: [REJECT, ...later, "    permissions: auto"],
+    auto: false,
+    listed: true,
+    stops: false,
+  },
+  {
+    name: "only reject nodes, with --auto, and no listing",
+    lines: [REJECT, ...later, REJECT],
+    auto: true,
+    listed: false,
+    stops: true,
+  },
+]
+for (const row of listedRows)
+  test(`a run on a root server ${row.stops ? "stops before its first node" : "runs every node in default"}: ${row.name}`, async () => {
+    const file = await flowFile([...row.lines])
+    const t = server()
+
+    const outcome = await run({
+      client: { ...t.client, config: { effective: async () => ROOT } } as unknown as OrbitClient,
+      trusted: true,
+      directory: path.dirname(file),
+      file,
+      workflow: await loadWorkflow(file),
+      ...(row.auto ? { permissions: AUTO } : {}),
+      ...(row.listed ? { bypass: await workflowBypass(file) } : {}),
+    }).catch((error: unknown) => error)
+
+    if (row.stops) {
+      expect(outcome).toBeInstanceOf(EnvironmentStop)
+      expect(t.creates).toEqual([])
+      return
+    }
+    expect(outcome).toMatchObject({ status: "succeeded" })
+    expect(t.creates).toEqual([
+      { mode: "default", allowBypass: undefined },
+      { mode: "default", allowBypass: undefined },
+    ])
+  })
+
 // Every node that `workflowApprovals` lists for a YAML file is one whose session the runner asks to create in bypass, so
 // each of them gets the policy feedback when policy turns bypass off. A node the list misses would run in bypass without
 // the trust check (class 2; agents.test.ts compares the creates with the list).
@@ -1440,7 +1716,14 @@ for (const row of yamlRows) {
     expect((await workflowApprovals(file)).map((item) => item.id)).toEqual([row.id])
 
     const t = server({ refusal: refusal("PermissionModeForbiddenError", "managed") })
-    await run({ client: t.client, trusted: true, directory, file, workflow: await loadWorkflow(file) })
+    await run({
+      client: t.client,
+      trusted: true,
+      directory,
+      file,
+      workflow: await loadWorkflow(file),
+      permissions: AUTO,
+    })
 
     expect(t.creates[0]).toEqual({ mode: "bypass", allowBypass: true })
     expect(t.replies[0]).toMatchObject({ decision: "reject", message: expect.stringMatching(/organization's policy/) })

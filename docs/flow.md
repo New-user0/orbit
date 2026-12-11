@@ -94,8 +94,8 @@ at all, when the workflow or suite brings code, commands, approvals or agents th
   front of them, and a fresh clone can bring such a file. The refusal lists the commands it found. A file that defines
   none, such as a `verify` node whose `checks` are empty, runs as before. `orb flow replay` is not stopped for commands,
   because a replay answers every check from the recording and runs none.
-- **A YAML workflow that sets `permissions: auto`** on an agent or verify node, or on a member of a team. A run then
-  starts that node's session in the bypass permission mode, which lets through the questions that no rule wrote, so
+- **A YAML workflow that sets `permissions: auto`** on an agent or verify node, or on a member of a team. A run with
+  `--auto` then starts that node's session in the bypass permission mode, which lets through the questions that no rule wrote, so
   the file would choose bypass for you; see [Permissions](#permissions). The refusal lists each such node, a team
   member as `team/member`, with the value as written. A value that is a template, such as `{{plan.text}}`,
   counts as well, because it is filled in when the node starts and an agent's reply can say `auto`. `--auto` is your
@@ -203,7 +203,7 @@ output: merge
   workflow that has one is not run until the folder is trusted or `--trust` is passed, and the refusal lists the
   commands; see the note under the `orb flow` commands above.
 - `permissions: auto` on an agent node, a verify node or a member of a team runs that node's session in the bypass
-  permission mode; see [Permissions](#permissions). A workflow that sets it is not run in a folder that is not trusted
+  permission mode in a run with `--auto`; see [Permissions](#permissions). A workflow that sets it is not run in a folder that is not trusted
   either, and the refusal lists the nodes.
 - `agent` on an agent node, a verify node, the `judge` of a verify node or a member of a team runs it as one of your
   agents, with that agent's rules. A workflow that names one is not run in a folder that is not trusted either, and the
@@ -246,8 +246,11 @@ With `onError: "fail"` (the default) a failed node fails the run, after its para
 A run is unattended. When an agent asks to do something that needs approval, the run rejects it and tells the agent
 to continue without it (`permissions: "reject"`, the default). The run never approves a request itself.
 
-Use `permissions: "auto"` on a node, or `--auto` on `orb flow run`, `orb flow resume` or `orb eval`, to start the
-node's session in the bypass permission mode. Bypass lets through the questions that no rule wrote, such as the one
+Pass `--auto` on `orb flow run`, `orb flow resume` or `orb eval` to start in the bypass permission mode the sessions of
+the nodes that set `permissions: "auto"` and of those that set no `permissions`. A node that sets `"reject"` stays in
+the default mode. Without `--auto` no node starts in bypass, whatever the file says: a node that sets `"auto"` runs in
+the default mode, its requests are rejected, and the run ends with one line on stderr that names each such node and
+says to run with `--auto`. Bypass lets through the questions that no rule wrote, such as the one
 for a folder outside the project. A request that bypass still asks about, such as one that your own `ask` rules lead
 to, reaches the run and is rejected, and the agent is told that the action needs permission even though
 the node skips permission prompts. Rules you configured as `deny` stay denied either way. The judge of a verify node
@@ -255,8 +258,11 @@ never runs in bypass.
 
 When the server's settings or its organization's policy turn bypass off, an `auto` node's session starts in the mode it
 would have had without `auto`, and each request it makes is rejected with feedback that names that policy. The first
-time that happens in a run, the run prints one line on stderr that says so. Any other refusal of bypass, such as a
-server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the server's reason.
+time that happens in a run, the run prints one line on stderr that says so. A server that runs as root without
+`ORBIT_SANDBOXED=1` refuses bypass too: a run with `--auto` in which a node would start in bypass asks the server about
+that before its first node, and stops there with one line that names `ORBIT_SANDBOXED=1`. A workflow module or an eval
+suite cannot be read before it runs, so any run of one with `--auto` asks. Any other refusal of bypass fails the node
+with the server's reason.
 
 `permissions` is exactly `"reject"` or `"auto"`. Any other value (another word, another case, an empty string, a
 number, a list, or `permissions:` with nothing after it) fails with one line that names the node and the value, as soon
@@ -272,8 +278,9 @@ whatever was asked in between. A resumed run that continues a team member's sess
 left waiting on that session or on one of its subagents, so the member's next turn does not wait for an answer
 forever.
 
-A node's own `permissions` wins over `--auto`. A node that is set to `auto` gets done, without asking, whatever only
-the questions nobody wrote would have stopped. So a workflow file that you did not write could choose bypass for you,
+A node's own `reject` wins over `--auto`, and a node's own `auto` takes effect only with `--auto`. In a run with
+`--auto`, a node that is set to `auto` gets done, without asking, whatever only the questions nobody wrote would have
+stopped. So a workflow file that you did not write chooses which of its nodes your `--auto` puts in bypass,
 and a folder that is not trusted is stopped from running one that sets `permissions: "auto"` on an agent or
 verify node, or on a member of a team, until the folder is trusted or `--trust` is passed. The refusal lists each such
 node, a team member as `team/member`. A `permissions` that is a template, such as `{{plan.text}}`, is listed as well,

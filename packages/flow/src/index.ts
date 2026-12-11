@@ -12,6 +12,7 @@ export {
   suiteModels,
   workflowAgents,
   workflowApprovals,
+  workflowBypass,
   workflowCommands,
   workflowModels,
 } from "./load.js"

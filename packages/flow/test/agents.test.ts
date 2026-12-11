@@ -6,7 +6,7 @@ import path from "node:path"
 import { nodeMode } from "../src/agent"
 import { evaluate } from "../src/eval"
 import { Git } from "../src/git"
-import { loadWorkflow, suiteAgents, workflowAgents, workflowApprovals } from "../src/load"
+import { loadWorkflow, suiteAgents, workflowAgents, workflowApprovals, workflowBypass } from "../src/load"
 import { run } from "../src/runner"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -246,9 +246,11 @@ test("the commit that records the work of an agent and of a team has the control
 
 // clients-ux-19-p2, P2-T3 (§5.0 row 25, class 2): the runner creates a node's session in the bypass permission mode only
 // for a node that `workflowApprovals` lists, the list the command's trust gate reads before the file is loaded. A node
-// the lister does not name (no `permissions`, a judge, a member without `auto`) is never created in bypass, and every
-// node it does name is, with `allow_bypass`, so the comparison cannot pass by creating nothing in bypass. Mutation: give
-// every node session bypass, or none, and the row fails.
+// the lister does not name (`reject`, a judge, a member with `reject`) is never created in bypass, and every node it does
+// name is, with `allow_bypass`, so the comparison cannot pass by creating nothing in bypass. The run passes `--auto`,
+// without which no node starts in bypass (clients-ux-52-p2, the coordinator decision of 11 Dec), so the nodes the lister
+// does not name write `reject` rather than take the run's `auto` (the T3 row below covers a node that sets nothing).
+// Mutation: give every node session bypass, or none, and the row fails.
 test("a node the lister does not name is never created in bypass, and every node it names is", async () => {
   const file = path.join(root, "bypass.yaml")
   await Bun.write(
@@ -263,6 +265,7 @@ test("a node the lister does not name is never created in bypass, and every node
       "  - id: closed",
       "    prompt: say ok",
       "    worktree: false",
+      "    permissions: reject",
       "  - id: checked",
       "    type: verify",
       "    prompt: say ok",
@@ -277,13 +280,20 @@ test("a node the lister does not name is never created in bypass, and every node
       "    worktree: false",
       "    members:",
       "      lead: { role: lead, permissions: auto }",
-      "      coder: { role: code }",
+      "      coder: { role: code, permissions: reject }",
       "",
     ].join("\n"),
   )
   const { client, modes } = recording()
 
-  const result = await run({ client, trusted: true, workflow: await loadWorkflow(file), file, directory: root })
+  const result = await run({
+    client,
+    trusted: true,
+    workflow: await loadWorkflow(file),
+    file,
+    directory: root,
+    permissions: "auto",
+  })
   const listed = (await workflowApprovals(file)).map((item) => item.id)
 
   expect(result).toMatchObject({ status: "succeeded" })
@@ -335,109 +345,137 @@ test("an eval run with permissions auto creates its task sessions in bypass and 
 
 // clients-ux-52-p2 T3 (§2.3, §2a.1 step 4, §5.0 row 11, class 2): the gate-versus-runner row "the runner asks for bypass
 // only where the lister names an approval". The shapes of the class 2 cell that a file can run with (`auto`, `reject`,
-// absent, a template that fills to `auto`) on agent nodes, verify nodes and team members go through `workflowApprovals`
-// and the real runner with the recording client. The set of nodes created in bypass equals the lister's set, and every
-// other session the runner opens, a judge's included, asks for `default` by name, so the person's own `permission_mode`
-// cannot widen it (D6). The runner takes the mode from the one `nodeMode` in `agent.ts`, which this row records:
-// `nodeMode("auto")` is the mode of every bypass create, and `nodeMode` of every other value is `default`, the mode of
-// every other create. Mutations: map `bypass` written in a file to bypass in `nodeMode`, and the `nodeMode` cell fails;
-// leave the explicit `default` out of the create, and the default cells fail; give every node session bypass, and the
-// equality fails.
+// absent, a template that fills to `auto`) on agent nodes, verify nodes and team members go through the listers and the
+// real runner with the recording client, once without `--auto` and once with it (the coordinator decision of 11 Dec: a
+// workflow file cannot grant bypass alone). Without `--auto` no session is created in bypass, and the one line the run
+// ends with names exactly the nodes `workflowApprovals` lists. With `--auto` the set of nodes created in bypass equals
+// `workflowBypass`'s, which is the approvals and the nodes that set nothing and take the run's `auto`, and is what the
+// root pre-check reads. Every other session the runner opens, a judge's included, asks for `default` by name, so the
+// person's own `permission_mode` cannot widen it (D6). The runner takes the mode from the one `nodeMode` in `agent.ts`,
+// which this row records: `nodeMode("auto")` is the mode of every bypass create, and `nodeMode` of every other value is
+// `default`, the mode of every other create. Mutations: map `bypass` written in a file to bypass in `nodeMode`, and the
+// `nodeMode` cell fails; leave the explicit `default` out of the create, and the default cells fail; give every node
+// session bypass, or a written `auto` bypass without `--auto`, and the equalities fail; leave the nodes that set nothing
+// out of `workflowBypass`, and the `--auto` equality fails.
 const OTHER_VALUES = ["reject", undefined, "bypass", "dont-ask", "accept-edits", 42, null, "{{input.mode}}"] as const
 
-test("the runner asks for bypass only where the lister names an approval", async () => {
-  const file = path.join(root, "modes.yaml")
-  await Bun.write(
-    file,
-    [
-      "name: modes",
-      "nodes:",
-      "  - id: agent-auto",
-      "    prompt: say ok",
-      "    worktree: false",
-      "    permissions: auto",
-      "  - id: agent-reject",
-      "    prompt: say ok",
-      "    worktree: false",
-      "    permissions: reject",
-      "  - id: agent-absent",
-      "    prompt: say ok",
-      "    worktree: false",
-      "  - id: agent-template",
-      "    prompt: say ok",
-      "    worktree: false",
-      '    permissions: "{{input.mode}}"',
-      "  - id: verify-auto",
-      "    type: verify",
-      "    prompt: say ok",
-      "    worktree: false",
-      "    permissions: auto",
-      "    checks: []",
-      "    judge: true",
-      "  - id: verify-reject",
-      "    type: verify",
-      "    prompt: say ok",
-      "    worktree: false",
-      "    permissions: reject",
-      "    checks: []",
-      "  - id: verify-absent",
-      "    type: verify",
-      "    prompt: say ok",
-      "    worktree: false",
-      "    checks: []",
-      "  - id: lead-template",
-      "    type: team",
-      "    goal: say ok",
-      "    worktree: false",
-      "    members:",
-      '      lead: { role: lead, permissions: "{{input.mode}}" }',
-      "      coder: { role: code, permissions: reject }",
-      "  - id: coder-auto",
-      "    type: team",
-      "    needs: [lead-template]",
-      "    goal: say ok",
-      "    worktree: false",
-      "    members:",
-      "      lead: { role: lead }",
-      "      coder: { role: code, permissions: auto }",
-      "",
-    ].join("\n"),
-  )
-  const { client, modes } = recording()
+for (const auto of [false, true])
+  test(`the runner asks for bypass only where the lister names an approval: ${auto ? "with" : "without"} --auto`, async () => {
+    const file = path.join(root, "modes.yaml")
+    await Bun.write(
+      file,
+      [
+        "name: modes",
+        "nodes:",
+        "  - id: agent-auto",
+        "    prompt: say ok",
+        "    worktree: false",
+        "    permissions: auto",
+        "  - id: agent-reject",
+        "    prompt: say ok",
+        "    worktree: false",
+        "    permissions: reject",
+        "  - id: agent-absent",
+        "    prompt: say ok",
+        "    worktree: false",
+        "  - id: agent-template",
+        "    prompt: say ok",
+        "    worktree: false",
+        '    permissions: "{{input.mode}}"',
+        "  - id: verify-auto",
+        "    type: verify",
+        "    prompt: say ok",
+        "    worktree: false",
+        "    permissions: auto",
+        "    checks: []",
+        "    judge: true",
+        "  - id: verify-reject",
+        "    type: verify",
+        "    prompt: say ok",
+        "    worktree: false",
+        "    permissions: reject",
+        "    checks: []",
+        "  - id: verify-absent",
+        "    type: verify",
+        "    prompt: say ok",
+        "    worktree: false",
+        "    checks: []",
+        "  - id: lead-template",
+        "    type: team",
+        "    goal: say ok",
+        "    worktree: false",
+        "    members:",
+        '      lead: { role: lead, permissions: "{{input.mode}}" }',
+        "      coder: { role: code, permissions: reject }",
+        "  - id: coder-auto",
+        "    type: team",
+        "    needs: [lead-template]",
+        "    goal: say ok",
+        "    worktree: false",
+        "    members:",
+        "      lead: { role: lead }",
+        "      coder: { role: code, permissions: auto }",
+        "",
+      ].join("\n"),
+    )
+    const { client, modes } = recording()
+    const lines: string[] = []
 
-  const result = await run({
-    client,
-    trusted: true,
-    workflow: await loadWorkflow(file),
-    file,
-    directory: root,
-    input: { mode: "auto" },
-  })
-  const listed = (await workflowApprovals(file)).map((item) => item.id).toSorted()
+    const result = await run({
+      client,
+      trusted: true,
+      workflow: await loadWorkflow(file),
+      file,
+      directory: root,
+      input: { mode: "auto" },
+      ...(auto ? { permissions: "auto" as const } : {}),
+      log: (line) => lines.push(line),
+    })
+    const listed = (await workflowApprovals(file)).map((item) => item.id).toSorted()
+    const inherited = (await workflowBypass(file))?.toSorted() ?? []
 
-  expect(result).toMatchObject({ status: "succeeded" })
-  expect(listed).toEqual(["agent-auto", "agent-template", "coder-auto/coder", "lead-template/lead", "verify-auto"])
-  const byNode = modes.map((item) => ({ node: nodeOf(item.title), mode: item.mode, allowBypass: item.allowBypass }))
-  const bypass = byNode.filter((item) => item.mode === "bypass")
-  expect([...new Set(bypass.map((item) => item.node))].toSorted()).toEqual(listed)
-  expect(bypass.every((item) => item.allowBypass === true)).toBe(true)
-  // Every session of a node the lister does not name, and every judge, asks for default by name.
-  const others = byNode.filter((item) => item.mode !== "bypass")
-  expect(others.map((item) => item.node).toSorted()).toEqual([
-    "agent-absent",
-    "agent-reject",
-    "coder-auto/lead",
-    "lead-template/coder",
-    "verify-absent",
-    "verify-auto#1.judge",
-    "verify-reject",
-  ])
-  expect(others.map((item) => [item.node, item.mode])).toEqual(others.map((item) => [item.node, "default"]))
+    expect(result).toMatchObject({ status: "succeeded" })
+    expect(listed).toEqual(["agent-auto", "agent-template", "coder-auto/coder", "lead-template/lead", "verify-auto"])
+    expect(inherited).toEqual([
+      "agent-absent",
+      "agent-auto",
+      "agent-template",
+      "coder-auto/coder",
+      "coder-auto/lead",
+      "lead-template/lead",
+      "verify-absent",
+      "verify-auto",
+    ])
+    const byNode = modes.map((item) => ({ node: nodeOf(item.title), mode: item.mode, allowBypass: item.allowBypass }))
+    const bypass = byNode.filter((item) => item.mode === "bypass")
+    expect([...new Set(bypass.map((item) => item.node))].toSorted()).toEqual(auto ? inherited : [])
+    expect(bypass.every((item) => item.allowBypass === true)).toBe(true)
+    // Every other session, a judge's among them, asks for default by name.
+    const others = byNode.filter((item) => item.mode !== "bypass")
+    expect([...new Set(others.map((item) => item.node))].toSorted()).toEqual(
+      [
+        "agent-reject",
+        "lead-template/coder",
+        "verify-auto#1.judge",
+        "verify-reject",
+        ...(auto ? [] : inherited),
+      ].toSorted(),
+    )
+    expect(others.map((item) => [item.node, item.mode])).toEqual(others.map((item) => [item.node, "default"]))
+    // Without `--auto`, the one line names the nodes the lister names, and with it there is none.
+    const held = lines.filter((line) => line.includes("started without --auto"))
+    expect(held).toHaveLength(auto ? 0 : 1)
+    const named = held.flatMap((line) =>
+      line.slice(line.indexOf("rejected: ") + 10, line.indexOf(". Run with")).split(", "),
+    )
+    expect(named.toSorted()).toEqual(auto ? [] : listed)
 
-  // The modes the runner asked for are the one `nodeMode`'s: bypass for `auto`, default for every other value.
-  expect(nodeMode("auto")).toBe("bypass")
-  expect(OTHER_VALUES.map((value) => [value, nodeMode(value)])).toEqual(OTHER_VALUES.map((value) => [value, "default"]))
-}, 20_000)
+    // The modes the runner asked for are the one `nodeMode`'s: bypass for `auto`, default for every other value.
+    expect(nodeMode("auto")).toBe("bypass")
+    expect(OTHER_VALUES.map((value) => [value, nodeMode(value)])).toEqual(
+      OTHER_VALUES.map((value) => [value, "default"]),
+    )
+  }, 20_000)
 
 // The same cell for the values that are not a policy, written in a file (`bypass`, `dont-ask`, `accept-edits`, a number)
 // on an agent node, a verify node and a team member: the lister refuses the file, so the command's gate stops before it

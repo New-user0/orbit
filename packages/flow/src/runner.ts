@@ -54,8 +54,17 @@ export interface RunOptions {
   readonly resume?: string
   /** Replay this run as a new one from its recorded results: no model calls, worktrees or merges. */
   readonly replay?: string
-  /** Default permission policy for agents that do not set one. */
+  /**
+   * Default permission policy for agents that do not set one: `auto` when the person passed `--auto`. A node starts in
+   * bypass only in a run whose default is `auto`; without it, a node that sets `auto` runs as `reject` (`nodePolicy`).
+   */
   readonly permissions?: "reject" | "auto"
+  /**
+   * The nodes that a reading of the workflow file names as ones a run with `--auto` can start in bypass
+   * (`workflowBypass`). Leave it out when the workflow cannot be read so, a module or an eval suite, and a run with
+   * `--auto` takes it that any node can.
+   */
+  readonly bypass?: ReadonlyArray<string>
   /** Model (provider/model) for agents that do not set one; kept for resume. */
   readonly model?: string
   /** Overrides the workflow's budget, and on resume the budget the run was started with. */
@@ -116,9 +125,15 @@ const MANAGED_NOTICE =
 const BYPASS_NOTICE =
   "! The auto nodes of this run skip permission prompts: only deny rules and explicit ask rules still stop them, and what they ask is rejected."
 
+// What the person running the workflow is told, once at the end of a run without `--auto`, about the nodes that set
+// `permissions: auto` and so run in the default mode: a workflow file cannot start a node in bypass on its own. The node
+// names are text from the file, and the line reaches the person through `progress` (class 9).
+const heldNotice = (nodes: ReadonlyArray<string>) =>
+  `! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: ${nodes.join(", ")}. Run with --auto to let them run in bypass.`
+
 /**
- * The server runs as root outside a sandbox, so it refuses the bypass mode that a run with the default `auto` asks
- * for, and the run stops before its first node rather than running the nodes before the first `auto` one. `type` names
+ * The server runs as root outside a sandbox, so it refuses the bypass mode that a node of a run with `--auto` would ask
+ * for, and the run stops before its first node rather than running the nodes before the first such one. `type` names
  * the refusal for a client that reports it as a typed error (class 13).
  */
 export class EnvironmentStop extends Error {
@@ -132,13 +147,16 @@ export class EnvironmentStop extends Error {
 
 export async function run(options: RunOptions): Promise<RunResult> {
   const log = options.log ?? (() => {})
-  // A run that hands `auto` to its nodes learns before any of them starts whether the root guard refuses bypass. Only
-  // the reason `environment` stops it: a policy refusal, a reason this build does not know, a server too old to give a
-  // reason, or a failed read go on, and each node's create meets the server's own answer (§2a.1 step 2).
+  // A run in which a node would start in bypass, one with `--auto` and a node that sets `auto` or nothing (all of them
+  // when the workflow cannot be read before it runs), learns before any node starts whether the root guard refuses
+  // bypass. Only the reason `environment` stops it: a policy refusal, a reason this build does not know, a server too old
+  // to give a reason, or a failed read go on, and each node's create meets the server's own answer (§2a.1 step 2, the
+  // coordinator decision of 11 Dec).
   if (
     options.client &&
     !options.replay &&
     options.permissions === "auto" &&
+    (options.bypass === undefined || options.bypass.length > 0) &&
     (await bypassReason(options.client, options.directory).catch(() => undefined)) === "environment"
   )
     throw new EnvironmentStop()
@@ -238,13 +256,21 @@ export async function run(options: RunOptions): Promise<RunResult> {
     claim(used, node)
   }
   // The policy of a node that sets `value`, or the run's when it sets none. A `null` is a value, as it is for the load of
-  // a YAML file, and not the run's default.
+  // a YAML file, and not the run's default. A node's `auto` puts it in bypass only when the person passed `--auto`: in a
+  // run without it the node runs as `reject`, in default, and is named in one notice at the end of the run (the
+  // coordinator decision of 11 Dec, a workflow file cannot grant bypass alone).
+  const held = new Set<string>()
   const nodePolicy = (node: string, value: unknown) => {
     const policy = value === undefined ? (options.permissions ?? "reject") : value
     const problem = policyProblem(node, policy)
-    if (problem === undefined) return policy as "reject" | "auto"
-    halted = new Error(problem)
-    throw halted
+    if (problem !== undefined) {
+      halted = new Error(problem)
+      throw halted
+    }
+    if (policy !== "auto" || options.permissions === "auto") return policy as "reject" | "auto"
+    // A replay opens no session, so it has nothing to say about one.
+    if (!source) held.add(node)
+    return "reject" as const
   }
   const listener = new AbortController()
   // The run hears an ask only once its event stream is live, so the workflow, and with it every node session, starts
@@ -252,7 +278,8 @@ export async function run(options: RunOptions): Promise<RunResult> {
   const answers = options.client && !source ? answerPermissions(options.client, listener.signal, log) : undefined
   // The first node that policy keeps out of bypass tells the person running the workflow, once for the whole run. Every
   // session a node, member or turn opens is adopted here, and the notice follows the create's answer alone, so it does
-  // not matter whether the node's `auto` came from `--auto` or from the file (the notice table in permissions.test.ts).
+  // not matter whether the node's `auto` came from `--auto` or from the file under `--auto` (the notice table in
+  // permissions.test.ts).
   // The first session that does start in bypass says so, once as well.
   let warned = false
   let skipping = false
@@ -892,6 +919,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
     log(`failed ${id}: ${message}`)
     return { id, status: "failed", error: message }
   } finally {
+    if (held.size > 0) log(heldNotice([...held]))
     listener.abort()
     store.close()
   }
