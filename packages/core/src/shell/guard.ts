@@ -189,7 +189,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   })
 
   const operands = all.flatMap((level) => level.analysis.paths.files.map((operand, file) => ({ level, operand, file })))
-  const resolved = yield* Effect.forEach(operands, ({ level, operand }) => {
+  const resolved = yield* Effect.forEach(operands, Effect.fnUntraced(function* ({ level, operand }) {
     const command = level.analysis.commands[operand.command]
     const skip = operand.flags.includes("share")
       ? ("share" as const)
@@ -204,9 +204,15 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       operand.form === "glob" || operand.flags.includes("directory") || CD.has(command?.head ?? "")
         ? "directory"
         : "file"
-    return resolvePlace(
+    // A POSIX shell follows a link before it applies a later `..`: the word is placed where the system opens it.
+    const climb = operand.climb
+    const candidates =
+      climb === undefined
+        ? operand.candidates
+        : [...new Set(yield* Effect.forEach(operand.bases, (base) => access.opens(base, climb)))]
+    return yield* resolvePlace(
       {
-        candidates: operand.candidates,
+        candidates,
         kind,
         role: operand.role,
         removal: operand.role === "remove" && !ps && operand.form !== "glob" && !/[\\/]\.?$/.test(operand.spelled),
@@ -215,7 +221,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       },
       skip,
     )
-  })
+  }))
   const extra = yield* Effect.forEach(input.directories, (directory) =>
     resolvePlace({ candidates: [directory], kind: "directory", role: "read", removal: false, change: true, level: 0 }),
   )
@@ -394,6 +400,14 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     Effect.provideService(PowerShellParse.Service, parser),
   )
   const ps = isPowerShell(analysis)
+  // A word that names a share, a device or a data stream is refused as a file tool's path in one is (`FileAccess`),
+  // before any disk is read: no rule is written for that spelling of a file, and opening a share connects to its host
+  // (classes 4 and 6). A share or device the analysis could not read as a word is asked about, as before.
+  const spelled = levels(analysis, input.command)
+    .flatMap((level) => level.analysis.paths.files)
+    .find((operand) => operand.flags.some((flag) => flag === "share" || flag === "device" || flag === "stream"))
+  if (spelled?.flags.includes("stream")) return yield* FileAccess.streamFailure(spelled.spelled)
+  if (spelled !== undefined) return yield* FileAccess.shareFailure(spelled.spelled)
   // Every parse refuses an input over the length limit (`ShellParse.read`), so the scanners give up on it and it is split
   // into fragments below, which still name the folders it changes to; the portable scanner, quadratic on some inputs,
   // is not even started for it.
@@ -431,7 +445,14 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     ...(ps ? words(analysis) : yield* ShellParse.operands(input.command, input.shell)),
     ...(fragmentary ? [...fragmentWords(input.command, ps), ...fragmentWords(input.command, ps, true)] : []),
   ]
-  const escaped = yield* access.escaped(literal.map((operand) => FileAccess.resolvePath(input.cwd.absolute, native(operand))))
+  // A word is placed where the shell opens it: bash follows a link before a later `..`, PowerShell climbs by the name.
+  const escaped = yield* access.escaped(
+    yield* Effect.forEach(literal, (operand) =>
+      ps
+        ? Effect.succeed(FileAccess.resolvePath(input.cwd.absolute, native(operand)))
+        : access.opens(input.cwd.absolute, operand),
+    ),
+  )
   const folders = access.externalRequest([input.cwd, ...gathered.external, ...escaped], input.base)
   const external = folders && { ...folders, shell: true }
   const requested = request(analysis, input.command, scanned, gathered.findings)

@@ -339,11 +339,13 @@ const layer = Layer.effect(
     const orbitReal = yield* Effect.forEach(orbitSpelled, realOf)
     // What the anchors of a native path rule stand for in this Location (`PathRules`).
     const anchors = { directory: location.directory, config: global.config, home: global.home }
+    // A relative resource is a place under the session folder, never under the server's own working folder.
     const respelled = (action: string, resource: string) => {
       const canonical = ToolNames.canonical(action)
       if (canonical !== "external_directory" && canonical !== "Read" && canonical !== "Edit") return []
+      const place = path.resolve(location.directory, resource)
       return orbitReal.flatMap((folder, index) => {
-        const inside = path.relative(folder, resource)
+        const inside = path.relative(folder, place)
         return inside === "" || inside.startsWith("..") || path.isAbsolute(inside)
           ? []
           : [path.join(orbitSpelled[index]!, inside)]
@@ -371,6 +373,25 @@ const layer = Layer.effect(
         ? [path.resolve(location.directory, resource)]
         : []
     }
+    // A file tool's place in the session folder or the worktree, under that folder's real spelling, when the session
+    // started through another one (a link, a junction, an 8.3 short name or a drive made with `subst`). A deny or an ask
+    // written for where the file really is must decide it, but an allow is for the place as named (class 3), so this is
+    // one more lead, in every spelling a rule may give it (`leadSpellings`), never a subject.
+    const unspelled = (action: string, resource: string) => {
+      const canonical = ToolNames.canonical(action)
+      if (canonical !== "Read" && canonical !== "Edit") return []
+      const place = path.resolve(location.directory, resource)
+      return spelled.flatMap((folder, index) =>
+        FSUtil.contains(folder, place) && !FSUtil.contains(real[index]!, place)
+          ? [leadSpellings(path.join(real[index]!, path.relative(folder, place)))]
+          : [],
+      )
+    }
+    // The spellings of every place a resource leads to: the request's leads, and its place under the real folder.
+    const leadsOf = (input: Pick<AssertInput, "action" | "leads">, resource: string) => [
+      ...(input.leads?.[resource] ?? []).map(leadSpellings),
+      ...unspelled(input.action, resource),
+    ]
     const fileAction = (action: string) => {
       const canonical = ToolNames.canonical(action)
       return canonical === "external_directory" || canonical === "Read" || canonical === "Edit"
@@ -429,7 +450,7 @@ const layer = Layer.effect(
         ...resolved(input.action, resource),
         ...respelled(input.action, resource),
       ]
-      const leads = (input.leads?.[resource] ?? []).map(leadSpellings)
+      const leads = leadsOf(input, resource)
       // The deny-only checks a shell command makes for the files it names skip a mode's rules (`probe`).
       const used = lists.map((rules) => (input.probe ? rules.filter((rule) => !Agent.isModeRule(rule)) : rules))
       // A memory folder is written and read without a question, as the reference's file tools do: no ask of the
@@ -567,7 +588,7 @@ const layer = Layer.effect(
           ...(memoryFolder === undefined ? [] : memorySpelled(memoryFolder, resource)),
           ...(input.aliases?.[resource] ?? []),
         ],
-        (input.leads?.[resource] ?? []).map(leadSpellings),
+        leadsOf(input, resource),
         memoryFolder === undefined ? written : written.filter((rule) => rule.effect !== "ask"),
         anchors,
       )
@@ -624,7 +645,7 @@ const layer = Layer.effect(
         ...(input.aliases?.[resource] ?? []),
         ...resolved(input.action, resource),
       ]),
-      leads: byResource(input.resources, (resource) => (input.leads?.[resource] ?? []).map(leadSpellings)),
+      leads: byResource(input.resources, (resource) => leadsOf(input, resource)),
     })
 
     // The configuration policies' refusal for a check that runs no plugin hook (`denied`, `allowed`): the policy plugin's

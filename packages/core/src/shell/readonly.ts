@@ -836,9 +836,14 @@ function sound(value: string, ctx: ShellAnalysis.Context) {
   return !splits(value) && !namedProvider(value) && !share(value, ctx)
 }
 
-/** `~` and `~/x` through the injected path module; undefined for a word that is not a plain path. */
+/**
+ * `~` and `~/x` through the injected path module; undefined for a word that is not a plain path. A POSIX shell follows a
+ * link before it applies a later `..`, so there a `..` is left for the guard to place (`ShellPaths.Operand.climb`).
+ */
 export function expandHome(value: string, ctx: ShellAnalysis.Context) {
   if (value === "~") return ctx.home
+  if (ctx.platform !== "win32" && value.startsWith("~/") && value.split("/").includes(".."))
+    return `${ctx.home}/${value.slice(2)}`
   if (value.startsWith("~/") || (ctx.platform === "win32" && value.startsWith("~\\"))) return ctx.path.join(ctx.home, value.slice(2))
   return value
 }

@@ -239,7 +239,7 @@ describe("forms and flags", () => {
     ["rm '\\\\srv\\share\\x'", windows(), ["remove \\\\srv\\share\\x [share]"]],
     ["rm '//srv/share/x'", windows(), ["remove //srv/share/x [share]"]],
     ["rm '\\\\10.255.255.1\\s'", windows(), ["remove \\\\10.255.255.1\\s [share]"]],
-    ["rm '\\\\?\\C:\\x'", windows(), ["remove \\\\?\\C:\\x [device,share]"]],
+    ["rm '\\\\?\\C:\\x'", windows(), ["remove C:\\x"]],
     ["rm 'f.txt:s'", windows(), ["remove C:\\work\\f.txt:s [stream]"]],
     ["rm 'f::$DATA'", windows(), ["remove f::$DATA [expansion,stream,drive-relative] (dynamic)"]],
     ["rm 'PROGRA~1/x'", windows(), ["remove C:\\work\\PROGRA~1\\x [short-name]"]],
@@ -266,11 +266,29 @@ describe("forms and flags", () => {
   })
 
   test("a share or a device has no candidate place, so the guard never touches the disk for it", () => {
-    for (const text of ["rm '\\\\srv\\share\\x'", "rm '//srv/share/x'", "rm '\\\\?\\C:\\x'", "rm '\\\\.\\pipe\\x'"]) {
+    for (const text of ["rm '\\\\srv\\share\\x'", "rm '//srv/share/x'", "rm '\\\\?\\UNC\\srv\\s\\x'", "rm '\\\\.\\pipe\\x'"]) {
       const item = bash(text, windows()).paths.files[0]
       expect(item.candidates).toEqual([])
       expect(item.flags.some((flag) => flag === "share" || flag === "device")).toBe(true)
     }
+  })
+
+  // permissions-3a (S31 to S36): a `\\?\` or `\\.\` prefix before a drive path names the path on the local disk, so a
+  // deny written for the path meets the word. Mutation: keep the device flag for it; these rows fail.
+  test("a device prefix before a drive path is placed as the path", () => {
+    for (const text of ["rm '\\\\?\\C:\\x'", "rm '\\\\.\\C:\\x'", "rm '//?/C:/x'"]) {
+      const item = bash(text, windows()).paths.files[0]
+      expect([text, item.candidates, item.flags]).toEqual([text, ["C:\\x"], []])
+    }
+  })
+
+  // permissions-3a (S68, D11): bash follows a link before a later `..`, so a word that climbs keeps its spelling for the
+  // guard to place on the disk. Windows and PowerShell climb by the name, and a word with no `..` needs nothing more.
+  test("a word with .. keeps its spelling for the guard on POSIX", () => {
+    expect(bash("cat lnk/../x").paths.files[0]?.climb).toBe("lnk/../x")
+    expect(bash("cat ~/a/../x").paths.files[0]?.climb).toBe("/home/u/a/../x")
+    expect(bash("cat lnk/x").paths.files[0]?.climb).toBeUndefined()
+    expect(bash("cat lnk/../x", windows()).paths.files[0]?.climb).toBeUndefined()
   })
 
   test("what is shown has control and bidi characters replaced", () => {
@@ -603,7 +621,7 @@ describe("PowerShell forms", () => {
     ["Remove-Item a\\..\\..\\x", ["remove C:\\x"], ["remove /x"]],
     ["Remove-Item //srv/share/x", ["remove //srv/share/x [share]"], ["remove //srv/share/x [share]"]],
     ["Remove-Item \\\\srv\\share\\x", ["remove \\\\srv\\share\\x [share]"], ["remove //srv/share/x [share]"]],
-    ["Remove-Item \\\\?\\C:\\x", ["remove \\\\?\\C:\\x [device,share]"], ["remove //?/C:/x [device,share]"]],
+    ["Remove-Item \\\\?\\C:\\x", ["remove C:\\x"], ["remove //?/C:/x [device,share]"]],
     ["Remove-Item 'f.txt:s'", ["remove C:\\work\\f.txt:s [stream]"], ["remove /work/f.txt:s"]],
     ["Remove-Item PROGRA~1\\x", ["remove C:\\work\\PROGRA~1\\x [short-name]"], ["remove /work/PROGRA~1/x"]],
     ["Remove-Item 'x. '", ["remove C:\\work\\x [trailing]"], ["remove /work/x. "]],

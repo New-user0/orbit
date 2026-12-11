@@ -29,13 +29,18 @@ import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
  * link and opens the share it leads to.
  */
 const callsPast = (calls: readonly string[], link: string) => {
-  const at = link.toLowerCase()
+  const at = comparable(link)
   return calls.filter((call) => {
     const [method, ...rest] = call.split(" ")
-    const file = rest.join(" ").toLowerCase()
+    const file = comparable(rest.join(" "))
     return method !== "readLink" && (file === at || file.startsWith(at + path.sep))
   })
 }
+
+// One form for every spelling Windows opens as the same path: no `\\?\` or `\\.\` prefix, `\` between the parts, and
+// one case.
+const comparable = (file: string) =>
+  (process.platform === "win32" ? file.replace(/^[\\/]{2}[?.][\\/]/, "").replaceAll("/", "\\") : file).toLowerCase()
 
 // permissions-3a test 17 (FU-M3-002): the filter above finds a call that names the link in any spelling the file
 // system takes for it: either separator, any case, a `\\?\` or `\\.\` prefix and a trailing separator, so a call that

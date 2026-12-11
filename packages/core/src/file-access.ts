@@ -128,6 +128,12 @@ export interface Interface {
    */
   readonly escaped: (files: readonly string[]) => Effect.Effect<readonly Target[], FSUtil.Error | ToolFailure>
   /**
+   * Where a shell opens `input` from `directory`. A POSIX system follows each link before it applies a later `..`, so
+   * `lnk/../x` is `x` beside where `lnk` leads, not beside `lnk`: the folder before each `..` is followed as
+   * `ProjectTrust.leads` follows it. On Windows `..` is applied to the name, so it is `resolvePath`'s place.
+   */
+  readonly opens: (directory: string, input: string) => Effect.Effect<string>
+  /**
    * Whether a file that exists really is in a memory folder that is on: the project's own (`MemoryStore`), or the team
    * folder while team memory is on (`MemoryTeam`).
    */
@@ -182,9 +188,16 @@ const linksFailure = (spelled: string) =>
     message: `${spelled} passes through more than ${LinkShare.LIMIT} links, more than any system follows, so it is not opened. Use the path of the file or folder itself.`,
     code: Tool.ErrorCode.FileSpelling,
   })
-const shareFailure = (spelled: string) =>
+/** The refusal of a share or device spelling, which no tool opens; the shell guard refuses such a word with it too. */
+export const shareFailure = (spelled: string) =>
   new ToolFailure({
     message: `${spelled} is a network share or device path, which tools do not open. Use the path of the file or folder on a local drive.`,
+    code: Tool.ErrorCode.FileSpelling,
+  })
+/** The refusal of a path with a `:` after its drive, a data stream or a drive that is not a disk on Windows. */
+export const streamFailure = (spelled: string) =>
+  new ToolFailure({
+    message: `${spelled} has a ":" after its drive, which on Windows names a data stream of a file or a drive that is not a disk. Use the plain path of the file or folder.`,
     code: Tool.ErrorCode.FileSpelling,
   })
 /**
@@ -354,10 +367,7 @@ const layer = Layer.effect(
       // the call, and a shell reads `HKLM:` or `FileSystem::C:\x` as a drive. No tool needs either, so a `:` after the
       // drive or share is refused.
       if (process.platform === "win32" && lexical.slice(path.parse(lexical).root.length).includes(":"))
-        return yield* new ToolFailure({
-          message: `${input.path} has a ":" after its drive, which on Windows names a data stream of a file or a drive that is not a disk. Use the plain path of the file or folder.`,
-          code: Tool.ErrorCode.FileSpelling,
-        })
+        return yield* streamFailure(input.path)
       const named = folders.find((folder) => FSUtil.contains(folder, lexical))
       // A share path (`\\localhost\C$\...`) or a device path (`\\?\Volume{...}`, `\\.\...`) names a folder of the
       // project in a spelling that no rule is written for, and opening one connects to a share. No tool needs one, so it
@@ -545,6 +555,21 @@ const layer = Layer.effect(
       return targets.flat()
     })
 
+    const opens = Effect.fn("FileAccess.opens")(function* (directory: string, input: string) {
+      const parts = input.split("/")
+      const first = parts.indexOf("..")
+      if (process.platform === "win32" || first === -1) return resolvePath(directory, input)
+      const start = resolvePath(directory, parts.slice(0, first).join("/") || (input.startsWith("/") ? "/" : "."))
+      return yield* Effect.reduce(parts.slice(first), () => start, (folder, part) => {
+        // A walk that gave up has no place to climb from: it stays unresolved, which no tool opens.
+        if (LinkShare.isUnresolved(folder) || part === "" || part === ".") return Effect.succeed(folder)
+        if (part !== "..") return Effect.succeed(path.join(folder, part))
+        return trust
+          .leads(folder)
+          .pipe(Effect.map((lead) => (LinkShare.isUnresolved(lead) ? lead : path.dirname(lead))))
+      })
+    })
+
     const inMemory = Effect.fnUntraced(function* (file: string) {
       if (!(yield* memory.enabled())) return false
       if ((yield* memory.locate(file)) !== undefined) return true
@@ -608,6 +633,7 @@ const layer = Layer.effect(
       locate,
       authorizeRead,
       escaped,
+      opens,
       inMemory,
       refuseTeamSecrets,
       link,

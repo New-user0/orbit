@@ -45,6 +45,12 @@ export type Operand = {
   bases: string[]
   /** Absolute places the spelling may name, joined lexically with each base. Empty for a dynamic, share or device operand. */
   candidates: string[]
+  /**
+   * The spelling, before it is joined to a base, when a POSIX shell climbs with `..` in it. The system follows a link
+   * before it applies a later `..`, which the lexical candidates cannot know, so the guard places it on the disk from each
+   * base (`FileAccess.opens`). Absent on Windows, in PowerShell, and for a spelling with no `..` or no candidates.
+   */
+  climb?: string
   flags: Flag[]
 }
 
@@ -168,9 +174,13 @@ function operand(state: State, input: Input): Operand {
     }
   }
 
-  // A share or a device is judged by its spelling alone: the guard must not touch the disk for either.
-  const device = (win || state.powershell) && /^[\\/]{2}[?.][\\/]/.test(text)
-  const share = win ? ShellReadOnly.windowsShare(text) : state.powershell && (/^\/\/[^/]/.test(text) || SHARE_WORDS.test(text))
+  // A share or a device is judged by its spelling alone: the guard must not touch the disk for either. A `\\?\` or `\\.\`
+  // prefix before a drive path names that path on the local disk (`FSUtil.windowsPath`), so it is placed as the path.
+  const drive = win && /^[\\/]{2}[?.][\\/][A-Za-z]:(?:[\\/]|$)/.test(text)
+  const device = (win || state.powershell) && !drive && /^[\\/]{2}[?.][\\/]/.test(text)
+  const share = win
+    ? ShellReadOnly.windowsShare(drive ? text.slice(4) : text)
+    : state.powershell && (/^\/\/[^/]/.test(text) || SHARE_WORDS.test(text))
   if (device) flags.add("device")
   if (share) flags.add("share")
   if (win && input.literal) {
@@ -198,13 +208,15 @@ function operand(state: State, input: Input): Operand {
   }
 
   const wildcards = win && !state.powershell ? /[*?[\]{}]/ : /[*?[\]]/
-  // A device path is judged by its spelling alone: the question mark of its prefix is not a wildcard.
+  // A device path is judged by its spelling alone, and a drive path is placed without its prefix: the question mark of a
+  // prefix is not a wildcard.
+  const placed = drive ? FSUtil.windowsPath(text, ctx.platform) : text
   // Bash expands only an unquoted wildcard, but a Windows program may expand any, and PowerShell's own cmdlets do.
-  const glob = !dynamic && !device && wildcards.test(text) && (input.glob === true || win || state.powershell)
+  const glob = !dynamic && !device && wildcards.test(placed) && (input.glob === true || win || state.powershell)
   const closed = dynamic || device || share
-  const prefix = glob ? globPrefix(text, wildcards, win || state.powershell) : undefined
+  const prefix = glob ? globPrefix(placed, wildcards, win || state.powershell) : undefined
   // `resolveFrom` would expand a leading `~` itself; one the shell left alone is a folder of that name here.
-  const place = (prefix ?? text).startsWith("~") && !state.powershell && input.tilde === false ? `./${prefix ?? text}` : (prefix ?? text)
+  const place = (prefix ?? placed).startsWith("~") && !state.powershell && input.tilde === false ? `./${prefix ?? placed}` : (prefix ?? placed)
   const candidates = closed
     ? []
     : [...new Set(state.bases.map((base) => (plain ? FSUtil.windowsTrim(ctx.path.resolve(base, place), ctx.platform) : FSUtil.resolveFrom(base, place, state.home, ctx.platform))))]
@@ -217,6 +229,7 @@ function operand(state: State, input: Input): Operand {
     ...(prefix === undefined ? {} : { prefix: show(prefix) }),
     bases: [...state.bases],
     candidates,
+    ...(!closed && !win && !state.powershell && place.split("/").includes("..") ? { climb: place } : {}),
     flags: [...flags],
   }
 }
