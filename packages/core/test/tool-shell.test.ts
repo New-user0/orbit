@@ -4331,8 +4331,12 @@ describe("ShellTool guard", () => {
             const saved = yield* PermissionSaved.Service
             const location = yield* Location.Service
             yield* saved.add({ projectID: location.project.id, action: "Bash", resources: ["printf *", "echo *"] })
+            // The words of input that cannot be analysed are placed (permissions-3a re-plan round 3), so `~` may ask about
+            // the home folder first; folders are allowed here, so the shell question is the one judged.
+            yield* permissions([{ action: "external_directory", resource: "*", effect: "allow" }])
             const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["reject"])
             expect(result.requests).toHaveLength(1)
+            expect(result.requests[0]?.action).toBe("Bash")
             expect(result.requests[0]?.save).toBeUndefined()
             expectDeclined(result.exit)
           }),
