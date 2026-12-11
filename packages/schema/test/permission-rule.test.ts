@@ -26,6 +26,8 @@ interface PermissionRule {
     },
     origin: Permission.Origin,
   ) => ReadonlyArray<Permission.Rule>
+  /** Whether a parsed rule's tool names something Orbit knows without its tool registry. */
+  readonly known: (tool: string) => boolean
 }
 
 // The tests were written before the module, so they load it by name when a test runs: the file type-checks without it.
@@ -249,5 +251,26 @@ describe("permissions-17 §2.2: toRuleset", () => {
       ["Bash", "npm run danger", "deny"],
     ])
     expect(rules.map((rule) => rule.origin)).toEqual(rules.map(() => ({ ...origin, syntax: "native" })))
+  })
+})
+
+describe("permissions-17: the names Orbit knows without its tool registry (coordinator, 12 Dec)", () => {
+  // A built-in tool, by its current name, an old Orbit name or the reference's old name (`parse` gives the current one),
+  // PowerShell, Orbit's own action and every `mcp__` form are known. Any other name waits for the registry, which a
+  // plugin or an MCP server adds tools to (`config/permission-lists.test.ts` pins the report). MultiEdit is not in the
+  // reference's table of renamed tools, so it is not known. Mutation: take every name (the unknown row then fails).
+  test("built-in names, PowerShell, external_directory and mcp__ forms are known; others are not", async () => {
+    const PermissionRule = await load()
+    const tool = (text: string) => {
+      const parsed = PermissionRule.parse(text)
+      return "invalid" in parsed ? text : parsed.tool
+    }
+    const known = ["Read", "read(x)", "Task(explore)", "KillShell", "BashOutputTool", "PowerShell", "Execute", "LSP"]
+    const other = ["external_directory", "mcp__docs", "mcp__docs__*", "mcp__docs__search"]
+    const unknown = ["Wrte", "Bassh(rm:*)", "MultiEdit", "ListMcpResourcesTool", "orbit_models", "docs_search"]
+    expect({
+      known: [...known, ...other].filter((text) => !PermissionRule.known(tool(text))),
+      unknown: unknown.filter((text) => PermissionRule.known(tool(text))),
+    }).toEqual({ known: [], unknown: [] })
   })
 })

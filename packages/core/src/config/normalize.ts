@@ -36,6 +36,8 @@ export interface Diagnostic {
   readonly kind: "conflict" | "invalid" | "unsupported"
   readonly path: readonly string[]
   readonly message: string
+  /** The tool a native rule names that Orbit does not know (`ConfigPermissionLists.Diagnostic.tool`). */
+  readonly tool?: string
 }
 
 export type Result =

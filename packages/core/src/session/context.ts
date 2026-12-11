@@ -237,6 +237,14 @@ const layer = Layer.effect(
       // The session's own tool list: a tool that works only while something is connected to a session (a desktop
       // browser) is offered only to the session it is connected to.
       const tools = yield* registry.snapshot(hidden, session.id)
+      // The tools are known now, the MCP servers' included, so a rule that names a tool Orbit does not know is reported
+      // once when no registered tool has that name, by its id or by the action it asks under, either.
+      if (config.reportNames !== undefined) {
+        const registered = new Set(
+          (yield* registry.list()).flatMap((tool) => [tool.id, tool.options?.permission ?? tool.id]),
+        )
+        yield* config.reportNames((name) => registered.has(name))
+      }
       const offered = (name: string) => tools.definitions.some((definition) => definition.name === name)
       const forkSource = session.fork && (yield* store.get(session.fork.sessionID))
       const main = PromptConfigPlugin.mainThread(session, forkSource || undefined)

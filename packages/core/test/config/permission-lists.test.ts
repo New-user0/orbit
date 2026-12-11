@@ -361,3 +361,129 @@ describe("permissions-17 test 8: the canonical config keeps a Ruleset", () => {
     }),
   )
 })
+
+// The coordinator's decision of 12 December and its addendum after review round 5: the tool name of a native rule
+// resolves to a built-in tool (an old name included), Orbit's own action, an MCP form or a tool the registry holds (a
+// plugin's, an MCP server's), or the rule is reported once at its place and decides nothing. A plugin or an MCP server
+// registers its tools after the config is read, so the report waits for the first step's tools. Each door writes four
+// names that resolve to nothing (a typo with content, a typo, a reference name Orbit lacks, and MultiEdit, which the
+// reference's table of renamed tools does not map) beside three that resolve: a Code Mode tool a plugin registers
+// (`orbit_models`), the MCP fixture server's tool (`docs_search`) and a built-in deny, which still refuses. Two steps run,
+// so a report made at each step would show twice. Mutations: report nothing (`Config.reportNames`): the unknown cells find
+// no line; take every name as known (`PermissionRule.known`): the same; report without the registry (an empty `known` in
+// `SessionContext.select`): the plugin and MCP cells find a line.
+const UNKNOWN: ReadonlyArray<string> = ["Bassh(rm:*)", "Wrte", "ListMcpResourcesTool", "MultiEdit"]
+const naming = { deny: [...UNKNOWN, "orbit_models", "docs_search", "Bash(echo held)"] }
+const docs = {
+  type: "local",
+  command: [process.execPath, path.join(import.meta.dir, "..", "fixture", "mcp-named.ts"), "docs", "search,fetch"],
+}
+
+/** How many lines name each entry's place under `under`, and whether they quote it written out and clean. */
+const placed = (lines: ReadonlyArray<Line>, under: string) =>
+  Object.fromEntries(
+    naming.deny.map((entry, index) => {
+      const found = at(lines, `${under}.${index}`)
+      return [
+        entry,
+        {
+          lines: found.length,
+          quoted: found.every((line) => strings(line).some((text) => text.includes(plain(entry)))),
+          clean: found.every((line) => strings(line).every((text) => !CONTROL.test(text))),
+        },
+      ]
+    }),
+  )
+
+/** Starts the server of one door with its log lines captured and runs two steps; the second reports nothing new. */
+const namingDoor = (under: string, setup: Setup) =>
+  Effect.gen(function* () {
+    const lines: Line[] = []
+    const calls = yield* logged(
+      lines,
+      Effect.gen(function* () {
+        const s = yield* runner(setup)
+        yield* s.registered("search", "fetch")
+        const first = yield* decided(s, held)
+        const second = yield* decided(s, [bash("rm", "rm -f gone.txt")])
+        return { ...first, ...second }
+      }),
+    )
+    expect({ calls, names: placed(lines, under) }).toEqual({
+      calls: { held: "refused", free: "ran", rm: "ran" },
+      names: Object.fromEntries(
+        naming.deny.map((entry) => [entry, { lines: UNKNOWN.includes(entry) ? 1 : 0, quoted: true, clean: true }]),
+      ),
+    })
+  })
+
+describe("permissions-17: a name that resolves to nothing is reported once and decides nothing (coordinator, 12 Dec)", () => {
+  const user = { ...shell, mcp: { servers: { docs } } }
+
+  it.live("user document: permissions", () =>
+    namingDoor("permissions.deny", { user: { ...user, permissions: naming } }),
+  )
+
+  it.live("user document: agents.<id>.permissions", () =>
+    namingDoor("agents.build.permissions.deny", { user: { ...user, agents: { build: { permissions: naming } } } }),
+  )
+
+  it.live("user document: agent.<id>.permissions (v1)", () =>
+    namingDoor("agent.build.permissions.deny", { user: { ...user, agent: { build: { permissions: naming } } } }),
+  )
+
+  it.live("user document: mode.<id>.permissions (v1)", () =>
+    namingDoor("mode.build.permissions.deny", { user: { ...user, mode: { build: { permissions: naming } } } }),
+  )
+
+  it.live("agent file", () =>
+    namingDoor("permissions.deny", {
+      user,
+      agent: "checker",
+      files: {
+        "repo/.orbit/agents/checker.md": `---\ndescription: checker\nmode: primary\npermissions: ${JSON.stringify(naming)}\n---\nCheck.\n`,
+      },
+    }),
+  )
+
+  it.live("mode file", () =>
+    namingDoor("permissions.deny", {
+      user,
+      agent: "checker",
+      files: {
+        "repo/.orbit/modes/checker.md": `---\ndescription: checker\npermissions: ${JSON.stringify(naming)}\n---\nCheck.\n`,
+      },
+    }),
+  )
+})
+
+// Class 9 (coordinator, 12 Dec, and the addendum after review round 5): an agent id is a key the document chose, and the
+// config loader names it in a diagnostic's path when it skips the entry, so it is written out there. Mutation: join the
+// path as it is (`shownPath` in config.ts): the line then holds U+202E and U+2066.
+describe("permissions-17 class 9: a malformed agent id is written out in the config loader's path", () => {
+  const ID = "ev‮il⁦"
+
+  it.live("user document: agents.<id> with U+202E and U+2066", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const calls = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* runner({
+            user: {
+              ...shell,
+              permissions: { deny: ["Bash(echo held)"] },
+              agents: { [ID]: { permissions: { deny: ["Bash(echo free)"] } } },
+            },
+          })
+          return yield* decided(s, held)
+        }),
+      )
+      expect({
+        calls,
+        raw: lines.flatMap(strings).filter((text) => CONTROL.test(text)),
+        named: lines.filter((line) => strings(line).some((text) => text.includes(`agents.${plainPath(ID)}`))).length,
+      }).toEqual({ calls: { held: "refused", free: "ran" }, raw: [], named: 1 })
+    }),
+  )
+})

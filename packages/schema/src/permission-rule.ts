@@ -57,6 +57,19 @@ export const renamed: Readonly<Record<string, string>> = {
   BashOutputTool: ToolNames.tools.shell_output,
 }
 
+// Orbit's actions that are no tool's name: the question about a place outside the project.
+const actions = new Set(["external_directory"])
+
+/**
+ * Whether the tool name of a parsed rule names something Orbit knows without its tool registry: a built-in tool (an old
+ * name is read as the current one by `parse`), Orbit's own action, or an MCP server or tool in the `mcp__` form. Any
+ * other name may still be a tool that a plugin or an MCP server registers, which only the registry can tell
+ * (`ConfigPermissionLists`).
+ */
+export function known(tool: string) {
+  return tool.startsWith(MCP) || builtins.includes(tool) || actions.has(tool)
+}
+
 // The tools that ask under the Edit action. A rule with no content names one of them, while the files any of them writes
 // are named by an Edit rule alone, as the reference matches them.
 const writers = new Set<string>([ToolNames.tools.write, ToolNames.tools.patch, ToolNames.tools.notebook_edit])

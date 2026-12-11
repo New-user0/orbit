@@ -32,13 +32,16 @@ const decodeOptions = { errors: "all", propertyOrder: "original" } as const
  * each, in path order within each pattern. A file that cannot be read or decoded defines none, and neither does one that
  * `supplies` says may not be read, which is asked before the file is. This is read for the agents plugin and for what
  * trust holds back, so both see the same agents. Keep it in sync with `sourceDirectories` in that plugin. A note already
- * in `reported` is not logged again, so a file read again unchanged reports nothing new.
+ * in `reported` is not logged again, so a file read again unchanged reports nothing new. A note about a rule that names a
+ * tool Orbit does not know goes to `held` instead, with that tool, since a plugin or an MCP server may have one of that
+ * name (`Config.Interface.holdNames`).
  */
 export const load = Effect.fn("AgentFile.load")(function* (
   fs: FSUtil.Interface,
   directory: string,
   supplies: (file: string) => Effect.Effect<boolean> = () => Effect.succeed(true),
   reported = new Set<string>(),
+  held: Held[] = [],
 ) {
   const files = yield* Effect.filter(yield* discover(fs, directory), (file) => supplies(file.filepath))
   const decoded = yield* Effect.forEach(files, (file) =>
@@ -50,12 +53,20 @@ export const load = Effect.fn("AgentFile.load")(function* (
   const results = decoded.filter((result) => result !== undefined)
   // One line per field or file that was dropped; the rest of the file still defines its agent. A note names the file, and
   // may name the agent, a key or a value, all of which the clone chose, so it is written out on one line (class 9).
+  const notes = results.flatMap((result) => result.notes)
+  held.push(...notes.filter((note) => typeof note !== "string"))
   yield* Effect.forEach(
-    results.flatMap((result) => result.notes).filter((note) => !reported.has(note)),
+    notes.filter((note) => typeof note === "string").filter((note) => !reported.has(note)),
     (note) => Effect.sync(() => reported.add(note)).pipe(Effect.andThen(Effect.logWarning(plain(note)))),
   )
   return results.flatMap((result) => (result.document === undefined ? [] : [result.document]))
 })
+
+/** A note about a rule whose tool Orbit does not know, which waits until the tools are known. */
+export interface Held {
+  readonly tool: string
+  readonly note: string
+}
 
 function discover(fs: FSUtil.Interface, directory: string) {
   return Effect.forEach(legacySources, (source) =>
@@ -82,7 +93,7 @@ function decode(file: { directory: string; filepath: string; primary: boolean },
       document: undefined,
       notes: [`${file.filepath}: "${name}" is not a plain agent name; the file defines no agent`],
     }
-  const notes: string[] = []
+  const notes: Array<string | Held> = []
   const read = Object.fromEntries(
     Object.entries(markdown.data).filter(([key, value]) => {
       // A file written for another product names its agent; here the path does, so the key is read and set aside.
@@ -114,7 +125,13 @@ function decode(file: { directory: string; filepath: string; primary: boolean },
 
 // A file with a tools map, or a key that only the legacy format knows, goes through the legacy decoder; the native keys
 // beside them are decoded on their own and put over the result, so none of them reaches the provider as a request option.
-function migrate(filepath: string, name: string, front: Record<string, unknown>, body: string, notes: string[]) {
+function migrate(
+  filepath: string,
+  name: string,
+  front: Record<string, unknown>,
+  body: string,
+  notes: Array<string | Held>,
+) {
   const parts = LegacyAgent.split(front)
   // A field with a bad value costs only itself on this side too, and the native half is applied whatever becomes of it.
   // The body is the prompt and goes last, so a front matter `prompt` never replaces it.
@@ -135,7 +152,7 @@ function migrate(filepath: string, name: string, front: Record<string, unknown>,
 }
 
 // A field with a bad value costs only itself: the file still defines the agent without it.
-function native(filepath: string, given: Record<string, unknown>, notes: string[]) {
+function native(filepath: string, given: Record<string, unknown>, notes: Array<string | Held>) {
   // The rules are a list of independent entries, so a bad rule costs only itself and the denies beside it stay. The
   // object of native lists is read entry by entry too (`ConfigPermissionLists`).
   const data = Array.isArray(given.permissions)
@@ -165,11 +182,15 @@ function native(filepath: string, given: Record<string, unknown>, notes: string[
   })
 }
 
-// The rules of a file's object of native lists, each problem a note that names the file and the entry's path.
-function lists(filepath: string, value: Record<string, unknown>, notes: string[]) {
+// The rules of a file's object of native lists, each problem a note that names the file and the entry's path. A note
+// about a tool Orbit does not know is held with that tool.
+function lists(filepath: string, value: Record<string, unknown>, notes: Array<string | Held>) {
   const diagnostics: ConfigPermissionLists.Diagnostic[] = []
   const rules = ConfigPermissionLists.rules(value, ["permissions"], diagnostics)
-  diagnostics.forEach((diagnostic) => notes.push(`${filepath}: ${diagnostic.message} ("${diagnostic.path.join(".")}")`))
+  diagnostics.forEach((diagnostic) => {
+    const note = `${filepath}: ${diagnostic.message} ("${diagnostic.path.join(".")}")`
+    notes.push(diagnostic.tool === undefined ? note : { tool: diagnostic.tool, note })
+  })
   return rules
 }
 

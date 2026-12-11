@@ -11,6 +11,12 @@ export interface Diagnostic {
   readonly kind: "conflict" | "invalid" | "unsupported"
   readonly path: readonly string[]
   readonly message: string
+  /**
+   * The tool a kept rule names when no built-in tool, Orbit action or MCP form has that name (`PermissionRule.known`).
+   * A plugin or an MCP server may still register a tool of that name, so the report waits until the tools are known
+   * (`Config.Interface.reportNames`) and stands only when no registered tool has the name either.
+   */
+  readonly tool?: string
 }
 
 // Keys another product writes beside its lists, which Orbit reads under its own names.
@@ -71,14 +77,24 @@ function checked(entry: unknown, effect: Permission.Effect, at: string[], diagno
     return []
   }
   const problems = PermissionNative.problems(entry, effect)
-  if (problems.length === 0) return [entry]
   const applies = PermissionNative.applies(problems)
-  diagnostics.push({
-    kind: applies ? "unsupported" : "invalid",
-    path: at,
-    message: `${applies ? "kept" : "ignored"} the rule ${shown(entry)}: ${problems.map((problem) => problem.message).join("; ")}`,
-  })
-  return applies ? [entry] : []
+  if (problems.length > 0)
+    diagnostics.push({
+      kind: applies ? "unsupported" : "invalid",
+      path: at,
+      message: `${applies ? "kept" : "ignored"} the rule ${shown(entry)}: ${problems.map((problem) => problem.message).join("; ")}`,
+    })
+  if (!applies) return []
+  // A rule that parses names its tool; one whose name Orbit does not know is reported once the tools are known.
+  const tool = (PermissionRule.parse(entry) as PermissionRule.Parsed).tool
+  if (!PermissionRule.known(tool))
+    diagnostics.push({
+      kind: "unsupported",
+      path: at,
+      message: `the rule ${shown(entry)} names ${shown(tool)}, which no tool or action has, so it decides nothing`,
+      tool,
+    })
+  return [entry]
 }
 
 // A value from a document as a report shows it: on one line, with the characters that act on a terminal written out.
