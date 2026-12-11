@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The main agent delegates through the workflow tool: a writer, then a reviewer and a bug hunter in parallel, then a
 // fixer that gets both reports. Only the program's return value may reach the main agent.
@@ -175,4 +176,4 @@ test("the workflow tool delegates to subagents and returns only the program's re
   // Child transcripts (prompts, tool calls) stay in the child sessions.
   expect(result).not.toContain("ROLE writer")
   expect(result).not.toContain("feature v1")
-}, 180_000)
+}, CLI_STALL_LIMIT)

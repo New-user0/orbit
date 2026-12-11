@@ -27,6 +27,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it, testEffect } from "./lib/effect"
 import { removeTree } from "./fixture/remove-tree"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 1 (register FU-M1-022): `Project.resolve` ran `git rev-parse`, `git remote get-url`, `git rev-list` and
 // `git worktree list` in any folder that holds `.git`, when a client opened it and before anyone was asked, and git applies
@@ -47,7 +48,7 @@ const untrusted = testEffect(graph(false))
 const trusted = testEffect(graph(true))
 
 const abs = AbsolutePath.make
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 
 const remoteID = (name: string) => Project.ID.make(Hash.fast(`git-remote:${name}`))
 const pathID = (folder: string) => Project.ID.make(Hash.fast(`directory:${folder}`))

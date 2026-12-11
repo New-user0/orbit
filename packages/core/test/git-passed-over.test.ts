@@ -31,6 +31,7 @@ import { location } from "./fixture/location"
 import { untrustedProjectNodes } from "./fixture/project-trust"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Classes 1 and 3: git passes over a `.git` directory that it does not take for a repository and uses the repository
 // above, with that repository's config. A clone ships `sub/.git` in such a shape, and its own config names programs for
@@ -55,7 +56,7 @@ import { host } from "./plugin/host"
 // once it is trusted itself.
 
 const it = testEffect(Layer.empty)
-const SLOW = 120_000
+const SLOW = CORE_STALL_LIMIT
 const abs = AbsolutePath.make
 
 /** What a person trusted besides the Location's project, and the main checkout of that project when it is not its folder. */

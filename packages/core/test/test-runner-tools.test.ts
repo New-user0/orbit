@@ -375,7 +375,7 @@ describe("runTests", () => {
           "-t",
           "stops a file that blocks past the deadline|returns bun's own code when no file is stuck",
         ],
-        { cwd: path.resolve(import.meta.dir, ".."), env: quiet(), deadline: 120_000 },
+        { cwd: path.resolve(import.meta.dir, ".."), env: quiet(), deadline: CORE_STALL_LIMIT - 10_000 },
       )
       const printed = `${result.stdout}\n${result.stderr}`
       expect(result.exitCode).toBe(0)
@@ -386,7 +386,7 @@ describe("runTests", () => {
         printed.split(/\r?\n/).filter((line) => line.startsWith("Test file stuck") || line.startsWith("(fail) x")),
       ).toEqual([])
     },
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -590,7 +590,7 @@ describe.skipIf(process.platform === "win32")("tools/test/run.ts on a signal", (
           stdout: "ignore",
           stderr: "ignore",
         })
-        const worker = await until(30_000, async () => Number(await Bun.file(pidFile).text().catch(() => "")) || undefined)
+        const worker = await until(CORE_STALL_LIMIT - 10_000, async () => Number(await Bun.file(pidFile).text().catch(() => "")) || undefined)
         const signalled = Date.now()
         child.kill(name)
         await child.exited

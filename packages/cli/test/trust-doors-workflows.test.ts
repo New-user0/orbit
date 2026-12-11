@@ -21,6 +21,7 @@ import {
   orb,
   succeeded,
 } from "./fixture/trust-harness"
+import { stallLimit } from "../../core/test/fixture/runner-stall"
 
 test("orb flow run --trust and orb flow resume --trust grant for their own run only", async () => {
   const repository = await hooked("flows")
@@ -34,7 +35,7 @@ test("orb flow run --trust and orb flow resume --trust grant for their own run o
   expect(refused.code).toBe(1)
   expect(refused.stderr).toContain("is not trusted")
   succeeded(await orb(repository, ["flow", "resume", "--trust", "--standalone", id]))
-}, 240_000)
+}, stallLimit(31.76))
 
 test("a workflow or suite file is not loaded, so none of its code runs, before the trust check", async () => {
   const repository = await hooked("load-order")

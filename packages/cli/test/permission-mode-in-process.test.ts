@@ -26,9 +26,9 @@ import { classify } from "../src/framework/argv"
 import { Runtime } from "../src/framework/runtime"
 import { requested } from "../src/permission-flags"
 import { ORBIT_VERSION } from "../src/version"
-import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(120_000)
+setDefaultTimeout(stallLimit(21.5))
 
 // Mini's frontend draws on a terminal. In its place, one that settles the launch as the frontend does before it hands the
 // terminal over, opens the target as it does when it starts (the first session Mini creates or opens), opens it again as

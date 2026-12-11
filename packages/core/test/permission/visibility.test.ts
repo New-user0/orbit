@@ -10,6 +10,7 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { testEffect } from "../lib/effect"
 import { calls, done, requestText, resultOf, rule, runner, toolNames, type Setup } from "../lib/permission-runner"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // permissions-3-p2 §2a A, §4.0 V0 to V10, §4.5, test 10 and 11: a step offers a tool only when no rule list, managed
 // rule or managed agent rule denies it tool-wide when that step's snapshot is made (the reference rebuilds its tool list
@@ -24,7 +25,7 @@ import { calls, done, requestText, resultOf, rule, runner, toolNames, type Setup
 const it = testEffect(Layer.empty)
 
 // Each row starts a server over a new git repository, three MCP servers and a shell.
-setDefaultTimeout(120_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const mcp = path.join(import.meta.dir, "..", "fixture", "mcp-traits.ts")
 const guide = path.join(import.meta.dir, "..", "fixture", "mcp-instructions.ts")

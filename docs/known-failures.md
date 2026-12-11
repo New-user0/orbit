@@ -641,6 +641,89 @@ this section was taken on 1.4.2.
   own `timeout` or `deadline` that a row sets (`test-runner-deadline.test.ts`'s 3 s and 8 s file deadlines and its 25 s
   `ENDS_WITHIN_MS`, `remove-tree.test.ts`'s deadlines), the 3 s conversion budget of `tool-html-markdown-budget.test.ts`,
   timed only after its child is ready, and the windows that must pass with nothing happening.
+- A stall of 120 s (stall-120s). Tui 1/2 of run 48594845986 failed `dialog-memory.test.tsx` 'draws a listing whose
+  imports name each other without looping': its child started at 17:26:25 and was killed at the 45 s deadline its
+  branch still had (before #241), at 17:27:10. Its trace (`trace-windows-tui-1of2`) holds 120 consecutive samples with
+  C: under 10% idle and one to three requests queued, 17:25:19 to 17:27:19 UTC, while D: stayed idle (99% or more in
+  all but three samples, the lowest 60.9%). C: stayed under 10% idle for 20 s more, to 17:27:40, after one sample (17:27:20) with nothing
+  queued. Counted as #241 counted its 23 s, with that sample inside it, the span is 141 s; the limits below, from the
+  strict 120 s, do not cover it (2 x (141 + 20.91) = 323.8 s for core), and the owner decides whether they should.
+  The owner, 10 December: "Yes, raise to ~285 s", and earlier, on the same question: "local fails then move that to
+  github tests but nothing moves to D drive and nothing gets skipped". So nothing moves to a D: drive, the runner's included, no row
+  is skipped, and the limits rise as measured limits: `runnerStall.seconds` is 120, and by the same formula over #241's
+  slowest rows core is 285 s (2 x (120 + 20.91) = 281.8), cli 280 s (2 x (120 + 19.78) = 279.6) and tui 280 s
+  (2 x (120 + 19.33) = 278.7), in each package's `test` and `test:timings` scripts. Every in-row wait written as the
+  limit minus 10 s, the shared named limits, the egress gate's `idle + CLI_STALL_LIMIT` and the `after-ready` starts
+  follow the constants. The rows whose own limits were above the old package limits and are below the new ones now
+  take them: 269 row limits, 18 shared consts (`SLOW`, the `timeout` objects of the permission and scratchpad files)
+  and 6 `setDefaultTimeout` calls in 86 files (core 44, cli 40, tui 2). Where such a row's own slowest time in the same
+  ten runs' Windows JUnit is above its package's slowest, it has the stall limit of that time, `stallLimit(seconds)` of
+  `fixture/runner-stall.ts`, which the scan reads: 48 rows and 2 file defaults (cli `flow`, `flow-team`, `flow-verify`,
+  `trust`, `trust-sessions`, `print`, `print-output`, `config-overlay-flags`, `trust-runs`, `trust-doors`,
+  `rewind-files` and others, up to 2 x (120 + 155.49) = 555 s for `config-overlay-flags`' '--mcp-config naming a server
+  stops the run ...'; 420 s for `print-output`'s usage-error row (89.68 s), 335 s for `trust-runs`' `flow clean` row
+  (46.73 s), 320 s for `trust-doors`' interface row (38.71 s) and 305 s for `rewind-files`' row (31.04 s), which had
+  300 s; core `tool-grep-read-rules`' default, 310 s, and one `tool-shell` row, 290 s). `runner-stall-policy.test.ts`
+  lists each `stallLimit` written with a number with its row and the slowest time it was measured at, fails a row whose
+  limit is below the stall limit of that time, and fails a `stallLimit` of a number it does not list. #231's permission
+  rules rows take the core limit: `permission/rules.test.ts` (20 rows, by its `setDefaultTimeout`),
+  `permission/rules-deadline.test.ts` (7 rows), `permission/rules-lint.test.ts` (1 row, by its `setDefaultTimeout`) and
+  `config/instruction-rules.test.ts`' '# and bracket meanings' row had 90 s or 120 s; the slowest of them took 6.55 s
+  in the Windows JUnit of nine green runs of #231's branch, 48489115858 to 48608436671. Its slowest row,
+  `rules-deadline`'s 50 generated lists (54.34 s in run 48505407132, 60.95 s in 48568342697), keeps its own 600 s. The
+  ACP approval rows take `stallLimit(79.61)`, 400 s: 4,550 rows of the ten runs, p50 10.65 s, p95 23.82 s, the
+  slowest 79.61 s (`spelling-matrix-2`, run 48495708845); `acp-row.ts`'s import rows take the stall limit of that and two `orb` starts,
+  2 x (120 + 79.61 + 35.1) = 470 s, and `image-fuzz.test.ts` its own, 2 x (120 + 82.47) = 405 s. `managed-bypass`'s
+  terminal UI row took 60.08 s in those runs, before #241 stopped it 5 s after the home screen, and 14.79 s at most in
+  the three runs since (48562904956, 48574585094, 48594357813), so it takes the cli limit. Fixed waits on a started
+  program below 120 s are now 10 s under the package limit, but for the ones under 23 s that #241 left (listed above;
+  #231's `SEED`, 20 s, came after it and follows): `runProgram`'s
+  default deadline (60 s), `pwshStarted` (120 s), the `finished` and `ended` limits of the `orb` and git children of
+  `trust-harness`, `context-command`, `cost-command`, `rewind-files`, `overlay-continue-in-process`, `start-folder` and
+  `input-file`, the request and notification waits of `acp/subprocess.ts` (20 s) and `approval-harness.ts` (60 s),
+  `acp-row.test.ts`'s `appears`, the stream controller's `until`, `finish` and `modelAsked`, `permission-mode`'s
+  `stepped`, `until`, `finish` and its interface waits, `stream-assist`'s waits for the suggestion request and the
+  exit, `service.test.ts`'s `waitForInfo` and its waits for the losers' exits and a contender's first requests, the
+  `orb` kill timers of `config-overlay-flags`, `settings-flag`, `supplies-home` and `trust-grant-models`, the interface
+  waits of `start-folder` and `trust-doors`, the stress child of `instruction-file`, `link-share-bounds`' child,
+  `snapshot-untrusted-git`'s DNS watch, `test-runner-tools`' nested run and worker, tui `builtin-commands`' toast and
+  `os-notify`'s PowerShell, `acp/subprocess.ts`' `initialize` (60 s), `acp-row.ts`'s per-request limit (60 s),
+  `ssh-askpass`' `START_DEADLINE` (60 s), `config-overlay-flags`' refused root run (60 s, which ends on its exit) and its
+  `orb loop` (120 s), which now take `orb`'s default, and `rules-deadline`'s kill timers of its children (`SEED` 20 s,
+  `CLASS_CHILD` 30 s, `TAKERS_CHILD` 90 s), which only stop a child that has lost its budget. The bounds under test keep
+  their values (inspect-bash 8 s, vim 10 s, tool-read-filesystem 25 s after `ready`, test-runner-deadline, remove-tree,
+  html-markdown, session-output's 25 s, `service.test.ts`'s 20 s for a contender's exit once it has made its requests,
+  `stream-input.test.ts`' end of the run under 30 s after the interrupt, the 15 s and 2 s of `acp/catalog.test.ts`'s
+  first and repeated `session/new`, `rules-deadline`'s Worker deadlines and its per-check `SANE` and `TAKERS`, the
+  interface windows of `settings-flag` (20 s) and `config-overlay-flags` (30 s), and `config-overlay-flags`' two 60 s
+  windows of the controls of its managed-settings refusal, which assert that the refusal is not printed).
+  `rules-deadline`'s `LOAD`, 60 s for a Worker to load its module, waits for no program. The watchdog's default file
+  deadline (`FILE_DEADLINE` in `tools/test/watchdog.ts`, ten minutes) was shorter than a file's normal time and its
+  longest row limit for eight files (`session-runner`, 333.4 s and 285 s; the cli files whose rows have 600 s, such as
+  `trust-workflows`, 422.5 s and 600 s), so a hung row there would have been stopped by the watchdog and not by its own
+  limit. A file that has a timings entry now also has at least twice that entry and the longest row limit of its
+  package (`LONGEST_ROW_LIMIT`: core 600 s, cli 600 s, tui 280 s); a file with no entry keeps the base, as
+  `test-runner-deadline.test.ts` needs for its stand-in files in core's folder (with the row term for them too, its
+  'synchronous loop in a core test file' row took 45.2 s against its 25 s in Windows core 3/3 of run 48757375703).
+  The longest is cli `config-overlay-flags`', 2 x 446.72 + 600
+  = 1,493 s (its slowest time in the ten runs was 461.16 s, and its longest row has 555 s); a stuck file then holds a
+  job at most about 25 minutes more than its normal time, inside the 45 and 90 minute job limits (the longest jobs of
+  run 48623155810, this change's first green run, took 16.2 minutes on Linux, core, and 16.5 on Windows, cli 5/6).
+  `runner-stall-policy.test.ts` pins the stall, the three limits and `stallLimit`'s formula, reads `stallLimit` calls in
+  the scan (a new sample row), holds `LONGEST_ROW_LIMIT` to the longest row limit of each package, and fails a file
+  whose watchdog deadline is shorter than twice its Windows timings entry and its longest row limit. The scan does not
+  read a limit that reaches `test` through a spread: `acp-row.ts`'s import rows and the approval rows are pinned by
+  `acp-row.test.ts` (R6) and `approval-limit.test.ts`. Mutations: core's `test` script at `--timeout 280000` fails the
+  default test and the row test, which names 4,978 core rows (default 280000); `managed-bypass.test.ts`'s 'the same
+  flags print no notice when managed settings leave bypass open' at `90_000` fails the row test naming it;
+  `LONGEST_ROW_LIMIT.cli` at 555 s (3 files) or `fileDeadline` without its row term (23 files) fails the watchdog row,
+  and the row term for a file with no entry fails `test-runner-deadline.test.ts`;
+  `image-fuzz`'s `LIMIT` at `stallLimit(1) + 45_000` fails the measured-row test, which names the `stallLimit` of 1
+  where 82.47 is listed, and its slower row at `LIMIT - 120_000` fails it naming that row (285000, 82.47 s); and the
+  scan not reading `stallLimit` fails the sample row and the measured-row test, and names 148 rows and 2 file defaults
+  whose limit is then not a number. Not covered: the 141 s reading of the stall above (the owner decides); the 166 s
+  stall of 4 December, before #223; the fixed waits under 23 s that #241 left, listed above; `tachyon.test.ts`'s 60 s,
+  which bounds a start and a refused certificate together; and rows of the other packages.
 
 ## runner-c-busy
 

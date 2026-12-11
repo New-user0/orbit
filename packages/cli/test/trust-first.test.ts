@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // trust-first: every door that starts work stops in a folder that is not trusted, whatever the folder holds, before it
 // reads anything the folder supplies or asks a model anything. The reference's headless door that skips its dialog
@@ -189,7 +190,7 @@ test.each(doors)(
     expect(trusted.stdout + trusted.stderr).not.toContain("is not trusted")
     expect(trusted.stdout).toContain(done)
   },
-  180_000,
+  CLI_STALL_LIMIT,
 )
 
 // A probe lists the models of the folder it asked about and starts its session in (class 3). The source run is started
@@ -218,7 +219,7 @@ test("orb doctor --probe lists the models of the folder it asked about, not of t
   )
   const probed = await orb(folder, ["doctor", "--probe", "--trust", "--standalone"])
   expect(probed.stdout).toContain("clone/clone-model")
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // The flow commands that read the run store open a file the clone can ship with any run in it, so they wait for the
 // folder to be trusted too, and do not touch the folder's .git before then (FU-M4-202).
@@ -245,11 +246,11 @@ test.each(readers)(
     expect(refused.stderr).not.toContain("CLONE-STORE")
     expect(refused.stderr).not.toMatch(/not a database|SQLITE/i)
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 test("orb flow ls lists the runs of a trusted folder: the control for the readers above", async () => {
   const folder = await clone("reader-control")
   const listed = await orb(folder, ["flow", "ls", "--standalone", "--trust"])
   expect({ code: listed.code, stderr: listed.stderr }).toEqual({ code: 0, stderr: "" })
-}, 120_000)
+}, CLI_STALL_LIMIT)
