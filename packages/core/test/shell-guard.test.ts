@@ -1551,14 +1551,17 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
 // climbs is placed where the system opens it, not where its name points. `lnk` leads to `inner/sub`, so `lnk/../leak`
 // is `inner/leak`, a link out of the project, where by its name it is `leak`, which is not there. Windows climbs by the
 // name, so these rows are POSIX only. Mutations: place the words for `FileAccess.escaped` by name (the untrusted row
-// fails); expand `~/` with `path.join` (the home row fails).
+// fails); expand `~/` with `path.join` (the home row fails); place PowerShell's words as bash's (the PowerShell row
+// fails).
 describe("ShellGuard.prepare: a word that climbs after a link (POSIX)", () => {
-  const prepare = (command: string, cwd: string, home: string, trusted: boolean) =>
+  // The PowerShell row reads PowerShell's own parse, so it needs a host; it skips where there is none.
+  const pwsh = Bun.which("pwsh") ?? undefined
+  const prepare = (command: string, cwd: string, home: string, trusted: boolean, shell = "sh") =>
     Effect.gen(function* () {
       const access = yield* FileAccess.Service
       return yield* ShellGuard.prepare({
         command,
-        shell: "sh",
+        shell,
         cwd: yield* access.resolve({ path: cwd, kind: "directory" }),
         env: { HOME: home },
         portable: true,
@@ -1573,7 +1576,7 @@ describe("ShellGuard.prepare: a word that climbs after a link (POSIX)", () => {
               Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(cwd) }))),
             ),
             Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
-            PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost)),
+            ...(shell === "pwsh" ? [] : [PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost))]),
             ...(trusted ? [] : untrustedProjectNodes),
           ],
         ),
@@ -1596,6 +1599,22 @@ describe("ShellGuard.prepare: a word that climbs after a link (POSIX)", () => {
       expect(prepared.external?.escaped).toEqual([`${outside}/*`])
       // The control: the same word without the climb names a place in the project.
       expect((yield* prepare("echo lnk/leak/secret", project, home, false)).external?.escaped).toBeUndefined()
+    }),
+  )
+
+  // PowerShell applies `..` to the name before the system sees the path, on Linux and macOS too (pwsh 7 there reads
+  // `lnk/../leak/secret` as `leak/secret`), so its word is where the name points, which is not there. The control reads
+  // the link out by its own name, so the row is not passed by a parse that gave no words.
+  ;(win || !pwsh ? it.live.skip : it.live)("a PowerShell word climbs by its name (untrusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside, home } = yield* climbing
+      yield* Effect.promise(() => pwshStarted(pwsh!))
+      expect((yield* prepare("Get-Content inner/leak/secret", project, home, false, "pwsh")).external?.escaped).toEqual([
+        `${outside}/*`,
+      ])
+      expect(
+        (yield* prepare("Get-Content lnk/../leak/secret", project, home, false, "pwsh")).external?.escaped,
+      ).toBeUndefined()
     }),
   )
 
