@@ -23,6 +23,9 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { trustedProject } from "../fixture/project-trust"
 import { testEffect } from "../lib/effect"
+import { bash, decidedEach } from "../lib/native-rules"
+import { runner } from "../lib/permission-runner"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { agentHost, host } from "../plugin/host"
 
 const it = testEffect(
@@ -293,4 +296,76 @@ describe("a pattern object for an action-only key costs only itself, in every do
     expect(prepared.entry.permission).toEqual({ websearch: "deny", bash: "deny" })
     expect(prepared.notes).toEqual([])
   })
+})
+
+// permissions-17 test 11 (§2.7, N15, FU-M4-290): an `agents.<id>` entry with a v1 `permission` key is legacy whether or
+// not it has a `tools` map, as an agent Markdown file already is: its rules migrate, its denies hold, and a bad value
+// beside them costs only itself. Mutation: require a `tools` map again (each row then loses the deny).
+describe("permissions-17 test 11: a v1 permission key makes the entry legacy", () => {
+  it.live("orbit.json entry with a permission key and no tools map keeps its shell deny", () =>
+    Effect.gen(function* () {
+      const document = jsonDocument({ agents: { a: { description: "x", permission: { bash: "deny" } } } })
+      const agent = yield* get(yield* load({}, () => [document]), "a")
+      expect(agent).toBeDefined()
+      expect(Permission.evaluate("shell", "*", agent!.permissions).effect).toBe("deny")
+    }),
+  )
+  it.live("orbit.json entry with a permission key and a bad sibling keeps its shell deny", () =>
+    Effect.gen(function* () {
+      const document = jsonDocument({
+        agents: { a: { description: "x", permission: { bash: "deny", edit: "maybe" } } },
+      })
+      const agent = yield* get(yield* load({}, () => [document]), "a")
+      expect(agent).toBeDefined()
+      expect(Permission.evaluate("shell", "*", agent!.permissions).effect).toBe("deny")
+    }),
+  )
+
+  // The same through the runner: the person's document gives the session's agent a v1 permission key with a bad value
+  // beside the deny, and the shell call the model makes is refused. Control: a command the deny does not name runs.
+  const runnerIt = testEffect(Layer.empty)
+  runnerIt.live(
+    "N15: the runner refuses the shell call an agent entry's v1 permission key denies",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: { shell: "bash", agents: { build: { permission: { bash: { "git push *": "deny" }, edit: "maybe" } } } },
+        })
+        expect(yield* decidedEach(s, [bash("push", "git push origin main"), bash("status", "git status")])).toEqual({
+          push: "refused",
+          status: "ran",
+        })
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// permissions-17 test 10, its agent file row (§2.8, N13, class 8): an agent file's `permissions` in the object form,
+// read from a folder that is not trusted, keeps its `deny` list; `allow` and `ask` are withheld. Control: the same file
+// in a trusted folder keeps every list. Mutation: keep `ask` lists for untrusted folders.
+describe("permissions-17 test 10: an untrusted agent file's lists keep only deny", () => {
+  const lists = { allow: ["Bash(npm run *)"], ask: ["Bash(git push:*)"], deny: ["Bash(rm -rf *)"] }
+  const written = new Set(["npm run *", "git push:*", "rm -rf *"])
+  const effects = (entries?: (directory: string) => Entry[]) =>
+    Effect.gen(function* () {
+      const agents = yield* load(
+        { "agents/a.md": md(`description: x\npermissions: ${JSON.stringify(lists)}`) },
+        entries,
+      )
+      const agent = yield* get(agents, "a")
+      return (agent?.permissions ?? [])
+        .filter((rule) => written.has(rule.resource))
+        .map((rule) => rule.effect)
+        .toSorted()
+    })
+  it.live("an untrusted folder's agent file keeps only its deny list", () =>
+    Effect.gen(function* () {
+      expect(yield* effects((directory) => [untrustedEntry(directory)])).toEqual(["deny"])
+    }),
+  )
+  it.live("control: a trusted folder's agent file keeps every list", () =>
+    Effect.gen(function* () {
+      expect(yield* effects()).toEqual(["allow", "ask", "deny"])
+    }),
+  )
 })

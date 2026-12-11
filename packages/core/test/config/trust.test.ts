@@ -1,16 +1,31 @@
+import fs from "fs/promises"
 import path from "path"
 import { describe, expect, test } from "bun:test"
-import { Schema } from "effect"
+import { Effect, Layer, Schema } from "effect"
+import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { ConfigInstructionFile } from "@orbit/core/config/instruction-file"
 import { ConfigTrust } from "@orbit/core/config/trust"
+import { Credential } from "@orbit/core/credential"
+import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { Watcher } from "@orbit/core/filesystem/watcher"
+import { Location } from "@orbit/core/location"
+import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
+import { WellKnown } from "@orbit/core/wellknown"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { Global } from "@orbit/util/global"
 import { CompatNames } from "@orbit/compat/names"
 import { Directory, Document, Info, type Entry, type Scope } from "@orbit/schema/config"
 import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigToolExecution } from "@orbit/schema/config/tool-execution"
 import { ConfigCommand } from "@orbit/schema/config/command"
 import { Trust } from "@orbit/schema/trust"
+import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
+import { location } from "../fixture/location"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { testEffect } from "../lib/effect"
 
 // The repository the documents below belong to.
 const repo = path.resolve("/trust-fixture/repo")
@@ -967,4 +982,68 @@ describe("ConfigTrust.allows", () => {
     expect(ConfigTrust.allows(entries, at("repo", "file.md"), decided(true))).toBe(true)
     expect(ConfigTrust.allows(entries, at("repo", "file.md"), decided(false))).toBe(false)
   })
+})
+
+describe("permissions-17 test 10: an untrusted folder's lists keep only deny (§2.8, N13, class 8)", () => {
+  // The object form of `permissions`, in an `orbit.json` at the top level and in `agents.<id>.permissions`, read by the
+  // real config loader over a project that nothing trusts (`WorkspaceTrust.configured({ implicit: false })`, as
+  // `untrustedProject` builds it): the `deny` list survives and `allow` and `ask` are withheld under `permissions`.
+  // Control: the same folder trusted keeps every list. The agent file row is in `agent-entry-denies.test.ts`, which has
+  // the agent loader. Mutation: keep `ask` lists for untrusted folders (the ask rule then survives).
+  const it = testEffect(Layer.empty)
+  const lists = { allow: ["Bash(npm run *)"], ask: ["Bash(git push:*)"], deny: ["Bash(rm -rf *)"] }
+
+  const load = (implicit: boolean) =>
+    Effect.gen(function* () {
+      const root = (yield* tmpdirScoped()).path
+      const home = path.join(root, "home")
+      const repo = path.join(root, "work", "repo")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(repo, { recursive: true })
+        await fs.mkdir(path.join(home, ".config", "orbit"), { recursive: true })
+        await fs.writeFile(
+          path.join(repo, "orbit.json"),
+          JSON.stringify({ permissions: lists, agents: { build: { permissions: lists } } }),
+        )
+      })
+      const entries = yield* Config.Service.use((config) => config.entries()).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, WorkspaceTrust.node, ProjectTrust.node]), [
+            Config.node.replace(Config.configured({})),
+            WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit })),
+            Location.node.replace(
+              Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(repo) }))),
+            ),
+            Global.node.replace(Global.layerWith({ config: path.join(home, ".config", "orbit"), home })),
+            Credential.node.replace(emptyCredentialNode),
+            WellKnown.node.replace(emptyWellknownNode),
+            Watcher.node.replace(Watcher.testLayer),
+          ]),
+        ),
+      )
+      const project = entries.find((entry): entry is Document => entry.type === "document" && entry.scope === "project")
+      const effects = (rules: ReadonlyArray<{ readonly effect: string }> | undefined) =>
+        (rules ?? []).map((rule) => rule.effect).toSorted()
+      return {
+        top: effects(project?.info.permissions),
+        agent: effects(project?.info.agents?.build?.permissions),
+        withheld: project?.withheld ?? [],
+      }
+    })
+
+  it.live("an untrusted folder's orbit.json and agents.<id>.permissions keep only the deny list", () =>
+    Effect.gen(function* () {
+      expect(yield* load(false)).toEqual({ top: ["deny"], agent: ["deny"], withheld: ["permissions"] })
+    }),
+  )
+
+  it.live("control: the same folder trusted keeps every list", () =>
+    Effect.gen(function* () {
+      expect(yield* load(true)).toEqual({
+        top: ["allow", "ask", "deny"],
+        agent: ["allow", "ask", "deny"],
+        withheld: [],
+      })
+    }),
+  )
 })

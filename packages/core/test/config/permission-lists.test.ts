@@ -1,0 +1,298 @@
+import { describe, expect, setDefaultTimeout } from "bun:test"
+import fs from "fs/promises"
+import path from "path"
+import { Effect, Layer, Schedule } from "effect"
+import type { Permission as PermissionSchema } from "@orbit/schema/permission"
+import { Agent } from "@orbit/core/agent"
+import { Config } from "@orbit/core/config"
+import { plain } from "@orbit/util/plain"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+import { testEffect } from "../lib/effect"
+import { readAt, tokenFiles } from "../lib/path-rules"
+import { rule, runner, type Runner, type Setup } from "../lib/permission-runner"
+import { at, bash, decided, decidedEach, logged, strings, type Line } from "../lib/native-rules"
+
+// permissions-17 tests 7 and 8 (§2.2, §2a A, §4.0 R0, R1, N1 to N3, N14, N16, §4.2, §4.5): a config document's
+// `permissions` may be an object of `allow`, `ask` and `deny` lists of rule strings. Each entry is checked on its own: a
+// bad one is reported once at its exact path, with its value written out, and costs only itself, so the valid deny
+// beside it still refuses. What survives decides deny, then ask, then allow. Every row drives the runner: the rules
+// come from a real file or flag-scope content that the config loader reads, a prompt is admitted through
+// `Session.prompt`, the scripted model makes the calls and the real `SessionRunner`, tools and `Permission` decide them.
+// The diagnostics are read where the config loader writes them (the log lines `orb doctor` reads). The session shell is
+// bash on every platform, so a `Bash` rule is matched as a bash command (PowerShell has its own rows).
+
+const it = testEffect(Layer.empty)
+
+// Each row starts a server over a new git repository, and runs shell commands through the runner.
+setDefaultTimeout(CORE_STALL_LIMIT)
+
+const shell = { shell: "bash" }
+
+/** The calls every door row makes: the valid deny refuses `echo held`, and nothing refuses `echo free`. */
+const held = [bash("held", "echo held"), bash("free", "echo free")]
+
+// §4.2: the bad entry kinds. Each sits in the same `deny` list as a valid deny, after it, and the list that is not an
+// array is the `ask` list beside it. The bad parentheses entry also carries characters that act on a terminal (class 9).
+const BAD = {
+  "non-string entry": 42,
+  "bad parentheses": "Bash(echo held\u001b]0;pwned\u0007\u009b2K‮",
+  "lower-case name": "bash(echo held)",
+  "MCP with content": "mcp__docs(search)",
+  "URL in WebFetch": "WebFetch(https://example.com/x)",
+  "wildcard in WebSearch": "WebSearch(orbit *)",
+} as const
+const lists = { deny: ["Bash(echo held)", ...Object.values(BAD)], ask: "Bash(echo asked)" }
+
+/** Each cell of a door's row: the path its one diagnostic names and the value it writes out. */
+const cells = (first: number) => [
+  ...Object.entries(BAD).map(
+    ([kind, value], index) => [`E${first + index}`, kind, `permissions.deny.${index + 1}`, String(value)] as const,
+  ),
+  [`E${first + 6}`, "list not an array", "permissions.ask", lists.ask] as const,
+]
+
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/
+
+/** What the door's load reported for each cell: how many lines name its path, and whether one writes its value out. */
+const reported = (lines: ReadonlyArray<Line>, first: number) =>
+  Object.fromEntries(
+    cells(first).map(([cell, kind, at_, value]) => {
+      const found = at(lines, at_)
+      return [
+        `${cell} ${kind}`,
+        {
+          lines: found.length,
+          quoted: found.some((line) => strings(line).some((text) => text.includes(plain(value)))),
+          clean: found.every((line) => strings(line).every((text) => !CONTROL.test(text))),
+        },
+      ]
+    }),
+  )
+
+const expected = (first: number) =>
+  Object.fromEntries(cells(first).map(([cell, kind]) => [`${cell} ${kind}`, { lines: 1, quoted: true, clean: true }]))
+
+/** Starts the server of one door row with its log lines captured, and makes the two calls of every row. */
+const door = (first: number, setup: (root: string) => Setup | Effect.Effect<Setup>) =>
+  Effect.gen(function* () {
+    const lines: Line[] = []
+    const result = yield* logged(
+      lines,
+      Effect.gen(function* () {
+        const scratch = (yield* tmpdirScoped()).path
+        const given = setup(scratch)
+        const s = yield* runner(Effect.isEffect(given) ? yield* given : given)
+        return yield* decided(s, held)
+      }),
+    )
+    expect({ calls: result, cells: reported(lines, first) }).toEqual({
+      calls: { held: "refused", free: "ran" },
+      cells: expected(first),
+    })
+  })
+
+describe("permissions-17 test 7: each bad entry is reported once and costs only itself", () => {
+  // Mutation: decode the object as a whole (one bad entry drops it). Every row then runs `echo held`, and E2 and its
+  // siblings name `permissions` and not their entry.
+  it.live("user document (E1 to E7)", () => door(1, () => ({ user: { ...shell, permissions: lists } })))
+
+  it.live("project document (E8 to E14)", () => door(8, () => ({ user: shell, project: { permissions: lists } })))
+
+  it.live("ORBIT_CONFIG_CONTENT (E15 to E21)", () =>
+    door(15, () => ({
+      user: shell,
+      replace: [Config.node.replace(Config.configured({ content: JSON.stringify({ permissions: lists }) }))],
+    })),
+  )
+
+  // An inline `--settings` value reaches the server as the flag-scope content, merged into ORBIT_CONFIG_CONTENT
+  // (`ConfigOverlay.build`), which the row above covers. A `--settings` file, and ORBIT_CONFIG, reach it as the file the
+  // flag scope reads, so this row covers that door.
+  it.live("--settings file and ORBIT_CONFIG (E22 to E28)", () =>
+    door(22, (scratch) =>
+      Effect.promise(async () => {
+        const file = path.join(scratch, "settings.json")
+        await fs.writeFile(file, JSON.stringify({ permissions: lists }))
+        return { user: shell, replace: [Config.node.replace(Config.configured({ file }))] }
+      }),
+    ),
+  )
+
+  it.live("agent Markdown (E29 to E35)", () =>
+    door(29, () => ({
+      user: shell,
+      agent: "checker",
+      files: {
+        "repo/.orbit/agents/checker.md": `---\ndescription: checker\nmode: primary\npermissions: ${JSON.stringify(lists)}\n---\nCheck.\n`,
+      },
+    })),
+  )
+
+  // §2.2, N14: the keys of another product's object that Orbit takes under its own names are reported, each once,
+  // naming Orbit's key, and the lists beside them still load. Mutation: drop the unsupported-key report.
+  it.live("N14: defaultMode, additionalDirectories and disableBypassPermissionsMode name Orbit's keys", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const result = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* runner({
+            user: {
+              ...shell,
+              permissions: {
+                deny: ["Bash(echo held)"],
+                defaultMode: "plan",
+                additionalDirectories: ["/elsewhere"],
+                disableBypassPermissionsMode: "disable",
+              },
+            },
+          })
+          return yield* decided(s, held)
+        }),
+      )
+      const names = (key: string, orbit: string) => {
+        const found = at(lines, `permissions.${key}`)
+        return { lines: found.length, names: found.some((line) => strings(line).some((text) => text.includes(orbit))) }
+      }
+      expect({
+        calls: result,
+        defaultMode: names("defaultMode", "permission_mode"),
+        additionalDirectories: names("additionalDirectories", "additional_directories"),
+        disableBypassPermissionsMode: names("disableBypassPermissionsMode", "managed.disable_bypass_permissions"),
+      }).toEqual({
+        calls: { held: "refused", free: "ran" },
+        defaultMode: { lines: 1, names: true },
+        additionalDirectories: { lines: 1, names: true },
+        disableBypassPermissionsMode: { lines: 1, names: true },
+      })
+    }),
+  )
+})
+
+/** Waits until the session agent holds a native rule of `action` for `resource` with `effect`. */
+const holds = (s: Runner, action: string, resource: string, effect: PermissionSchema.Effect, agent = "build") =>
+  s.inLocation(
+    Agent.Service.use((agents) =>
+      agents.resolve(agent).pipe(
+        Effect.map((found) =>
+          (found?.permissions ?? []).some(
+            (item) =>
+              item.action === action &&
+              item.resource === resource &&
+              item.effect === effect &&
+              item.origin?.syntax === "native",
+          ),
+        ),
+        Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("30 seconds"),
+        Effect.orDie,
+      ),
+    ),
+  )
+
+describe("permissions-17 test 8: the canonical config keeps a Ruleset", () => {
+  // R0, the oracle: a legacy array document decides as it does today. It is read against N1 and N2.
+  it.live("R0 control: a legacy array's Bash git push * deny refuses git push", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({ user: { ...shell, permissions: [rule("Bash", "git push *", "deny")] } })
+      expect(yield* decidedEach(s, [bash("push", "git push origin main"), bash("status", "git status")])).toEqual({
+        push: "refused",
+        status: "ran",
+      })
+    }),
+  )
+
+  // A document's object normalizes to rules with `origin.syntax: "native"` that name the document, and the canonical
+  // config's `permissions` is still a `Permission.Ruleset`, so the protocol does not change.
+  it.live("an object-form document loads as rules in the native syntax, in a Ruleset", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({ user: { ...shell, permissions: { deny: ["Bash(npm run danger)"] } } })
+      const document = path.join(s.config, "orbit.json")
+      yield* holds(s, "Bash", "npm run danger", "deny")
+      const agent = yield* s.inLocation(Agent.Service.use((agents) => agents.resolve("build")))
+      expect(agent?.permissions).toContainEqual({
+        action: "Bash",
+        resource: "npm run danger",
+        effect: "deny",
+        origin: expect.objectContaining({ source: "config", scope: "user", syntax: "native" }),
+      })
+      const entries = yield* s.inLocation(Config.Service.use((config) => config.entries()))
+      const user = entries.find((entry) => entry.type === "document" && entry.path === document)
+      expect(user?.type === "document" && Array.isArray(user.info.permissions)).toBe(true)
+    }),
+  )
+
+  // N1. Mutation: emit `toRuleset` as deny, ask, allow (the floor's last match then lets the allow decide): `npm run
+  // danger` then runs.
+  it.live("N1: an allow of npm run * and a deny of npm run danger: build runs and danger is refused", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        user: { ...shell, permissions: { allow: ["Bash(npm run *)"], deny: ["Bash(npm run danger)"] } },
+      })
+      expect(yield* decidedEach(s, [bash("build", "npm run build"), bash("danger", "npm run danger")])).toEqual({
+        build: "ran",
+        danger: "refused",
+      })
+    }),
+  )
+
+  // N2. Same mutation: `git push` then runs under the allow of `git *`.
+  it.live("N2: an allow of git * and an ask of git push:*: git push asks and git status runs", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        user: { ...shell, permissions: { allow: ["Bash(git *)"], ask: ["Bash(git push:*)"] } },
+      })
+      expect(yield* decidedEach(s, [bash("push", "git push origin main"), bash("status", "git status")])).toEqual({
+        push: "asked",
+        status: "ran",
+      })
+    }),
+  )
+
+  // R1: a list written between two steps decides from the next check. Step 1 ran under no rule; the person's document is
+  // rewritten to the object form and the config reads it again; step 2 is refused. Step 1's result stays as it was.
+  it.live("R1: a list written between steps refuses the next step's call", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({ user: shell })
+      const first = yield* decided(s, [bash("first", "git push --dry-run")])
+      yield* Effect.promise(() =>
+        fs.writeFile(
+          path.join(s.config, "orbit.json"),
+          JSON.stringify({ ...shell, permissions: { deny: ["Bash(git push:*)"] } }),
+        ),
+      )
+      const loaded = yield* s.inLocation(Config.Service.use(Effect.succeed))
+      if (loaded.reload === undefined) return yield* Effect.die(new Error("the Location's config cannot reload"))
+      yield* loaded.reload()
+      yield* holds(s, "Bash", "git push:*", "deny")
+      const second = yield* decided(s, [bash("second", "git push --dry-run")])
+      expect({ first, second }).toEqual({ first: { first: "ran" }, second: { second: "refused" } })
+    }),
+  )
+
+  // N16: native `agents.<id>.permissions` entries join that agent's list after its built-in rules, as legacy entries do,
+  // so the agent's allow of a `.env` file lifts the built-in `.env` ask; a top-level ask of the same document is a list of
+  // its own and still asks. Control: a `.env` file nothing allows still asks. Mutation: give native agent entries a list
+  // of their own (the allow then no longer lifts the built-in ask, and config/.env asks).
+  it.live("N16: an agent entry's native allow lifts the built-in .env ask, and a top-level ask still holds", () =>
+    Effect.gen(function* () {
+      const names = ["repo/config/.env", "repo/secret/.env", "repo/other/.env"]
+      const s = yield* runner({
+        user: shell,
+        files: tokenFiles(names),
+        project: {
+          permissions: { ask: ["Read(secret/.env)"] },
+          agents: { build: { permissions: { allow: ["Read(config/.env)", "Read(secret/.env)"] } } },
+        },
+      })
+      expect(
+        yield* decidedEach(s, [
+          readAt("config", s.root, names[0]!),
+          readAt("secret", s.root, names[1]!),
+          readAt("other", s.root, names[2]!),
+        ]),
+      ).toEqual({ config: "ran", secret: "asked", other: "asked" })
+    }),
+  )
+})

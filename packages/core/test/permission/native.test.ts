@@ -1,0 +1,372 @@
+import { describe, expect, setDefaultTimeout } from "bun:test"
+import path from "path"
+import { Effect, Layer } from "effect"
+import { WebSearch } from "@orbit/core/websearch"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+import { testEffect } from "../lib/effect"
+import { readAt, tokenFiles, type Call } from "../lib/path-rules"
+import { done, requestText, rule, runner, toolNames, type Setup } from "../lib/permission-runner"
+import { at, bash, decidedEach, denied, logged, script, strings, type Line } from "../lib/native-rules"
+
+// permissions-17 tests 4, 5, 6 and 8a (§2.3, §2.4, §2.5, §2a B, §4.0 N4 to N9, §4.3): each family of native rules
+// matches as the reference does, MCP rules name a server and a tool, and rules name tools exactly. Every row drives the
+// runner: the rules come from a config document the loader reads, a prompt is admitted through `Session.prompt`, the
+// scripted model makes the calls, and the real `SessionRunner`, tools and `Permission` decide them. The session shell is
+// bash on every platform, so a `Bash` rule is matched as a bash command; the PowerShell rows set PowerShell. Calls that
+// may ask, or whose command may fail and so cancel its siblings, go in steps of their own (`decidedEach`).
+
+const it = testEffect(Layer.empty)
+
+// Each row starts a server over a new git repository and runs its calls through the runner.
+setDefaultTimeout(CORE_STALL_LIMIT)
+
+const shell = { shell: "bash" }
+const pwsh = Bun.which("pwsh")
+
+/** A server whose person's document holds `permissions` as written, with the bash shell. */
+const withRules = (permissions: unknown, setup: Setup = {}) =>
+  runner({ ...setup, user: { ...shell, ...setup.user, permissions } })
+
+describe("permissions-17 test 4: each family matches as the reference does", () => {
+  // Shell (§2.3, D7): exact text, `prefix:*` (the prefix alone, or the prefix, a space and more), a wildcard where `\*`
+  // is a literal star, and a single trailing ` *` that also matches nothing after the space. Case counts. Mutation: make
+  // Bash case-insensitive (`echo loud` is then refused).
+  it.live("N8: Bash rules: prefix:*, a wildcard, an escaped star, a trailing space-star, and case", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({
+        deny: ["Bash(npm:*)", "Bash(git * main)", "Bash(echo \\*)", "Bash(ls *)", "Bash(echo LOUD)"],
+      })
+      expect(
+        yield* decidedEach(s, [
+          bash("npm", "npm"),
+          bash("npm-more", "npm --version"),
+          bash("npmx", "npmx"),
+          bash("git-main", "git log main"),
+          bash("git", "git log"),
+          bash("star", "echo *"),
+          bash("word", "echo starred"),
+          bash("ls", "ls"),
+          bash("ls-more", "ls -a"),
+          bash("lsx", "lsx"),
+          bash("loud", "echo LOUD"),
+          bash("quiet", "echo loud"),
+        ]),
+      ).toEqual({
+        npm: "refused",
+        "npm-more": "refused",
+        npmx: "ran",
+        "git-main": "refused",
+        git: "ran",
+        star: "refused",
+        word: "ran",
+        ls: "refused",
+        "ls-more": "refused",
+        lsx: "ran",
+        loud: "refused",
+        quiet: "ran",
+      })
+    }),
+  )
+
+  // PowerShell (§2.3, D8): the same forms, case ignored on every platform, for a `PowerShell` rule and for a `Bash` rule
+  // of a command that runs in PowerShell. Mutation: make PowerShell case-sensitive (the lower-case rows then run on
+  // Linux and macOS). Needs PowerShell 7 (`pwsh`): skipped with that reason where it is absent; CI's Linux image has it.
+  ;(pwsh ? it.live : it.live.skip)(
+    "N9: PowerShell rules ignore case (needs pwsh)",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: { shell: "pwsh", permissions: { deny: ["PowerShell(Write-Output LOUD)", "Bash(Write-Output SHOUT)"] } },
+        })
+        const call = (id: string, command: string): Call => ({
+          id,
+          name: "PowerShell",
+          input: { command, description: "check" },
+        })
+        expect(
+          yield* decidedEach(s, [
+            call("exact", "Write-Output LOUD"),
+            call("folded", "write-output loud"),
+            call("bash-folded", "write-output shout"),
+            call("other", "Write-Output quiet"),
+          ]),
+        ).toEqual({ exact: "refused", folded: "refused", "bash-folded": "refused", other: "ran" })
+      }),
+    CORE_STALL_LIMIT * 2,
+  )
+
+  // WebSearch (D13): the exact query. A local provider answers, so nothing reaches the network.
+  it.live("WebSearch rules match the exact query", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny: ["WebSearch(orbit release notes)"] })
+      yield* s.inLocation(
+        WebSearch.Service.use((websearch) =>
+          websearch.transform((editor) => {
+            const id = WebSearch.ID.make("local")
+            editor.add({ id, name: "Local", execute: () => Effect.succeed([]) })
+            editor.default.set(id)
+          }),
+        ),
+      )
+      const search = (id: string, query: string): Call => ({ id, name: "WebSearch", input: { query } })
+      expect(
+        yield* decidedEach(s, [
+          search("exact", "orbit release notes"),
+          search("longer", "orbit release notes 2026"),
+          search("case", "Orbit Release Notes"),
+        ]),
+      ).toEqual({ exact: "refused", longer: "ran", case: "ran" })
+    }),
+  )
+
+  // Agent (D13): the exact agent id.
+  it.live("Agent rules match the exact agent", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny: ["Agent(explore)"] })
+      const start = (id: string, agent: string): Call => ({
+        id,
+        name: "Agent",
+        input: { agent, description: "look", prompt: "Look around." },
+      })
+      expect(yield* decidedEach(s, [start("explore", "explore"), start("general", "general")])).toEqual({
+        explore: "refused",
+        general: "ran",
+      })
+    }),
+  )
+
+  // Skill (D13): the exact name or `name:*` as a prefix, a leading `/` in the rule ignored.
+  it.live("Skill rules match the exact name, a name:* prefix, and ignore a leading slash", () =>
+    Effect.gen(function* () {
+      const skill = (name: string) => `---\nname: ${name}\ndescription: ${name} skill\n---\n${name} body\n`
+      const s = yield* withRules(
+        { deny: ["Skill(/first-skill)", "Skill(sec:*)"] },
+        {
+          files: {
+            "config/skills/first-skill/SKILL.md": skill("first-skill"),
+            "config/skills/second-skill/SKILL.md": skill("second-skill"),
+            "config/skills/third-skill/SKILL.md": skill("third-skill"),
+          },
+        },
+      )
+      const load = (id: string): Call => ({ id, name: "Skill", input: { id } })
+      expect(yield* decidedEach(s, [load("first-skill"), load("second-skill"), load("third-skill")])).toEqual({
+        "first-skill": "refused",
+        "second-skill": "refused",
+        "third-skill": "ran",
+      })
+    }),
+  )
+
+  // Tool name (§2.3): a rule with no content names the whole tool, matched by equality with its case. A whole-tool deny
+  // leaves the tool out of the step (`Permission.hidden`), so the call names a tool that is not there.
+  it.live("a rule with no content denies the whole tool and no other", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny: ["Glob"] })
+      expect(
+        yield* decidedEach(s, [
+          { id: "glob", name: "Glob", input: { pattern: "*.md" } },
+          { id: "grep", name: "Grep", input: { pattern: "nothing-here" } },
+        ]),
+      ).toEqual({ glob: "hidden", grep: "ran" })
+    }),
+  )
+
+  // Other (§2.3): any other tool's content is the exact resource text, never a wildcard.
+  it.live("another tool's rule matches its resource text exactly", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules({ deny: ["Grep(TODO*)"] })
+      expect(
+        yield* decidedEach(s, [
+          { id: "exact", name: "Grep", input: { pattern: "TODO*" } },
+          { id: "widened", name: "Grep", input: { pattern: "TODO-later" } },
+        ]),
+      ).toEqual({ exact: "refused", widened: "ran" })
+    }),
+  )
+})
+
+const named = path.join(import.meta.dir, "..", "fixture", "mcp-named.ts")
+/**
+ * Server `a` with tool `b_c` and server `a_b` with tool `c`: both join to the action `a_b_c`. The tool registry keys a
+ * tool by that joined name too, so the two cannot be registered by one server at once (the later replaces the earlier):
+ * each twin runs in a server of its own, under the same rules, and the rule must tell them apart by its identity alone.
+ */
+const twins = {
+  a: { server: { type: "local", command: [process.execPath, named, "a", "b_c"], codemode: true }, tool: "b_c" },
+  a_b: { server: { type: "local", command: [process.execPath, named, "a_b", "c"], codemode: true }, tool: "c" },
+} as const
+
+/** What `permissions` do to each twin's tool, called through Code Mode in a server that has only that twin. */
+const callTwins = (permissions: unknown) =>
+  Effect.forEach(Object.entries(twins), ([name, twin]) =>
+    Effect.gen(function* () {
+      const s = yield* runner({ user: { ...shell, mcp: { servers: { [name]: twin.server } }, permissions } })
+      yield* s.registered(twin.tool)
+      const id = `${name}.${twin.tool}`
+      const result = yield* decidedEach(s, [script(id, `return await tools.${id}({})`, "MCP-RAN")])
+      return [id, denied(result[id]!)] as const
+    }),
+  ).pipe(Effect.map(Object.fromEntries))
+
+describe("permissions-17 test 5: MCP rules use the server and tool (decision 6, D12)", () => {
+  // N6. A rule that keeps a call from running may refuse it or leave the tool out of the Code Mode catalog (a server
+  // deny hides its tools, test 8a); either is `denied`. Mutation: match native MCP rules on the joined action (`a_b_c`):
+  // `mcp__a` and `mcp__a_b__c` then deny both twins.
+  it.live("N6: mcp__a and mcp__a__* deny server a's tool and not server a_b's", () =>
+    Effect.gen(function* () {
+      expect({
+        whole: yield* callTwins({ deny: ["mcp__a"] }),
+        star: yield* callTwins({ deny: ["mcp__a__*"] }),
+      }).toEqual({
+        whole: { "a.b_c": "denied", "a_b.c": "ran" },
+        star: { "a.b_c": "denied", "a_b.c": "ran" },
+      })
+    }),
+  )
+
+  it.live("N6: mcp__a_b__c denies server a_b's tool c and not server a's tool b_c", () =>
+    Effect.gen(function* () {
+      expect(yield* callTwins({ deny: ["mcp__a_b__c"] })).toEqual({ "a.b_c": "ran", "a_b.c": "denied" })
+    }),
+  )
+
+  // The legacy joined action keeps its ambiguity, pinned and named in the upgrade note: `a_*` covers both servers.
+  it.live("N6 control: a legacy a_* deny denies both", () =>
+    Effect.gen(function* () {
+      expect(yield* callTwins([rule("a_*", "*", "deny")])).toEqual({ "a.b_c": "denied", "a_b.c": "denied" })
+    }),
+  )
+})
+
+describe("permissions-17 test 6: rules name tools exactly (FU-M2-097, §2.4, §2.5)", () => {
+  // N4: `READ(x)` and `bash` are reported with the name they mean and match nothing; `read(x)`, an old Orbit name, is
+  // `Read(x)`. The project document anchors the relative patterns at the project. Mutation: compare native tool names
+  // ignoring case (`READ(secret.txt)` and `bash` then refuse).
+  it.live("N4: READ(x) and bash are reported and match nothing; read(x) is Read(x)", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const names = ["repo/secret.txt", "repo/public.txt"]
+      const result = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* runner({
+            user: shell,
+            files: tokenFiles(names),
+            project: { permissions: { deny: ["READ(secret.txt)", "bash", "read(public.txt)"] } },
+          })
+          return yield* decidedEach(s, [
+            readAt("upper", s.root, names[0]!),
+            bash("lower", "echo lower"),
+            readAt("old", s.root, names[1]!),
+          ])
+        }),
+      )
+      const report = (index: number, means: string) => {
+        const found = at(lines, `permissions.deny.${index}`)
+        return { lines: found.length, means: found.some((line) => strings(line).some((text) => text.includes(means))) }
+      }
+      expect({
+        calls: result,
+        upper: report(0, "Read"),
+        lower: report(1, "Bash"),
+        old: report(2, "Read").lines,
+      }).toEqual({
+        calls: { upper: "ran", lower: "ran", old: "refused" },
+        upper: { lines: 1, means: true },
+        lower: { lines: 1, means: true },
+        old: 0,
+      })
+    }),
+  )
+
+  // N5: a legacy allow names its action with its case on every platform. The base's `task*` allow covered `TaskOutput`
+  // on Windows only; TaskOutput asks nothing, so the row is the same allow of a tool that a rule asks for: in one list,
+  // `Glob * ask` then `GLOB * allow` leaves Glob asked, and `Grep * ask` then `Grep * allow` (its own case) allows Grep.
+  // The Glob row fails on the base on Windows, where the allow folded case. Mutation: restore the case-folding action
+  // match for allows on win32 (the Glob row then runs, on the Windows job).
+  it.live("N5: a legacy allow is matched with its case on every platform", () =>
+    Effect.gen(function* () {
+      const s = yield* withRules([
+        rule("Glob", "*", "ask"),
+        rule("GLOB", "*", "allow"),
+        rule("Grep", "*", "ask"),
+        rule("Grep", "*", "allow"),
+      ])
+      expect(
+        yield* decidedEach(s, [
+          { id: "glob", name: "Glob", input: { pattern: "*.md" } },
+          { id: "grep", name: "Grep", input: { pattern: "nothing-here" } },
+        ]),
+      ).toEqual({ glob: "asked", grep: "ran" })
+    }),
+  )
+
+  // N5: a legacy deny or ask still matches with case ignored, so it may over-match, and a match found only that way is
+  // reported once, naming the rule's action as written (`Shell`) and the spelling it matched (`shell`). The deny names
+  // one command, so the tool stays offered and the call itself is refused. Control: a command it does not name runs.
+  // Mutation: drop the report (on Windows, where the base already folded case, the row then fails on its count).
+  it.live("N5: a legacy Shell deny still refuses, with one report", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const result = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* withRules([rule("Shell", "echo shout", "deny")])
+          return yield* decidedEach(s, [bash("shout", "echo shout"), bash("quiet", "echo quiet")])
+        }),
+      )
+      const reports = lines.filter((line) =>
+        strings(line).some((text) => /\bShell\b/.test(text) && /\bshell\b/.test(text)),
+      )
+      expect({ calls: result, reports: reports.length }).toEqual({
+        calls: { shout: "refused", quiet: "ran" },
+        reports: 1,
+      })
+    }),
+  )
+})
+
+describe("permissions-17 test 8a: a server deny hides its tools (N7, ownership row 24)", () => {
+  // Server `a` offers `lookup` directly and sends instructions; server `a_b` offers `other`. A native `mcp__a` deny
+  // hides every tool of server `a` from the next step's request, and its instructions with them, and leaves server
+  // `a_b`'s tool. Control: with no deny both tools and the instructions are offered. Mutation: leave the server forms
+  // out of `Permission.hidden` (`a_lookup` and the instructions are then offered).
+  const servers = {
+    a: {
+      type: "local",
+      command: [process.execPath, named, "a", "lookup", "SERVER A INSTRUCTIONS MARKER"],
+      codemode: false,
+    },
+    a_b: { type: "local", command: [process.execPath, named, "a_b", "other"], codemode: false },
+  }
+  const look = (permissions: unknown) =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        user: { ...shell, mcp: { servers }, ...(permissions === undefined ? {} : { permissions }) },
+      })
+      yield* s.registered("lookup", "other")
+      const before = (yield* s.requests).length
+      yield* s.push(done(`look-${before}`))
+      yield* s.prompt("look")
+      const request = (yield* s.requests)[before]
+      const names = toolNames(request)
+      return {
+        a: names.includes("a_lookup"),
+        a_b: names.includes("a_b_other"),
+        instructions: requestText(request).includes("SERVER A INSTRUCTIONS MARKER"),
+      }
+    })
+
+  it.live("control: with no deny both servers' tools and server a's instructions are offered", () =>
+    Effect.gen(function* () {
+      expect(yield* look(undefined)).toEqual({ a: true, a_b: true, instructions: true })
+    }),
+  )
+
+  it.live("N7: a native mcp__a deny hides server a's tools and instructions and not server a_b's", () =>
+    Effect.gen(function* () {
+      expect(yield* look({ deny: ["mcp__a"] })).toEqual({ a: false, a_b: true, instructions: false })
+    }),
+  )
+})
