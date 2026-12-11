@@ -523,7 +523,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
               Flag.atLeast(0),
             ),
             auto: Flag.boolean("auto").pipe(
-              Flag.withDescription("Run agents that take the run's default in the bypass permission mode"),
+              Flag.withDescription("Run the agents that set permissions to auto, or set none, in the bypass permission mode"),
               Flag.withDefault(false),
             ),
             model: Flag.string("model").pipe(
@@ -547,7 +547,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
             ...TrustParams,
             run: Argument.string("run").pipe(Argument.withDescription("Run ID")),
             auto: Flag.boolean("auto").pipe(
-              Flag.withDescription("Run agents that take the run's default in the bypass permission mode"),
+              Flag.withDescription("Run the agents that set permissions to auto, or set none, in the bypass permission mode"),
               Flag.withDefault(false),
             ),
             model: Flag.string("model").pipe(

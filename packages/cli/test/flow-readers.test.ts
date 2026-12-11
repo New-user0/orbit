@@ -550,6 +550,20 @@ test("a share refusal is marked as reported, and any other failure of the store 
   expect(await Effect.runPromise(refuseShares(Effect.fail(own), { format: "json" }).pipe(Effect.flip))).toBe(own)
 })
 
+// clients-ux-52-p2 (class 13): the root guard's stop before the first node (`EnvironmentStop`) goes through the same
+// door in this process, so its branch runs under this process's coverage too; the line, the JSON error and the exit
+// status are pinned through the real `orb flow run --auto` and `orb eval --auto --format json` in flow.test.ts (T4).
+// Mutation: leave `EnvironmentStop` out of `refuseShares`, and the stop goes on as it was, unmarked.
+test("a root guard stop is marked as reported, as a share refusal is", async () => {
+  const { EnvironmentStop } = await import("@orbit/flow")
+  for (const format of ["json", undefined]) {
+    const stop = new EnvironmentStop()
+    const reported: unknown = await Effect.runPromise(refuseShares(Effect.fail(stop), { format }).pipe(Effect.flip))
+    expect({ format, reported: reported instanceof Error && reported !== stop }).toEqual({ format, reported: true })
+    expect({ format, marker: (reported as Record<string, unknown>)[errorReported] }).toEqual({ format, marker: false })
+  }
+})
+
 test("a local workflow, a local suite and a local run store are still read (control)", async () => {
   const project = path.join(root, "local-copies")
   await fs.mkdir(project, { recursive: true })

@@ -94,8 +94,8 @@ at all, when the workflow or suite brings code, commands, approvals or agents th
   front of them, and a fresh clone can bring such a file. The refusal lists the commands it found. A file that defines
   none, such as a `verify` node whose `checks` are empty, runs as before. `orb flow replay` is not stopped for commands,
   because a replay answers every check from the recording and runs none.
-- **A YAML workflow that sets `permissions: auto`** on an agent or verify node, or on a member of a team. A run then
-  starts that node's session in the bypass permission mode, which lets through the questions that no rule wrote, so
+- **A YAML workflow that sets `permissions: auto`** on an agent or verify node, or on a member of a team. A run with
+  `--auto` then starts that node's session in the bypass permission mode, which lets through the questions that no rule wrote, so
   the file would choose bypass for you; see [Permissions](#permissions). The refusal lists each such node, a team
   member as `team/member`, with the value as written. A value that is a template, such as `{{plan.text}}`,
   counts as well, because it is filled in when the node starts and an agent's reply can say `auto`. `--auto` is your
@@ -203,7 +203,7 @@ output: merge
   workflow that has one is not run until the folder is trusted or `--trust` is passed, and the refusal lists the
   commands; see the note under the `orb flow` commands above.
 - `permissions: auto` on an agent node, a verify node or a member of a team runs that node's session in the bypass
-  permission mode; see [Permissions](#permissions). A workflow that sets it is not run in a folder that is not trusted
+  permission mode in a run with `--auto`; see [Permissions](#permissions). A workflow that sets it is not run in a folder that is not trusted
   either, and the refusal lists the nodes.
 - `agent` on an agent node, a verify node, the `judge` of a verify node or a member of a team runs it as one of your
   agents, with that agent's rules. A workflow that names one is not run in a folder that is not trusted either, and the
@@ -246,17 +246,21 @@ With `onError: "fail"` (the default) a failed node fails the run, after its para
 A run is unattended. When an agent asks to do something that needs approval, the run rejects it and tells the agent
 to continue without it (`permissions: "reject"`, the default). The run never approves a request itself.
 
-Use `permissions: "auto"` on a node, or `--auto` on `orb flow run`, `orb flow resume` or `orb eval`, to start the
-node's session in the bypass permission mode. Bypass lets through the questions that no rule wrote, such as the one
+Pass `--auto` on `orb flow run`, `orb flow resume` or `orb eval` to start in the bypass permission mode the sessions of
+the nodes that set `permissions: "auto"` and of those that set no `permissions`. A node that sets `"reject"` stays in
+the default mode. Without `--auto` no node starts in bypass, whatever the file says: a node that sets `"auto"` runs in
+the default mode, its requests are rejected, and the run ends with one line on stderr that names each such node that
+ran a session in default in that run (not one a resume reuses from an earlier run) and says to run with `--auto`. Bypass lets through the questions that no rule wrote, such as the one
 for a folder outside the project. A request that bypass still asks about, such as one that your own `ask` rules lead
 to, reaches the run and is rejected, and the agent is told that the action needs permission even though
 the node skips permission prompts. Rules you configured as `deny` stay denied either way. The judge of a verify node
 never runs in bypass.
 
-When the server's settings or its organization's policy turn bypass off, an `auto` node's session starts in the mode it
-would have had without `auto`, and each request it makes is rejected with feedback that names that policy. The first
-time that happens in a run, the run prints one line on stderr that says so. Any other refusal of bypass, such as a
-server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the server's reason.
+The server can refuse bypass: its settings or its organization's policy can turn it off, and a server that runs as root
+outside Windows without `ORBIT_SANDBOXED=1` refuses it as well. A run with `--auto` in which a node would start in bypass
+reads before its first node whether the server would refuse it, so that a root server stops the run before any node
+runs. A workflow module or an eval suite cannot be read before it runs, so any run of one with `--auto` reads it. What
+the run does for each refusal is in the table under [When the server refuses bypass](#when-the-server-refuses-bypass).
 
 `permissions` is exactly `"reject"` or `"auto"`. Any other value (another word, another case, an empty string, a
 number, a list, or `permissions:` with nothing after it) fails with one line that names the node and the value, as soon
@@ -272,8 +276,9 @@ whatever was asked in between. A resumed run that continues a team member's sess
 left waiting on that session or on one of its subagents, so the member's next turn does not wait for an answer
 forever.
 
-A node's own `permissions` wins over `--auto`. A node that is set to `auto` gets done, without asking, whatever only
-the questions nobody wrote would have stopped. So a workflow file that you did not write could choose bypass for you,
+A node's own `reject` wins over `--auto`, and a node's own `auto` takes effect only with `--auto`. In a run with
+`--auto`, a node that is set to `auto` gets done, without asking, whatever only the questions nobody wrote would have
+stopped. So a workflow file that you did not write chooses which of its nodes your `--auto` puts in bypass,
 and a folder that is not trusted is stopped from running one that sets `permissions: "auto"` on an agent or
 verify node, or on a member of a team, until the folder is trusted or `--trust` is passed. The refusal lists each such
 node, a team member as `team/member`. A `permissions` that is a template, such as `{{plan.text}}`, is listed as well,
@@ -305,6 +310,25 @@ note under the `orb flow` commands above.
 
 In a folder that you trust, the file still chooses. If some of your agents have wider rules than the rest, look at the
 `agent` and `judge` entries of a workflow or suite that you did not write before you trust the folder that holds it.
+
+### When the server refuses bypass
+
+Each row is how the server answers for an `auto` node of a run with `--auto`: the read before the first node
+(`config.effective`, whose `permissions.bypass_reason` says why bypass is off) and the create of the node's session in
+bypass. `orb flow run`, `orb flow resume` and `orb eval` print the run's lines on stderr. The test "the refusal table in
+docs/flow.md" in `packages/flow/test/permissions.test.ts` drives the runner with every answer of every row and checks
+each row against what the run did; the last column names the other tests that pin the row.
+
+| Case | The server answers | The run | Pinned by |
+| --- | --- | --- | --- |
+| Bypass allowed | The read gives no reason, and the create starts the session in bypass. | Starts the node's session in bypass, and says once a run that its `auto` nodes skip permission prompts. | `packages/flow/test/permissions.test.ts` "the server starts it in bypass"; `packages/cli/test/flow.test.ts` "control: no policy" |
+| Policy | The create is refused with a 403 `managed`, as the server's settings or its organization's policy turn bypass off. The read gives `managed`, or fails. | Starts the node's session again in default, prints the managed notice once a run, and rejects the node's asks with feedback that names the policy. | `packages/flow/test/permissions.test.ts` "policy turns bypass off", "policy keeps every auto node out of bypass"; `packages/cli/test/flow.test.ts` "managed disable_bypass_permissions" |
+| A 403 whose reason this build does not know | The create is refused with a 403 whose reason this build does not know, as a newer server's can be. The read gives that reason. | Starts the node's session again in default, prints the managed notice once a run, and rejects the node's asks with feedback that names the policy. | `packages/flow/test/permissions.test.ts` "a 403 gives a reason this build does not know", "a reason this build does not know, with auto"; `packages/cli/test/flow.test.ts` "a reason this build does not know" |
+| Root | The read gives `environment`: the server runs as root outside Windows without `ORBIT_SANDBOXED=1`. | Stops before its first node, with no session, and prints one line that names `ORBIT_SANDBOXED=1`. The command exits with status 1, and `orb eval --format json` also prints the error of type `environment` on stdout. | `packages/flow/test/permissions.test.ts` "the root guard, with auto", "a file-written auto with --auto"; `packages/cli/test/flow.test.ts` "the root guard stops the run before its first node", "the root guard stops the eval with a typed JSON error" |
+| A 400 | The read gives no reason, and the create is refused with a 400, whatever its reason: `environment`, `unsupported`, `managed` or one this build does not know. | Runs the nodes before it, and fails the node with the server's reason. | `packages/flow/test/permissions.test.ts` "the server runs as root outside a sandbox", "a refusal that is not the 403 names managed" |
+| A 403 for a reason that is not policy | The read gives no reason, and the create is refused with a 403 `not_allowed`, `environment` or `unsupported`. | Runs the nodes before it, and fails the node with the server's reason. | `packages/flow/test/permissions.test.ts` "the session was not given bypass", "a 403 names the root guard's reason", "a 403 names the reason a mode is not supported" |
+| An older server | The read gives no `bypass_reason`, as a server too old to give one does, or fails, so a root server refuses only at the create, with a 400 `environment`. | Runs the nodes before it, and fails the node with the server's reason. | `packages/flow/test/permissions.test.ts` "a server too old to give a reason, with auto", "a read that fails, with auto" |
+| A timeout | The read, or the create, does not answer. | Waits for the answer: neither call has a deadline, and a node's `timeout` counts only from its prompt. | `packages/flow/test/permissions.test.ts` "the refusal table in docs/flow.md" |
 
 ## Resume
 

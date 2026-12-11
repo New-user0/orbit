@@ -71,8 +71,8 @@ export async function suiteCommands(file: string) {
  * `team/member`, with the value as written. That decides for the user what the user would otherwise be asked, as `--auto`
  * does when the user passes it, so a file that brings it needs the same care as a command. A value that is a
  * template counts as well: `{{node.text}}` is filled in when the node starts, and the reply of an agent can say `auto`.
- * These are the only places `execute` in `yaml.ts` hands `permissions` on, and the runner asks for bypass for `auto` and
- * nothing else. Asked before `loadWorkflow` like `workflowCommands`, which it reads and validates
+ * These are the only places `execute` in `yaml.ts` hands `permissions` on, and the runner asks for bypass for `auto`, only
+ * in a run with `--auto`, and for nothing else. Asked before `loadWorkflow` like `workflowCommands`, which it reads and validates
  * as that does, and for the same reason only a YAML file is read: what a module passes on is known only once it runs.
  */
 export async function workflowApprovals(file: string) {
@@ -83,6 +83,25 @@ export async function workflowApprovals(file: string) {
     if (type === "agent" || type === "verify") return approving(node.id, node.permissions)
     if (type === "team")
       return members(node).flatMap(([name, member]) => approving(`${node.id}/${name}`, member?.permissions))
+    return []
+  })
+}
+
+/**
+ * The nodes of the YAML workflow in `file` whose sessions a run with `--auto` can start in bypass: each that
+ * `workflowApprovals` lists, and each agent or verify node and each team member that sets no `permissions`, which takes
+ * the run's `auto`. A run without `--auto` starts none in bypass. The runner reads this before its first node to decide
+ * whether it has to learn first that the server refuses bypass as root (`RunOptions.bypass`). Undefined for a module,
+ * whose nodes are known only once it runs.
+ */
+export async function workflowBypass(file: string) {
+  if (!isYaml(file)) return undefined
+  const nodes = validate((await read(file, "Workflow file")) as Spec, file)
+  return [...nodes.values()].flatMap((node) => {
+    const type = node.type ?? "agent"
+    if (type === "agent" || type === "verify") return inheriting(node.id, node.permissions)
+    if (type === "team")
+      return members(node).flatMap(([name, member]) => inheriting(`${node.id}/${name}`, member?.permissions))
     return []
   })
 }
@@ -201,6 +220,12 @@ function choosing(id: unknown, source: unknown, fields: ReadonlyArray<string>) {
 function approving(id: string, permissions: unknown) {
   if (typeof permissions !== "string") return []
   return permissions === "auto" || permissions.includes("{{") ? [{ id, permissions }] : []
+}
+
+// A node that a run with `--auto` can start in bypass: one that `approving` names, or one that sets nothing and so takes
+// the run's `auto`.
+function inheriting(id: string, permissions: unknown) {
+  return permissions === undefined ? [id] : approving(id, permissions).map((item) => item.id)
 }
 
 // An agent the runner hands to the server: `attempt` sends any value that is not falsy as the agent of the session, so
