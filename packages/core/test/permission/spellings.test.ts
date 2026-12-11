@@ -218,8 +218,9 @@ describe("permissions-3a test 15: a mapped drive and a bind mount are ordinary p
     }),
   )
 
-  // `mount --bind` needs a privilege that only some Linux hosts give a test (a root container does); elsewhere the row
-  // says so and stops, as §5 test 15 allows.
+  // `mount --bind` needs `CAP_SYS_ADMIN`. The test user is not root, so the row mounts through `sudo -n`, which GitHub's
+  // Linux runners allow without a password. A host that refuses it (tools/linux-test's container has no sudo) says so
+  // and stops, as §5 test 15 allows; on CI a refusal fails the row, so it never passes there without checking.
   ;(process.platform === "linux" ? it.live : it.live.skip)(
     "a folder bound onto another: the bound spelling's deny refuses, the source's does not",
     () =>
@@ -228,14 +229,21 @@ describe("permissions-3a test 15: a mapped drive and a bind mount are ordinary p
         const s = yield* runner({ files: tokenFiles(["outside/secret.txt"]), permissions: outside })
         const bound = path.join(s.root, "bound")
         fs.mkdirSync(bound)
-        const mounted = yield* Effect.promise(() =>
-          runProgram(["mount", "--bind", path.join(s.root, "outside"), bound]),
-        )
-        if (mounted.exitCode !== 0) {
+        const sudo = Bun.which("sudo")
+        const mounted =
+          sudo === null
+            ? { exitCode: 1, stderr: "sudo is not installed" }
+            : yield* Effect.promise(() =>
+                runProgram([sudo, "-n", "mount", "--bind", path.join(s.root, "outside"), bound]),
+              )
+        if (mounted.exitCode !== 0 && process.env.CI !== "true") {
           console.warn(`skipped: mount --bind is not allowed here (${mounted.stderr.toString().trim()})`)
           return
         }
-        yield* Effect.addFinalizer(() => Effect.promise(() => runProgram(["umount", bound])))
+        expect([mounted.exitCode, mounted.stderr.toString()]).toEqual([0, expect.any(String)])
+        // A lazy unmount detaches the folder even while the server still holds something under it, so the scope's
+        // removal of the temporary folder never meets a busy mount.
+        yield* Effect.addFinalizer(() => Effect.promise(() => runProgram([sudo!, "-n", "umount", "--lazy", bound])))
         const spelled = path.join(bound, "secret.txt")
         const seen = [["control", "none", yield* readWith(s, [], spelled, marker)]]
         for (const item of both(s, spelled, "deny"))
