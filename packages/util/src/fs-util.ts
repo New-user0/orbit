@@ -264,7 +264,7 @@ export namespace FSUtil {
   // with `subst`, or one mapped to a share, into the folder or share behind it, and to the rules a mapped drive is an
   // ordinary path. So only a part with `~`, the one kind that can be a short name, takes its name from the system's
   // answer for the deepest part that exists, counted from the end, under the drive `realPath` gave; a part below it that
-  // is not there keeps its spelling. Where the two answers do not line up part for part, the path is kept as it is.
+  // is not there keeps its spelling.
   async function longNames(file: string) {
     if (process.platform !== "win32") return file
     const root = path.parse(file).root
@@ -273,13 +273,9 @@ export namespace FSUtil {
     for (const depth of parts.map((_, index) => parts.length - index)) {
       const system = await realpath(join(root, ...parts.slice(0, depth))).catch(() => undefined)
       if (system === undefined) continue
-      const long = system.slice(path.parse(system).root.length).split(sep).filter((part) => part !== "")
-      if (long.length < depth) return file
-      const tail = long.slice(long.length - depth)
-      const named = parts.slice(0, depth)
-      if (named.some((part, index) => !part.includes("~") && part.toLowerCase() !== tail[index]!.toLowerCase()))
-        return file
-      return join(root, ...named.map((part, index) => (part.includes("~") ? tail[index]! : part)), ...parts.slice(depth))
+      const tail = system.split(sep).slice(-depth)
+      const named = parts.slice(0, depth).map((part, index) => (part.includes("~") ? (tail[index] ?? part) : part))
+      return join(root, ...named, ...parts.slice(depth))
     }
     return file
   }
