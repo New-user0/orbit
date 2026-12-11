@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { evaluate } from "../src/eval"
 import { loadWorkflow, workflowApprovals } from "../src/load"
-import { run } from "../src/runner"
+import { EnvironmentStop, run } from "../src/runner"
 import type { Context, Workflow } from "../src/workflow"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
@@ -1239,6 +1239,103 @@ test("a replay opens no event stream", async () => {
   })
 
   expect({ status: result.status, opened }).toEqual({ status: "succeeded", opened: [] })
+})
+
+// clients-ux-52-p2 (§2a.1 step 2, class 7): a run whose default is `auto` reads `config.effective` before its first node,
+// and stops there, with `EnvironmentStop` and no session, only when the server gives the reason `environment`. Every
+// other answer goes on to the nodes, whose creates meet the server's own refusal: `managed`, a reason this build does not
+// know, a server too old to give one, and a read that fails. A run without `auto` as its default does not stop, and
+// neither does a replay, which opens no session. Mutations: stop on any reason, and the `managed` and unknown rows fail;
+// drop the `auto` condition, and the default row fails; drop the replay condition, and the replay row fails; let a failed
+// read stop the run, and its row fails; leave the check out, and the first row fails.
+const rootRows: ReadonlyArray<{
+  readonly name: string
+  readonly effective: () => Promise<unknown>
+  readonly permissions?: "auto"
+  readonly stops: boolean
+}> = [
+  {
+    name: "the root guard, with auto",
+    effective: async () => ({ permissions: { bypass: false, bypass_reason: "environment" } }),
+    permissions: "auto",
+    stops: true,
+  },
+  {
+    name: "policy, with auto",
+    effective: async () => ({ permissions: { bypass: false, bypass_reason: "managed" } }),
+    permissions: "auto",
+    stops: false,
+  },
+  {
+    name: "a reason this build does not know, with auto",
+    effective: async () => ({ permissions: { bypass: false, bypass_reason: "a-reason-from-a-newer-server" } }),
+    permissions: "auto",
+    stops: false,
+  },
+  {
+    name: "a server too old to give a reason, with auto",
+    effective: async () => ({ permissions: { bypass: false } }),
+    permissions: "auto",
+    stops: false,
+  },
+  {
+    name: "a read that fails, with auto",
+    effective: async () => Promise.reject(new Error("unreachable")),
+    permissions: "auto",
+    stops: false,
+  },
+  {
+    name: "the root guard, without auto as the default",
+    effective: async () => ({ permissions: { bypass: false, bypass_reason: "environment" } }),
+    stops: false,
+  },
+]
+for (const row of rootRows)
+  test(`a run ${row.stops ? "stops before its first node" : "goes on to its nodes"} on ${row.name}`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const t = server()
+    const outcome = await run({
+      client: { ...t.client, config: { effective: row.effective } } as unknown as OrbitClient,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      permissions: row.permissions,
+      workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
+    }).catch((error: unknown) => error)
+
+    if (row.stops) {
+      expect(outcome).toBeInstanceOf(EnvironmentStop)
+      expect(outcome).toMatchObject({ type: "environment", message: expect.stringContaining("ORBIT_SANDBOXED=1") })
+      expect(t.creates).toEqual([])
+      return
+    }
+    expect(outcome).toMatchObject({ status: "succeeded" })
+    expect(t.creates).toHaveLength(1)
+  })
+
+test("a replay with auto does not stop on the root guard, since it opens no session", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const workflow: Workflow = {
+    name: "permissions",
+    run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }),
+  }
+  const first = await run({ ...options, client: server().client, workflow })
+  const t = server()
+
+  const result = await run({
+    ...options,
+    client: {
+      ...t.client,
+      config: { effective: async () => ({ permissions: { bypass: false, bypass_reason: "environment" } }) },
+    } as unknown as OrbitClient,
+    workflow,
+    permissions: "auto",
+    replay: first.id,
+  })
+
+  expect(result.status).toBe("succeeded")
+  expect(t.creates).toEqual([])
 })
 
 // Every node that `workflowApprovals` lists for a YAML file is one whose session the runner asks to create in bypass, so
