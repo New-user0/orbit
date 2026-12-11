@@ -251,6 +251,25 @@ describe("McpTool.identity and the config lists (test gate)", () => {
       agent: agent.diagnostics.map((item) => item.path.join(".")),
     }).toEqual({ empty: [], agent: ["agents.build.permission"] })
   })
+
+  // The v1 `permission` key reads a single effect for every tool, reports a tool whose value is no effect and no map at
+  // its own path, and a legacy `agent` entry that is no map is reported at its id. Mutations: report the tool at the
+  // top-level path alone (the second row then names `permission` without the tool); drop the string form (the first row
+  // then has no rule).
+  test("a v1 permission of one effect, a tool of no effect or map, and a legacy agent entry that is no map", () => {
+    const whole = ConfigNormalize.normalize({ agents: { build: { permission: "deny" } } })
+    const tool = ConfigNormalize.normalize({ permission: { bash: 5 } })
+    const entry = ConfigNormalize.normalize({ agent: { build: 5 } })
+    expect({
+      whole: whole.type === "normalized" ? (whole.encoded.agents as Record<string, unknown>).build : "rejected",
+      tool: tool.diagnostics.map((item) => item.path.join(".")),
+      entry: entry.diagnostics.map((item) => item.path.join(".")),
+    }).toEqual({
+      whole: { permissions: [{ action: "*", resource: "*", effect: "deny" }] },
+      tool: ["permission.bash"],
+      entry: ["agent.build"],
+    })
+  })
 })
 
 describe("PermissionNative: a WebFetch rule that names no domain", () => {
