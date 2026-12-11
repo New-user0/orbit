@@ -255,3 +255,63 @@ test("the file chip comes back for another file or another selection, including 
   expect(rearms(before, { folder: "w", file: "a.ts" })).toBe(true)
   expect(rearms(before, { ...before, file: "b.ts" })).toBe(true)
 })
+
+// clients-ux-21 part 2, FU-M2-083 (class 9): the row that says what a tool did is drawn from the model's input, the files
+// a tool changed and, for a tool Orbit does not know, the name a tool server chose. Each row's text carries a
+// right-to-left override (U+202E), which reorders the line, and a C1 control (U+009B starts an escape sequence on a
+// terminal that takes 8-bit controls), and both come back written out on one line. Control: the same call with plain
+// text is drawn as it is. Mutation: drop `plain` from the target in `describe`, and every row but the MCP tool's name
+// fails; drop it from the verb, and that row fails.
+const hostile = "a‮b\x9bc"
+const written = "a\\u{202e}b\\x9bc"
+type Call = { name: string; input: Record<string, unknown>; files?: { file: string; patch: string }[] }
+test.each<[string, (text: string) => Call, string, (text: string) => string]>([
+  ["a shell command", (s) => ({ name: "Bash", input: { command: `echo ${s}\nsecond` } }), "Run", (s) => `echo ${s}`],
+  ["a file the model reads", (s) => ({ name: "Read", input: { file_path: `/w/${s}.txt` } }), "Read", (s) => `/w/${s}.txt`],
+  ["a file the model edits", (s) => ({ name: "Edit", input: { file_path: `/w/${s}.txt` } }), "Edit", (s) => `/w/${s}.txt`],
+  ["a file the model writes", (s) => ({ name: "Write", input: { file_path: `/w/${s}.txt` } }), "Write", (s) => `/w/${s}.txt`],
+  ["a search pattern", (s) => ({ name: "Grep", input: { pattern: s } }), "Search", (s) => s],
+  ["a search folder", (s) => ({ name: "Grep", input: { pattern: "x", path: `/w/${s}` } }), "Search", (s) => `x in /w/${s}`],
+  ["a find pattern", (s) => ({ name: "Glob", input: { pattern: s } }), "Find", (s) => s],
+  ["a URL", (s) => ({ name: "WebFetch", input: { url: `https://example.com/${s}` } }), "Fetch", (s) => `https://example.com/${s}`],
+  ["a web query", (s) => ({ name: "WebSearch", input: { query: s } }), "Search", (s) => s],
+  ["a subagent's description", (s) => ({ name: "Agent", input: { description: s } }), "Agent", (s) => s],
+  ["a workflow's description", (s) => ({ name: "Workflow", input: { description: s } }), "Workflow", (s) => s],
+  ["a skill's name", (s) => ({ name: "Skill", input: { name: s } }), "Skill", (s) => s],
+  ["a task's subject", (s) => ({ name: "TaskCreate", input: { subject: s } }), "Task", (s) => s],
+  ["a plan's reason", (s) => ({ name: "EnterPlanMode", input: { reason: s } }), "Plan", (s) => s],
+  ["a background command's ID", (s) => ({ name: "TaskOutput", input: { shellID: s } }), "Output", (s) => s],
+  [
+    "the files a patch changed",
+    (s) => ({ name: "Patch", input: {}, files: [{ file: `/w/${s}.txt`, patch: "" }] }),
+    "Edit",
+    (s) => `/w/${s}.txt`,
+  ],
+  ["an MCP tool's first argument", (s) => ({ name: "docs_search", input: { query: s } }), "docs_search", (s) => s],
+])("the tool row draws %s written out", (_, call, verb, target) => {
+  const draw = (text: string) => describe({ type: "tool", id: "t", status: "completed", ...call(text) }, "")
+  expect(draw(hostile)).toMatchObject({ verb, target: target(written) })
+  // Control: plain text is drawn as it is.
+  expect(draw("abc")).toMatchObject({ verb, target: target("abc") })
+})
+
+test("the tool row draws an MCP tool's name written out", () => {
+  const draw = (text: string) =>
+    describe({ type: "tool", id: "t", name: `docs_${text}`, status: "completed", input: { query: "x" } }, "")
+  expect(draw(hostile)).toMatchObject({ verb: `docs_${written}`, target: "x" })
+  expect(draw("abc")).toMatchObject({ verb: "docs_abc", target: "x" })
+})
+
+// FU-M2-083 (class 9): the agent map names a subagent call by the description and agent the model wrote, written out.
+// Control: plain text is drawn as it is. Mutation: drop `plain` from either in `agentsOf`, and its expectation fails.
+test("the agent map draws a subagent's description and agent written out", () => {
+  expect(
+    agentsOf([
+      { type: "tool", id: "s", name: "Agent", status: "running", input: { description: hostile, agent: hostile } },
+      { type: "tool", id: "c", name: "Agent", status: "running", input: { description: "Review", agent: "reviewer" } },
+    ]),
+  ).toEqual([
+    { sessionID: "s", description: written, agent: written, status: "running" },
+    { sessionID: "c", description: "Review", agent: "reviewer", status: "running" },
+  ])
+})

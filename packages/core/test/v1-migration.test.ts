@@ -1149,6 +1149,76 @@ describe("V1Migration database workflow", () => {
     )
   })
 
+  // clients-ux-21 part 2, FU-M2-023 (class 9): an older Orbit stored titles a model, a plugin or a file chose without
+  // writing them out, and every client and the session list show them, so the migration stores each title written out
+  // (StoredTitle.of): the escape that sets a terminal's title, the one that clears a line, U+009B and the right-to-left
+  // override come back as text. Rows: a session of the V1 table and one of a previous V2 database, each with a plain
+  // control, and a session of a previous V2 database with no title (the V1 table requires one), which keeps none.
+  // Mutation: copy the title column in either SQL, and that source's first row stores the raw characters; write out a
+  // missing title, and its row fails.
+  for (const [source, title, stored] of [
+    [
+      "the V1 table",
+      "Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build",
+      "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build",
+    ],
+    ["the V1 table", "Fix the build", "Fix the build"],
+    [
+      "a previous V2 database",
+      "Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build",
+      "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build",
+    ],
+    ["a previous V2 database", "Fix the build", "Fix the build"],
+    ["a previous V2 database", null, null],
+  ] as const)
+    test(`a migrated session from ${source} stores ${title === null ? "no title" : title === stored ? "a plain title" : "its title written out"}`, async () => {
+      await using tmp = await tmpdir()
+      const filename = path.join(tmp.path, "orbit-next.db")
+      if (source === "a previous V2 database") {
+        const sqlite = await import("bun:sqlite")
+        const next = new sqlite.Database(filename)
+        next.run(`
+          CREATE TABLE project (
+            id text PRIMARY KEY, worktree text NOT NULL, vcs text, name text, icon_url text,
+            time_created integer NOT NULL, time_updated integer NOT NULL, time_initialized integer,
+            sandboxes text NOT NULL
+          );
+          CREATE TABLE session (
+            id text PRIMARY KEY, project_id text NOT NULL, workspace_id text, parent_id text, fork_session_id text,
+            slug text NOT NULL, directory text NOT NULL, path text, title text, version text NOT NULL,
+            share_url text, summary_additions integer, summary_deletions integer, summary_files integer,
+            summary_diffs text, metadata text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL,
+            tokens_output integer DEFAULT 0 NOT NULL, tokens_reasoning integer DEFAULT 0 NOT NULL,
+            tokens_cache_read integer DEFAULT 0 NOT NULL, tokens_cache_write integer DEFAULT 0 NOT NULL, revert text,
+            permission text, agent text, model text, time_created integer NOT NULL, time_updated integer NOT NULL,
+            time_compacting integer, time_archived integer
+          );
+          CREATE TABLE session_message (
+            id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL,
+            time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL
+          );
+          INSERT INTO project VALUES ('next-project', '/tmp/next', 'git', 'Source project', NULL, 1, 2, NULL, '[]');
+        `)
+        next
+          .query(
+            "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('ses_titled', 'next-project', 'next', '/tmp/next', ?, '2', 10, 20)",
+          )
+          .run(title)
+        next.close()
+      }
+      await database(
+        Effect.gen(function* () {
+          const { db } = yield* Database.Service
+          if (source === "the V1 table")
+            yield* db.run(
+              sql`INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('ses_titled', 'global', 'titled', '/tmp/titled', ${title}, '1', 1, 2)`,
+            )
+          expect(yield* V1Migration.run({ nextDatabasePath: filename })).toEqual({ status: "completed" })
+          expect(yield* db.get(sql`SELECT title FROM session_v2 WHERE id = 'ses_titled'`)).toEqual({ title: stored })
+        }),
+      )
+    })
+
   test("replaces projections containing apostrophes and checkpoints completion", async () => {
     await database(
       Effect.gen(function* () {

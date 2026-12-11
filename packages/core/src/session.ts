@@ -78,6 +78,7 @@ import { ManagedPolicy } from "./managed-policy.js"
 import { ManagedSettings } from "./managed-settings.js"
 import { PermissionMode } from "./permission/mode.js"
 import { PlanMode } from "./plan-mode.js"
+import { StoredTitle } from "./session/stored-title.js"
 import { WorkingDirectories } from "./working-directories.js"
 
 // get project -> project.locations
@@ -383,7 +384,7 @@ const layer = Layer.effect(
                 parentID: input.parentID,
                 location,
                 subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
-                title: input.title,
+                title: StoredTitle.of(input.title),
                 agent: start?.mode === "plan" ? PlanMode.agent : input.agent,
                 // Children inherit metadata and permissions the way they inherit
                 // location, so host policies that read them treat the family uniformly.

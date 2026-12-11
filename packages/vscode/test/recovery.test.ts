@@ -3,7 +3,8 @@ import { Orbit } from "@orbit/client"
 import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
 import { Controller } from "../src/controller"
-import type { Item, ModeView } from "../src/protocol"
+import type { FormRequest, Item, ModeView, Todo } from "../src/protocol"
+import { formDescriptionRows } from "./fixture/form-description"
 
 // The controller folds events into chat items; these feed it the events of a run directly. The client points at a port
 // nothing listens on, so no server is involved.
@@ -24,11 +25,15 @@ afterEach(() => {
 
 function chat(baseUrl = "http://127.0.0.1:9") {
   const items = new Map<string, Item>()
+  const plans: ReadonlyArray<Todo>[] = []
+  const forms: FormRequest[] = []
   const controller = new Controller(
     Orbit.make({ baseUrl }),
     "/tmp/none",
     (update) => {
       if (update.type === "item") items.set(update.item.id, update.item)
+      if (update.type === "plan") plans.push(update.todos)
+      if (update.type === "form") forms.push(update.form)
     },
     () => Promise.resolve("later"),
   )
@@ -42,7 +47,7 @@ function chat(baseUrl = "http://127.0.0.1:9") {
       data: { sessionID: session, ...data },
     } as unknown as OrbitEvent)
   const notes = () => [...items.values()].filter((item) => item.type === "note")
-  return { controller, send, notes }
+  return { controller, send, notes, items, plans, forms }
 }
 
 const failure = { error: { type: "unknown", message: "The provider response ended unexpectedly." } }
@@ -69,6 +74,236 @@ test("a step failure that ends the run shows once, and the run's own failure rep
   failed.send("session.execution.failed", { error: { type: "unknown", message: "Out of retries." } })
   expect(failed.notes()).toMatchObject([{ tone: "error", text: "Out of retries." }])
   failed.controller.dispose()
+})
+
+// clients-ux-21 part 2, FU-M2-083 (class 9): a provider's sentence about a step that failed is held until the run ends,
+// and then drawn on one line, written out. Mutation: drop `plain` where the step's failure is held, and this row fails.
+test("a held step failure is drawn written out", () => {
+  const { controller, send, notes } = chat()
+  send("session.step.failed", { error: { type: "unknown", message: "Cut ‮\x9b off" } })
+  send("session.execution.succeeded")
+  expect(notes()).toMatchObject([{ tone: "error", text: "Cut \\u{202e}\\x9b off" }])
+  controller.dispose()
+})
+
+// FU-M2-083 (class 9): the model's text and thinking are drawn written out while they stream, before the end of the
+// part replaces them; line breaks stay. Mutation: drop `body` from the delta, and the raw characters are drawn while
+// the part streams.
+test.each(["text", "reasoning"] as const)("streamed %s is written out as it arrives", (kind) => {
+  const { controller, send, items } = chat()
+  const part = { assistantMessageID: "msg_stream", ordinal: 0 }
+  send(`session.${kind}.delta`, { ...part, delta: "one\nx‮" })
+  send(`session.${kind}.delta`, { ...part, delta: "\x9by" })
+  expect(items.get(`${kind}:msg_stream:0`)).toMatchObject({ type: kind, text: "one\nx\\u{202e}\\x9by" })
+  controller.dispose()
+})
+
+// FU-M2-083 (class 9): a stream can split a CRLF across two deltas. While the part streams, the pair is one line break,
+// as `body` draws it in the whole text, and only a carriage return that is alone is written out. Mutation: drop the
+// held return from the next delta, and "a return alone" draws "onetwo"; keep the trailing return in the delta it ends,
+// and "a CRLF split in two" draws "one\x0d" before the line break.
+test.each([
+  ["a CRLF split in two", ["one\r", "\ntwo"], "one\ntwo"],
+  ["a CRLF in one delta", ["one\r\n", "two"], "one\ntwo"],
+  ["a return alone", ["one\r", "two"], "one\\x0dtwo"],
+  ["two returns before a line break", ["a\r", "\r", "\nb"], "a\\x0d\nb"],
+  ["a return that ends what came so far", ["one\r"], "one"],
+] as const)("a streamed part draws %s as the whole text does", (_, deltas, drawn) => {
+  for (const kind of ["text", "reasoning"] as const) {
+    const { controller, send, items } = chat()
+    const part = { assistantMessageID: "msg_crlf", ordinal: 0 }
+    deltas.forEach((delta) => send(`session.${kind}.delta`, { ...part, delta }))
+    expect(items.get(`${kind}:msg_crlf:0`)).toMatchObject({ type: kind, text: drawn })
+    controller.dispose()
+  }
+})
+
+// A new chat forgets a return the last one held back. Mutation: keep `returns` across `clear`, and the delta after the
+// reset starts with a written-out return.
+test("a new chat does not draw a return the last chat held back", () => {
+  const { controller, send, items } = chat()
+  const part = { assistantMessageID: "msg_reset", ordinal: 0 }
+  send("session.text.delta", { ...part, delta: "one\r" })
+  controller.reset()
+  controller["session"] = session
+  send("session.text.delta", { ...part, delta: "two" })
+  expect(items.get("text:msg_reset:0")).toMatchObject({ text: "two" })
+  controller.dispose()
+})
+
+// FU-M2-083 (class 9): a workflow's agents are named by its script and a plan's entries by the model, and each is drawn
+// on one line, written out: the description, agent, phase and model of every agent, and the text of every to-do. Control:
+// plain text is drawn as it is. Mutation: drop `plain` from any of the five in `agents` or `todos`, and its expectation
+// fails.
+test("a workflow's agents and a plan's to-dos are drawn written out", () => {
+  const { controller, send, items, plans } = chat()
+  const hostile = "a‮b\x9bc"
+  const written = "a\\u{202e}b\\x9bc"
+  send("session.tool.input.started", { id: "wf", name: "Workflow" })
+  send("session.tool.progress", {
+    id: "wf",
+    metadata: {
+      agents: [
+        { sessionID: "ses_a", description: hostile, agent: hostile, status: "running", phase: hostile, model: hostile },
+        { sessionID: "ses_b", description: "Review", agent: "reviewer", status: "running", phase: "Check", model: "m" },
+      ],
+    },
+  })
+  expect(items.get("tool:wf")).toMatchObject({
+    agents: [
+      { sessionID: "ses_a", description: written, agent: written, phase: written, model: written },
+      { sessionID: "ses_b", description: "Review", agent: "reviewer", phase: "Check", model: "m" },
+    ],
+  })
+  send("session.tool.input.started", { id: "td", name: "TodoWrite" })
+  send("session.tool.called", {
+    id: "td",
+    input: {
+      todos: [
+        { content: hostile, status: "pending" },
+        { content: "Plain", status: "completed" },
+      ],
+    },
+  })
+  expect(plans.at(-1)).toEqual([
+    { content: written, status: "pending" },
+    { content: "Plain", status: "completed" },
+  ])
+  controller.dispose()
+})
+
+// clients-ux-21 part 2 round 2, FU-M2-083 (class 9): a form's text is the model's or a tool server's, and VS Code draws a
+// picker's title, placeholder and items as they are given. The controller writes out the title, each field's title (or
+// its key), each option's label and description, and a description on one line; a description long enough to open as a
+// document keeps its lines. Keys and option values stay, as the answer names them. One row per producer: the question
+// tool, the plan the model asks to approve, and an MCP server's elicitation; and a plain control, passed as it is.
+// Mutation: pass the server's form on at `form.created` without `formRequest`, and every hostile row fails; drop `plain`
+// from any one of the title, the field title, the option label, the option description or the short description, or
+// `body` from the long one, and its row fails.
+const injected = "a\x1b]0;x\x07‮b\x9bc"
+const injectedShown = "a\\x1b]0;x\\x07\\u{202e}b\\x9bc"
+test.each([
+  [
+    "the question tool",
+    {
+      title: "Questions",
+      fields: [
+        {
+          key: "q0",
+          type: "string",
+          title: injected,
+          description: injected,
+          options: [{ value: injected, label: injected, description: injected }],
+          custom: true,
+        },
+      ],
+    },
+    {
+      title: "Questions",
+      fields: [
+        {
+          key: "q0",
+          title: injectedShown,
+          description: injectedShown,
+          options: [{ value: injected, label: injectedShown, description: injectedShown }],
+          custom: true,
+        },
+      ],
+    },
+  ],
+  [
+    "a plan to approve",
+    {
+      title: `Review ${injected}`,
+      fields: [
+        {
+          key: "decision",
+          type: "string",
+          title: "Plan",
+          description: `Step one\r\n${"Delete ‮mr- fr\x1b[2J ".repeat(12)}\nStep two`,
+          options: [{ value: "Approve", label: `Approve ${injected}` }],
+        },
+      ],
+    },
+    {
+      title: `Review ${injectedShown}`,
+      fields: [
+        {
+          key: "decision",
+          title: "Plan",
+          // Long enough to open beside the chat: its lines stay, and what acts on a terminal is written out.
+          description: undefined,
+          document: `Step one\n${"Delete \\u{202e}mr- fr\\x1b[2J ".repeat(12)}\nStep two`,
+          options: [{ value: "Approve", label: `Approve ${injectedShown}`, description: undefined }],
+        },
+      ],
+    },
+  ],
+  [
+    "an MCP server's elicitation",
+    {
+      title: injected,
+      fields: [
+        { key: `name${injected}`, type: "string", description: `Your ${injected}\nname` },
+        { key: "count", type: "integer", title: injected, minimum: 1 },
+        { key: "tags", type: "multiselect", options: [{ value: "t", label: injected, description: injected }] },
+      ],
+    },
+    {
+      title: injectedShown,
+      fields: [
+        { key: `name${injected}`, title: `name${injectedShown}`, description: `Your ${injectedShown}\\nname` },
+        { key: "count", title: injectedShown, minimum: 1 },
+        { key: "tags", title: "tags", options: [{ value: "t", label: injectedShown, description: injectedShown }] },
+      ],
+    },
+  ],
+  [
+    "plain text (control)",
+    {
+      title: "Questions",
+      fields: [
+        { key: "q0", type: "boolean", title: "Go on?", description: "Short and plain" },
+        { key: "pick", type: "string", options: [{ value: "a", label: "A", description: "The first" }] },
+      ],
+    },
+    {
+      title: "Questions",
+      fields: [
+        { key: "q0", title: "Go on?", description: "Short and plain" },
+        { key: "pick", title: "pick", options: [{ value: "a", label: "A", description: "The first" }] },
+      ],
+    },
+  ],
+] as const)("a form from %s is passed on written out", (_, form, shown) => {
+  const { controller, send, forms } = chat()
+  send("form.created", { form: { id: "frm_1", sessionID: session, ...form } })
+  expect(forms).toMatchObject([{ id: "frm_1", sessionID: session, ...shown }])
+  controller.dispose()
+})
+
+// clients-ux-21 part 2 round 5 (class 9): the controller decides once where a form's description goes, on the length of
+// the one line the picker would show (the rows are in `fixture/form-description.ts`). A field carries that line or the
+// document with its lines, never both and never the server's own text. Mutations: measure `body`'s form (round 4), and
+// the plan, Windows line breaks, tabs, joiners, separators, one-past and spaces rows fail; open at 200 (`<`), and both
+// at-the-limit rows fail; give the document `plain`'s form, and every document row whose two forms differ fails; set
+// only the document, and the server's description passes on beside it.
+test.each(formDescriptionRows)("a form's description goes in one place: $name", (row) => {
+  const { controller, send, forms } = chat()
+  send("form.created", {
+    form: {
+      id: "frm_2",
+      sessionID: session,
+      title: "T",
+      fields: [{ key: "k", type: row.type, ...(row.description !== undefined && { description: row.description }) }],
+    },
+  })
+  const field = forms[0]?.fields[0]
+  expect({ description: field?.description, document: field?.document }).toEqual({
+    description: row.line,
+    document: row.document,
+  })
+  controller.dispose()
 })
 
 test("a loop notice with a description is one muted note, escaped", () => {
