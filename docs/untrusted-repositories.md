@@ -3700,6 +3700,52 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   sequences are removed, and `outputText` writes out what it leaves, such as a lone ESC, BEL and backspace. A new place
   that draws such text calls `bodyText` or `outputText`, and a new row goes into the test of the component that draws
   it, with a trusted control row.
+- The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
+  text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
+  a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. A streamed
+  delta that ends in the CR of a CRLF holds it for the next delta, so `body` reads the pair as one line break. The
+  controller also writes out a workflow agent's description, agent, phase and model and each to-do with `plain`. The
+  line that says what a tool did is drawn from the model's input, so `describe` (`packages/vscode/src/webview/present.ts`)
+  writes its target (a command, path, pattern, URL, query, description, a patch's file names or an MCP tool's first
+  argument) and its verb (an unknown tool's name, which a tool server chose) out with `plain`; `agentsOf` writes out a
+  subagent's description and agent, and the webview (`webview/main.ts`) writes out a workflow's description and, in a
+  clicked-open tool, its patches with `body`. The history picker lists titles through `plain`. A form (the question
+  tool's questions, the plan the model asks to approve, an MCP server's elicitation) is built by `formRequest` in the
+  controller, because VS Code draws a picker's title, placeholder and items as they are given: its title, each field's
+  title or key, each option's label and description and a description whose `plain` line fits the picker's 200
+  characters pass `plain`, any other description opens beside the chat as a separate `document` field that passes
+  `body` (the controller decides the place once, so `askForm` measures nothing), and keys and option values stay, as
+  the answer names them. Whatever the
+  code before it did, every string the extension hands VS Code or the chat webview then goes through one escape,
+  `shown` (`packages/vscode/src/notify.ts`), where it is handed over: `plain` for a line and `body` for text that keeps
+  its lines. That covers notifications and modal dialogs (message, detail and buttons), quick picks (items, title,
+  placeholder), input boxes, the status bar's text and tooltips, tree items, editor tab titles (`vscode.diff`,
+  `vscode.changes`), the chat tab's title and the side bar's description, the forms' pickers, input boxes and the
+  document beside the chat, the output channel, terminal names, and every post to the webview, whose strings
+  `shownMessage` writes out one by one. A VS Code notification draws `[label](target)` as a link and runs a `command:`
+  target on a click, so a notification passes `noticeText`, which is `shown` with a backslash before every bracket,
+  parenthesis and backtick; a modal dialog draws no link, so its text passes `shown` alone and the trust question
+  shows the folder exactly (class 3). `packages/vscode/test/shown-sinks.test.ts` parses the extension with
+  TypeScript's own parser, finds every such call and assignment, and fails when the text it is given does not come
+  from `shown`, `noticeText` or `shownMessage`, or when a method that shows text is taken off its call; a row per sink
+  in `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out')
+  hands it ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command link. Ask, Explain and Fix write the file name and a
+  diagnostic's message and source through `plain`. Core stores every session title through one escape,
+  `StoredTitle.of` (`packages/core/src/session/stored-title.ts`, `plain`), where it is written: `Session.create` and
+  `Session.rename` at their publish of `session.created` and `session.renamed`, so every caller is covered (the HTTP
+  create and update routes, `orb run --title`, the SDK and ACP, `session_rename`, an Agent call's or a workflow
+  agent's child, a subagent command's child, a plugin's session create and rename), the title generator
+  (`session/title.ts`), an import (`session/transfer.ts`) and both paths of the V1 migration
+  (`database/v1-migration.bun.ts`). `packages/core/test/session-title-writes.test.ts` parses core the same way and
+  fails on any publish of those two events, any SQL write of the title column and any projection write of the session
+  table whose title does not go through `StoredTitle.of`, and names the test that pins each write site with those
+  characters (`server/test/session-create.test.ts` for the routes, `v1-migration.test.ts` for the migration). Pinned
+  also by `controller.test.ts` ('titles are written out', 'notes, tool errors and model text are written out' and 'the
+  tool row draws the model's call written out', on a real server, live and reopened), `present.test.ts` (a row per
+  tool kind), `webview-tool.test.ts` (the drawn row, patch and workflow head), `recovery.test.ts` (with the forms of
+  each producer), `trust.test.ts`, `diff-review.test.ts`, `notify.test.ts`, `context.test.ts`, and in core
+  `session-title.test.ts`, `tool-orbit.test.ts`, `tool-subagent.test.ts`, `config/command-subagent.test.ts`,
+  `session-transfer.test.ts` and `plugin/session-remove.test.ts`.
 - The output of the status line command passes `printable` (`@orbit/util/plain`, used by `ansiSpans` in
   `packages/tui/src/util/ansi-spans.ts`). It writes out control characters as control pictures, lone surrogates and
   every format character, and keeps two things that `plain` would write out: the Private Use Area (Co glyphs,
@@ -4858,8 +4904,12 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   `SessionInstructions` loads when a file is read (baseline and updates), MCP server instructions, the git snapshot
   (branch, user, status and commit subjects), and a checkpoint's summary and recent text (a summary checkpoint without recent text is the resume message of `to-llm-message.ts`, which escapes the summary the same way; the `<analysis>` draft never reaches a stored summary, pinned by the "analysis never stored" rows of `session-compaction.test.ts`). The editor's open file and selection reach the model as the prompt's
   `editor` field, whose note `to-llm-message.ts` writes with the path and the selected text as data. The VS Code chat's
-  problems summary is the one editor context still sent as a hidden message; it escapes it with the rules in
-  `@orbit/util/reminder-text` (its one-line file name and problem messages inside the envelope), and ACP escapes the
+  problems summary is the one editor context still sent as a hidden message. Its envelope holds only the extension's
+  sentence and the problem count; the file name and the rows, which a language server derived from the repository's
+  code, follow it in a `Problems in <file>` block (`block` in `@orbit/util/reminder-text`), each on one line with `<`
+  and `>` escaped (`packages/vscode/test/context.test.ts` and `extension-review.test.ts`, 'the problems rows are
+  outside the envelope'). The reference puts diagnostics in its reminder; Orbit departs from it on purpose, so that
+  nothing a repository's code can steer sits in the block the base prompt calls Orbit's own. ACP escapes the
   assistant-audience text it submits.
   Synthetic messages are
   recognized by `metadata.source` (`shell`, `subagent`) or `metadata.instruction`, except a reminder row, which holds

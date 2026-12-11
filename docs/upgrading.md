@@ -2991,6 +2991,49 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
+### Session titles, VS Code notices and the VS Code chat write out control characters
+
+Every session title is now stored on one line, with control and format characters written out as text (`\x1b`,
+`\u{202e}`), the way `plain` writes them, whoever names the session: a title given through the API's create and update
+routes (and so `orb run --title`, the SDK and ACP), the title model or a plugin's `session.title` hook, the
+`session_rename` tool, the child sessions that an Agent call, a workflow agent or a subagent command starts, an imported
+session, and a plugin that creates or renames a session. The migration of an older database stores the titles it copies
+the same way. Before, each was stored as it came, so an escape sequence or a right-to-left override reached every client
+and the session list. Titles already in the database are not changed.
+
+The VS Code extension writes the same characters out in every piece of text it hands VS Code or the chat: a session's
+title (in the tab, the side bar and the history list), the model's text and thinking, a tool's output and error, the
+line that says what a tool did, the diff a clicked-open tool shows, a workflow's agents, the agent map, the to-do list,
+the chat's notes and setup lines, notifications and dialogs (the trust question and the restore question included),
+the status bar's model name and tooltips, the Runs view's items, notices and input boxes, review tab titles, the output
+channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
+approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
+chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's
+description stays in the picker when it fits there on one line of 200 characters, written out; one that does not opens
+beside the chat with its lines, however short it is with them. The answer a form sends back is unchanged. A notification also puts a backslash before every `[`, `]`, `(`, `)` and backtick, so it can
+no longer show a link or a command link. Ask, Explain and Fix write the file's name and a diagnostic's message and
+source out in the prompt.
+
+**Affects:** VS Code users, and anyone who names sessions or reads stored session titles through the API, the CLI or
+the terminal UI.
+
+**What to do:** Nothing. A control character in those places now shows as its code, and a bracket, parenthesis or
+backtick in a notification shows with a backslash before it. A title given with spaces at either end is stored without
+them.
+
+### The VS Code chat sends the problems after the reminder, not inside it
+
+With the problems chip on, the hidden message the VS Code chat sends used to put the file's name and the problem rows
+inside the `<system-reminder>` envelope, the block the base prompt calls Orbit's own. Now the envelope holds only the
+extension's sentence and the number of problems, and the file's name and the rows follow it in a block labelled
+`Problems in <file>`. A diagnostic that quotes the repository's code is now plainly data to the model. The rows, their
+order, their 4,000-character limit and their escaping are unchanged. This is a deliberate departure from the
+reference, which puts diagnostics in its reminder.
+
+**Affects:** VS Code users who send problems with a message.
+
+**What to do:** Nothing.
+
 ### `orb flow` and `orb eval` say in one line why a file on a network share is refused
 
 A workflow or suite file on a network share (`\\host\share\...`, `\\?\UNC\host\share\...`, or a link to either) is still

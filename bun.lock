@@ -242,6 +242,7 @@
         "@types/cross-spawn": "catalog:",
         "@types/node": "catalog:",
         "drizzle-kit": "catalog:",
+        "typescript": "catalog:",
       },
     },
     "packages/flow": {
@@ -585,6 +586,7 @@
         "@types/ws": "8.18.1",
         "@typescript/native-preview": "catalog:",
         "@vscode/vsce": "4.0.0",
+        "typescript": "catalog:",
       },
     },
   },
