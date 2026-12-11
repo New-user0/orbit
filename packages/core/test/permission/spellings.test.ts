@@ -54,7 +54,7 @@ interface Spelling {
   /** Whether the row can run here. */
   readonly runs: boolean
   /** The file a Write through the spelling makes, where it is not the new file it names. */
-  readonly wrote?: (s: Runner) => string
+  readonly wrote?: (s: Runner, name: string) => string
   /** What the row expects where it is not the common rule of `expected`. */
   readonly expect?: (tool: Tool, effect: Effectful) => ReadonlyArray<Outcome> | undefined
 }
@@ -81,6 +81,9 @@ const short = (place: string) => {
 // pass without a check of them (as permissions-23's rows do).
 const shortNames = windows
 
+// Whether the volume of this file takes a name in another case for the same file.
+const caseInsensitive = fs.existsSync(import.meta.path.toUpperCase())
+
 const spellings: ReadonlyArray<Spelling> = [
   {
     name: "canonical (control)",
@@ -92,6 +95,20 @@ const spellings: ReadonlyArray<Spelling> = [
     name: "other case",
     cells: { Read: "S7", Edit: "S8", Write: "S9", Grep: "S10", Glob: "S11", Bash: "S12" },
     spell: (s, relative) => path.join(s.repo, ...relative.toUpperCase().split("/")),
+    // On a volume that tells case apart the other case names files that are not there: a deny or an ask still meets
+    // them, an Edit of a file that is not there fails before anything is asked, an allow lets the Read, Grep and Glob
+    // find nothing, and a Write makes a new file of that name.
+    ...(caseInsensitive
+      ? {}
+      : {
+          wrote: (s: Runner, name: string) => path.join(s.repo, ...name.toUpperCase().split("/")),
+          expect: (tool: Tool, effect: Effectful): ReadonlyArray<Outcome> | undefined =>
+            tool === "Edit"
+              ? [effect === "deny" ? "refused" : effect === "ask" ? "asked" : "missing", "missing"]
+              : effect === "allow" && tool !== "Write" && tool !== "Bash"
+                ? ["missing"]
+                : undefined,
+        }),
     runs: true,
   },
   {
@@ -231,7 +248,11 @@ const spellings: ReadonlyArray<Spelling> = [
     spell: () => "dang.txt",
     wrote: (s) => canonical(s, MISSING),
     runs: canLinkFile,
-    expect: (tool, effect) => (effect === "deny" ? ["refused"] : tool === "Bash" ? ["missing"] : ["asked"]),
+    // An Edit of a file that is not there fails before anything is asked, and changes nothing (S70).
+    expect: (tool, effect) => [
+      effect === "deny" ? "refused" : tool === "Bash" ? "missing" : "asked",
+      ...(tool === "Edit" ? (["missing"] as const) : []),
+    ],
   },
 ]
 
@@ -300,7 +321,7 @@ const callFor = (s: Runner, spelling: Spelling, tool: Tool, tag: string): Call =
     id,
     name: "Write",
     input: { file_path: spelling.spell(s, name), content: "written\n" },
-    wrote: spelling.wrote?.(s) ?? canonical(s, name),
+    wrote: spelling.wrote?.(s, name) ?? canonical(s, name),
   }
 }
 
@@ -316,7 +337,7 @@ const outcome = (s: Runner, call: Call, answer: string): Outcome => {
     if (answer === "ran") return "blocked"
   }
   if (SPELLING.test(answer)) return "spelling"
-  if (/not found|does not exist|no such file|ENOENT/i.test(answer)) return "missing"
+  if (/not found|does not exist|no such file|ENOENT|No files found/i.test(answer)) return "missing"
   return answer.startsWith("other:") ? (answer as Outcome) : "blocked"
 }
 
@@ -358,13 +379,8 @@ const expected = (spelling: Spelling, tool: Tool, effect: Effectful): ReadonlyAr
   if (tool === "Bash") return ["ran", "missing"]
   if (effect === "ask") return ["asked"]
   if (spelling.name.includes("link")) return ["asked"]
-  // On a volume that tells case apart, the other case names a file that is not there: the allow decided it, and the tool
-  // found nothing.
-  if (spelling.name === "other case" && !caseInsensitive) return ["missing"]
   return ["ran"]
 }
-
-const caseInsensitive = fs.existsSync(import.meta.path.toUpperCase())
 
 const fixture = () =>
   runner({
