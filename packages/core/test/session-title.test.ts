@@ -810,3 +810,94 @@ for (const [name, end, cap] of [
       expect(yield* db.select().from(SessionCallTable).all().pipe(Effect.orDie)).toEqual([])
     }),
   )
+
+// clients-ux-21 part 2, P2-T1, FU-M2-023 (class 9): a generated title is text a model or a plugin wrote, and every client
+// and the session list show it, so it is stored written out (StoredTitle.of): the escape that sets a terminal's title,
+// the one that clears a line, U+009B and the right-to-left override come back as text, never as the characters. Both
+// sources reach the one write. Control: a plain title is stored as it was generated (the first test of this file).
+// Mutation: publish the title without `StoredTitle.of`, and both rows store the raw characters.
+const hostileTitle = "Evil \x1b]0;x\x07 \x1b[2K\x9b ‮title"
+for (const source of ["model", "hook"] as const)
+  it.effect(`a title from the ${source} is stored written out`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_written_out_${source}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Name this session")
+      titleStream = () =>
+        Stream.make(
+          LLMEvent.textDelta({ id: "title", text: `${hostileTitle}\n` }),
+          LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 1, outputTokens: 1 } }),
+          LLMEvent.finish({ reason: { normalized: "stop" } }),
+        )
+      const hooks = yield* PluginHooks.Service
+      if (source === "hook")
+        yield* hooks.register("session", "title", (event) =>
+          Effect.sync(() => {
+            event.result = hostileTitle
+          }),
+        )
+
+      const title = yield* SessionTitle.Service
+      yield* title.generate(sessionID)
+
+      const store = yield* SessionStore.Service
+      expect((yield* store.get(sessionID))?.title).toBe("Evil \\x1b]0;x\\x07 \\x1b[2K\\x9b \\u{202e}title")
+    }),
+  )
+
+// FU-M2-023 (class 9): the stored title is at most 100 characters once it is written out, so a short title whose escapes
+// make it longer is cut, and what is cut is its written-out form. Mutation: store the written-out title without the cut,
+// or cut the raw title before writing it out, and the stored title runs past 100 characters.
+it.effect("a title is cut to its limit after it is written out", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_written_out_cut")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Name this session")
+    titleStream = () =>
+      Stream.make(
+        LLMEvent.textDelta({ id: "title", text: `‮${"a".repeat(98)}\n` }),
+        LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 1, outputTokens: 1 } }),
+        LLMEvent.finish({ reason: { normalized: "stop" } }),
+      )
+
+    const title = yield* SessionTitle.Service
+    yield* title.generate(sessionID)
+
+    const store = yield* SessionStore.Service
+    expect((yield* store.get(sessionID))?.title).toBe(`\\u{202e}${"a".repeat(89)}...`)
+  }),
+)
+
+// A regenerated title the same as the session's current one renames nothing; a different one renames the session once.
+// Mutation: drop the check that the title changed, and the first row records a rename.
+for (const [current, renames] of [
+  ["Generated Title", 0],
+  ["Original title", 1],
+] as const)
+  it.effect(`regenerating "${current}" records ${renames} rename`, () =>
+    Effect.gen(function* () {
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_same_${renames}`)
+      yield* insertSession(sessionID, current)
+      yield* prompt(sessionID, "Investigate the login failure")
+
+      const bus = yield* Bus.Service
+      const renamed: string[] = []
+      yield* Effect.acquireRelease(
+        bus.listen((event) =>
+          Effect.sync(() => {
+            if (event.type === SessionEvent.Renamed.type) renamed.push(event.type)
+          }),
+        ),
+        (unsubscribe) => unsubscribe,
+      )
+      const title = yield* SessionTitle.Service
+      yield* title.generate(sessionID)
+
+      expect(renamed).toHaveLength(renames)
+      const store = yield* SessionStore.Service
+      expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
+    }),
+  )

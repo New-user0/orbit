@@ -19,6 +19,7 @@ import type { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionUsage } from "./usage.js"
 import { SessionStore } from "./store.js"
+import { StoredTitle } from "./stored-title.js"
 import { Token } from "../util/token.js"
 
 const MAX_LENGTH = 100
@@ -160,21 +161,23 @@ export const layer = Layer.effect(
         : firstUser.text
       const selection = yield* context.selectAuxiliary(session, Agent.ID.make("title"))
       if (!selection) return
-      const title =
+      const generated =
         (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
         (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
+      // The title is cut once it is written out, so the stored title is at most MAX_LENGTH characters (class 9).
+      const title = truncate(StoredTitle.of(generated ?? ""))
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
-      if (!current || current.title !== session.title || current.title === truncate(title)) return
+      if (!current || current.title !== session.title || current.title === title) return
       yield* bus
         .publish(
           SessionEvent.Renamed,
           {
             sessionID: session.id,
-            title: truncate(title),
+            title,
           },
           { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.die(titleChanged)) },
         )
