@@ -179,6 +179,9 @@ describe("FSUtil.Service.resolve", () => {
       expect(await resolve(shortFolder!)).toBe(folder)
       // A name below a short folder that is not there yet keeps its own spelling, under the folder's long name.
       expect(await resolve(path.join(shortFolder!, "missing.txt"))).toBe(path.join(folder, "missing.txt"))
+      // A path whose first folder is not there has no part the system can name, so it keeps its spelling.
+      const nowhere = path.join(path.parse(root).root, `no-such~${path.basename(root)}`, "x.txt")
+      expect(await resolve(nowhere)).toBe(nowhere)
       // The control: a long path is given back as it is.
       expect(await resolve(file)).toBe(file)
     } finally {
