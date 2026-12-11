@@ -336,6 +336,7 @@ it.live("reports what managed settings leave open about permission prompts", () 
     expect((yield* effective({ managed: { managed: { disable_bypass_permissions: true } } })).permissions).toEqual({
       ...open,
       bypass: false,
+      bypass_reason: "managed",
     })
     expect((yield* effective({ managed: { managed: { managed_permissions_only: true } } })).permissions).toEqual({
       ...open,
@@ -348,7 +349,8 @@ it.live("reports what managed settings leave open about permission prompts", () 
 
 // permissions-5c (class 12): `permissions.bypass` is what creating a session in bypass would meet, so every client door
 // that reads it refuses what the server refuses. Each row is a refusal that managed `disable_bypass_permissions` alone
-// does not show. Mutation: report only that flag, as before, and every refusing row reads true.
+// does not show. Mutation: report only that flag, as before, and every refusing row reads true. Each refusing row gives
+// its reason, `managed`, beside it (clients-ux-52-p2), and a row that allows bypass gives none.
 it.live("reports bypass as unavailable whenever creating a session in bypass would be refused", () =>
   Effect.gen(function* () {
     const deny = (resource: string) => ({
@@ -378,7 +380,12 @@ it.live("reports bypass as unavailable whenever creating a session in bypass wou
     for (const row of rows)
       expect({ name: row.name, permissions: (yield* effective(row.files)).permissions }).toEqual({
         name: row.name,
-        permissions: { bypass: row.bypass, always: true, mode: "default" as const },
+        permissions: {
+          bypass: row.bypass,
+          ...(row.bypass ? {} : { bypass_reason: "managed" }),
+          always: true,
+          mode: "default" as const,
+        },
       })
   }),
 )

@@ -240,6 +240,10 @@ export const Effective = Schema.Struct({
         description:
           "Whether a session asked for in the mode that skips permission prompts could run in it. False when organization-managed settings set disable_bypass_permissions or cannot be read, when a permission.mode policy statement of any scope denies bypass, and when the server runs as root outside Windows without ORBIT_SANDBOXED=1.",
       }),
+      bypass_reason: Schema.optionalKey(Schema.String).annotate({
+        description:
+          "Why bypass is false, as a session create in bypass would be refused: environment when the server runs as root outside Windows without ORBIT_SANDBOXED=1, managed when settings or policy turn it off. Absent while bypass is true and from a server that predates it. A client reads a reason it does not know as managed.",
+      }),
       always: Schema.Boolean.annotate({
         description:
           "Whether an 'always' reply may save a grant. False when organization-managed settings set managed_permissions_only.",

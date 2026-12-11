@@ -27,15 +27,16 @@ export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handler
           const restrictions = policy.restrictions
           const organization = policy.organization
           const entries = yield* config.entries()
+          // Whether a session asked for in bypass could run in it, decided as its creation decides it, so a client that
+          // reads this before it creates a session meets the same refusal (the root guard, a managed file that could not
+          // be read, a `permission.mode` statement of any scope) rather than a narrower one. The reason lets a flow run
+          // stop before its first node on the root guard, where a policy refusal only degrades its nodes.
+          const refused = PermissionMode.availability("bypass", { process: host, policy, entries, allowBypass: true })
           return {
             compatibility: yield* config.compatEnabled(),
             permissions: {
-              // Whether a session asked for in bypass could run in it, decided as its creation decides it, so a client
-              // that reads this before it creates a session meets the same refusal (the root guard, a managed file that
-              // could not be read, a `permission.mode` statement of any scope) rather than a narrower one.
-              bypass:
-                PermissionMode.availability("bypass", { process: host, policy, entries, allowBypass: true }) ===
-                undefined,
+              bypass: refused === undefined,
+              ...(refused === undefined ? {} : { bypass_reason: refused.reason }),
               always: restrictions.managed_permissions_only !== true,
               // The mode a create that names none starts in, decided from the same reading as above.
               mode: yield* PermissionMode.configuredStart({ process: host, policy, entries }),

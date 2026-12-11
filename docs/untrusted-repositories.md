@@ -1504,7 +1504,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `model` replaces the person's `--model` (`runner.ts`), so an untrusted clone would choose what the person pays for, and
   `retry.retryOn` decides which failures spend another attempt. Proof: `packages/cli/test/trust.test.ts`,
   `packages/cli/test/trust-workflows.test.ts`, `packages/flow/test/load.test.ts`, `packages/flow/test/models.test.ts`,
-  `packages/flow/test/agents.test.ts`.
+  `packages/flow/test/agents.test.ts`. A node session's mode comes only from `nodeMode` (`packages/flow/src/agent.ts`):
+  bypass for `auto`, the value `workflowApprovals` lists, and default, named in the create, for every other value, so
+  the person's own `permission_mode` does not widen a node the file did not mark. Proof: "the runner asks for bypass only
+  where the lister names an approval" in `packages/flow/test/agents.test.ts`, and the T2 rows of
+  `packages/cli/test/flow.test.ts` ("config does not widen").
 - Every command that starts work: `requireTrust` and `trustRefusal`, which refuse any folder that is not trusted,
   whatever it holds. `orb acp` refuses `session/new`, `session/load` and `session/resume` in an untrusted folder, and
   `orb mini` refuses before it takes the terminal (`trustRefusal` in `packages/tui/src/mini/trust.shared.ts`). Proof:
@@ -2278,7 +2282,8 @@ what it carries with a structural reader that uses the runner's own validator, g
 runner agree.
 
 **Why:** A YAML workflow or JSON suite needs no import, yet `check` nodes run shell commands with no permission step,
-`permissions: auto` runs its agents in the bypass permission mode, which lets through what they would be asked about,
+`permissions: auto` runs its agents in the bypass permission mode under `--auto`, which lets through what they would be
+asked about,
 and the `agent` of a node picks whichever of the user's agents has the widest rules, because an agent's own rules decide
 over Orbit's built-in ones and over the question no rule wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
 `workflow.yaml` could therefore act as the user.
