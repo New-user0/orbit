@@ -37,8 +37,9 @@ import { serve, until } from "./fixture/serve"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { shortPath } from "../../core/test/fixture/short-name"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(VSCODE_STALL_LIMIT)
 
 // A scripted OpenAI-compatible model. A prompt `CALLS <steps> END` names the tool calls of each step; once they are spent,
 // and for any other prompt, it answers with text.
@@ -145,7 +146,7 @@ beforeAll(async () => {
   server = await serve(root)
   for (const folder of [project, main, work])
     await server.client.location.trust.update({ location: { directory: folder }, trust: true, persist: false })
-}, 120_000)
+}, VSCODE_STALL_LIMIT)
 
 afterEach(() => {
   for (const controller of opened.splice(0)) controller.dispose()

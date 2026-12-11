@@ -18,8 +18,9 @@ import { ServerFetch } from "../src/fetch"
 import type { ServerOptions } from "../src/options"
 import { ServerProcess } from "../src/process"
 import { createRoutes } from "../src/routes"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // Class 8, another client's change without a selection: a headless run armed its session to put back bypass, and the
 // organization turned bypass off while the server was stopped. The server's application group builds no Location

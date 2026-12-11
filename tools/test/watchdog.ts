@@ -28,8 +28,29 @@ import path from "node:path"
 // limit its scan reads in each package, and every file's deadline to twice its Windows timings entry and its own longest
 // row limit. The longest deadline is cli config-overlay-flags.test.ts's, 2 x 446.72 + 600 = 1,493 s; in the Windows
 // JUnit of the ten green runs 48489115858 to 48510111811 the file took 461.16 s at most, and its longest row has 555 s.
+// Every package of check.yml's test matrix has an entry; a package that runs serially keeps no timings, so its files
+// keep the base deadline, which outlasts its longest row (flow's 410 s, runner-forms.test.ts's consent row).
 export const FILE_DEADLINE = 600_000
-export const LONGEST_ROW_LIMIT: Record<string, number> = { core: 600_000, cli: 600_000, tui: 280_000 }
+export const LONGEST_ROW_LIMIT: Record<string, number> = {
+  core: 600_000,
+  cli: 600_000,
+  tui: 280_000,
+  server: 290_000,
+  vscode: 310_000,
+  flow: 410_000,
+  ai: 250_000,
+  client: 250_000,
+  codemode: 245_000,
+  compat: 245_000,
+  plugin: 245_000,
+  protocol: 245_000,
+  schema: 245_000,
+  sdk: 250_000,
+  theme: 245_000,
+  util: 255_000,
+  "http-recorder": 255_000,
+  simulation: 245_000,
+}
 
 export function fileDeadline(base: number, entry: number, longest = 0) {
   return Math.max(base, 3 * entry, entry > 0 ? 2 * entry + longest : 0)

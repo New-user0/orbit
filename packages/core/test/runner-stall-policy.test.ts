@@ -1,19 +1,26 @@
 import { expect, test } from "bun:test"
 import path from "path"
 import { fileDefaults, programRows, testFiles } from "./fixture/program-rows"
-import { CLI_STALL_LIMIT, CORE_STALL_LIMIT, runnerStall, stallLimit, TUI_STALL_LIMIT } from "./fixture/runner-stall"
+import { CORE_STALL_LIMIT, runnerStall, STALL_LIMIT, stallLimit } from "./fixture/runner-stall"
 import { FILE_DEADLINE, fileDeadline, LONGEST_ROW_LIMIT } from "../../../tools/test/watchdog"
 
-// A stall of a Windows runner's C: disk holds a program's start (fixture/runner-stall.ts). Each package's default limit,
-// the `--timeout` of its test script, is its measured stall limit, so a row that sets no limit has it. A row that can
-// start a program, and any file's `setDefaultTimeout`, must not set a fixed limit below it. Which rows can start one is
-// read from the source (fixture/program-rows.ts), so a new row, a new file, or a new import that leads to a program is
-// held to the limit without being named here. The rows that met a stall before the scan was written are also pinned one
-// by one below, with the deadlines inside them that rose with their limit. A status-line row that runs a real command
-// fails here when it sleeps or sets a timer for a number of milliseconds written in the row (docs/known-failures.md,
-// server-load-timeouts).
+// A stall of a Windows runner's C: disk holds a program's start (fixture/runner-stall.ts). Each package that check.yml
+// tests has a default limit, the `--timeout` of its test scripts, which is its measured stall limit, so a row that sets
+// no limit has it. A row that can start a program, and any file's `setDefaultTimeout`, must not set a fixed limit below
+// it. Which rows can start one is read from the source (fixture/program-rows.ts), so a new row, a new file, or a new
+// import that leads to a program is held to the limit without being named here, and a new package of check.yml's matrix
+// fails here until it has a limit. The rows that met a stall before the scan was written are also pinned one by one
+// below, with the deadlines inside them that rose with their limit. A status-line row that runs a real command fails
+// here when it sleeps or sets a timer for a number of milliseconds written in the row (docs/known-failures.md,
+// server-load-timeouts, stall-limits-packages).
 
 const repo = path.resolve(import.meta.dir, "../../..")
+
+// The packages of check.yml's test matrices, Linux and Windows, which `bun run test` runs in each package's folder.
+const matrix = await Bun.file(path.join(repo, ".github/workflows/check.yml")).text()
+const packages = [...new Set([...matrix.matchAll(/- \{ package: ([\w-]+)/g)].map((match) => match[1]))].toSorted() as (
+  keyof typeof STALL_LIMIT
+)[]
 
 const rows = [
   {
@@ -69,6 +76,17 @@ const rows = [
     inside: ["until("],
     waits: true,
   })),
+  // The rows that met a stall in the Windows server job of run 48798520414 (docs/known-failures.md,
+  // stall-limits-packages): they time their calls only once the install waits on the registry.
+  ...[
+    "a revoke and a second grant while the first grant's package install waits each answer and list the folder as it then stands",
+    "a grant while a global plugin's package install waits answers and lists the folder's models",
+  ].map((title) => ({
+    file: "packages/server/test/trust-grant-install.test.ts",
+    title,
+    end: ",SERVER_STALL_LIMIT)",
+    inside: ["awaitwaiting"],
+  })),
 ]
 
 // A delay whose milliseconds are written in the row as a number or arithmetic on numbers, in the source with its spaces
@@ -82,17 +100,34 @@ const FIXED =
 
 test("each package's stall limit is twice the measured stall and its slowest row's normal time, rounded up to 5 s", () => {
   const limit = (slowest: number) => Math.ceil((2 * (runnerStall.seconds + slowest)) / 5) * 5_000
-  expect({ core: CORE_STALL_LIMIT, cli: CLI_STALL_LIMIT, tui: TUI_STALL_LIMIT }).toEqual({
-    core: limit(runnerStall.slowest.core),
-    cli: limit(runnerStall.slowest.cli),
-    tui: limit(runnerStall.slowest.tui),
-  })
-  // The stall of run 48594845986 and the limits it gives (docs/known-failures.md, server-load-timeouts).
-  expect({ stall: runnerStall.seconds, core: CORE_STALL_LIMIT, cli: CLI_STALL_LIMIT, tui: TUI_STALL_LIMIT }).toEqual({
+  // Every package that check.yml tests has a slowest row and a limit, and no other package has one.
+  expect(Object.keys(runnerStall.slowest).toSorted()).toEqual(packages)
+  expect(Object.keys(STALL_LIMIT).toSorted()).toEqual(packages)
+  expect(STALL_LIMIT).toEqual(
+    Object.fromEntries(packages.map((pkg) => [pkg, limit(runnerStall.slowest[pkg])])) as typeof STALL_LIMIT,
+  )
+  // The stall of run 48594845986 and the limits it gives (docs/known-failures.md, server-load-timeouts,
+  // stall-limits-packages).
+  expect({ stall: runnerStall.seconds, ...STALL_LIMIT }).toEqual({
     stall: 120,
     core: 285_000,
     cli: 280_000,
     tui: 280_000,
+    server: 290_000,
+    vscode: 310_000,
+    flow: 270_000,
+    ai: 250_000,
+    client: 250_000,
+    codemode: 245_000,
+    compat: 245_000,
+    plugin: 245_000,
+    protocol: 245_000,
+    schema: 245_000,
+    sdk: 250_000,
+    theme: 245_000,
+    util: 255_000,
+    "http-recorder": 255_000,
+    simulation: 245_000,
   })
   // A row slower than its package's slowest takes the same formula over its own time.
   expect([20.91, 79.61, 82.47].map(stallLimit)).toEqual([limit(20.91), limit(79.61), limit(82.47)])
@@ -136,52 +171,59 @@ test("the status-line rows wait until 5 s before their limit, and watch a line t
   expect(text).toContain("constEXIT_WINDOW=500")
 })
 
-const limits = { core: CORE_STALL_LIMIT, cli: CLI_STALL_LIMIT, tui: TUI_STALL_LIMIT }
-
-// The default limit of a package's rows, in each script that runs them: the `--timeout` it passes, or bun's 5 s.
-const packageDefaults = async (pkg: keyof typeof limits) => {
+// The default limit of a package's rows, in each script that runs them (`test`, and `test:timings` where the package
+// has one): the `--timeout` it passes, or bun's 5 s.
+const packageDefaults = async (pkg: keyof typeof STALL_LIMIT) => {
   const scripts: Record<string, string> = (await Bun.file(path.join(repo, "packages", pkg, "package.json")).json()).scripts
   return Object.fromEntries(
-    ["test", "test:timings"].map((name) => [name, Number(/--timeout[ =](\d+)/.exec(scripts[name])?.[1] ?? 5_000)]),
+    ["test", "test:timings"]
+      .filter((name) => name === "test" || name in scripts)
+      .map((name) => [name, Number(/--timeout[ =](\d+)/.exec(scripts[name])?.[1] ?? 5_000)]),
   )
 }
 
 test("each package's default limit is its stall limit, in every script that runs its tests", async () => {
-  const defaults = await Promise.all((["core", "cli", "tui"] as const).map((pkg) => packageDefaults(pkg)))
-  expect(defaults).toEqual(
-    (["core", "cli", "tui"] as const).map((pkg) => ({ test: limits[pkg], "test:timings": limits[pkg] })),
-  )
+  const defaults = await Promise.all(packages.map(async (pkg) => ({ pkg, scripts: await packageDefaults(pkg) })))
+  expect(
+    defaults.flatMap((item) =>
+      Object.entries(item.scripts)
+        .filter((entry) => entry[1] !== STALL_LIMIT[item.pkg])
+        .map((entry) => `${item.pkg} ${entry[0]}: ${entry[1]}, not ${STALL_LIMIT[item.pkg]}`),
+    ),
+  ).toEqual([])
 })
 
-// The scan reads every test file of the three packages and the modules they import: 16.17 s at most in CI (Windows core
-// 2/3 of run 48549570626, 6.47 s on Linux), so the row keeps the package's default.
-test("no row of core, cli or tui that can start a program, and no file default, sets a limit below the stall limit", async () => {
-  const short = await Promise.all(
-    (["core", "cli", "tui"] as const).map(async (pkg) => {
-      const fallback = (await packageDefaults(pkg)).test
-      const rows = programRows(testFiles(pkg))
-        .filter((row) => row.starts && !(Math.min(row.limit ?? fallback, row.orDefault ? fallback : Infinity) >= limits[pkg]))
-        .map((row) => `${row.helper ?? row.file}:${row.line} ${row.title} (${row.limit ?? `default ${fallback}`})`)
-      const defaults = fileDefaults(testFiles(pkg))
-        .filter((item) => !(item.limit >= limits[pkg]) || !item.topLevel)
-        .map((item) => `${item.file} setDefaultTimeout (${item.limit}${item.topLevel ? "" : ", not at the top level"})`)
-      return [...rows, ...defaults]
-    }),
-  )
-  expect(short.flat()).toEqual([])
-})
+// The scan reads every test file of a package and the modules they import, one package a row: core, cli and tui took
+// 16.17 s together at most in CI (Windows core 2/3 of run 48549570626, 6.47 s on Linux), and each row is shorter, as
+// the modules it has read already stay read, so each keeps the package's default.
+test.each(packages)(
+  "no row of %s that can start a program, and no file default, sets a limit below the stall limit",
+  async (pkg) => {
+    const fallback = (await packageDefaults(pkg)).test
+    const rows = programRows(testFiles(pkg))
+      .filter(
+        (row) =>
+          row.starts && !(Math.min(row.limit ?? fallback, row.orDefault ? fallback : Infinity) >= STALL_LIMIT[pkg]),
+      )
+      .map((row) => `${row.helper ?? row.file}:${row.line} ${row.title} (${row.limit ?? `default ${fallback}`})`)
+    const defaults = fileDefaults(testFiles(pkg))
+      .filter((item) => !(item.limit >= STALL_LIMIT[pkg]) || !item.topLevel)
+      .map((item) => `${item.file} setDefaultTimeout (${item.limit}${item.topLevel ? "" : ", not at the top level"})`)
+    expect([...rows, ...defaults]).toEqual([])
+  },
+)
 
 // A row that hangs fails by its own limit, not by the watchdog of tools/test/watchdog.ts: each file's deadline holds
 // twice its time in the Windows timings and the longest limit of its rows. `LONGEST_ROW_LIMIT`, which the watchdog adds
-// to twice a file's time, is the longest row limit of each package. The scan's modules are read already, by the row
-// above when the file runs whole.
-test("the watchdog's deadline for each file of core, cli and tui outlasts its rows and its longest row limit", async () => {
+// to twice a file's time, is the longest row limit of each package. A package that runs serially keeps no timings (its
+// files then have the base deadline, which a run with ORBIT_TEST_WORKERS above 1 watches). The scan's modules are read
+// already, by the rows above when the file runs whole.
+test("the watchdog's deadline for each file of every package outlasts its rows and its longest row limit", async () => {
   const seen = await Promise.all(
-    (["core", "cli", "tui"] as const).map(async (pkg) => {
+    packages.map(async (pkg) => {
       const fallback = (await packageDefaults(pkg)).test
-      const timings: Record<string, number> = (
-        await Bun.file(path.join(repo, "packages", pkg, "test", "timings.windows.json")).json()
-      ).files
+      const file = Bun.file(path.join(repo, "packages", pkg, "test", "timings.windows.json"))
+      const timings: Record<string, number> = (await file.exists()) ? (await file.json()).files : {}
       const rows = programRows(testFiles(pkg))
       const limitOf = (row: (typeof rows)[number]) => (Number.isFinite(row.limit) ? row.limit! : fallback)
       const short = [...Map.groupBy(rows, (row) => row.file)].flatMap(([file, rows]) => {
@@ -193,14 +235,13 @@ test("the watchdog's deadline for each file of core, cli and tui outlasts its ro
       return { pkg, longest: rows.reduce((most, row) => Math.max(most, limitOf(row)), 0), short }
     }),
   )
-  expect(seen).toEqual(
-    (["core", "cli", "tui"] as const).map((pkg) => ({ pkg, longest: LONGEST_ROW_LIMIT[pkg], short: [] })),
-  )
+  expect(seen).toEqual(packages.map((pkg) => ({ pkg, longest: LONGEST_ROW_LIMIT[pkg], short: [] })))
 })
 
-// Each `stallLimit` written with a number in a test file of core, cli or tui: the row, or the file default, whose limit
-// it is, and that row's slowest time in the Windows JUnit of the ten green runs 48489115858 to 48510111811 (for a table
-// or a `test.each`, the slowest of its cases; for a default, the slowest row of the file). The row fails when its limit
+// Each `stallLimit` written with a number in a test file of a package: the row, or the file default, whose limit it is,
+// and that row's slowest time in the Windows JUnit of the ten green runs 48489115858 to 48510111811 (core, cli and tui)
+// or 48769052246 to 48803840195 (the other packages); for a table or a `test.each`, the slowest of its cases; for a
+// default, the slowest row of the file. The row fails when its limit
 // is below the stall limit of that time, and a `stallLimit` of a number that is not listed here fails too. The ACP
 // approval rows (`APPROVAL_ROW_LIMIT`) and acp-row.ts's import rows, whose limits reach `test` through a spread that the
 // scan does not read, are pinned by approval-limit.test.ts and acp-row.test.ts (R6).
@@ -434,6 +475,11 @@ const measured: ReadonlyArray<{ readonly file: string; readonly title?: string; 
     seconds: 82.47,
   },
   {
+    file: "packages/flow/test/runner-forms.test.ts",
+    title: "another session's pending consent form does not hold a node's search",
+    seconds: 82.53,
+  },
+  {
     file: "packages/cli/test/acp/trust-first.subprocess.test.ts",
     title: "session/load and session/resume of a session in an untrusted folder are refused with the same typed error",
     seconds: 31.26,
@@ -441,7 +487,7 @@ const measured: ReadonlyArray<{ readonly file: string; readonly title?: string; 
 ]
 
 test("each row slower than its package's slowest has the stall limit of its own measured time", async () => {
-  const files = (["core", "cli", "tui"] as const).flatMap((pkg) => testFiles(pkg))
+  const files = packages.flatMap((pkg) => testFiles(pkg))
   const named = (file: string) => path.relative(repo, file).split(path.sep).join("/")
   const written = await Promise.all(
     files.map(async (file) =>

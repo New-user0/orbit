@@ -29,7 +29,7 @@
   "scripts": {
     "build": "bun run script/build.ts",
     "typecheck": "tsgo --noEmit",
-    "test": "bun ../../tools/test/run.ts --serial"
+    "test": "bun ../../tools/test/run.ts --serial --timeout 245000"
   },
   "dependencies": {
     "@orbit/schema": "workspace:*",

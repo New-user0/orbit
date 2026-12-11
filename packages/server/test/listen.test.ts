@@ -10,9 +10,10 @@ import { Effect, Exit, Option } from "effect"
 import { createServer, type Server } from "node:http"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Each first attempt binds a real server, so the file takes the limit row-limits.test.ts sets for one that does.
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const hostname = "127.0.0.1"
 

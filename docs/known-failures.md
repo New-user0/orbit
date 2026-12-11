@@ -628,7 +628,7 @@ this section was taken on 1.4.2.
   core's `--timeout 90000` lowered to 5000 fails the default test and names every marked core row without a limit of its
   own; a new row that runs `git --version` with `{ timeout: 5000 }` fails the row test; and not reading a row's own body
   for a way to start a program fails the sample row. Not covered: a stall longer than 23 s, such as those of 4 December;
-  a program started through a module named at run time; rows of the other packages (server, sdk, vscode and the rest);
+  a program started through a module named at run time;
   waits that the scan does not trace to a started program, as they wait for events of the test's own process (the frame waits of TUI rows such as `approval-link`,
   `app-lifecycle` and the Mini runtime, `stream-end-race`'s and `flow.test.ts`'s fake servers, `catalog-service`'s
   HTTP reads, `ready-probe`'s watch event), and the time limits that are the behaviour or the assertion under test: a shell command's or a runner's
@@ -717,7 +717,59 @@ this section was taken on 1.4.2.
   scan not reading `stallLimit` fails the sample row and the measured-row test, and names 148 rows and 2 file defaults
   whose limit is then not a number. Not covered: the 141 s reading of the stall above (the owner decides); the 166 s
   stall of 4 December, before #223; the fixed waits under 23 s that #241 left, listed above; `tachyon.test.ts`'s 60 s,
-  which bounds a start and a refused certificate together; and rows of the other packages.
+  which bounds a start and a refused certificate together; and rows of the other packages (stall-limits-packages,
+  below).
+- Every package of the test matrix (stall-limits-packages). Windows server of run 48798520414 (branch perm17-part1, head
+  43dce8e5) failed three rows: `trust-grant-install.test.ts` 'a revoke and a second grant while the first grant's
+  package install waits ...', whose first grant's request hit the 10 s client limit (`ClientError: Transport: The
+  operation timed out`, 11.92 s, ending 14:18:59 UTC), one second after the grant's activation events (14:18:48);
+  `location-directory.test.ts`'s `beforeAll`, which runs git and starts the server process, at its 60 s (14:18:39 to
+  14:19:39); and `trust-grant-install.test.ts` 'a grant while a global plugin's package install waits ...' against its
+  30 s (81.96 s, ending 14:20:21). The job's trace (`trace-windows-server`) has C: under 10% idle with at least one
+  request queued from 14:16:05 to 14:16:40 (36 samples) and from 14:17:13 to its last sample at 14:21:02, when the test
+  step ended (228 samples, 0-4% idle, 1-18 queued; 7 queued and the processor at 2.7-17.7% from 14:18:49 to 14:19:39),
+  while D: stayed 96% idle or more but for two samples (73.2% at 14:18:07, 85.6% at 14:20:26). `trace-processes.txt`
+  shows MpSigStub.exe started at 14:16:37 by `mpam-fe_bd.exe`, which MpCmdRun started at 14:16:35, and that it read 1.43
+  GB by the end of the job, though the job's first step had turned off real-time monitoring (`RealTimeProtectionEnabled:
+  False`) and the scheduled signature update; the trace does not show that it caused the stall. The server and the other
+  packages of `check.yml`'s test matrix had no stall limit: server, vscode, flow, ai, client, codemode, compat, plugin,
+  protocol, schema, sdk, theme, util, http-recorder and simulation. Each now has one, by the formula of the entries
+  above over its own slowest row in the Windows JUnit of the ten green runs 48769052246 to 48803840195, as the
+  `--timeout` of its `test` script (and `test:timings` where it has one; client and sdk had 5 s, ai, theme,
+  http-recorder and simulation 30 s, the others bun's 5 s): server 290 s (2 x (120 + 24.53),
+  `trust-first-spellings.test.ts` 'every door that takes a folder ...'), vscode 310 s (2 x (120 + 32.85),
+  `diff-review.test.ts` 'no server folders means text only'), flow 270 s (2 x (120 + 14.56), a `git-pointer.test.ts` T12
+  row), ai 250 s (4.42 s), client 250 s (4.99 s), sdk 250 s (3.97 s), util 255 s (5.17 s), http-recorder 255 s (5.19 s),
+  and codemode, compat, plugin, protocol, schema, theme and simulation 245 s (1.7 s at most). `fixture/runner-stall.ts`
+  names the ones their rows use (`SERVER_STALL_LIMIT` and the rest) and lists all in `STALL_LIMIT`. Where a row that can
+  start a program, or a file default, set a fixed limit below its package's, it now has the constant: 156 row limits
+  (server 50, vscode 41, flow 37, sdk 20, util 4, client 3, simulation 1), 59 `setDefaultTimeout` calls (server 55,
+  vscode 4), and the shared `SLOW` of `vcs-trust.test.ts` (90 s) and flow's `git-pointer.test.ts` (180 s).
+  `row-limits.test.ts`, which holds each server file that builds a server to a default of at least 30 s, reads
+  `SERVER_STALL_LIMIT`. flow's `runner-forms.test.ts` consent row took 82.53 s (run 48802602865), above flow's slowest,
+  and has `stallLimit(82.53)`, 410 s, with its child's deadline 10 s under it (it had core's 285 s). The waits on a
+  started program inside the rows are 10 s under the limit: the git and MCP waits of server `fs`, `vcs`, `vcs-trust` and
+  `git-pointer-precheck`, and vscode's `orb` launches (`endpoint`, `program`), the kill timer of `ide-bridge`'s child
+  and `trust-reference`'s wait for the hook's turn to end. The two `trust-grant-install.test.ts` rows that failed keep
+  their 10 s client limit for the calls they are about, timed once the install waits on the registry, when the registry
+  has its connection: the first grant, which starts the install, and the untrusted list before the global grant now have
+  the row's limit. A row whose install never reaches the registry waits until its limit and fails (the global row did so
+  here, 290 s, while it waited before its first request, which is what starts that install), so a pass shows that the
+  install was waiting when the timed calls ran. The rows' own limits were 30 s. `tools/test/watchdog.ts`'s
+  `LONGEST_ROW_LIMIT` has every package (server 290 s, vscode 310 s, flow 410 s, the others their stall limit); the
+  serial packages keep no timings, so their files have the base deadline, 10 minutes. `runner-stall-policy.test.ts`
+  reads the packages from `check.yml`'s matrices and fails when one has no slowest row or limit, pins every limit to the
+  formula and its number, fails a package whose `test` or `test:timings` script sets another `--timeout`, scans each
+  package's rows in a row of its own (the longest, core and cli, took 3 s here), holds every package's files to the
+  watchdog, and pins the two `trust-grant-install.test.ts` rows to `SERVER_STALL_LIMIT` and their wait for the registry.
+  Mutations: server's `--timeout 290000` at 5000 fails the default test and the server scan row, which names 20 server
+  rows that take the default; a new server row that runs `git --version` with `{ timeout: 5000 }` fails the server scan
+  row naming it. Not covered: the stall of this run, 228 s by its trace and longer than the 120 s the limits are built
+  from, which no limit here outlasts for a row that starts in it (the owner decides, as for the 141 s reading);
+  `trust-grant-install.test.ts`' third row, whose 10 s bound is the grant that starts the install, with no point before
+  it to wait for; and in-process waits the scan does not trace to a program (the server rows' readiness retries of 10 s
+  and more that `row-limits.test.ts` holds, `trust-first-drain`'s waits for the model's request, `git-trust-change`'s
+  waits on its held spawner).
 
 ## runner-c-busy
 

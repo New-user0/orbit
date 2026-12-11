@@ -9,6 +9,7 @@ import { prompt } from "../src/trust"
 import { serve, until } from "./fixture/serve"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The chat against a real `orb serve` that trusts a folder only when a grant says so, which is how the shared background
 // service behaves, with a scripted model. Whether a folder is trusted is the server's to say: these tests check that the
@@ -60,7 +61,7 @@ const opened: Controller[] = []
 beforeAll(async () => {
   await Bun.write(path.join(root, "config", "orbit.json"), JSON.stringify(user))
   main = await serve(root)
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 afterEach(() => {
   for (const controller of opened.splice(0)) controller.dispose()
@@ -85,7 +86,7 @@ async function folder(options: { config?: boolean; git?: boolean; in?: string } 
 type Answer = TrustAnswer | ((trust: TrustView) => TrustAnswer | Promise<TrustAnswer>)
 
 // The real servers of this file answer slowly when the machine is busy, so their chats wait longer than a person would.
-setDefaultTimeout(60_000)
+setDefaultTimeout(VSCODE_STALL_LIMIT)
 const patient = { read: 20_000, grant: 20_000 }
 
 // A chat in `directory`: what it told the window, and every question it asked the person, answered as `answer` says.
@@ -351,7 +352,7 @@ test("trust persists across a restart of the server, for the folder that was tru
     // A killed server can hold its files for a moment on Windows, and a folder left in the temp directory harms nothing.
     await removeTree(home).catch(() => undefined)
   }
-}, 180_000)
+}, VSCODE_STALL_LIMIT)
 
 // A server that answers as the test says. The failures that a real server does not make on request are made here: no
 // answer at all, no such route, a failure, something that is not JSON and something that is JSON and not a trust status.
@@ -436,7 +437,7 @@ test("sends nothing, and says so, while the server has not answered the trust re
   } finally {
     await server.stop()
   }
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("asks a server whose 404 comes too late for nothing but trust and events", async () => {
   // An old server that is busy answers its unknown route after the limit, which looks like no answer at all.
@@ -466,7 +467,7 @@ test("asks a server whose 404 comes too late for nothing but trust and events", 
   } finally {
     await server.stop()
   }
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("reads again before a location call while no read has answered, and then sends it", async () => {
   // A cold start: the first read is never answered, the next one is.
@@ -482,7 +483,7 @@ test("reads again before a location call while no read has answered, and then se
   } finally {
     await server.stop()
   }
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("sends nothing, and says so, when the server is older than workspace trust", async () => {
   const server = stub({})

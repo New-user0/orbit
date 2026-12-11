@@ -7,9 +7,11 @@ import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-// Each row builds a server, which a loaded Windows runner takes up to 5 s to start (row-limits.test.ts).
-setDefaultTimeout(30_000)
+// Each row builds a server, which a loaded Windows runner takes up to 5 s to start (row-limits.test.ts), and a stall of
+// the runner's C: disk holds longer (core's test/fixture/runner-stall.ts).
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // A grant answers once the folder's plugins that are available locally are active (trust-grant-models.test.ts). A
 // folder can also name a plugin package that has to be installed first, and an install takes as long as the registry
@@ -58,6 +60,10 @@ const project = (packages: { readonly global?: string; readonly folder?: string 
 const lists = (models: ReadonlyArray<{ readonly providerID: string; readonly id: string }>) =>
   models.some((model) => model.providerID === "clone" && model.id === "clone-model")
 
+// The registry's next connection. Once it has come, the install that made it waits on the registry, and the local work
+// before that (the package cache's lock and folder, on the runner's C: disk in CI) is done.
+const connected = () => new Promise<void>((resolve) => silent.once("connection", () => resolve()))
+
 // Each call answers within the limit a client gives it (VS Code's grant waits 10 s).
 const within = async <A>(call: (signal: AbortSignal) => Promise<A>) => {
   const started = performance.now()
@@ -67,7 +73,9 @@ const within = async <A>(call: (signal: AbortSignal) => Promise<A>) => {
 }
 
 // The install the first grant started still waits on the registry when the revoke and the second grant arrive. Each is
-// taken up and answered on its own, not queued behind that install, and the model list follows each one.
+// taken up and answered on its own, not queued behind that install, and the model list follows each one. The first
+// grant starts the install and is not what the row times, so it has the row's limit: in run 48798520414 it waited out a
+// stall of the runner's C: disk past the 10 s (docs/known-failures.md, stall-limits-packages).
 it.live(
   "a revoke and a second grant while the first grant's package install waits each answer and list the folder as it then stands",
   () =>
@@ -80,7 +88,9 @@ it.live(
         const models = async () => lists((await within((signal) => api.model.list({ location }, { signal }))).data)
         const update = (trust: boolean) =>
           within((signal) => api.location.trust.update({ location, trust }, { signal }))
-        expect(await update(true)).toMatchObject({ trusted: true })
+        const waiting = connected()
+        expect(await api.location.trust.update({ location, trust: true })).toMatchObject({ trusted: true })
+        await waiting
         expect(await models()).toBe(true)
         expect(await update(false)).toMatchObject({ trusted: false })
         expect(await models()).toBe(false)
@@ -88,28 +98,31 @@ it.live(
         expect(await models()).toBe(true)
       })
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )
 
 // Here the package that waits is a global one, named by the config folder: the server's first activation starts its
-// install before any request, and a grant that follows does not wait for it.
+// install, and a grant that follows does not wait for it. The grant and the list after it are timed once the install
+// waits on the registry.
 it.live(
   "a grant while a global plugin's package install waits answers and lists the folder's models",
   () =>
     Effect.gen(function* () {
       const folders = yield* project({ global: "orbit-grant-install-global@1.0.0" })
+      const waiting = connected()
       const server = yield* startServer(folders.config, { trust: { implicit: false } })
       const api = Orbit.make({ baseUrl: server.base, headers: server.headers })
       const location = { directory: folders.repo }
       yield* Effect.promise(async () => {
-        expect(lists((await within((signal) => api.model.list({ location }, { signal }))).data)).toBe(false)
+        expect(lists((await api.model.list({ location })).data)).toBe(false)
+        await waiting
         expect(
           await within((signal) => api.location.trust.update({ location, trust: true }, { signal })),
         ).toMatchObject({ trusted: true })
         expect(lists((await within((signal) => api.model.list({ location }, { signal }))).data)).toBe(true)
       })
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -138,5 +151,5 @@ it.live(
         ).toBe(true)
       })
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )

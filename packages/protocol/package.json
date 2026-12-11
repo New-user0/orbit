@@ -24,7 +24,7 @@
     "generate": "bun run script/generate-openapi.ts",
     "check:generated": "bun run script/generate-openapi.ts --check",
     "typecheck": "tsgo --noEmit",
-    "test": "bun ../../tools/test/run.ts --serial"
+    "test": "bun ../../tools/test/run.ts --serial --timeout 245000"
   },
   "dependencies": {
     "@orbit/schema": "workspace:*",

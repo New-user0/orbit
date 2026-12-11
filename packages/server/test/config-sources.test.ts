@@ -5,8 +5,9 @@ import { Effect, Schedule } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // The server runs with its file watcher off, as a server started with ORBIT_DISABLE_FILEWATCHER does, so only a report
 // of a changed file can make it read the agent files again.
