@@ -3707,8 +3707,10 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   clicked-open tool, its patches with `body`. The history picker lists titles through `plain`. A form (the question
   tool's questions, the plan the model asks to approve, an MCP server's elicitation) is built by `formRequest` in the
   controller, because VS Code draws a picker's title, placeholder and items as they are given: its title, each field's
-  title or key, each option's label and description and a short description pass `plain`, a description long enough
-  to open beside the chat passes `body`, and keys and option values stay, as the answer names them. Whatever the
+  title or key, each option's label and description and a description whose `plain` line fits the picker's 200
+  characters pass `plain`, any other description opens beside the chat as a separate `document` field that passes
+  `body` (the controller decides the place once, so `askForm` measures nothing), and keys and option values stay, as
+  the answer names them. Whatever the
   code before it did, every string the extension hands VS Code or the chat webview then goes through one escape,
   `shown` (`packages/vscode/src/notify.ts`), where it is handed over: `plain` for a line and `body` for text that keeps
   its lines. That covers notifications and modal dialogs (message, detail and buttons), quick picks (items, title,

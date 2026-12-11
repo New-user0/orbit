@@ -4,6 +4,7 @@ import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
 import { Controller } from "../src/controller"
 import type { FormRequest, Item, ModeView, Todo } from "../src/protocol"
+import { formDescriptionRows } from "./fixture/form-description"
 
 // The controller folds events into chat items; these feed it the events of a run directly. The client points at a port
 // nothing listens on, so no server is involved.
@@ -231,7 +232,8 @@ test.each([
           key: "decision",
           title: "Plan",
           // Long enough to open beside the chat: its lines stay, and what acts on a terminal is written out.
-          description: `Step one\n${"Delete \\u{202e}mr- fr\\x1b[2J ".repeat(12)}\nStep two`,
+          description: undefined,
+          document: `Step one\n${"Delete \\u{202e}mr- fr\\x1b[2J ".repeat(12)}\nStep two`,
           options: [{ value: "Approve", label: `Approve ${injectedShown}`, description: undefined }],
         },
       ],
@@ -280,19 +282,27 @@ test.each([
   controller.dispose()
 })
 
-// The picker shows a description of up to 200 characters, and a longer one opens as a document: a description is
-// written out on one line up to the limit and keeps its lines past it. Mutation: open at 200 (`>=`), and the first row
-// keeps its line break; open past 201, and the second row loses it.
-test.each([
-  ["at the limit", 200, "\\n"],
-  ["past the limit", 201, "\n"],
-])("a form's description %s", (_, length, linebreak) => {
+// clients-ux-21 part 2 round 5 (class 9): the controller decides once where a form's description goes, on the length of
+// the one line the picker would show (the rows are in `fixture/form-description.ts`). A field carries that line or the
+// document with its lines, never both and never the server's own text. Mutations: measure `body`'s form (round 4), and
+// the plan, Windows line breaks, tabs, joiners, separators, one-past and spaces rows fail; open at 200 (`<`), and both
+// at-the-limit rows fail; give the document `plain`'s form, and every document row whose two forms differ fails; set
+// only the document, and the server's description passes on beside it.
+test.each(formDescriptionRows)("a form's description goes in one place: $name", (row) => {
   const { controller, send, forms } = chat()
-  const description = `${"x".repeat(length - 2)}\n.`
   send("form.created", {
-    form: { id: "frm_2", sessionID: session, title: "T", fields: [{ key: "k", type: "string", description }] },
+    form: {
+      id: "frm_2",
+      sessionID: session,
+      title: "T",
+      fields: [{ key: "k", type: row.type, ...(row.description !== undefined && { description: row.description }) }],
+    },
   })
-  expect(forms[0]?.fields[0]?.description).toBe(`${"x".repeat(length - 2)}${linebreak}.`)
+  const field = forms[0]?.fields[0]
+  expect({ description: field?.description, document: field?.document }).toEqual({
+    description: row.line,
+    document: row.document,
+  })
   controller.dispose()
 })
 

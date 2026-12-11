@@ -168,7 +168,10 @@ export interface FormRequest {
   readonly fields: ReadonlyArray<FormField>
 }
 
-/** A form field's description longer than this, such as a plan to approve, opens beside the chat instead of in a picker. */
+/**
+ * A form field's description whose one line, as the picker shows it, is longer than this, such as a plan to approve,
+ * opens beside the chat instead of in a picker.
+ */
 export const formInlineLimit = 200
 
 export interface FormField {
@@ -176,7 +179,10 @@ export interface FormField {
   readonly type: string
   /** The field's title, or its key where the server gave none. */
   readonly title: string
+  /** The description on one line, as the picker shows it; unset when it opens beside the chat instead. */
   readonly description?: string
+  /** A description whose one line is past `formInlineLimit`, with its lines, to open beside the chat. */
+  readonly document?: string
   readonly options?: ReadonlyArray<{ readonly value: string; readonly label: string; readonly description?: string }>
   readonly custom?: boolean
   readonly hidden?: boolean

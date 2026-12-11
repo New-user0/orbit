@@ -1111,8 +1111,9 @@ function loopNotice(metadata: Readonly<Record<string, unknown>> | undefined, des
  * A form as VS Code asks it. The question tool's questions, the plan the model asks to have approved and an MCP
  * server's elicitation are text from the model or a tool server, and VS Code draws a picker's title, placeholder and
  * items as they are given. So the title, each field's title (or its key, where it has none) and each option's label and
- * description are written out on one line, and so is a description, unless it is long enough to open beside the chat
- * as a document, where it keeps its lines (class 9). Keys and option values stay, as the answer names them.
+ * description are written out on one line, and so is a description whose one line fits the picker; any other opens
+ * beside the chat as a document, where it keeps its lines (class 9). Keys and option values stay, as the answer names
+ * them.
  */
 export function formRequest(form: Extract<OrbitEvent, { type: "form.created" }>["data"]["form"]): FormRequest {
   return {
@@ -1122,7 +1123,7 @@ export function formRequest(form: Extract<OrbitEvent, { type: "form.created" }>[
     fields: form.fields.map((field) => ({
       ...field,
       title: plain(field.title ?? field.key),
-      description: field.description === undefined ? undefined : formDescription(field.description),
+      ...formDescription(field.description),
       options:
         "options" in field
           ? field.options?.map((option) => ({
@@ -1135,10 +1136,15 @@ export function formRequest(form: Extract<OrbitEvent, { type: "form.created" }>[
   }
 }
 
-// The document keeps the lines that `body` keeps; a description short enough for the picker goes on one line.
-function formDescription(text: string) {
-  const document = body(text)
-  return document.length > formInlineLimit ? document : plain(text)
+// The picker shows a description as the one line `plain` writes, so that line's length decides: one that fits is the
+// picker's, and one past the limit opens beside the chat with the lines `body` keeps. `plain` writes a line break, a tab
+// or a format character longer than `body` does, and trims the ends, so neither form's length stands in for the other's.
+// Both keys are always set, so the server's own description never passes on.
+function formDescription(text: string | undefined) {
+  if (text === undefined) return { description: undefined, document: undefined }
+  const line = plain(text)
+  if (line.length <= formInlineLimit) return { description: line, document: undefined }
+  return { description: undefined, document: body(text) }
 }
 
 /** The chat item for a permission request: every place, file, method, URL and diff it shows is the request's own. */

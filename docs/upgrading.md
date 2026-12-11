@@ -3008,8 +3008,9 @@ the chat's notes and setup lines, notifications and dialogs (the trust question 
 the status bar's model name and tooltips, the Runs view's items, notices and input boxes, review tab titles, the output
 channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
 approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
-chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. The answer a form
-sends back is unchanged. A notification also puts a backslash before every `[`, `]`, `(`, `)` and backtick, so it can
+chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's
+description stays in the picker when it fits there on one line of 200 characters, written out; one that does not opens
+beside the chat with its lines, however short it is with them. The answer a form sends back is unchanged. A notification also puts a backslash before every `[`, `]`, `(`, `)` and backtick, so it can
 no longer show a link or a command link. Ask, Explain and Fix write the file's name and a diagnostic's message and
 source out in the prompt.
 

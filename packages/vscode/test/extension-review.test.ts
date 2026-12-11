@@ -8,6 +8,7 @@ import WebSocket from "ws"
 import { formRequest, permissionItem } from "../src/controller"
 import type { FormRequest, FromView, Item, ModeView, ToView } from "../src/protocol"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { formDescriptionRows } from "./fixture/form-description"
 
 // The glue between the review (`src/review.ts`) and VS Code, which cannot run under Bun. As in `extension-trust.test.ts`
 // the extension gets a stand-in `vscode` in which every call answers with another stand-in, except the calls the review
@@ -672,38 +673,51 @@ test.each([
   expect(answered.slice(before.answered)).toEqual([[form, asked.answer]])
 })
 
-// The pickers open a description beside the chat past the same limit the controller writes it out by (`formInlineLimit`):
-// one of 200 characters is the picker's placeholder, and one of 201 opens beside the chat. Mutation: open at 200 (`>=`
-// in `askForm`), and the first row opens a document; place it at 201 (`<` for the placeholder), and the first row's
-// placeholder says it is shown beside.
-test.each([
-  [200, [], "x".repeat(200)],
-  [201, [{ content: "x".repeat(201), language: "markdown" }], "Plan (shown beside)"],
-] as const)(
-  "a form description of %i characters opens beside the chat only past the limit",
-  async (size, opened, shown) => {
-    const form = formRequest({
-      id: `frm_limit_${size}`,
-      sessionID: "ses_glue",
-      title: "Review",
-      fields: [
-        {
-          key: "decision",
-          type: "string",
-          title: "Plan",
-          description: "x".repeat(size),
-          options: [{ value: "Approve", label: "Approve" }],
-        },
-      ],
-    } as Parameters<typeof formRequest>[0])
-    const before = { picks: picks.length, beside: beside.length, answered: answered.length }
+// clients-ux-21 part 2 round 5 (class 9): a form's description reaches VS Code in the one place the controller chose
+// (`formRequest`, the rows are in `fixture/form-description.ts`): the one line it shows in the picker or the input box,
+// or a document beside the chat that keeps its lines, with "(shown beside)" after the field's title where the line would
+// be. `askForm` measures nothing. Mutations: measure `body`'s form in the controller (round 4), and the plan, Windows
+// line breaks, tabs, joiners, separators, one-past and spaces rows fail; open at 200 (`<`), and both at-the-limit rows
+// fail; open no document in `askForm`, or drop the "(shown beside)" placeholder, and every document row fails; keep a
+// blank line as the placeholder (`??`), and the blank row fails.
+test.each(formDescriptionRows)("a form's description reaches VS Code in one place: $name", async (row) => {
+  const form = formRequest({
+    id: "frm_place",
+    sessionID: "ses_glue",
+    title: "Review",
+    fields: [
+      {
+        key: "decision",
+        type: row.type,
+        title: "Plan",
+        ...(row.description !== undefined && { description: row.description }),
+        ...(row.options && { options: [{ value: "Approve", label: "Approve" }] }),
+        ...(row.type === "multiselect" && { options: [{ value: "t", label: "T" }] }),
+      },
+    ],
+  } as Parameters<typeof formRequest>[0])
+  const before = { picks: picks.length, inputs: inputs.length, beside: beside.length, answered: answered.length }
+  typed.first = true
+  typed.question = "7"
+  try {
     chat().apply({ type: "form", form })
     const end = Date.now() + 5_000
     while (answered.length === before.answered && Date.now() < end) await Bun.sleep(10)
-    expect(beside.slice(before.beside)).toEqual([...opened])
-    expect(picks.slice(before.picks).map((pick) => (pick[1] as { placeHolder?: string }).placeHolder)).toEqual([shown])
-  },
-)
+  } finally {
+    typed.first = undefined
+    typed.question = undefined
+  }
+  const placeholder = row.line || (row.document === undefined ? "Plan" : "Plan (shown beside)")
+  expect(beside.slice(before.beside)).toEqual(
+    row.document === undefined ? [] : [{ content: row.document, language: "markdown" }],
+  )
+  // The picker's placeholder or the input box's prompt, whichever the field asks with.
+  expect([
+    ...picks.slice(before.picks).map((pick) => (pick[1] as { placeHolder?: string }).placeHolder),
+    ...inputs.slice(before.inputs).map((input) => (input[0] as { prompt?: string }).prompt),
+  ]).toEqual([placeholder])
+  expect(answered).toHaveLength(before.answered + 1)
+})
 
 test("a review tab moved to another group or window answers nothing, and closing it there replies once", async () => {
   const [, , , title] = await open("per_moved")
@@ -1460,7 +1474,7 @@ test.each<[string, () => Promise<void>]>([
           { key: "many", type: "multiselect", title: hostile, options: [option] },
           { key: "n", type: "number", title: hostile },
           { key: "one", type: "string", title: hostile, options: [option] },
-          { key: "text", type: "string", title: hostile, description: `${hostile}\n${"long ".repeat(50)}` },
+          { key: "text", type: "string", title: hostile, document: `${hostile}\n${"long ".repeat(50)}` },
         ],
       }
       try {

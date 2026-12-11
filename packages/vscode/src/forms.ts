@@ -1,6 +1,6 @@
 import vscode from "vscode"
 import { shown } from "./notify.js"
-import { formInlineLimit, type FormField, type FormRequest } from "./protocol.js"
+import type { FormField, FormRequest } from "./protocol.js"
 
 type Value = string | boolean | number | string[]
 
@@ -14,9 +14,10 @@ const OTHER = "Type your own answer…"
 export async function askForm(form: FormRequest): Promise<Record<string, Value> | undefined> {
   const answer: Record<string, Value> = {}
   for (const field of form.fields.filter((item) => item.type !== "external" && !item.hidden)) {
-    if (field.description && field.description.length > formInlineLimit) {
+    // The controller chose where the description goes (`formRequest`): it is either the picker's line or this document.
+    if (field.document) {
       const document = await vscode.workspace.openTextDocument({
-        content: shown(field.description, "lines"),
+        content: shown(field.document, "lines"),
         language: "markdown",
       })
       await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside, preview: true })
@@ -29,11 +30,7 @@ export async function askForm(form: FormRequest): Promise<Record<string, Value> 
 }
 
 async function askField(title: string, field: FormField): Promise<Value | undefined> {
-  const placeHolder = !field.description
-    ? field.title
-    : field.description.length <= formInlineLimit
-      ? field.description
-      : `${field.title} (shown beside)`
+  const placeHolder = field.description || (field.document ? `${field.title} (shown beside)` : field.title)
   if (field.type === "boolean") {
     const picked = await vscode.window.showQuickPick(["Yes", "No"], {
       title: shown(title),
