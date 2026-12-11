@@ -4821,7 +4821,8 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   that is made from the project's folder (`subst Q: <project>`) is anchored too, because the root is the first part
   asked about. An 8.3 short name of the project's folder, or of a folder above it, is expanded to the long name first, and the anchor, not a difference from the long name, says the path is in the project (the review found that the first version decided such a spelling as outside it, because the expansion gave the project's own name). The core table and the `orb acp` table have these rows, and fail on a Windows volume that makes no 8.3 names rather than pass without them. What remains: a path that goes through a link that is not in the project and that leads into it by a
   route this walk cannot read (a mapped network drive); a word of a command that a shell builds as it runs.
-  `permissions-3a` part 2 closed three more spellings, pinned by `permission/spellings.test.ts` through the runner:
+  `permissions-3a` part 2 closed three more spellings, pinned by `permission/spellings.test.ts` (and the slices of its
+  spelling table, `spellings-part2.test.ts` to `spellings-part4.test.ts`) through the runner:
   a session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` has
   each file tool's place also decided under the folder's real spelling, as a lead that a deny or an ask meets and an
   allow does not ("permissions-3a test 12", FU-M3-058; `FSUtil.Service.resolve` now gives long names, FU-M3-125); a
