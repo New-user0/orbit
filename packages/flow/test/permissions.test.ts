@@ -295,7 +295,10 @@ for (const item of cases) {
 // well; print it only for a node that takes the run's default, and the `managed` rows of the agent nodes, team members
 // and verify nodes that write `auto` fail; adopt a node's or a member's session without the notice, and the
 // `managed` rows of the sources that open it fail; take any 403, or any reason `managed`, as policy, and the
-// `not_allowed` or the 400 `managed` column fails.
+// `not_allowed` or the 400 `managed` column fails. The same table pins the bypass notice (clients-ux-52-p2, §2a.1 step
+// 6): one line when bypass is granted, however many sessions start in it, and none for any refusal. Mutations: print it
+// for every session, and the granted rows fail; never print it, and they fail as well; print it for a session that
+// policy kept out of bypass, and the `managed` rows fail.
 const noticeAnswers = [
   { name: "policy keeps every auto node out of bypass", refusal: refusal("PermissionModeForbiddenError", "managed") },
   { name: "every auto node runs in bypass" },
@@ -439,11 +442,38 @@ for (const source of noticeSources)
       expect(lines.filter((line) => line.includes("skipping permission prompts"))).toEqual(
         answer === noticeAnswers[0] ? [MANAGED_NOTICE] : [],
       )
+      expect(lines.filter((line) => line === BYPASS_NOTICE)).toHaveLength(answer === noticeAnswers[1] ? 1 : 0)
     }, 30_000)
 
-// The notice as the person reads it: `orb flow run`, `orb flow resume` and `orb eval` print the run's log on stderr.
+// The notices as the person reads them: `orb flow run`, `orb flow resume` and `orb eval` print the run's log on stderr.
 const MANAGED_NOTICE =
   "! This server does not allow skipping permission prompts here: its settings or its organization's policy turn it off. So the auto nodes of this run start without it, and what they ask is rejected."
+const BYPASS_NOTICE =
+  "! The auto nodes of this run skip permission prompts: only deny rules and explicit ask rules still stop them, and what they ask is rejected."
+
+// A run with `--auto` whose nodes write `reject` starts no session in bypass, so it does not say that it skips prompts,
+// though the server would grant bypass (§2a.1 step 6). Mutation: print the bypass notice for any session that policy did
+// not keep out of bypass, whatever its node's policy, and this test fails.
+test("a run with --auto whose nodes write reject does not say that its nodes skip permission prompts", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server()
+  const lines: string[] = []
+  await run({
+    client: t.client,
+    directory,
+    trusted: true,
+    file: path.join(directory, "workflow.ts"),
+    permissions: AUTO,
+    log: (line) => lines.push(line),
+    workflow: {
+      name: "permissions",
+      run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false, permissions: "reject" }),
+    },
+  })
+
+  expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
+  expect(lines.filter((line) => /skip permission prompts/.test(line))).toEqual([])
+})
 
 test("creates a reject node in default, asked for by name, with the unattended feedback", async () => {
   const directory = await fs.mkdtemp(path.join(root, "run-"))
@@ -1668,6 +1698,56 @@ for (const row of listedRows)
       { mode: "default", allowBypass: undefined },
       { mode: "default", allowBypass: undefined },
     ])
+  })
+
+// What `workflowBypass` gives `orb flow run` for the two shapes the rows above do not cover, on the same root server
+// with `--auto`: a node that opens no session (a gate) is not one that can start in bypass, so a file whose only other
+// node writes `reject` runs to its gate; and a module, whose nodes are known only once it runs, cannot be listed, so its
+// run is taken to have such a node and stops before its first, even when that node writes `reject` (the recorded limit).
+// Mutations: list every node whatever its type, and the gate row stops; list a module as having no node, and the module
+// row runs.
+for (const row of [
+  {
+    name: "a YAML file whose other node is a gate runs to the gate",
+    file: "workflow.yaml",
+    lines: [REJECT, "  - id: wait", "    type: gate", "    needs: [a]", "    message: go on?"],
+    stops: false,
+  },
+  { name: "a module stops before its first node, as it cannot be listed", file: "workflow.ts", lines: [], stops: true },
+])
+  test(`a run on a root server with --auto: ${row.name}`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const file = path.join(directory, row.file)
+    await Bun.write(
+      file,
+      row.file.endsWith(".yaml")
+        ? ["name: w", "nodes:", "  - id: a", "    prompt: go", "    worktree: false", ...row.lines, ""].join("\n")
+        : "export default {}\n",
+    )
+    const t = server()
+
+    const outcome = await run({
+      client: { ...t.client, config: { effective: async () => ROOT } } as unknown as OrbitClient,
+      trusted: true,
+      directory,
+      file,
+      workflow: row.file.endsWith(".yaml")
+        ? await loadWorkflow(file)
+        : {
+            name: "w",
+            run: (ctx) => ctx.agent("a", { prompt: "go", worktree: false, permissions: "reject" }),
+          },
+      permissions: AUTO,
+      bypass: await workflowBypass(file),
+    }).catch((error: unknown) => error)
+
+    if (row.stops) {
+      expect(outcome).toBeInstanceOf(EnvironmentStop)
+      expect(t.creates).toEqual([])
+      return
+    }
+    expect(outcome).toMatchObject({ status: "waiting" })
+    expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
   })
 
 // Every node that `workflowApprovals` lists for a YAML file is one whose session the runner asks to create in bypass, so
