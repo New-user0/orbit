@@ -375,6 +375,17 @@ describe("config plugin reloads", () => {
               Effect.forkScoped({ startImmediately: true }),
             )
             yield* waitUntil(config.entries().pipe(Effect.map((entries) => Config.latest(entries, "shell") === "a")))
+            // The move comes after the watch of `.orbit` is in place. Parcel reads a tree first and watches its folders after,
+            // so a folder moved in between is never watched, and the config is read before its watches are made. A tree
+            // of 10,000 files in `.orbit` widened that gap, and the move at once was never heard (3 of 3, Linux); waiting for
+            // the watch to report a file first, it was (3 of 3). A file is reported only once the watch is in place, so it
+            // is written again until it is.
+            const ready = path.join(root, "ready")
+            for (let index = 0; ; index++) {
+              yield* Effect.promise(() => Bun.write(ready, `ready ${index}`))
+              const done = yield* waitUntil(Effect.sync(() => heard.includes(ready))).pipe(Effect.timeoutOption("500 millis"))
+              if (done._tag === "Some") break
+            }
             yield* Effect.promise(() => fs.rename(staging, path.join(root, "agents")))
             const edit = path.join(root, "agents", "team", "helper.md")
             for (let index = 0; ; index++) {

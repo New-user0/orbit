@@ -291,6 +291,34 @@ describe("the memory folder of the project", () => {
     timeout,
   )
 
+  // permissions-3a-p1: a native path rule is anchored by the Location's folders in the memory folder too, so a `~/` deny
+  // of the person's decides a memory file below the home folder, while its neighbour is still written without a question.
+  // Mutation: decide the memory folder without the folders; the `~/` rule then matches nothing and the file is allowed.
+  it.live(
+    "denies a memory file under the person's native deny anchored at the home folder",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const below = path.relative(l.root, l.memory).replaceAll("\\", "/")
+        const out = yield* Effect.gen(function* () {
+          yield* seed(l, [
+            {
+              action: "Edit",
+              resource: `~/${below}/secret.md`,
+              effect: "deny",
+              origin: { source: "config", scope: "user", document: path.join(l.config, "orbit.json"), syntax: "native" },
+            },
+          ])
+          return {
+            denied: yield* decide(path.join(l.memory, "secret.md")),
+            neighbour: yield* decide(path.join(l.memory, "other.md")),
+          }
+        }).pipe(provide(l, { home: l.root }))
+        expect(out).toEqual({ denied: { effect: "deny", stage: "Edit" }, neighbour: allowEdit })
+      }),
+    timeout,
+  )
+
   // Each list of rules decides a memory file by its own last rule that allows or denies, and a deny of any list denies
   // it: the session's deny holds over the agent's own allow of every edit, which decides the file in a session without
   // that deny (the control). Mutation: take the verdict of the first list that speaks (the agent's allow then decides).
