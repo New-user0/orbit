@@ -945,21 +945,25 @@ test("orb with a mode flag stops before it connects, and orb --auto says when by
 // `orb flow run --auto` and `orb eval --auto` leave a policy refusal of bypass to each node's session create: under
 // managed settings that turn bypass off, they read `config.effective` once, before the first node, only for the root
 // guard's reason (clients-ux-52-p2, §2a.1 step 2), find `managed`, print no notice and run the workflow or suite; an
-// empty one runs and ends without a word about permissions. The nodes' modes and the root stop are pinned in
-// flow.test.ts (P2-T1, P2-T4, the eval row). Mutations: print the server's notice from that read, as the commands did
-// before, or stop on `managed`, and the command's row fails.
+// empty one runs and ends without a word about permissions. They read it only when a node would start in bypass (the
+// coordinator decision of 11 Dec): a YAML workflow is listed first, so an empty one is not asked about, while a suite
+// cannot be listed and is. The nodes' modes and the root stop are pinned in flow.test.ts (P2-T1, P2-T4, the eval row).
+// Mutations: print the server's notice from that read, as the commands did before, or stop on `managed`, and the
+// command's row fails; read it for a workflow that lists no node, and the flow row fails.
 const emptyRuns = [
   {
     name: "orb flow run --auto",
     file: "empty.yaml",
     text: "name: empty\nnodes: []\n",
     args: ["flow", "run", "--auto"],
+    reads: 0,
   },
   {
     name: "orb eval --auto",
     file: "empty.json",
     text: JSON.stringify({ name: "empty", models: ["none/none"], tasks: [] }),
     args: ["eval", "--auto"],
+    reads: 1,
   },
 ]
 for (const row of emptyRuns)
@@ -976,7 +980,7 @@ for (const row of emptyRuns)
     const done = await t.door([...row.args, file])
     expect(failure(done.result)).toBeUndefined()
     expect(done.stderr).not.toContain("permission")
-    expect(t.seen.filter((request) => request.path.endsWith("/config/effective"))).toHaveLength(1)
+    expect(t.seen.filter((request) => request.path.endsWith("/config/effective"))).toHaveLength(row.reads)
   })
 
 // `orb mini -s X --permission-mode accept-edits` selects the mode on the session it opens, once, with no run scope.

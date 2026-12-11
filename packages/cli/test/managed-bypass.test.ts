@@ -104,17 +104,18 @@ const doors = {
 }
 
 // Every command that runs a workflow or a suite, with every way `auto` reaches its nodes there: `--auto` on `orb flow
-// run`, `auto` written on the nodes with no flag, `--auto` on `orb flow resume` of a run that paused at a gate before
-// any node, and `--auto` on `orb eval`. Each asks for the mode for two node sessions; when policy refuses it, the nodes
-// run without it and their agents are told why (flow.test.ts P2-T4), and the run prints the notice the first time, so
-// once although both are refused (clients-ux-19-p2, class 13). With bypass left open, nothing is refused and nothing
-// is printed. Mutations: print it for each refused node, and the four managed rows fail; print it only for `--auto`
-// (`options.permissions === "auto"` in the runner), and the row of the nodes' own `auto` fails.
+// run`, `auto` written on the nodes with `--auto` (without it a node never asks for bypass, clients-ux-52-p2, the
+// coordinator decision of 11 Dec, so flow.test.ts pins that row), `--auto` on `orb flow resume` of a run that paused at
+// a gate before any node, and `--auto` on `orb eval`. Each asks for the mode for two node sessions; when policy refuses
+// it, the nodes run without it and their agents are told why (flow.test.ts P2-T4), and the run prints the notice the
+// first time, so once although both are refused (clients-ux-19-p2, class 13). With bypass left open, nothing is refused
+// and nothing is printed. Mutations: print it for each refused node, and the four managed rows fail; print it only for
+// a node that takes the run's default, and the row of the nodes' own `auto` fails.
 const runs = {
   "flow run --auto": (managed: string) =>
     orb(["flow", "run", "--standalone", ...useModel, "--auto", "workflow.yaml"], managed),
-  "flow run, with auto on its nodes and no --auto": (managed: string) =>
-    orb(["flow", "run", "--standalone", ...useModel, "auto-nodes.yaml"], managed),
+  "flow run --auto, with auto written on its nodes": (managed: string) =>
+    orb(["flow", "run", "--standalone", ...useModel, "--auto", "auto-nodes.yaml"], managed),
   "flow resume --auto": async (managed: string) => {
     const paused = await orb(["flow", "run", "--standalone", ...useModel, "gated.yaml"], managed)
     expect(paused.code).toBe(2)
