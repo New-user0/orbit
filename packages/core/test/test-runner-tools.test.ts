@@ -131,6 +131,31 @@ describe("runTests", () => {
     CORE_STALL_LIMIT,
   )
 
+  // A run in one process names no timings file, as it balances nothing. Its files still have the deadlines their
+  // measured times give them in a parallel run: the watchdog reads the platform's timings file of the folder the run
+  // starts in (docs/known-failures.md, stall-228s). Mutation: read the timings only from `--timings=`, and the file
+  // below, which waits 2.5 s past a 1 s deadline that its 2 s entry extends to 6 s, is stopped as stuck.
+  test(
+    "gives each file of a serial run the deadline its measured time extends",
+    async () => {
+      await using dir = await tmpdir()
+      await suite(
+        dir.path,
+        { "slow.test.ts": `import { test } from "bun:test"\nawait Bun.sleep(2_500)\ntest("slow", () => {})\n` },
+        { "test/slow.test.ts": 2_000 },
+      )
+      const workers = process.env.ORBIT_TEST_WORKERS
+      delete process.env.ORBIT_TEST_WORKERS
+      const serial = testArgs(["--serial", "--only-failures"], dir.path)
+      if (workers !== undefined) process.env.ORBIT_TEST_WORKERS = workers
+      expect(serial.some((arg) => arg.startsWith("--timings"))).toBe(false)
+      const out = captured()
+      const code = await runTests(serial, quiet({ ORBIT_TEST_FILE_DEADLINE_MS: "1000" }), dir.path, out.output)
+      expect({ code, stuck: stuckLines(out.lines) }).toEqual({ code: 0, stuck: [] })
+    },
+    CORE_STALL_LIMIT,
+  )
+
   test(
     "stops a process under the run that is in its own process group, as Bun's test workers are",
     async () => {

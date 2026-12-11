@@ -24,9 +24,14 @@ setDefaultTimeout(SERVER_STALL_LIMIT)
 // up (docs/known-failures.md, stall-228s). Mutation: `plugins.awaitActivation` after `refresh` in the grant's handler
 // fails each row when the client's own 360 s request limit ends the held grant. A released package's requests are
 // answered 404, so its install fails at once and lets go of what it holds (the package cache's lock) before the next
-// row.
+// row. The install's own fetch has a time limit and retries (npm's `fetch-timeout`, 300 s, and `fetch-retries`, 2): a
+// held request would be given up at 300 s and asked again, so the row would see no open request, or a second one, on a
+// correct product in a stall. The row's installs therefore wait longer than the row (`fetch-timeout`, which npm reads
+// as 30 s when it is 0) and ask once (`fetch-retries` 0), and each row asserts that its package was asked for exactly
+// once and that the request is still open.
 const held = new Map<string, http.ServerResponse[]>()
 const released = new Set<string>()
+const asked = new Map<string, number>()
 const arrivals = new Map<string, PromiseWithResolvers<void>>()
 const arrival = (name: string) => {
   const known = arrivals.get(name) ?? Promise.withResolvers<void>()
@@ -38,9 +43,11 @@ const answer = (response: http.ServerResponse) =>
 const registry = {
   // Resolves once a request for the package has reached the registry: its install is then waiting on it.
   requested: (name: string) => arrival(name).promise,
-  // The requests for the package that are still open and unanswered.
-  open: (name: string) =>
-    (held.get(name) ?? []).filter((response) => !response.writableEnded && !response.socket?.destroyed).length,
+  // How many requests for the package have come, and how many of them are still open and unanswered.
+  seen: (name: string) => ({
+    requests: asked.get(name) ?? 0,
+    open: (held.get(name) ?? []).filter((response) => !response.writableEnded && !response.socket?.destroyed).length,
+  }),
   release: (name: string) => {
     released.add(name)
     held.get(name)?.forEach(answer)
@@ -49,16 +56,24 @@ const registry = {
 }
 const server = http.createServer((request, response) => {
   const name = decodeURIComponent(new URL(request.url ?? "/", "http://registry").pathname.slice(1))
+  asked.set(name, (asked.get(name) ?? 0) + 1)
   arrival(name).resolve()
   if (released.has(name)) return answer(response)
   held.set(name, [...(held.get(name) ?? []), response])
 })
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-const previous = process.env.npm_config_registry
-process.env.npm_config_registry = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/`
+const npm = {
+  npm_config_registry: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/`,
+  npm_config_fetch_timeout: String(SERVER_STALL_LIMIT + 60_000),
+  npm_config_fetch_retries: "0",
+}
+const previous = Object.fromEntries(Object.keys(npm).map((key) => [key, process.env[key]]))
+Object.assign(process.env, npm)
 afterAll(() => {
-  if (previous === undefined) delete process.env.npm_config_registry
-  if (previous !== undefined) process.env.npm_config_registry = previous
+  Object.entries(previous).forEach(([key, value]) => {
+    if (value === undefined) delete process.env[key]
+    if (value !== undefined) process.env[key] = value
+  })
   Array.from(held.keys()).forEach((name) => registry.release(name))
   server.closeAllConnections()
   server.close()
@@ -106,13 +121,16 @@ it.live(
         const models = async () => lists((await api.model.list({ location })).data)
         expect(await api.location.trust.update({ location, trust: true })).toMatchObject({ trusted: true })
         await registry.requested(name)
-        expect(registry.open(name)).toBeGreaterThan(0)
+        expect(registry.seen(name)).toEqual({ requests: 1, open: 1 })
         expect(await models()).toBe(true)
         expect(await api.location.trust.update({ location, trust: false })).toMatchObject({ trusted: false })
         expect(await models()).toBe(false)
         expect(await api.location.trust.update({ location, trust: true })).toMatchObject({ trusted: true })
         expect(await models()).toBe(true)
-        expect(registry.open(name)).toBeGreaterThan(0)
+        // The second grant activates the folder's plugins again, and that activation may ask for the package once more
+        // (the fetch retries nothing): every request that came is still open, none given up.
+        const seen = registry.seen(name)
+        expect({ asked: seen.requests >= 1, open: seen.open }).toEqual({ asked: true, open: seen.requests })
         registry.release(name)
       })
     }),
@@ -133,10 +151,10 @@ it.live(
       yield* Effect.promise(async () => {
         expect(lists((await api.model.list({ location })).data)).toBe(false)
         await registry.requested(name)
-        expect(registry.open(name)).toBeGreaterThan(0)
+        expect(registry.seen(name)).toEqual({ requests: 1, open: 1 })
         expect(await api.location.trust.update({ location, trust: true })).toMatchObject({ trusted: true })
         expect(lists((await api.model.list({ location })).data)).toBe(true)
-        expect(registry.open(name)).toBeGreaterThan(0)
+        expect(registry.seen(name)).toEqual({ requests: 1, open: 1 })
         registry.release(name)
       })
     }),
@@ -155,13 +173,13 @@ it.live(
       yield* Effect.promise(async () => {
         const granted = await api.location.trust.update({ location, trust: true })
         await registry.requested(name)
-        expect(registry.open(name)).toBeGreaterThan(0)
+        expect(registry.seen(name)).toEqual({ requests: 1, open: 1 })
         expect(granted).toMatchObject({ directory: folders.repo, trusted: true, source: "saved" })
         expect(await api.location.trust.get({ location })).toEqual(granted)
         expect((await api.location.trust.list()).map((grant) => grant.directory)).toEqual([folders.repo])
         // What was available locally is active by the answer: the folder's own provider.
         expect(lists((await api.model.list({ location })).data)).toBe(true)
-        expect(registry.open(name)).toBeGreaterThan(0)
+        expect(registry.seen(name)).toEqual({ requests: 1, open: 1 })
         registry.release(name)
       })
     }),

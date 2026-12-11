@@ -801,36 +801,46 @@ this section was taken on 1.4.2.
   the heartbeat; with its default now at 460 to 490 s, a regression that hangs a few rows could reach the 45 minute
   Linux limit and leave a cancelled job with no report. A run in one process (`--serial`, or ORBIT_TEST_WORKERS=1) now
   gives each file a fresh module registry (`--isolate`) and preloads the heartbeat, so the watchdog stops a stuck file
-  there as in a parallel run, and core's `test/serial` run has the heartbeat too. Its files keep no timings and have the
-  base deadline, 770 s: the longest serial jobs of those runs took 13.1 minutes on Windows (flow) and 4.2 on Linux
-  (flow), so one hung file ends them within about 26 and 17 minutes. `test-runner-tools.test.ts` stops a stuck file of a
-  serial run within the deadline, and `runner-stall-policy.test.ts` builds each package's runs from its test script,
-  with one worker and with four, and fails when one lacks the heartbeat or a registry for each file. The three
-  `trust-grant-install.test.ts` rows no longer time a call: the fake registry holds each request for the row's package
-  until the row releases it, which it does only after the calls it is about have answered and the request is still open,
-  and then answers 404 so the install fails at once. A call queued behind the install waits for a release that comes
-  after it, so the row fails whatever the disk does, when the request or the row gives up. The client limits of 10 s are
-  gone, and the rows are pinned to the order and to having no time limit of their own on a call. The Defender step of
-  each Windows job (check.yml) still turned off real-time monitoring and the scheduled signature update in that run, and
-  the engine still started MpCmdRun, a signature package and MpSigStub; the step now also sets the catch-up update off
-  (`SignatureUpdateCatchupInterval 0`), file shares, of which the runner has none, as the only source of signatures
-  (`SignatureFallbackOrder FileShares`), scheduled scans off, and ends a running MpCmdRun and signature package as well
-  as MpSigStub; it leaves Defender's other scheduled tasks (cache maintenance, cleanup, verification) alone, as they are
-  neither updates nor scans. Each part that Windows refuses costs one entry of its report line, and a second line reads
-  back the settings and the update processes running. It is a mitigation; the limits are what hold a row through a
-  stall. `ci-green-policy.test.ts` pins every part of the step's table and its text outside the table, and
-  `runner-stall-policy.test.ts` pins the 228 s, every limit, the 22 rows and the serial file in its measured list, and
-  the sample row's `stallLimit(80)`, 620 s. Mutations: cli's `--timeout 500000` at 280000 (the old limit) fails the
-  default test and the cli scan row, which names every cli row that takes the default; `runnerStall.seconds` back at 120
-  fails the formula pins and the sample row; a `trust-workflows` row back at `480_000` fails the measured-row test; the
-  Defender table without its MpCmdRun entry fails the Defender row; the grant queued behind the install
-  (`plugins.awaitActivation` after `refresh` in the grant's handler) fails each of the three
-  `trust-grant-install.test.ts` rows, when the client's own 360 s request limit ends the held grant; a run in one
-  process without the heartbeat, or without `--isolate`, fails the package-runs row, the `testArgs` row and the serial
-  watchdog row (which then names the first file, or stops nothing); a wait put back to `"10 seconds"` in `fs.test.ts`
-  fails the waits row; and a block-style `- package: newpkg` in check.yml's matrix fails the formula row, the default
-  row and the package-runs row. Not covered: a stall longer than the 228 s; whether the Defender settings take effect on
-  the runner, which the step's second line and the next trace show.
+  there as in a parallel run, and core's `test/serial` run has the heartbeat too. A run in one process names no timings
+  file, so the watchdog now reads the platform's timings file of the folder the run starts in itself, and a file has the
+  same deadline in one process as in several (cli's `config-overlay-flags.test.ts`, 446 to 461 s, would otherwise have
+  had the base 770 s with `ORBIT_TEST_WORKERS=1`). Its files keep no timings and have the base deadline, 770 s: the
+  longest serial jobs of those runs took 13.1 minutes on Windows (flow) and 4.2 on Linux (flow), so one hung file ends
+  them within about 26 and 17 minutes. `test-runner-tools.test.ts` stops a stuck file of a serial run within the
+  deadline, and `runner-stall-policy.test.ts` builds each package's runs from its test script, with one worker and with
+  four, and fails when one lacks the heartbeat or a registry for each file. The three `trust-grant-install.test.ts` rows
+  no longer time a call: the fake registry holds each request for the row's package until the row releases it, which it
+  does only after the calls it is about have answered and the request is still open, and then answers 404 so the install
+  fails at once. A call queued behind the install waits for a release that comes after it, so the row fails whatever the
+  disk does, when the request or the row gives up. The client limits of 10 s are gone, and the rows are pinned to the
+  order and to having no time limit of their own on a call. The install's fetch has a time limit and retries of its own
+  (npm's `fetch-timeout`, 300 s, and `fetch-retries`, 2), which would give a held request up inside the row's 510 s and
+  ask again, so a stall of 300 s or more would fail a correct product: the file sets `npm_config_fetch_timeout` to the
+  row's limit and 60 s (npm reads 0 as 30 s) and `npm_config_fetch_retries` to 0, and each row asserts that its package
+  was asked for exactly once and that the request is still open (the first row's second grant may ask once more, and
+  then every request that came must still be open). The Defender step of each Windows job (check.yml) still turned off
+  real-time monitoring and the scheduled signature update in that run, and the engine still started MpCmdRun, a
+  signature package and MpSigStub; the step now also sets the catch-up update off (`SignatureUpdateCatchupInterval 0`),
+  file shares, of which the runner has none, as the only source of signatures (`SignatureFallbackOrder FileShares`),
+  scheduled scans off, and ends a running MpCmdRun and signature package as well as MpSigStub; it leaves Defender's
+  other scheduled tasks (cache maintenance, cleanup, verification) alone, as they are neither updates nor scans. Each
+  part that Windows refuses costs one entry of its report line, and a second line reads back the settings and the update
+  processes running. It is a mitigation; the limits are what hold a row through a stall. `ci-green-policy.test.ts` pins
+  every part of the step's table and its text outside the table, and `runner-stall-policy.test.ts` pins the 228 s, every
+  limit, the 22 rows and the serial file in its measured list, and the sample row's `stallLimit(80)`, 620 s. Mutations:
+  cli's `--timeout 500000` at 280000 (the old limit) fails the default test and the cli scan row, which names every cli
+  row that takes the default; `runnerStall.seconds` back at 120 fails the formula pins and the sample row; a
+  `trust-workflows` row back at `480_000` fails the measured-row test; the Defender table without its MpCmdRun entry
+  fails the Defender row; the grant queued behind the install (`plugins.awaitActivation` after `refresh` in the grant's
+  handler) fails each of the three `trust-grant-install.test.ts` rows, when the client's own 360 s request limit ends
+  the held grant (360.1 s, 360.0 s and 360.1 s; run whole, the watchdog stops the file at its 770 s deadline during the
+  third row, so the third was run alone); `npm_config_fetch_retries` taken out fails the fetch pin; a run in one process
+  that reads its timings only from `--timings=` fails the row whose file waits 2.5 s past a 1 s deadline that its 2 s
+  entry extends; a run in one process without the heartbeat, or without `--isolate`, fails the package-runs row, the
+  `testArgs` row and the serial watchdog row (which then names the first file, or stops nothing); a wait put back to
+  `"10 seconds"` in `fs.test.ts` fails the waits row; and a block-style `- package: newpkg` in check.yml's matrix fails
+  the formula row, the default row and the package-runs row. Not covered: a stall longer than the 228 s; whether the
+  Defender settings take effect on the runner, which the step's second line and the next trace show.
 
 ## runner-c-busy
 

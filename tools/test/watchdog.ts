@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { timingsFile } from "./args"
 
 // Runs `bun test` with the given arguments and stops the run when one test file has run past its deadline.
 //
@@ -15,7 +16,8 @@ import path from "node:path"
 // with a fresh module registry for each file, so the watchdog stops a stuck file in one process as in many.
 //
 // The deadline of a file is the longest of ORBIT_TEST_FILE_DEADLINE_MS (FILE_DEADLINE by default, see below), three
-// times its entry in the timings file the run balances by, and, for a file that has an entry, twice that entry and the
+// times its entry in the timings file the run balances by (the platform's timings file of the package for a run in one
+// process, which balances by none), and, for a file that has an entry, twice that entry and the
 // longest row limit of its package (`LONGEST_ROW_LIMIT`, by the name of the folder the run starts in; none for another
 // folder). A file with no entry keeps the base, so a test that sets a short ORBIT_TEST_FILE_DEADLINE_MS for a stand-in
 // file in a package's folder gets it (test-runner-deadline.test.ts).
@@ -97,7 +99,7 @@ export async function runTests(
   process.once("SIGINT", interrupt)
   process.once("SIGTERM", terminate)
   const base = Number(env.ORBIT_TEST_FILE_DEADLINE_MS) || FILE_DEADLINE
-  const measured = timings(args)
+  const measured = timings(args, cwd)
   // Files are named as the timings name them: relative to the package, with forward slashes.
   const relative = (file: string) => path.relative(cwd, file).split(path.sep).join("/")
   const longest = LONGEST_ROW_LIMIT[path.basename(cwd)] ?? 0
@@ -133,9 +135,11 @@ export function pollInterval(deadline: number) {
   return Math.min(5_000, deadline / 4)
 }
 
-function timings(args: string[]): Record<string, number> {
-  const file = args.find((arg) => arg.startsWith("--timings="))?.slice("--timings=".length)
-  if (!file || !fs.existsSync(file)) return {}
+// The timings the run balances by, or, for a run that names none (a run in one process), the platform's timings file of
+// the folder the run starts in, so a file has the same deadline in one process as in several.
+function timings(args: string[], cwd: string): Record<string, number> {
+  const file = args.find((arg) => arg.startsWith("--timings="))?.slice("--timings=".length) ?? timingsFile(cwd)
+  if (!fs.existsSync(file)) return {}
   return JSON.parse(fs.readFileSync(file, "utf8")).files ?? {}
 }
 

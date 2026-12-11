@@ -27,9 +27,7 @@ export function testArgs(extra: string[], cwd = process.cwd(), platform = proces
   const rest = extra.filter((arg) => arg !== "--serial")
   const workers = workerCount(serial)
   const update = rest.includes("--update-timings")
-  const windows = path.join(cwd, "test", "timings.windows.json")
-  const timings =
-    platform === "win32" && (update || fs.existsSync(windows)) ? windows : path.join(cwd, "test", "timings.json")
+  const timings = timingsFile(cwd, platform, update)
   if (workers === 1)
     return ["test", "--isolate", `--preload=${HEARTBEAT}`, ...rest.filter((arg) => arg !== "--update-timings")]
   return [
@@ -39,6 +37,13 @@ export function testArgs(extra: string[], cwd = process.cwd(), platform = proces
     ...(update || fs.existsSync(timings) ? [`--timings=${timings}`] : []),
     ...rest,
   ]
+}
+
+// The timings file of the platform: Windows's own once it has one (or once a run is to write it), else the Linux one.
+// The watchdog reads it for every run, one process or several, so a file has the same deadline in both.
+export function timingsFile(cwd: string, platform: string = process.platform, update = false) {
+  const windows = path.join(cwd, "test", "timings.windows.json")
+  return platform === "win32" && (update || fs.existsSync(windows)) ? windows : path.join(cwd, "test", "timings.json")
 }
 
 function workerCount(serial: boolean) {

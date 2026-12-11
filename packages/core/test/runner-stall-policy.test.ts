@@ -96,7 +96,7 @@ const rows = [
     file: "packages/server/test/trust-grant-install.test.ts",
     title,
     end: "registry.release(name)})}),SERVER_STALL_LIMIT)",
-    inside: ["awaitregistry.requested(name)", "expect(registry.open(name)).toBeGreaterThan(0)registry.release(name)"],
+    inside: ["awaitregistry.requested(name)", "expect(registry.seen(name)).toEqual({requests:1,open:1})"],
   })),
 ]
 
@@ -172,12 +172,17 @@ test("each row that starts a process under a fixed limit has its package's stall
   )
 })
 
-test("the grant rows set no time limit of their own on a call", async () => {
+// The install's fetch would give a held request up at npm's 300 s and ask again, which a stall reaches inside the row's
+// limit: the file sets a fetch limit above the row's and no retry (npm reads a fetch limit of 0 as 30 s).
+test("the grant rows set no time limit of their own on a call, and their installs outlast the row", async () => {
   const text = (await Bun.file(path.join(repo, "packages/server/test/trust-grant-install.test.ts")).text()).replace(
     /\s+/g,
     "",
   )
   expect(text.match(/AbortSignal\.timeout|performance\.now|signal:/g) ?? []).toEqual([])
+  expect(text).toContain("npm_config_fetch_timeout:String(SERVER_STALL_LIMIT+60_000)")
+  expect(text).toContain('npm_config_fetch_retries:"0"')
+  expect(text).toContain("Object.assign(process.env,npm)")
 })
 
 // The waits inside rows and their helpers on what a started program does, written as the package's stall limit minus 10
