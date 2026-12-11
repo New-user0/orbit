@@ -17,8 +17,9 @@ import { decidedEach, script } from "../lib/native-rules"
 
 const it = testEffect(Layer.empty)
 
-// Each row starts a server over a new git repository and makes a few dozen calls, each in a step of its own.
-setDefaultTimeout(CORE_STALL_LIMIT * 2)
+// Each row starts a server over a new git repository and makes a few dozen calls, each in a step of its own. The slowest
+// row took 24.4 s in the Windows JUnit of run 48868062795, so the package's stall limit holds it and the stall.
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 let server: ReturnType<typeof Bun.serve>
 let port = 0

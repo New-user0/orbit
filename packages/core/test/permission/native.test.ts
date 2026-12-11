@@ -76,6 +76,7 @@ describe("permissions-17 test 4: each family matches as the reference does", () 
   // PowerShell (§2.3, D8): the same forms, case ignored on every platform, for a `PowerShell` rule and for a `Bash` rule
   // of a command that runs in PowerShell. Mutation: make PowerShell case-sensitive (the lower-case rows then run on
   // Linux and macOS). Needs PowerShell 7 (`pwsh`): skipped with that reason where it is absent; CI's Linux image has it.
+  // It keeps the file's limit, the package's stall limit: it took under 20 s in the Windows JUnit of run 48868062795.
   ;(pwsh ? it.live : it.live.skip)(
     "N9: PowerShell rules ignore case (needs pwsh)",
     () =>
@@ -97,7 +98,6 @@ describe("permissions-17 test 4: each family matches as the reference does", () 
           ]),
         ).toEqual({ exact: "refused", folded: "refused", "bash-folded": "refused", other: "ran" })
       }),
-    CORE_STALL_LIMIT * 2,
   )
 
   // WebSearch (D13): the exact query. A local provider answers, so nothing reaches the network.
