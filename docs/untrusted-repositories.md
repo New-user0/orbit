@@ -1500,9 +1500,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 - Workflow and suite data files that carry commands, approvals or agents: `trustRefusal` with `defines`, listed by
   `workflowCommands`, `workflowApprovals`, `workflowAgents`, `workflowModels`, `suiteCommands`, `suiteAgents` and
   `suiteModels`. The models list is the fields that pick a model or add attempts (`model`, `retry.fallbackModels`,
-  `retry.maxAttempts`, `maxIterations`, `maxRounds`, a judge's `model`, a suite's `models`): a node's `model` replaces the
-  person's `--model` (`runner.ts`), so an untrusted clone would choose what the person pays for. Proof:
-  `packages/cli/test/trust.test.ts`, `packages/flow/test/load.test.ts`, `packages/flow/test/models.test.ts`,
+  `retry.maxAttempts`, `retry.retryOn`, `maxIterations`, `maxRounds`, a judge's `model`, a suite's `models`): a node's
+  `model` replaces the person's `--model` (`runner.ts`), so an untrusted clone would choose what the person pays for, and
+  `retry.retryOn` decides which failures spend another attempt. Proof: `packages/cli/test/trust.test.ts`,
+  `packages/cli/test/trust-workflows.test.ts`, `packages/flow/test/load.test.ts`, `packages/flow/test/models.test.ts`,
   `packages/flow/test/agents.test.ts`.
 - Every command that starts work: `requireTrust` and `trustRefusal`, which refuse any folder that is not trusted,
   whatever it holds. `orb acp` refuses `session/new`, `session/load` and `session/resume` in an untrusted folder, and

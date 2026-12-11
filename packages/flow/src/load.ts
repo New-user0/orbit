@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url"
 import { LinkShare } from "@orbit/util/link-share"
 import { ParsedSize } from "@orbit/util/parsed-size"
 import type { EvalSuite } from "./eval.js"
+import { Store } from "./store.js"
 import type { Workflow } from "./workflow.js"
 import { compile, validate, type NodeSpec, type Spec } from "./yaml.js"
 
@@ -129,10 +130,11 @@ export async function suiteAgents(file: string) {
 
 /**
  * What the YAML workflow in `file` chooses for the models its nodes run on, or for how much they spend: the `model` of an
- * agent or verify node and of each team member, the `retry.fallbackModels` and `retry.maxAttempts` of an agent or verify
- * node, the `model` of a verify node's `judge` (named `node/judge`), and the `maxIterations` of a verify node and
- * `maxRounds` of a team, each with the value as written. A node's `model` replaces the `--model` the person passed (see
- * `attempt` in `runner.ts`, `requested.model ?? defaultModel`), and the rest add models and attempts to a run, so a file
+ * agent or verify node and of each team member, the `retry.fallbackModels`, `retry.maxAttempts` and `retry.retryOn` of an
+ * agent or verify node, the `model` of a verify node's `judge` (named `node/judge`), and the `maxIterations` of a verify
+ * node and `maxRounds` of a team, each with the value as written. A node's `model` replaces the `--model` the person
+ * passed (see `attempt` in `runner.ts`, `requested.model ?? defaultModel`), and the rest add models and attempts to a run
+ * (`retry.retryOn` decides which failures spend another attempt), so a file
  * from an untrusted folder that sets any of them picks what the person's money is spent on. A template counts as well,
  * because it is filled in when the node starts. A value that is empty, or a list with nothing in it, chooses nothing. Asked
  * before `loadWorkflow` like `workflowCommands`, which it reads and validates as that does, and for the same reason only a
@@ -176,7 +178,7 @@ export async function suiteModels(file: string) {
   ]
 }
 
-const AGENT_CHOICES = ["model", "retry.fallbackModels", "retry.maxAttempts"] as const
+const AGENT_CHOICES = ["model", "retry.fallbackModels", "retry.maxAttempts", "retry.retryOn"] as const
 
 // The fields of `source`, named by path, that hold a value. A source that is not an object holds none, as the runner reads
 // nothing off it.
@@ -232,12 +234,24 @@ function listed(id: unknown, checks: unknown) {
   }))
 }
 
-async function read(file: string, kind: string): Promise<unknown> {
+/**
+ * Refuses a workflow or suite `file` that leads to a network share or a device with `Store.ShareError`, before anything
+ * hands it to the file system, because checking that it exists already connects (class 6). Every reader here asks first,
+ * and so does `trustOptions` in the CLI for a module, which no reader opens before the trust question. The refusal
+ * stays, so the message says how to run the file anyway.
+ */
+export function requireLocal(file: string, kind: "Workflow file" | "Eval suite") {
+  if (LinkShare.ofSync(file) !== undefined)
+    throw new Store.ShareError(
+      file,
+      `${kind} ${file} leads to a network share, so it is not read: even checking that it is there would connect to the share. Copy it to a local folder and run it from there.`,
+    )
+}
+
+async function read(file: string, kind: "Workflow file" | "Eval suite"): Promise<unknown> {
   // Every reader above comes through here, before the trust question: `trustOptions` reads the file to decide what trust
-  // it needs, and `resume` takes the file name from the run store, which a clone ships. A path that leads to a share or a
-  // device is not handed to the file system, because checking that it exists already connects (class 6).
-  const share = LinkShare.ofSync(file)
-  if (share !== undefined) throw new Error(`${kind} ${JSON.stringify(file)} leads to a network share, so it is not read`)
+  // it needs, and `resume` takes the file name from the run store, which a clone ships.
+  requireLocal(file, kind)
   const handle = Bun.file(file)
   if (!(await handle.exists())) throw new Error(`${kind} not found: ${file}`)
   if (isYaml(file)) {
