@@ -15,6 +15,7 @@ import { ShellGuard } from "@orbit/core/shell/guard"
 import { ShellParse } from "@orbit/core/shell/parse"
 import { PowerShellParse } from "@orbit/core/shell/powershell-parse"
 import { FSUtil } from "@orbit/util/fs-util"
+import { LinkShare } from "@orbit/util/link-share"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
 import { shortPath } from "./fixture/short-name"
@@ -1550,10 +1551,11 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
 // permissions-3a (§2a C, D11, FU-M3-325): a POSIX shell follows a link before it applies a later `..`, so a word that
 // climbs is placed where the system opens it, not where its name points. `lnk` leads to `inner/sub`, so `lnk/../leak`
 // is `inner/leak`, a link out of the project, where by its name it is `leak`, which is not there. Windows climbs by the
-// name, so these rows are POSIX only. Mutations: place the words for `FileAccess.escaped` by name (the untrusted row
-// fails); expand `~/` with `path.join` (the home row fails); place PowerShell's words as bash's (the PowerShell row
-// fails).
-describe("ShellGuard.prepare: a word that climbs after a link (POSIX)", () => {
+// name, so these rows are POSIX only but one, which pins that. Mutations: place the words for `FileAccess.escaped` by
+// name (the untrusted row fails); expand `~/` with `path.join` (the home row fails); place PowerShell's words as bash's
+// (the PowerShell row fails); start a climb from the root at the shell's folder (the root row fails); climb from an
+// unresolved walk (the loop row fails); follow links on Windows too (the Windows row fails).
+describe("ShellGuard.prepare: a word that climbs after a link", () => {
   // The PowerShell row reads PowerShell's own parse, so it needs a host; it skips where there is none.
   const pwsh = Bun.which("pwsh") ?? undefined
   const prepare = (command: string, cwd: string, home: string, trusted: boolean, shell = "sh") =>
@@ -1599,6 +1601,41 @@ describe("ShellGuard.prepare: a word that climbs after a link (POSIX)", () => {
       expect(prepared.external?.escaped).toEqual([`${outside}/*`])
       // The control: the same word without the climb names a place in the project.
       expect((yield* prepare("echo lnk/leak/secret", project, home, false)).external?.escaped).toBeUndefined()
+    }),
+  )
+
+  // A word that climbs from the root (`/..`) starts its walk at the root, not at the folder the shell is in.
+  ;(win ? it.live.skip : it.live)("a word that climbs from the root is placed from the root (untrusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside, home } = yield* climbing
+      const prepared = yield* prepare(`echo /..${project}/lnk/../leak/secret`, project, home, false)
+      expect(prepared.external?.escaped).toEqual([`${outside}/*`])
+    }),
+  )
+
+  // A walk that meets a link loop has no place to climb from: it stays unresolved through every later part, so no tool
+  // opens it and it is not taken for a place under the root.
+  ;(win ? it.live.skip : it.live)("a climb past a link loop stays unresolved", () =>
+    Effect.gen(function* () {
+      const { project } = yield* layout
+      yield* Effect.promise(() => fs.symlink("loop", path.join(project, "loop")))
+      const placed = yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        return yield* access.opens(project, "loop/../../x")
+      }).pipe(provide(project, true))
+      expect([placed, LinkShare.isUnresolved(placed)]).toEqual([placed, true])
+    }),
+  )
+
+  // Windows applies `..` to the name, so a word climbs by its name after a junction too: `lnk/../leak/secret` is
+  // `leak/secret`, which is not there. The control reads the junction out by its own name.
+  ;(win ? it.live : it.live.skip)("on Windows a word climbs by its name after a junction (untrusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside, home } = yield* climbing
+      expect((yield* prepare("echo inner/leak/secret", project, home, false)).external?.escaped).toEqual([
+        slash(path.join(outside, "*")),
+      ])
+      expect((yield* prepare("echo lnk/../leak/secret", project, home, false)).external?.escaped).toBeUndefined()
     }),
   )
 
