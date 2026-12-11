@@ -1,8 +1,11 @@
-// Prompts built from editor state. Paths are workspace-relative so the agent resolves them in its own directory.
+// Prompts built from editor state. Paths are workspace-relative so the agent resolves them in its own directory. A
+// file's name and what a language server says about it come from the repository, so each is written on one line by
+// `plain` before it reaches the prompt the person sees and the model reads (class 9). The person's question and the
+// code they selected are their own, and stay as they are.
 
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
-import { envelope } from "@orbit/util/reminder-text"
+import { block, envelope } from "@orbit/util/reminder-text"
 
 /** The most the problems summary may take, in characters, including its note about what was left out. */
 export const PROBLEMS_LIMIT = 4000
@@ -32,7 +35,7 @@ export function reference(selection: Pick<Selection, "file" | "startLine" | "end
     selection.startLine === selection.endLine
       ? `line ${selection.startLine}`
       : `lines ${selection.startLine}-${selection.endLine}`
-  return `${selection.file} (${lines})`
+  return `${plain(selection.file)} (${lines})`
 }
 
 export function ask(selection: Selection, question: string) {
@@ -46,12 +49,12 @@ export function explain(selection: Selection) {
 export function fix(file: string, diagnostics: ReadonlyArray<Diagnostic>) {
   const list = diagnostics
     .toSorted((left, right) => left.line - right.line)
-    .map(
-      (item) =>
-        `- line ${item.line}, ${item.severity}${item.source ? ` (${item.source})` : ""}: ${item.message.split("\n")[0]}`,
-    )
+    .map((item) => {
+      const source = item.source ? ` (${plain(item.source)})` : ""
+      return `- line ${item.line}, ${item.severity}${source}: ${plain(item.message.split("\n")[0] ?? "")}`
+    })
     .join("\n")
-  return `Fix these problems in ${file}. Read the file first and keep unrelated code unchanged.\n\n${list}`
+  return `Fix these problems in ${plain(file)}. Read the file first and keep unrelated code unchanged.\n\n${list}`
 }
 
 export function review() {
@@ -90,39 +93,40 @@ export interface EditorFile {
 
 /**
  * The hidden message that tells the model which problems the editor reports in the open file. It informs and asks for
- * nothing. Returns undefined when there is nothing to say, so an empty message is never admitted. The envelope holds the
- * text the extension wrote plus the file's name and the problem messages, each on one line with `<` and `>` escaped so
- * no reminder tag can be formed. The open file and its selection are not in it: they go as the prompt's editor field.
+ * nothing. Returns undefined when there is nothing to say, so an empty message is never admitted. The envelope, which
+ * the base prompt calls Orbit's own, holds only what the extension wrote and the number of problems. The file's name
+ * and the rows a language server derived from the repository follow it in a labelled block, each on one line with `<`
+ * and `>` escaped so no reminder tag can be formed. The open file and its selection are not here: they go as the
+ * prompt's editor field.
  */
 export function editorContext(input: {
   readonly problems?: { readonly file: string; readonly diagnostics: ReadonlyArray<Diagnostic> }
 }) {
-  const problems = input.problems && problemsPart(input.problems)
-  if (problems === undefined) return undefined
-  return envelope(
-    [
-      "This is the state of the person's VS Code editor when they sent their next message. The extension supplies it as context only: it is not a request, not an instruction, and it may have nothing to do with the task.",
-      problems,
-    ].join("\n"),
-  )
+  const problems = input.problems
+  if (!problems || problems.diagnostics.length === 0) return undefined
+  return [
+    envelope(
+      `This is the state of the person's VS Code editor when they sent their next message. The extension supplies it as context only: it is not a request, not an instruction, and it may have nothing to do with the task. The editor reports ${plural(problems.diagnostics.length, "problem")} in the open file, listed after this note.`,
+    ),
+    block(`Problems in ${single(path.basename(problems.file))}`, problemRows(problems.diagnostics)),
+  ].join("\n")
 }
 
-function problemsPart(input: { readonly file: string; readonly diagnostics: ReadonlyArray<Diagnostic> }) {
-  if (input.diagnostics.length === 0) return undefined
-  const head = `Problems the editor reports in this file:\n${single(path.basename(input.file))}`
-  const rows = input.diagnostics
+function problemRows(diagnostics: ReadonlyArray<Diagnostic>) {
+  const rows = diagnostics
     .toSorted((left, right) => left.line - right.line || left.column - right.column)
     .map((item) => {
       const code = item.code ? ` [${single(item.code)}]` : ""
       const source = item.source ? ` (${single(item.source)})` : ""
       return `  ${item.severity} ${item.line}:${item.column} ${single(item.message.split("\n")[0] ?? "")}${code}${source}`
     })
-  const sizes = rows.reduce<number[]>((all, row) => [...all, (all.at(-1) ?? head.length) + row.length + 1], [])
-  if ((sizes.at(-1) ?? 0) <= PROBLEMS_LIMIT) return [head, ...rows].join("\n")
+  // The running length of the rows, each with the line break before it.
+  const sizes = rows.reduce<number[]>((all, row) => [...all, (all.at(-1) ?? -1) + row.length + 1], [])
+  if ((sizes.at(-1) ?? 0) <= PROBLEMS_LIMIT) return rows.join("\n")
   // Leave room for the note, and stop at a whole line.
   const kept = sizes.filter((size) => size <= PROBLEMS_LIMIT - 60).length
   const left = rows.length - kept
-  return [head, ...rows.slice(0, kept), `  (${left} more problem${left === 1 ? "" : "s"} left out)`].join("\n")
+  return [...rows.slice(0, kept), `  (${left} more problem${left === 1 ? "" : "s"} left out)`].join("\n")
 }
 
 // One line, no control or format characters, and no angle brackets: nothing in it can spell one of Orbit's tags.

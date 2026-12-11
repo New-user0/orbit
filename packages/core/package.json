@@ -93,7 +93,8 @@
     "@types/bun": "catalog:",
     "@types/cross-spawn": "catalog:",
     "@types/node": "catalog:",
-    "drizzle-kit": "catalog:"
+    "drizzle-kit": "catalog:",
+    "typescript": "catalog:"
   },
   "dependencies": {
     "@ai-sdk/cohere": "3.0.27",

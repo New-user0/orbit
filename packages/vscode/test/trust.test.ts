@@ -784,3 +784,24 @@ test("stops waiting for a grant that the server does not answer", async () => {
     await server.stop()
   }
 })
+
+// clients-ux-21 part 2, FU-M2-083 (class 9): the server's own sentence when it refuses a grant reaches the chat's note
+// on one line, written out. Mutation: drop `plain` where `gate` writes the note, and the raw characters reach the chat.
+test("a grant the server refuses is noted written out", async () => {
+  const server = stub({
+    get: () => answer(),
+    post: () => Response.json({ _tag: "InvalidRequestError", message: "No grant ‮\x9b here" }, { status: 400 }),
+  })
+  try {
+    const { controller, updates } = chat(server.client, project, "trust", quick)
+    await shown(updates)
+    await controller.send("hello")
+    const text = notes(updates).find((note) => note.text.startsWith("Could not trust the folder"))?.text
+    expect(text).toContain("No grant \\u{202e}\\x9b here")
+    expect(text).not.toContain("‮")
+    expect(text).not.toContain("\x9b")
+    expect(server.seen).not.toContain("POST /api/session")
+  } finally {
+    await server.stop()
+  }
+})

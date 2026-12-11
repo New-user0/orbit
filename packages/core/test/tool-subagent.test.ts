@@ -661,6 +661,70 @@ describe("SubagentTool", () => {
     ),
   )
 
+  // clients-ux-21 part 2, FU-M2-023 (class 9): the model names a child session through the Agent call's description and
+  // the agents its workflow script starts, and that title is stored on one line, with the escape that sets a terminal's
+  // title, the one that clears a line, U+009B, the right-to-left override and the line break written out. Control: a
+  // plain description is stored as it is. Mutation: publish the raw title in Session.create, and both rows fail.
+  it.live("stores a child's title the model wrote written out, from an Agent call and a workflow agent", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const titles = (description: string, index: number) =>
+            Effect.gen(function* () {
+              const agent = yield* executeTool(registry, {
+                sessionID: parent.id,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: `call-agent-title-${index}`,
+                  name: SubagentTool.name,
+                  input: { agent: "reviewer", description, prompt: "review this" },
+                },
+              })
+              expect(agent.status).toBe("completed")
+              const before = (yield* sessions.list({ parentID: parent.id })).data.map((session) => session.id)
+              const workflow = yield* executeTool(registry, {
+                sessionID: parent.id,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: `call-workflow-title-${index}`,
+                  name: WorkflowTool.name,
+                  input: {
+                    description: "titled workflow",
+                    script: `return await tools.agent(${JSON.stringify({ description, prompt: "work", agent: "reviewer" })})`,
+                  },
+                },
+              })
+              expect(workflow.status).toBe("completed")
+              const started = (yield* sessions.list({ parentID: parent.id })).data.find(
+                (session) => !before.includes(session.id),
+              )
+              return {
+                agent: (yield* sessions.get(outputSessionID(agent.metadata))).title,
+                workflow: started?.title,
+              }
+            })
+          const written = "Check \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build\\nnow"
+          expect(yield* titles("Check \x1b]0;owned\x07 \x1b[2K\x9b the ‮build\nnow", 0)).toEqual({
+            agent: written,
+            workflow: written,
+          })
+          expect(yield* titles("Plain review", 1)).toEqual({ agent: "Plain review", workflow: "Plain review" })
+        }),
+      ),
+    ),
+  )
+
   it.live("continues an existing child session", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
