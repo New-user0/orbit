@@ -52,6 +52,7 @@
     "test/session-restart-limits.test.ts": 2725,
     "test/session-restart-policy.test.ts": 9591,
     "test/session-revert-files.test.ts": 37835,
+    "test/session-turn-usage.test.ts": 12000,
     "test/session-turn.test.ts": 2087,
     "test/session-update.test.ts": 1717,
     "test/session-working-directories.test.ts": 15572,

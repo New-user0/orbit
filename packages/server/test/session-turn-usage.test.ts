@@ -33,9 +33,10 @@ import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 import { createEmbeddedRoutes } from "../src/routes"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const model = SessionRunnerModel.resolved(
   LanguageModel.make({ id: "turn-usage-model", provider: "test", route: OpenAIChat.route }),
