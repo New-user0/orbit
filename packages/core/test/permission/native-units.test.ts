@@ -1,0 +1,187 @@
+import { describe, expect, test } from "bun:test"
+import path from "path"
+import { Effect } from "effect"
+import type { Permission } from "@orbit/schema/permission"
+import { ConfigPermissionExpand } from "@orbit/core/config/expand-permissions"
+import { ConfigNormalize } from "@orbit/core/config/normalize"
+import { ConfigPermissionLists } from "@orbit/core/config/permission-lists"
+import { AgentFile } from "@orbit/core/config/plugin/agent-file"
+import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { PermissionMatch } from "@orbit/core/permission/match"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { FSUtil } from "@orbit/util/fs-util"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { testEffect } from "../lib/effect"
+import { logged, strings, type Line } from "../lib/native-rules"
+
+// permissions-17-p1: direct rows for the lines of the native families and of the legacy changes that the runner rows of
+// native.test.ts, web-rules.test.ts and permission-lists.test.ts do not reach. They count for no row of the spec's outcome
+// matrix; each pins one line, named by the mutation that fails it.
+
+const config = { source: "config", syntax: "native" } as const
+const native = (action: string, resource: string, effect: Permission.Effect): Permission.Rule => ({
+  action,
+  resource,
+  effect,
+  origin: config,
+})
+const effect = (action: string, subject: string, rules: Permission.Ruleset, facts?: PermissionMatch.Facts) =>
+  PermissionMatch.last(action, [subject], rules, undefined, facts)?.effect ?? "none"
+
+describe("PermissionMatch.last: native rules of the whole tool", () => {
+  // A rule with no content is the whole tool, whatever its family reads: a whole-tool Read rule is not the path pattern
+  // `*`, which names only what is under the session folder, and a `domain:` rule or an exact family would not read `*`
+  // as everything. Mutation: drop the `*` check in `last` (each row then meets nothing).
+  test("a native rule with no content matches every resource of its tool", () => {
+    expect({
+      read: effect("Read", path.resolve("/orbit-native-units/elsewhere/x"), [native("Read", "*", "deny")]),
+      web: effect("WebFetch", "https://example.com/x", [native("WebFetch", "*", "deny")]),
+      search: effect("WebSearch", "any query", [native("WebSearch", "*", "deny")]),
+      other: effect("Grep", "TODO", [native("Grep", "*", "deny")]),
+    }).toEqual({ read: "deny", web: "deny", search: "deny", other: "deny" })
+  })
+})
+
+describe("PermissionMatch.last: the PowerShell family", () => {
+  // A `PowerShell` rule names the shell tool only for a command that runs in PowerShell. Mutation: let it name every
+  // shell command (the bash row is then denied).
+  test("a PowerShell rule names a command that runs in PowerShell and no other", () => {
+    const rules = [native("PowerShell", "Remove-Item *", "deny")]
+    expect({
+      powershell: effect("Bash", "remove-item x", rules, { powershell: true }),
+      bash: effect("Bash", "Remove-Item x", rules),
+    }).toEqual({ powershell: "deny", bash: "none" })
+  })
+
+  // Every legacy rule for a PowerShell command ignores case, on every platform. Mutation: take the case flag of the
+  // platform for it (off Windows the row is then not denied).
+  test("a legacy rule for a PowerShell command ignores case", () => {
+    expect(effect("Bash", "remove-item x", [{ action: "Bash", resource: "Remove-Item *", effect: "deny" }], { powershell: true })).toBe(
+      "deny",
+    )
+  })
+})
+
+describe("PermissionMatch.names: the MCP identity", () => {
+  // `mcp__server__*` is the whole server, `mcp__server__tool` one tool, and neither names a call without an identity.
+  // Mutation: compare the tool part when the rule names none (the `*` row then misses).
+  test("an MCP rule names the server and the tool the request carries", () => {
+    const mcp = { server: "docs", tool: "search" }
+    const names = (action: string, facts?: PermissionMatch.Facts) =>
+      PermissionMatch.names("docs_search", native(action, "*", "deny"), facts)
+    expect({
+      star: names("mcp__docs__*", { mcp }),
+      tool: names("mcp__docs__search", { mcp }),
+      other: names("mcp__docs__fetch", { mcp }),
+      none: names("mcp__docs"),
+    }).toEqual({ star: true, tool: true, other: false, none: false })
+  })
+})
+
+describe("ConfigPermissionExpand: native rules and the case of a legacy action", () => {
+  const home = path.resolve("/orbit-native-units/home")
+  // A native path rule reads `~/` as its own anchor, so it is left as written. Mutation: drop the native check (the
+  // native rule then names the home folder's absolute path).
+  test("a native rule is left as written", () => {
+    expect(ConfigPermissionExpand.expandPermissions([native("Read", "~/.ssh/**", "deny")], home)).toEqual([
+      native("Read", "~/.ssh/**", "deny"),
+    ])
+  })
+
+  // A legacy deny that names a path action only with case ignored gets its expanded copy, as the evaluator lets it
+  // decide; an allow does not. Mutation: fold case for every rule (the allow then gets a copy that allows `Read`).
+  test("a legacy deny in another case is expanded and an allow is not", () => {
+    const expanded = (effect: Permission.Effect) =>
+      ConfigPermissionExpand.expandPermissions([{ action: "READ", resource: "~/x", effect }], home).map(
+        (rule) => `${rule.action} ${rule.resource}`,
+      )
+    expect({ deny: expanded("deny"), allow: expanded("allow") }).toEqual({
+      deny: ["READ ~/x", `Read ${path.join(home, "x")}`],
+      allow: ["READ ~/x"],
+    })
+  })
+})
+
+describe("ConfigPermissionLists.rules: a pattern the path lint holds over the budget", () => {
+  // A path pattern over the budget is kept with its report, as `PathRules.over` decides what it does; any other problem
+  // leaves the rule out. Mutation: leave out every rule with a problem (the budget row is then missing).
+  test("a pattern over the budget is kept and reported, and a drive path is left out", () => {
+    const diagnostics: ConfigPermissionLists.Diagnostic[] = []
+    const rules = ConfigPermissionLists.rules(
+      { deny: [`Read(${"?".repeat(9)})`, "Read(C:/x)"] },
+      ["permissions"],
+      diagnostics,
+    )
+    expect({
+      rules: rules.map((rule) => rule.resource),
+      reports: diagnostics.map((item) => [item.path.join("."), item.kind]),
+    }).toEqual({
+      rules: ["?".repeat(9)],
+      reports: [
+        ["permissions.deny.0", "unsupported"],
+        ["permissions.deny.1", "invalid"],
+      ],
+    })
+  })
+})
+
+describe("ConfigPermissionLists.rules and the doors it serves", () => {
+  // A key that is neither a list nor one Orbit reads under another name is reported as such. Mutation: name an Orbit key
+  // for every key (the row then names `undefined`).
+  test("an unknown key of the lists is reported once and the lists still load", () => {
+    const diagnostics: ConfigPermissionLists.Diagnostic[] = []
+    const rules = ConfigPermissionLists.rules({ deny: ["Bash"], extra: true }, ["permissions"], diagnostics)
+    expect({ rules: rules.length, reports: diagnostics.map((item) => [item.path.join("."), item.message]) }).toEqual({
+      rules: 1,
+      reports: [["permissions.extra", "ignored a key that is not an allow, ask or deny list"]],
+    })
+  })
+
+  // The legacy `agent` and `mode` maps read the object too. Mutation: leave `ownRules` out of `legacyDoor` (the entry's
+  // object is then dropped as a malformed value).
+  test("an entry of the legacy agent map reads the native lists", () => {
+    const result = ConfigNormalize.normalize({ agent: { build: { permissions: { deny: ["Bash(git push:*)"] } } } })
+    const agents = result.type === "normalized" ? (result.encoded.agents as Record<string, { permissions?: unknown }>) : {}
+    expect(agents.build?.permissions).toEqual([
+      { action: "Bash", resource: "git push:*", effect: "deny", origin: { source: "config", syntax: "native" } },
+    ])
+  })
+})
+
+describe("PermissionNative: a WebFetch rule that names no domain", () => {
+  // A document can claim the native syntax for a rule of its array, which then skips the checks of the lists. A WebFetch
+  // pattern that is not a domain matches nothing. Mutation: read the pattern as a host without `domain:` (the first row
+  // then denies).
+  test("matches nothing, and neither does a domain that is no host", () => {
+    expect({
+      bare: effect("WebFetch", "https://example.com/x", [native("WebFetch", "example.com", "deny")]),
+      dotted: effect("WebFetch", "https://example.com/x", [native("WebFetch", "domain:.example.com", "deny")]),
+    }).toEqual({ bare: "none", dotted: "none" })
+  })
+})
+
+describe("AgentFile.load: a file read again reports nothing new", () => {
+  const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
+  // The agents plugin reads its files again at each config change, with one record of what it reported. Mutation: log
+  // every note at every read (the second read then repeats the line).
+  it.live("a bad entry of an agent file is reported at the first read and not at the next", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const fs = yield* FSUtil.Service
+      yield* Effect.promise(() =>
+        Bun.write(
+          path.join(tmp.path, "agents", "checker.md"),
+          `---\ndescription: checker\npermissions: ${JSON.stringify({ deny: ["Bash(echo held)", 42] })}\n---\nCheck.\n`,
+        ),
+      )
+      const reported = new Set<string>()
+      const count = (lines: ReadonlyArray<Line>) =>
+        lines.filter((line) => strings(line).some((text) => text.includes('"permissions.deny.1"'))).length
+      const first: Line[] = []
+      yield* logged(first, AgentFile.load(fs, tmp.path, () => Effect.succeed(true), reported))
+      const second: Line[] = []
+      yield* logged(second, AgentFile.load(fs, tmp.path, () => Effect.succeed(true), reported))
+      expect({ first: count(first), second: count(second) }).toEqual({ first: 1, second: 0 })
+    }),
+  )
+})

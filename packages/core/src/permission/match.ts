@@ -101,14 +101,13 @@ const WRITE = /^[A-Za-z][A-Za-z-]* \S/
 const METHOD = /^(?:\*|[A-Za-z][A-Za-z-]*) /
 
 // The URL of a `url` or `METHOD url` subject with its path written one way: every percent escape decoded, each run of
-// `/` one `/`, the `;` parameters cut from each segment, and the path in lower case. Nothing for any other subject, and
-// nothing when it is already written so.
+// `/` one `/`, the `;` parameters cut from each segment, and the path in lower case. Nothing for a subject that is no URL
+// (a host alias), and nothing when it is already written so. A web resource is always an http(s) URL (`PermissionWeb`).
 function normalizedUrl(subject: string) {
   const split = /^([A-Za-z][A-Za-z-]* )?(.*)$/s.exec(subject)!
   const text = split[2]!
   if (!URL.canParse(text)) return undefined
   const url = new URL(text)
-  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined
   const path = url.pathname
     .replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) =>
       new TextDecoder().decode(Uint8Array.from(run.slice(1).split("%"), (hex) => parseInt(hex, 16))),

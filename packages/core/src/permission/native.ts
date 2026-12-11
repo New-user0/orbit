@@ -43,9 +43,11 @@ export function names(rule: Permission.Rule, action: string, facts?: Facts) {
   return rule.action === tool
 }
 
-/** Whether the content of the native `rule` matches `subject`, for a family that is not a path family. */
+/**
+ * Whether the content of the native `rule` matches `subject`, for a family that is not a path family. A rule of the whole
+ * tool (`*`) is decided before it gets here (`PermissionMatch.last`).
+ */
 export function content(rule: Permission.Rule, subject: string, facts?: Facts) {
-  if (rule.resource === "*") return true
   if (rule.action === ToolNames.tools.shell || rule.action === ToolNames.powershell)
     return command(rule.resource, subject, rule.action === ToolNames.powershell || facts?.powershell === true)
   if (rule.action === ToolNames.tools.webfetch) return domain(rule.resource, subject)
@@ -134,14 +136,12 @@ function literals(pattern: string) {
 }
 
 // A `domain:` rule against the host of a URL resource. The `METHOD url` resource of a write does not parse as a URL, so
-// a domain rule never decides it: no host rule allows a write.
+// a domain rule never decides it: no host rule allows a write. A pattern that is no domain (a rule a document wrote in
+// the array form with the native syntax claimed) matches nothing.
 function domain(pattern: string, subject: string) {
-  if (!pattern.startsWith("domain:")) return false
-  const host = ManagedNetwork.pattern(pattern.slice("domain:".length))
+  const host = pattern.startsWith("domain:") ? ManagedNetwork.pattern(pattern.slice("domain:".length)) : undefined
   if (host === undefined || !URL.canParse(subject)) return false
-  const url = new URL(subject)
-  if (url.protocol !== "http:" && url.protocol !== "https:") return false
-  return ManagedNetwork.matches([host], url.hostname)
+  return ManagedNetwork.matches([host], new URL(subject).hostname)
 }
 
 function skill(pattern: string, subject: string) {

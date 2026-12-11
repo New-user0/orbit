@@ -80,5 +80,5 @@ function checked(entry: unknown, effect: Permission.Effect, at: string[], diagno
 
 // A value from a document as a report shows it: on one line, with the characters that act on a terminal written out.
 function shown(value: unknown) {
-  return plain(typeof value === "string" ? value : (JSON.stringify(value) ?? String(value)))
+  return plain(typeof value === "string" ? value : JSON.stringify(value))
 }
