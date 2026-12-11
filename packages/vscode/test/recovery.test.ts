@@ -2625,6 +2625,13 @@ test.each([
     ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"],
   ],
   ["no notice", { replaces: "msg_1" }, ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"]],
+  // A `replaces` that is not a message ID names nothing, even where it would read as one in an item ID. Mutation: drop
+  // the check that it is a string, and the list's one ID takes the attempt away.
+  [
+    "an output-escalation notice whose replaces is a list",
+    { notice: "output-escalation", replaces: ["msg_1"] },
+    ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"],
+  ],
 ])("a synthetic naming an attempt with %s takes away what it names", (_name, metadata, kept) => {
   const { send, items } = chat()
   send("session.text.ended", { assistantMessageID: "msg_0", ordinal: 0, text: "Earlier." })

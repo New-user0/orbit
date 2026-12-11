@@ -2,6 +2,7 @@ import type { LoadSessionResponse, PromptResponse, SessionNotification } from "@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import type { SessionMessageInfo } from "@orbit/client/promise"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { createAcpFixture, expectOk, initialize, newSession, type AcpProcess } from "./subprocess"
 import { assistantMessage, makeSession, startWire } from "./wire-fixture"
 
@@ -435,7 +436,7 @@ describe("acp session replay of a replaced attempt", () => {
       }),
     )
     expect(messageText(await drain(acp, session.sessionId))).toBe(whole)
-  }, 90_000)
+  }, CLI_STALL_LIMIT)
 
   // A prompt carries metadata that its client chose (the prompt route's `metadata`), and the synthetic route and plugins
   // add synthetics with any metadata, so only the runner's output-escalation notice names an attempt that it replaced, as
