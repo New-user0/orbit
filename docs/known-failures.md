@@ -830,12 +830,17 @@ this section was taken on 1.4.2.
   folder's lock lives in a scope of its own, which an interrupted install hands to a fiber of the `Npm` service's scope
   (so the server's end ends it too). That fiber waits until Arborist has settled, or `Npm.SETTLE_LIMIT` has passed,
   removes the staging folder and lets go of the lock; at the bound it logs one line naming the folder. The bound is 600
-  s, twice npm's own fetch timeout of 300 s: an aborted registry fetch settles at once, so only what the signal may not
-  stop (a Git clone, a write that hangs) can reach it, and each install stages in a folder of its own, so a later
-  install never meets the files of one still running. A second install of the package therefore waits on the lock and
-  never runs beside the first. 'Npm.add interrupted' pins it with an install that ignores the abort: the interruption
-  returns at once and the second install starts only after the first settles, and with a bound of 200 ms the lock is let
-  go at the bound with its log line (each row: 10 runs of 10 pass, and the registry row as well). The first row now
+  s. The abort stops the registry fetches, so npm's fetch timeout plays no part; what may go on is what the abort is not
+  known to stop, a Git spec's clone (pacote passes the signal on to @npmcli/git's spawn options, but that it stops git
+  is not verified) and Arborist's extraction and writes into the staging folder. Ten minutes holds the clone of a large
+  plugin repository over a slow link and the extraction of its dependencies, so an install still running after it is
+  stuck, not slow. Each install stages in a folder of its own, so a later install never meets the files of one still
+  running. A second install of the package waits for the lock the bound and `Npm.LOCK_MARGIN` (60 s) together, 660 s, so
+  it is let in when the bound lets go of the lock rather than giving up first, as EffectFlock's own 300 s wait would.
+  'Npm.add interrupted' pins it with an install that ignores the abort: the interruption returns at once, the row's own
+  request for the install folder's lock is refused while that install is unsettled, and the second install starts only
+  after it settles; with a bound of 3 s and a margin of 2 s the lock is let go at the bound with its log line, and the
+  second install, waiting for it, starts (each row: 10 runs of 10 pass, and the registry row as well). The first row now
   asserts exactly two requests, the first closed and the second open; with the old install it fails in 3 runs of 3, with
   both open. The Defender step of each Windows job (check.yml) still turned off real-time monitoring and the scheduled
   signature update in that run, and the engine still started MpCmdRun, a signature package and MpSigStub; the step now
@@ -855,14 +860,16 @@ this section was taken on 1.4.2.
   and 360.1 s; run whole, the watchdog stops the file at its 770 s deadline during the third row, so the third was run
   alone); `npm_config_fetch_retries` taken out fails the fetch pin; `reify` back on `Effect.tryPromise` without a signal
   fails 'Npm.add interrupted' (10 runs of 10) and the first `trust-grant-install.test.ts` row (3 of 3); an interruption
-  that waits until the install settles fails the row whose interruption must return at once, at its limit; and an
-  install that lets go of its lock at once on interruption fails that row and the bound row; a run in one process that
-  reads its timings only from `--timings=` fails the row whose file waits 2.5 s past a 1 s deadline that its 2 s entry
-  extends; a run in one process without the heartbeat, or without `--isolate`, fails the package-runs row, the
-  `testArgs` row and the serial watchdog row (which then names the first file, or stops nothing); a wait put back to
-  `"10 seconds"` in `fs.test.ts` fails the waits row; and a block-style `- package: newpkg` in check.yml's matrix fails
-  the formula row, the default row and the package-runs row. Not covered: a stall longer than the 228 s; whether the
-  Defender settings take effect on the runner, which the step's second line and the next trace show.
+  that waits until the install settles fails the row whose interruption must return at once, at its limit; an install
+  that lets go of its lock at once on interruption fails that row (the row takes the lock) and the bound row; and a lock
+  wait of the margin alone fails the bound row, whose second install ends with `LockTimeoutError` before the bound; a
+  run in one process that reads its timings only from `--timings=` fails the row whose file waits 2.5 s past a 1 s
+  deadline that its 2 s entry extends; a run in one process without the heartbeat, or without `--isolate`, fails the
+  package-runs row, the `testArgs` row and the serial watchdog row (which then names the first file, or stops nothing);
+  a wait put back to `"10 seconds"` in `fs.test.ts` fails the waits row; and a block-style `- package: newpkg` in
+  check.yml's matrix fails the formula row, the default row and the package-runs row. Not covered: a stall longer than
+  the 228 s; whether the Defender settings take effect on the runner, which the step's second line and the next trace
+  show.
 
 ## runner-c-busy
 

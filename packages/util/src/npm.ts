@@ -138,11 +138,17 @@ const retention = 7 * 24 * 60 * 60 * 1_000
 const stagingRetention = 60 * 60 * 1_000
 
 // How long an install that was interrupted may go on holding its folder's lock. Interrupting an install aborts its
-// fetches, so a registry install settles at once; what the signal may not stop, a Git spec's clone through
-// @npmcli/git's spawn and Arborist's writes, gets twice npm's own fetch timeout (300 s), far more than a working
-// install of one package takes. Past it the lock is let go with one log line: each install stages in a folder of its
-// own, so a later install never meets the files of the one still running.
+// registry fetches, so npm's fetch timeout plays no part: what may go on is what the abort is not known to stop, a Git
+// spec's clone and Arborist's extraction and writes into the staging folder. Ten minutes holds the clone of a large
+// plugin repository over a slow link and the extraction of its dependencies; an install still running after it is
+// stuck, not slow. Past it the lock is let go with one log line: each install stages in a folder of its own, so a later
+// install never meets the files of the one still running.
 export const SETTLE_LIMIT = 600_000
+
+// How much longer than `settleLimit` an install waits for its folder's lock, so that one waiting behind an interrupted
+// install is let in when `settle` lets go of the lock at the bound, rather than giving up first (EffectFlock's own wait
+// is 300 s).
+export const LOCK_MARGIN = 60_000
 
 export interface ReifyInput {
   readonly dir: string
@@ -151,17 +157,23 @@ export interface ReifyInput {
   readonly update?: boolean
 }
 
-// What runs an install, and how long an interrupted one may hold its folder's lock: Arborist and `SETTLE_LIMIT`. Only
-// tests replace them (core's npm.test.ts, with an install that ignores the abort).
+// What runs an install, how long an interrupted one may hold its folder's lock, and how much longer than that an
+// install waits for the lock: Arborist, `SETTLE_LIMIT` and `LOCK_MARGIN`. Only tests replace them (core's npm.test.ts,
+// with an install that ignores the abort).
 export const Runner = Context.Reference<{
   readonly reify: (input: ReifyInput, signal: AbortSignal) => Promise<unknown>
   readonly settleLimit: number
-}>("@orbit/Npm/Runner", { defaultValue: () => ({ reify: arboristReify, settleLimit: SETTLE_LIMIT }) })
+  readonly lockMargin: number
+}>("@orbit/Npm/Runner", {
+  defaultValue: () => ({ reify: arboristReify, settleLimit: SETTLE_LIMIT, lockMargin: LOCK_MARGIN }),
+})
 
 async function arboristReify(input: ReifyInput, signal: AbortSignal) {
   const { Arborist } = await import("@npmcli/arborist")
-  // Arborist hands the signal to every registry fetch (pacote and npm-registry-fetch), and pacote's options, the signal
-  // among them, reach @npmcli/git's spawn options.
+  // Arborist hands the signal to every registry fetch (pacote and npm-registry-fetch), which core's npm.test.ts pins.
+  // pacote also passes its options, the signal among them, on to @npmcli/git, which passes them to
+  // `child_process.spawn`; whether that stops a Git clone is not verified, and `SETTLE_LIMIT` bounds an install the
+  // abort does not stop.
   const arborist = new Arborist({
     ...input.options,
     signal,
@@ -317,7 +329,10 @@ const layer = Layer.effect(
           ? Scope.close(lock, Exit.void)
           : settle({ settled: running.settled, staging: running.staging, dir, lock }),
       )
-      yield* flock.acquire(`npm-install:${dir}`).pipe(Scope.provide(lock))
+      const runner = yield* Runner
+      yield* flock
+        .acquire(`npm-install:${dir}`, undefined, { timeoutMs: runner.settleLimit + runner.lockMargin })
+        .pipe(Scope.provide(lock))
       const active = yield* current(dir)
       const name = yield* installedName(pkg, active ?? dir, target)
       if (active && !update && (yield* afs.existsSafe(path.join(active, "node_modules", name)))) {
