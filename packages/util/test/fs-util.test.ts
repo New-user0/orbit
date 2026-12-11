@@ -1,5 +1,5 @@
 import path from "path"
-import { realpathSync } from "fs"
+import { existsSync, realpathSync } from "fs"
 import { mkdtemp, mkdir, rm, symlink } from "fs/promises"
 import { tmpdir } from "os"
 import { describe, expect, test } from "bun:test"
@@ -181,6 +181,33 @@ describe("FSUtil.Service.resolve", () => {
       // The control: a long path is given back as it is.
       expect(await resolve(file)).toBe(file)
     } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  // The system's own real path of a drive made with `subst` is the folder behind it, as it is the share behind a mapped
+  // drive, which to the rules is an ordinary path (D9). Only the short parts take their long names, counted from the
+  // end, so the drive keeps its letter. Mutation: answer with the system's real path; the drive row fails.
+  ;(windows ? test : test.skip)("resolve keeps the drive a short name is reached through", async () => {
+    const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), "fs-drive-")))
+    const drive = [..."QRSTUVWXYZ"].find((letter) => !existsSync(`${letter}:\\`))
+    try {
+      const folder = path.join(root, "a-long-folder-name")
+      await mkdir(folder)
+      await Bun.write(path.join(folder, "a-long-file-name.txt"), "x")
+      expect([drive !== undefined, Bun.spawnSync(["subst", `${drive}:`, root]).exitCode]).toEqual([true, 0])
+      const file = path.join(`${drive}:\\`, "a-long-folder-name", "a-long-file-name.txt")
+      const short = shortPath(file)
+      expect(short?.includes("~")).toBe(true)
+      expect(
+        await Effect.runPromise(
+          FSUtil.Service.use((fs) => fs.resolve(short!)).pipe(
+            Effect.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))),
+          ),
+        ),
+      ).toBe(file)
+    } finally {
+      Bun.spawnSync(["subst", `${drive}:`, "/D"])
       await rm(root, { recursive: true, force: true })
     }
   })

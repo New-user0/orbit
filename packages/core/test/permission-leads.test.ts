@@ -2,6 +2,7 @@
 // the place a file really is, so they decide the link as they decide the folder it leads to. An allow written for the real
 // place never lifts the link (class 3 and 4, task permissions-23).
 import { describe, expect } from "bun:test"
+import { existsSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
@@ -25,6 +26,7 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
+import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
@@ -430,6 +432,48 @@ describe("the session folder spelled directly or through a link", () => {
           expect(yield* decideAt(session, rules, "configured", "Edit", "vendor/x.ts")).toBe("ask")
         }),
       )
+
+  // permissions-3a (FU-M3-058): a drive made with `subst` from a folder above the project is a spelling that no walk of
+  // links sees, so a deny or an ask written for the real path meets a call there only through the lead that is the
+  // place under the session folder's real path, in the managed layer as in the configured one. Mutation: drop that lead
+  // (`unspelled` in permission.ts); the deny and ask rows fail and the control still allows.
+  ;(process.platform === "win32" ? it.live : it.live.skip)(
+    "a deny or an ask written for the real path decides a session on a subst drive",
+    () =>
+      Effect.gen(function* () {
+        const { project } = yield* linked
+        const drive = [..."QRSTUVWXYZ"].find((letter) => !existsSync(`${letter}:\\`))
+        expect(drive).toBeDefined()
+        expect((yield* Effect.promise(() => runProgram(["subst", `${drive}:`, path.dirname(project)]))).exitCode).toBe(0)
+        yield* Effect.addFinalizer(() => Effect.promise(() => runProgram(["subst", `${drive}:`, "/D"])))
+        const session = path.join(`${drive}:\\`, path.basename(project))
+        const seen = []
+        for (const layer of ["managed", "configured"] as const)
+          for (const effect of ["deny", "ask"] as const)
+            seen.push([
+              layer,
+              effect,
+              yield* decideAt(
+                session,
+                [
+                  { action: "*", resource: "*", effect: "allow" },
+                  { action: "Edit", resource: slash(path.join(project, "src", "*")), effect },
+                ],
+                layer,
+                "Edit",
+                "src/a.ts",
+              ),
+            ])
+        seen.push(["control", "none", yield* decideAt(session, [{ action: "*", resource: "*", effect: "allow" }], "configured", "Edit", "src/a.ts")])
+        expect(seen).toEqual([
+          ["managed", "deny", "deny"],
+          ["managed", "ask", "ask"],
+          ["configured", "deny", "deny"],
+          ["configured", "ask", "ask"],
+          ["control", "none", "allow"],
+        ])
+      }),
+  )
 
   it.live("a deny for the folder a link outside the project leads to holds with the session folder linked", () =>
     Effect.gen(function* () {
