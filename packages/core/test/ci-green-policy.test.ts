@@ -276,8 +276,9 @@ describe("CI is green on every run", () => {
   // line and an exit with 0. Run 48798520414 (server) still had MpSigStub, started by MpCmdRun and a signature package
   // that the engine ran, while C: stayed under 10% idle for 228 s (docs/known-failures.md, stall-limits-packages); the
   // owner, 11 December: "Both". So the table also turns off the catch-up update and scheduled scans, leaves file shares
-  // (none) as the only source of signatures, disables Defender's scheduled tasks and ends MpCmdRun and the package, and
-  // the step reads back the settings, the tasks and the update processes still running in a second guarded line.
+  // (none) as the only source of signatures and ends MpCmdRun and the package, and the step reads back the settings
+  // and the update processes still running in a second guarded line. Defender's other scheduled tasks (cache
+  // maintenance, cleanup, verification) are neither updates nor scans, and the step leaves them alone.
   test("each Windows test job first turns off Defender's scanning and signature updates, and never fails on it", async () => {
     const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
       jobs: Record<string, { steps: { name?: string; if?: string; shell?: string; run?: string }[] }>
@@ -300,10 +301,10 @@ describe("CI is green on every run", () => {
       "Set-MpPreference -SignatureUpdateCatchupInterval 0",
       "Set-MpPreference -SignatureFallbackOrder FileShares",
       "Set-MpPreference -ScanScheduleDay Never -RemediationScheduleDay Never",
-      "Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Windows Defender\\' -ErrorAction Stop | Disable-ScheduledTask -ErrorAction Stop",
       "Get-Process MpCmdRun, mpam-fe* -ErrorAction SilentlyContinue | Stop-Process -Force",
     ])
       expect(table?.[1]).toContain(part)
+    expect(run).not.toContain("ScheduledTask")
     // Outside the table a refusal would fail the job, so the text there is exactly the loop that runs each entry in a
     // try, the guarded read of real-time monitoring, the report line and the exit.
     expect(run.replace(table?.[0] ?? "", "")).toBe(
@@ -315,9 +316,8 @@ describe("CI is green on every run", () => {
         `$realtime = try { -not (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { 'unknown' }`,
         `"Defender: done: $($done -join ', '); refused: $(if ($refused) { $refused -join '; ' } else { 'nothing' }); real-time monitoring off: $realtime"`,
         `$settings = try { $p = Get-MpPreference; "update day $($p.SignatureScheduleDay), interval $($p.SignatureUpdateInterval), catch-up $($p.SignatureUpdateCatchupInterval), sources $($p.SignatureFallbackOrder), scan day $($p.ScanScheduleDay)" } catch { 'unknown' }`,
-        `$tasks = try { (Get-ScheduledTask -TaskPath '\\Microsoft\\Windows\\Windows Defender\\' -ErrorAction Stop | ForEach-Object { "$($_.TaskName) $($_.State)" }) -join ', ' } catch { 'none found' }`,
         `$running = try { (Get-Process MpSigStub, MpCmdRun, mpam-fe* -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join ', ' } catch { 'unknown' }`,
-        `"Defender now: $settings; tasks: $tasks; update processes running: $(if ($running) { $running } else { 'none' })"`,
+        `"Defender now: $settings; update processes running: $(if ($running) { $running } else { 'none' })"`,
         `exit 0`,
         ``,
       ].join("\n"),

@@ -11,8 +11,8 @@ import path from "node:path"
 // ago than its deadline in a worker that is still alive is stuck. The run is then stopped, the file is named, and the
 // exit code is 1. A run whose files all end in time exits with bun's own code.
 //
-// Only a parallel run preloads the heartbeat (tools/test/args.ts). A serial run (`--serial` or ORBIT_TEST_WORKERS=1)
-// writes nothing to the folder, so the watchdog never finds a stuck file in it and the run ends when bun ends it.
+// Every run that tools/test/args.ts builds preloads the heartbeat, a serial one (`--serial` or ORBIT_TEST_WORKERS=1)
+// with a fresh module registry for each file, so the watchdog stops a stuck file in one process as in many.
 //
 // The deadline of a file is the longest of ORBIT_TEST_FILE_DEADLINE_MS (FILE_DEADLINE by default, see below), three
 // times its entry in the timings file the run balances by, and, for a file that has an entry, twice that entry and the

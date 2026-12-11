@@ -3,6 +3,7 @@ import path from "path"
 import { fileDefaults, programRows, testFiles } from "./fixture/program-rows"
 import { CORE_STALL_LIMIT, runnerStall, STALL_LIMIT, stallLimit } from "./fixture/runner-stall"
 import { FILE_DEADLINE, fileDeadline, LONGEST_ROW_LIMIT } from "../../../tools/test/watchdog"
+import { HEARTBEAT, testArgs } from "../../../tools/test/args"
 
 // A stall of a Windows runner's C: disk holds a program's start (fixture/runner-stall.ts). Each package that check.yml
 // tests has a default limit, the `--timeout` of its test scripts, which is its measured stall limit, so a row that sets
@@ -16,11 +17,18 @@ import { FILE_DEADLINE, fileDeadline, LONGEST_ROW_LIMIT } from "../../../tools/t
 
 const repo = path.resolve(import.meta.dir, "../../..")
 
-// The packages of check.yml's test matrices, Linux and Windows, which `bun run test` runs in each package's folder.
-const matrix = await Bun.file(path.join(repo, ".github/workflows/check.yml")).text()
-const packages = [...new Set([...matrix.matchAll(/- \{ package: ([\w-]+)/g)].map((match) => match[1]))].toSorted() as (
-  keyof typeof STALL_LIMIT
-)[]
+// The packages of check.yml's test matrices, Linux and Windows, which `bun run test` runs in each package's folder: the
+// `package` of each entry of each job's `strategy.matrix.include`, in whatever style the entry is written.
+const workflow = Bun.YAML.parse(await Bun.file(path.join(repo, ".github/workflows/check.yml")).text()) as {
+  jobs: Record<string, { strategy?: { matrix?: { include?: { package?: string }[] } } }>
+}
+const packages = [
+  ...new Set(
+    Object.values(workflow.jobs).flatMap((job) =>
+      (job.strategy?.matrix?.include ?? []).flatMap((entry) => (entry.package === undefined ? [] : [entry.package])),
+    ),
+  ),
+].toSorted() as (keyof typeof STALL_LIMIT)[]
 
 const rows = [
   {
@@ -77,15 +85,18 @@ const rows = [
     waits: true,
   })),
   // The rows that met a stall in the Windows server job of run 48798520414 (docs/known-failures.md,
-  // stall-limits-packages): they time their calls only once the install waits on the registry.
+  // stall-limits-packages), and the third of their file: they pin the order, not a time. Each waits for the install's
+  // request at the registry, asserts it still open after the calls it is about, and only then releases it; no call has
+  // a time limit of its own.
   ...[
     "a revoke and a second grant while the first grant's package install waits each answer and list the folder as it then stands",
     "a grant while a global plugin's package install waits answers and lists the folder's models",
+    "a grant of a folder that names a plugin package to install answers before the install and is stored",
   ].map((title) => ({
     file: "packages/server/test/trust-grant-install.test.ts",
     title,
-    end: ",SERVER_STALL_LIMIT)",
-    inside: ["awaitwaiting"],
+    end: "registry.release(name)})}),SERVER_STALL_LIMIT)",
+    inside: ["awaitregistry.requested(name)", "expect(registry.open(name)).toBeGreaterThan(0)registry.release(name)"],
   })),
 ]
 
@@ -161,6 +172,49 @@ test("each row that starts a process under a fixed limit has its package's stall
   )
 })
 
+test("the grant rows set no time limit of their own on a call", async () => {
+  const text = (await Bun.file(path.join(repo, "packages/server/test/trust-grant-install.test.ts")).text()).replace(
+    /\s+/g,
+    "",
+  )
+  expect(text.match(/AbortSignal\.timeout|performance\.now|signal:/g) ?? []).toEqual([])
+})
+
+// The waits inside rows and their helpers on what a started program does, written as the package's stall limit minus 10
+// s (docs/known-failures.md, stall-limits-packages, stall-228s), in the source with its spaces taken out, and how many
+// of each a file holds. A wait put back to a fixed number (`"10 seconds"`, `240_000`, `20_000`) fails here.
+const waits = [
+  { file: "packages/server/test/fs.test.ts", text: "Effect.timeout(SERVER_STALL_LIMIT-10_000)", count: 1 },
+  { file: "packages/server/test/vcs-trust.test.ts", text: "Effect.timeout(SERVER_STALL_LIMIT-10_000)", count: 2 },
+  { file: "packages/server/test/vcs.test.ts", text: "Effect.timeout(SERVER_STALL_LIMIT-10_000)", count: 1 },
+  {
+    file: "packages/server/test/git-pointer-precheck.test.ts",
+    text: "Effect.timeout(SERVER_STALL_LIMIT-10_000)",
+    count: 2,
+  },
+  { file: "packages/vscode/test/program.test.ts", text: "constSTART=VSCODE_STALL_LIMIT-10_000", count: 1 },
+  { file: "packages/vscode/test/program.test.ts", text: "timeout:START", count: 5 },
+  { file: "packages/vscode/test/program.test.ts", text: "timeout:${START}", count: 1 },
+  { file: "packages/vscode/test/endpoint.test.ts", text: "timeout:VSCODE_STALL_LIMIT-10_000", count: 2 },
+  { file: "packages/vscode/test/ide-bridge.test.ts", text: "child.kill(),VSCODE_STALL_LIMIT-10_000)", count: 1 },
+  { file: "packages/vscode/test/trust-reference.test.ts", text: "VSCODE_STALL_LIMIT-10_000,)", count: 1 },
+  { file: "packages/cli/test/add-dir.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 1 },
+  { file: "packages/cli/test/append-system-prompt.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 1 },
+  { file: "packages/cli/test/input-file.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 5 },
+  { file: "packages/cli/test/start-folder.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 7 },
+  { file: "packages/cli/test/usage-before-files.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 1 },
+]
+
+test("each wait on a started program that follows its package's limit is still written so", async () => {
+  const seen = await Promise.all(
+    waits.map(async (wait) => {
+      const body = (await Bun.file(path.join(repo, wait.file)).text()).replace(/\s+/g, "")
+      return { ...wait, count: body.split(wait.text).length - 1 }
+    }),
+  )
+  expect(seen).toEqual(waits)
+})
+
 test("the status-line rows wait until 5 s before their limit, and watch a line that must not change for half a second", async () => {
   const text = (await Bun.file(path.join(repo, "packages/tui/test/util/status-line.test.ts")).text()).replace(
     /\s+/g,
@@ -190,6 +244,37 @@ test("each package's default limit is its stall limit, in every script that runs
         .map((entry) => `${item.pkg} ${entry[0]}: ${entry[1]}, not ${STALL_LIMIT[item.pkg]}`),
     ),
   ).toEqual([])
+})
+
+// A file that hangs is stopped at its deadline by the watchdog of tools/test/watchdog.ts in every package, in one
+// process as in several: each run that tools/test/args.ts builds from a package's test script preloads the heartbeat,
+// and a run in one process gives each file a fresh registry, so the heartbeat writes each file's start (a --serial
+// package's run, and any run with ORBIT_TEST_WORKERS=1). core's script/test.ts runs test/serial in a run of its own,
+// with the same preload (docs/known-failures.md, stall-228s).
+test("every package's test runs give each file a watchdog deadline, in one process and in several", async () => {
+  const runs = await Promise.all(
+    packages.map(async (pkg) => {
+      const script: string = (await Bun.file(path.join(repo, "packages", pkg, "package.json")).json()).scripts.test
+      const words = script.split(/\s+/)
+      const start = words.findIndex((word) => /(?:tools\/test\/run|script\/test)\.ts$/.test(word))
+      const runs = ["1", "4"].map((workers) => {
+        const before = process.env.ORBIT_TEST_WORKERS
+        process.env.ORBIT_TEST_WORKERS = workers
+        const args = testArgs(words.slice(start + 1), path.join(repo, "packages", pkg))
+        if (before === undefined) delete process.env.ORBIT_TEST_WORKERS
+        if (before !== undefined) process.env.ORBIT_TEST_WORKERS = before
+        return {
+          heartbeat: args.includes(`--preload=${HEARTBEAT}`),
+          perFile: args.some((arg) => arg.startsWith("--parallel=")) || args.includes("--isolate"),
+        }
+      })
+      return { pkg, watched: start !== -1, runs }
+    }),
+  )
+  const watched = { heartbeat: true, perFile: true }
+  expect(runs).toEqual(packages.map((pkg) => ({ pkg, watched: true, runs: [watched, watched] })))
+  const core = (await Bun.file(path.join(repo, "packages/core/script/test.ts")).text()).replace(/\s+/g, "")
+  expect(core).toContain('["test","--isolate",`--preload=${HEARTBEAT}`,')
 })
 
 // The scan reads every test file of a package and the modules they import, one package a row: core, cli and tui took
