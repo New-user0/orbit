@@ -181,8 +181,9 @@ function operand(state: State, input: Input): Operand {
   }
 
   // A share or a device is judged by its spelling alone: the guard must not touch the disk for either. A `\\?\` or `\\.\`
-  // prefix before a drive path names that path on the local disk (`FSUtil.windowsPath`), so it is placed as the path.
-  const drive = win && /^[\\/]{2}[?.][\\/][A-Za-z]:(?:[\\/]|$)/.test(text)
+  // prefix before a drive path names that path on the local disk (`FSUtil.windowsPath`), so it is placed as the path. A
+  // bare `\\.\C:` is the raw volume, a device, so a separator must follow the drive's colon.
+  const drive = win && /^[\\/]{2}[?.][\\/][A-Za-z]:[\\/]/.test(text)
   const device = (win || state.powershell) && !drive && /^[\\/]{2}[?.][\\/]/.test(text)
   const share = win
     ? ShellReadOnly.windowsShare(drive ? text.slice(4) : text)

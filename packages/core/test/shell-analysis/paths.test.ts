@@ -282,6 +282,16 @@ describe("forms and flags", () => {
     }
   })
 
+  // permissions-3a (classes 4 and 6): a bare `\\.\C:` or `\\?\C:`, with no path after the drive's colon, is the raw
+  // volume, a device, not the drive-relative folder `C:`. Mutation: let the drive prefix end at the colon
+  // (`(?:[\\/]|$)`); these rows are placed as the drive and lose the device flag.
+  test("a device prefix before a bare drive is the volume device", () => {
+    for (const text of ["cat '\\\\.\\C:'", "cat '\\\\?\\C:'", "cat '//./C:'", "cat '//?/C:'"]) {
+      const item = bash(text, windows()).paths.files[0]
+      expect([text, item.candidates, item.flags.includes("device")]).toEqual([text, [], true])
+    }
+  })
+
   // permissions-3a (S68, D11): bash follows a link before a later `..`, so a word that climbs keeps its spelling for the
   // guard to place on the disk. Windows and PowerShell climb by the name, and a word with no `..` needs nothing more.
   test("a word with .. keeps its spelling for the guard on POSIX", () => {
@@ -292,6 +302,35 @@ describe("forms and flags", () => {
     // On Windows a `~/` word that climbs is joined by its name, so the place shown is the folder it names. Mutation: keep
     // the `..` after `~/` on Windows too (`expandHome` without its platform check), and the raw climb is shown.
     expect(bash("cat ~/a/../x", windows()).paths.files[0]?.spelled).toBe("C:\\Users\\u\\x")
+  })
+
+  // fd changes into its base directory, following a link there, before it opens a relative path, so on POSIX a path
+  // joined onto the base that climbs keeps its spelling for the guard. Windows joins by the name. Mutation: join the base
+  // and the path with `path.join` on every platform; the POSIX rows lose their climb.
+  test("an fd path that climbs after its base directory keeps its spelling on POSIX", () => {
+    const climbs = (text: string, ctx = linux()) =>
+      bash(text, ctx).paths.files.map((item) => [item.spelled, item.climb ?? null])
+    expect(climbs("fd --base-directory lnk x ../leak")).toEqual([
+      ["lnk", null],
+      ["lnk/../leak", "lnk/../leak"],
+    ])
+    expect(climbs("fd --base-directory=lnk x ../leak")).toEqual([
+      ["lnk", null],
+      ["lnk/../leak", "lnk/../leak"],
+    ])
+    expect(climbs("fd --base-directory a/../lnk x leak")).toEqual([
+      ["a/../lnk", "a/../lnk"],
+      ["a/../lnk/leak", "a/../lnk/leak"],
+    ])
+    // The controls: a path that does not climb is joined as before, and Windows joins by the name.
+    expect(climbs("fd --base-directory lnk x leak")).toEqual([
+      ["lnk", null],
+      ["lnk/leak", null],
+    ])
+    expect(climbs("fd --base-directory lnk x ../leak", windows())).toEqual([
+      ["lnk", null],
+      ["leak", null],
+    ])
   })
 
   test("what is shown has control and bidi characters replaced", () => {

@@ -1640,6 +1640,31 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
     }),
   )
 
+  // fd changes into its base directory, following the link there, before it opens a relative path, so `../leak` under
+  // `--base-directory lnk` is `inner/leak`, which leads out: its Read is asked about where the link leads and the folder
+  // change is asked about, as for the control that spells `inner/leak` itself. `lnk/leak` stays in the project. Mutation:
+  // join the base and the path by name (`path.join` in `searched`); the climbing rows are placed at `leak`, which is
+  // not there, and nothing is asked about.
+  ;(win ? it.live.skip : it.live)("an fd path that climbs after its base directory is placed where fd opens it (untrusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside, home } = yield* climbing
+      const placed = (command: string) =>
+        prepare(command, project, home, false).pipe(
+          Effect.map((prepared) => ({
+            external: prepared.external?.resources,
+            read: prepared.requests.some((request) => request.action === "Read" && request.resources.includes(outside)),
+          })),
+        )
+      const control = yield* placed("fd --base-directory inner x leak")
+      expect(control).toEqual({ external: [`${path.dirname(outside)}/*`], read: true })
+      expect([
+        yield* placed("fd --base-directory lnk x ../leak"),
+        yield* placed("fd --base-directory=lnk x ../leak"),
+        yield* placed("fd --base-directory lnk x leak"),
+      ]).toEqual([control, control, { external: undefined, read: false }])
+    }),
+  )
+
   // A word that climbs from the root (`/..`) starts its walk at the root, not at the folder the shell is in.
   ;(win ? it.live.skip : it.live)("a word that climbs from the root is placed from the root (untrusted)", () =>
     Effect.gen(function* () {
@@ -1730,7 +1755,8 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
 // as a file tool's path in one is, with the same code and message, before any disk is read and whatever a rule says; a
 // word in a nested script is held to it too. A `\\?\` prefix before a drive path is the drive path, so it is no refusal.
 // A device spelling has the share flag as well. Mutations: leave `share` out of the refused flags (the share and device
-// rows run); refuse a stream as a share (the stream row names a share); look only at the top level (the nested row runs).
+// rows run); refuse a stream as a share (the stream row names a share); look only at the top level (the nested row runs);
+// let the drive prefix end at the colon (the bare volume rows run).
 describe("ShellGuard.prepare: a word in a share, device or stream spelling (Windows)", () => {
   const run = (command: string, cwd: string) =>
     Effect.gen(function* () {
@@ -1772,6 +1798,12 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
     ["cat '//10.255.255.1/s/x'", ["file.spelling", "share"]],
     ["cat 'notes.txt:payload'", ["file.spelling", "stream"]],
     [String.raw`bash -c "cat '\\\\.\\pipe\\x'"`, ["file.spelling", "share"]],
+    // A bare volume prefix with no path after the drive's colon is the raw volume, a device, not the folder `C:`.
+    [String.raw`cat '\\.\C:'`, ["file.spelling", "share"]],
+    [String.raw`cat '\\?\C:'`, ["file.spelling", "share"]],
+    ["cat '//./C:'", ["file.spelling", "share"]],
+    [String.raw`head -c 512 '\\.\C:'`, ["file.spelling", "share"]],
+    [String.raw`ls '\\?\C:'`, ["file.spelling", "share"]],
     ["cat a.txt", ["prepared"]],
     [String.raw`cat '\\?\C:\x'`, ["prepared"]],
     // A word the program may read as text, a pattern or a revision, is only guessed to be a path: it is asked about.

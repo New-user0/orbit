@@ -960,11 +960,15 @@ function tool(head: string, args: string[], ctx: ShellAnalysis.Context, command?
 function searched(kind: "grep" | "rg" | "fd", scanned: NonNullable<ReturnType<typeof scanFlags>>, ctx: ShellAnalysis.Context) {
   const files = scanned.pattern ? scanned.operands : scanned.operands.slice(1)
   const base = scanned.seen.find((item) => item.name === "--base-directory")?.value
-  // fd changes into its base directory first, so every relative path is under it.
+  // fd changes into its base directory first, so every relative path is under it. On POSIX that change follows a link
+  // before a later `..`, so a join that climbs keeps its spelling for the guard to place (`ShellPaths.Operand.climb`).
   const under = (path: string) => {
     if (base === undefined || path === base) return path
     const home = expandHome(path, ctx)
-    return ctx.path.isAbsolute(home) ? home : ctx.path.join(expandHome(base, ctx), home)
+    if (ctx.path.isAbsolute(home)) return home
+    const root = expandHome(base, ctx)
+    const raw = `${root.replace(/\/+$/, "")}/${home}`
+    return ctx.platform !== "win32" && raw.split("/").includes("..") ? raw : ctx.path.join(root, home)
   }
   const reads = [...scanned.reads.map(under), ...files.map(under)]
   if (files.length > 0 || scanned.seen.some((item) => item.name === "--search-path")) return reads
