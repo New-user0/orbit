@@ -4447,8 +4447,10 @@ whatever an earlier `set -P` said. So `cd -P lnk/.. && cat secret.txt`, `set -P;
 `cd lnk && cat ../secret.txt` are checked at the file the system opens, and `cd lnk/../.. && ls` at the folder bash
 goes to as well. The folders git starts in after such a change, and a folder named by `git -C`, are probed both ways.
 Each change may double the folders a command can be in, so after more than 64 of them (seven changes or more) a later
-relative path is no longer placed: it is not known where it leads. The file tools still open a path by its name, as
-before.
+relative path is no longer placed: it is not known where it leads. A command Orbit cannot read (for example while the
+PowerShell parser is still starting, or bash it does not parse) has each of its words checked the same two ways, as a
+file it may read, from the folder it runs in and from every folder it changes to; before, in a trusted project, only the
+folders it changes to were checked. The file tools still open a path by its name, as before.
 
 PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
 place the shell does not open: the stricter answer is kept.
