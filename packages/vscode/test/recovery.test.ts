@@ -2819,6 +2819,26 @@ test.each([
   }
 })
 
+// An escalation that replaces an attempt which continued nothing leaves alone the text an earlier continuation drew on:
+// only the replaced message's own continuation goes back to the text it continued. Mutation: take back every
+// continuation's text on any escalation, and the earlier reply loses its end while the new answer is drawn on in it.
+test("an escalation after a finished continuation leaves that continuation's text as it was", () => {
+  const live = chat()
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  live.send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  live.send("session.synthetic", { text: "Continue." })
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "world." })
+  expect(live.texts()).toEqual(["Hello world."])
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_3", ordinal: 0, text: "Draft" })
+  live.send("session.synthetic", { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_3" } })
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_4", ordinal: 0, text: "Whole." })
+  expect(live.texts()).toEqual(["Hello world.", "Whole."])
+})
+
 // Opening a session draws its history as the live chat drew it: an attempt a notice replaced is left out, and a reply
 // that continues a cut-off stream carries on the last text before it, also when that reply is cut off in turn. Only a
 // notice without metadata straight after the text of a reply whose step failed continues it (live, the failure the chat
@@ -3271,7 +3291,10 @@ function event(type: string, data: Record<string, unknown> = {}) {
 // answers with the history as it was read, `snapshot`. Each row ends with the same items as opening the session after
 // the run, whose history is `final`. Mutations: fold the events as they arrive instead of holding them; fold the held
 // events that came before the history was read after its state is handed on; draw the held message events the history
-// already shows; name a history part by its place among all parts, not among those of its kind.
+// already shows; name a history part by its place among all parts, not among those of its kind; look a streamed part up
+// among all parts of its message or in the first reply of the history, and a delta still streaming is taken as drawn;
+// seed a thought's start only while it streams, and an end that comes after the history loses its seconds; drop every
+// event of a session whose load failed, and a question asked of it is not shown.
 type Sent = readonly [type: string, data: Record<string, unknown>, id?: string, created?: number]
 const begun = 1_000_000
 const cutText = (id: string, text: string) => ({
@@ -3441,6 +3464,45 @@ const loadRows: ReadonlyArray<{
     expected: ["reasoning:Thinking:2s"],
   },
   {
+    name: "a thought's end that the stream brings after the history showed it whole keeps its seconds",
+    snapshot: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    during: [],
+    after: [
+      [
+        "session.reasoning.ended",
+        { assistantMessageID: "msg_1", ordinal: 0, text: "Thinking" },
+        undefined,
+        begun + 2000,
+      ],
+    ],
+    final: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    expected: ["reasoning:Thinking:2s"],
+  },
+  {
+    name: "a reply that opens with a thought is still streaming its text after the load",
+    snapshot: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken(""))],
+    during: [piece("msg_1", "Hel")],
+    after: [piece("msg_1", "lo.")],
+    final: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken("Hello."))],
+    expected: ["reasoning:Hmm:0s", "text:Hello."],
+  },
+  {
+    name: "a second reply is still streaming its text after the load",
+    snapshot: [reply("msg_0", spoken("Hi.")), reply("msg_1", spoken(""))],
+    during: [piece("msg_1", "Hel")],
+    after: [piece("msg_1", "lo.")],
+    final: [reply("msg_0", spoken("Hi.")), reply("msg_1", spoken("Hello."))],
+    expected: ["text:Hi.", "text:Hello."],
+  },
+  {
+    name: "a load that fails still shows a question asked after it, and its retry draws the session",
+    snapshot: "fails",
+    during: [],
+    after: [["permission.asked", { id: "per_1", action: "edit", resources: ["a.ts"] }]],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
     name: "a load that fails draws none of the events, and its retry draws the session",
     snapshot: "fails",
     during: [going, step("msg_2"), starts("msg_2"), piece("msg_2", "wor")],
@@ -3557,7 +3619,7 @@ test.each(loadRows)("events during a history load: $name", async (row) => {
     await reopen.controller.open(row.left === "open" ? "ses_new" : "ses_done")
     expect(chat.drawn()).toEqual([...row.expected])
     expect(reopen.drawn()).toEqual([...row.expected])
-    if (row.during.some((sent) => sent[0] === "permission.asked"))
+    if ([...row.during, ...row.after].some((sent) => sent[0] === "permission.asked"))
       expect(chat.items.get("per_1")?.type).toBe("permission")
   } finally {
     await server.stop(true)

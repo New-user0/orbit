@@ -320,9 +320,9 @@ export class Controller {
           if (index === 0 && joined) this.joined.set(`text:${message.id}:0`, joined)
           this.update({ type: "text", id: last.id, text: last.text })
         }
-        // A thought still streaming counts the seconds it takes from when the history says it began.
-        if (part.type === "reasoning" && part.time && !part.time.completed)
-          this.started.set(`${message.id}:${ordinal}`, part.time.created)
+        // A thought counts its seconds from when the history says it began: one still streaming, and one whose end the
+        // stream brings only after the history was read.
+        if (part.type === "reasoning" && part.time) this.started.set(`${message.id}:${ordinal}`, part.time.created)
         if (part.type === "reasoning")
           this.update({
             type: "reasoning",

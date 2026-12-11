@@ -3020,9 +3020,10 @@ When you open a session that is still running, the chat used to draw what the se
 and then draw the history over it. A reply could show as two pieces, a fragment of it could stay behind, and a draft that
 the service replaced meanwhile could stay on screen. Now the chat holds what arrives during the load, draws the history,
 and then draws what it held, leaving out what the history already shows. The chat ends up as it would be if you opened
-the session again: the same replies, notices and thoughts, with the seconds a thought took counted from when it began.
-If the history does not load, what was held is dropped and the reply's text is not drawn until the retry loads it, and
-a session you leave while it loads draws nothing.
+the session again: the same replies, notices and thoughts, with the seconds a thought took counted from when it began,
+also when the end of the thought reaches the chat only after the history. If the history does not load, what was held is
+dropped and the reply's text is not drawn until the retry loads it, while a question the service asks still shows, and a
+session you leave while it loads draws nothing.
 
 **Affects:** VS Code users, and ACP clients that load a session.
 
