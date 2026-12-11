@@ -183,6 +183,8 @@ test("the grant rows set no time limit of their own on a call, and their install
   expect(text).toContain("npm_config_fetch_timeout:String(SERVER_STALL_LIMIT+60_000)")
   expect(text).toContain('npm_config_fetch_retries:"0"')
   expect(text).toContain("Object.assign(process.env,npm)")
+  // Row 1: the revoke stops the first install, whose request is closed, and the second grant's install asks anew.
+  expect(text).toContain("awaitregistry.requested(name,2)expect(registry.seen(name)).toEqual({requests:2,open:1})")
 })
 
 // The waits inside rows and their helpers on what a started program does, written as the package's stall limit minus 10

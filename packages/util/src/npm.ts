@@ -222,30 +222,34 @@ const layer = Layer.effect(
           // Audit reports are unused here, but Arborist waits for them before completing an install.
           audit: false,
         }
-        const arborist = new Arborist({
-          ...options,
-          path: input.dir,
-          binLinks: true,
-          progress: false,
-          savePrefix: "",
-          ignoreScripts: true,
+        // An interrupted install (a trust revoke ends the activation that started it) stops its requests: Arborist
+        // hands the signal to every registry fetch. The interruption also waits until Arborist has settled, so the lock
+        // on the install folder, which the caller's scope holds, is let go only then, and a second install of the
+        // package never runs beside the first one's fetches and writes (docs/known-failures.md, stall-228s).
+        return yield* Effect.callback<ArboristTree, InstallFailedError>((resume, signal) => {
+          const arborist = new Arborist({
+            ...options,
+            signal,
+            path: input.dir,
+            binLinks: true,
+            progress: false,
+            savePrefix: "",
+            ignoreScripts: true,
+          })
+          const running = arborist.reify({
+            ...options,
+            add,
+            update: input.update,
+            save: true,
+            saveType: "prod",
+          })
+          running.then(
+            // Arborist's own types know less of the tree than ArboristTree reads.
+            (tree) => resume(Effect.succeed(tree as unknown as ArboristTree)),
+            (cause) => resume(Effect.fail(new InstallFailedError({ cause, add, dir: input.dir }))),
+          )
+          return Effect.promise(() => running.then(() => undefined, () => undefined))
         })
-        return yield* Effect.tryPromise({
-          try: () =>
-            arborist.reify({
-              ...options,
-              add,
-              update: input.update,
-              save: true,
-              saveType: "prod",
-            }),
-          catch: (cause) =>
-            new InstallFailedError({
-              cause,
-              add,
-              dir: input.dir,
-            }),
-        }) as Effect.Effect<ArboristTree, InstallFailedError>
       }).pipe(
         Effect.withSpan("Npm.reify", {
           attributes: input,

@@ -816,31 +816,42 @@ this section was taken on 1.4.2.
   order and to having no time limit of their own on a call. The install's fetch has a time limit and retries of its own
   (npm's `fetch-timeout`, 300 s, and `fetch-retries`, 2), which would give a held request up inside the row's 510 s and
   ask again, so a stall of 300 s or more would fail a correct product: the file sets `npm_config_fetch_timeout` to the
-  row's limit and 60 s (npm reads 0 as 30 s) and `npm_config_fetch_retries` to 0, and each row asserts that its package
-  was asked for exactly once and that the request is still open (the first row's second grant may ask once more, and
-  then every request that came must still be open). The Defender step of each Windows job (check.yml) still turned off
-  real-time monitoring and the scheduled signature update in that run, and the engine still started MpCmdRun, a
-  signature package and MpSigStub; the step now also sets the catch-up update off (`SignatureUpdateCatchupInterval 0`),
-  file shares, of which the runner has none, as the only source of signatures (`SignatureFallbackOrder FileShares`),
-  scheduled scans off, and ends a running MpCmdRun and signature package as well as MpSigStub; it leaves Defender's
-  other scheduled tasks (cache maintenance, cleanup, verification) alone, as they are neither updates nor scans. Each
-  part that Windows refuses costs one entry of its report line, and a second line reads back the settings and the update
-  processes running. It is a mitigation; the limits are what hold a row through a stall. `ci-green-policy.test.ts` pins
-  every part of the step's table and its text outside the table, and `runner-stall-policy.test.ts` pins the 228 s, every
-  limit, the 22 rows and the serial file in its measured list, and the sample row's `stallLimit(80)`, 620 s. Mutations:
-  cli's `--timeout 500000` at 280000 (the old limit) fails the default test and the cli scan row, which names every cli
-  row that takes the default; `runnerStall.seconds` back at 120 fails the formula pins and the sample row; a
-  `trust-workflows` row back at `480_000` fails the measured-row test; the Defender table without its MpCmdRun entry
-  fails the Defender row; the grant queued behind the install (`plugins.awaitActivation` after `refresh` in the grant's
-  handler) fails each of the three `trust-grant-install.test.ts` rows, when the client's own 360 s request limit ends
-  the held grant (360.1 s, 360.0 s and 360.1 s; run whole, the watchdog stops the file at its 770 s deadline during the
-  third row, so the third was run alone); `npm_config_fetch_retries` taken out fails the fetch pin; a run in one process
-  that reads its timings only from `--timings=` fails the row whose file waits 2.5 s past a 1 s deadline that its 2 s
-  entry extends; a run in one process without the heartbeat, or without `--isolate`, fails the package-runs row, the
-  `testArgs` row and the serial watchdog row (which then names the first file, or stops nothing); a wait put back to
-  `"10 seconds"` in `fs.test.ts` fails the waits row; and a block-style `- package: newpkg` in check.yml's matrix fails
-  the formula row, the default row and the package-runs row. Not covered: a stall longer than the 228 s; whether the
-  Defender settings take effect on the runner, which the step's second line and the next trace show.
+  row's limit and 60 s (npm reads 0 as 30 s) and `npm_config_fetch_retries` to 0, and each row asserts how many times
+  its package was asked for and that exactly one request is still open. With no retry, the first row then saw two
+  requests in about one run in three: two installs of one package at once, which is a product race and not a test
+  artefact. `Npm` ran Arborist through `Effect.tryPromise` with no abort signal, so when the revoke ended the activation
+  that was installing the package, the install's fiber was interrupted and its scope let go of the `npm-install:<dir>`
+  lock while Arborist went on in the background with its request open, and the second grant's install took the lock and
+  asked beside it (core's `npm.test.ts` 'Npm.add interrupted' shows it: an install interrupted while its request is
+  held, then a second install of the package, found the first request still open in 10 runs of 10). It was not the
+  lock's stale check: the second install took the lock at once, well inside its 60 s. `reify` now runs Arborist under
+  `Effect.callback`, hands it the interruption's `AbortSignal`, which Arborist passes to every registry fetch, and on
+  interruption waits until Arborist has settled, so the lock is let go only then (that row: 10 runs of 10 pass). The
+  first row now asserts exactly two requests, the first closed and the second open; with the old install it fails in 3
+  runs of 3, with both open. The Defender step of each Windows job (check.yml) still turned off real-time monitoring and
+  the scheduled signature update in that run, and the engine still started MpCmdRun, a signature package and MpSigStub;
+  the step now also sets the catch-up update off (`SignatureUpdateCatchupInterval 0`), file shares, of which the runner
+  has none, as the only source of signatures (`SignatureFallbackOrder FileShares`), scheduled scans off, and ends a
+  running MpCmdRun and signature package as well as MpSigStub; it leaves Defender's other scheduled tasks (cache
+  maintenance, cleanup, verification) alone, as they are neither updates nor scans. Each part that Windows refuses costs
+  one entry of its report line, and a second line reads back the settings and the update processes running. It is a
+  mitigation; the limits are what hold a row through a stall. `ci-green-policy.test.ts` pins every part of the step's
+  table and its text outside the table, and `runner-stall-policy.test.ts` pins the 228 s, every limit, the 22 rows and
+  the serial file in its measured list, and the sample row's `stallLimit(80)`, 620 s. Mutations: cli's `--timeout
+  500000` at 280000 (the old limit) fails the default test and the cli scan row, which names every cli row that takes
+  the default; `runnerStall.seconds` back at 120 fails the formula pins and the sample row; a `trust-workflows` row back
+  at `480_000` fails the measured-row test; the Defender table without its MpCmdRun entry fails the Defender row; the
+  grant queued behind the install (`plugins.awaitActivation` after `refresh` in the grant's handler) fails each of the
+  three `trust-grant-install.test.ts` rows, when the client's own 360 s request limit ends the held grant (360.1 s,
+  360.0 s and 360.1 s; run whole, the watchdog stops the file at its 770 s deadline during the third row, so the third
+  was run alone); `npm_config_fetch_retries` taken out fails the fetch pin; `reify` back on `Effect.tryPromise` without
+  a signal fails 'Npm.add interrupted' (10 runs of 10) and the first `trust-grant-install.test.ts` row (3 of 3); a run
+  in one process that reads its timings only from `--timings=` fails the row whose file waits 2.5 s past a 1 s deadline
+  that its 2 s entry extends; a run in one process without the heartbeat, or without `--isolate`, fails the package-runs
+  row, the `testArgs` row and the serial watchdog row (which then names the first file, or stops nothing); a wait put
+  back to `"10 seconds"` in `fs.test.ts` fails the waits row; and a block-style `- package: newpkg` in check.yml's
+  matrix fails the formula row, the default row and the package-runs row. Not covered: a stall longer than the 228 s;
+  whether the Defender settings take effect on the runner, which the step's second line and the next trace show.
 
 ## runner-c-busy
 

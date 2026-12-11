@@ -1,8 +1,10 @@
 import fs from "fs/promises"
+import http from "node:http"
+import net from "node:net"
 import path from "path"
 import { pathToFileURL } from "url"
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
@@ -364,6 +366,84 @@ describe("Npm.resolve", () => {
     expect(resolved.directory).toBe(directory)
     expect(resolved.version).toBe("1.0.0")
   })
+})
+
+// A registry that holds every request until it is released, and counts the requests and those still open: a request
+// whose client went away (its fetch was aborted) is closed.
+async function createHeldRegistry() {
+  const held: { readonly response: http.ServerResponse; closed: boolean }[] = []
+  const waiting: { readonly count: number; readonly resolve: () => void }[] = []
+  const server = http.createServer((_request, response) => {
+    const entry = { response, closed: false }
+    held.push(entry)
+    response.on("close", () => {
+      entry.closed = true
+    })
+    waiting.filter((item) => held.length >= item.count).forEach((item) => item.resolve())
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  return {
+    url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/`,
+    // Resolves once `count` requests have come.
+    requests: (count: number) =>
+      new Promise<void>((resolve) => {
+        if (held.length >= count) return resolve()
+        waiting.push({ count, resolve })
+      }),
+    seen: () => ({ requests: held.length, open: held.filter((entry) => !entry.closed).length }),
+    async [Symbol.asyncDispose]() {
+      held.forEach((entry) => {
+        if (!entry.closed) entry.response.writeHead(404).end()
+      })
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    },
+  }
+}
+
+// An install interrupted while its request waits on the registry (a trust revoke ends the activation that started it)
+// stops that request and settles before it lets go of the install folder's lock, so a second install of the package,
+// which the lock admits next, never runs beside it. Before, the interrupted install's Arborist went on in the
+// background with its request open, and the second install asked for the package beside it: two installs of one folder
+// at once (server trust-grant-install.test.ts saw it in a third of its runs; docs/known-failures.md, stall-228s).
+// Mutation: hand Arborist no abort signal and wait for nothing on interruption (`Effect.tryPromise` without the
+// signal), and the first request is still open when the second comes.
+describe("Npm.add interrupted", () => {
+  test(
+    "an install interrupted while its request is held closes that request before a second install asks",
+    async () => {
+      await using tmp = await tmpdir()
+      await using registry = await createHeldRegistry()
+      const cache = path.join(tmp.path, "cache")
+      const spec = "fixture-held-plugin@1.0.0"
+      const root = path.join(cache, "npm", await Npm.cacheKey(spec))
+      await fs.mkdir(root, { recursive: true })
+      await Bun.write(
+        path.join(root, ".npmrc"),
+        [
+          `registry=${registry.url}`,
+          `cache=${path.join(tmp.path, "npm-cache")}`,
+          "fetch-retries=0",
+          `fetch-timeout=${CORE_STALL_LIMIT}`,
+          "audit=false",
+          "",
+        ].join("\n"),
+      )
+      const seen = await Effect.gen(function* () {
+        const npm = yield* Npm.Service
+        const first = yield* npm.add(spec).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.promise(() => registry.requests(1))
+        yield* Fiber.interrupt(first)
+        const second = yield* npm.add(spec).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.promise(() => registry.requests(2))
+        const seen = registry.seen()
+        yield* Fiber.interrupt(second)
+        return seen
+      }).pipe(Effect.scoped, Effect.provide(npmLayer(cache)), Effect.runPromise)
+      expect(seen).toEqual({ requests: 2, open: 1 })
+    },
+    CORE_STALL_LIMIT,
+  )
 })
 
 describe("Npm.check and Npm.update", () => {

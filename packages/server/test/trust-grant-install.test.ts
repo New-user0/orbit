@@ -27,39 +27,44 @@ setDefaultTimeout(SERVER_STALL_LIMIT)
 // row. The install's own fetch has a time limit and retries (npm's `fetch-timeout`, 300 s, and `fetch-retries`, 2): a
 // held request would be given up at 300 s and asked again, so the row would see no open request, or a second one, on a
 // correct product in a stall. The row's installs therefore wait longer than the row (`fetch-timeout`, which npm reads
-// as 30 s when it is 0) and ask once (`fetch-retries` 0), and each row asserts that its package was asked for exactly
-// once and that the request is still open.
-const held = new Map<string, http.ServerResponse[]>()
+// as 30 s when it is 0) and ask once (`fetch-retries` 0), and each row asserts how many times its package was asked
+// for and that exactly one request, its live install's, is still open. A request whose install was stopped (its fetch
+// aborted) is closed.
+const held = new Map<string, { readonly response: http.ServerResponse; closed: boolean }[]>()
 const released = new Set<string>()
-const asked = new Map<string, number>()
-const arrivals = new Map<string, PromiseWithResolvers<void>>()
-const arrival = (name: string) => {
-  const known = arrivals.get(name) ?? Promise.withResolvers<void>()
-  arrivals.set(name, known)
-  return known
-}
+const waiting: { readonly name: string; readonly count: number; readonly resolve: () => void }[] = []
 const answer = (response: http.ServerResponse) =>
   response.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "Not found" }))
 const registry = {
-  // Resolves once a request for the package has reached the registry: its install is then waiting on it.
-  requested: (name: string) => arrival(name).promise,
+  // Resolves once `count` requests for the package have reached the registry.
+  requested: (name: string, count = 1) =>
+    new Promise<void>((resolve) => {
+      if ((held.get(name)?.length ?? 0) >= count) return resolve()
+      waiting.push({ name, count, resolve })
+    }),
   // How many requests for the package have come, and how many of them are still open and unanswered.
   seen: (name: string) => ({
-    requests: asked.get(name) ?? 0,
-    open: (held.get(name) ?? []).filter((response) => !response.writableEnded && !response.socket?.destroyed).length,
+    requests: held.get(name)?.length ?? 0,
+    open: (held.get(name) ?? []).filter((entry) => !entry.closed).length,
   }),
   release: (name: string) => {
     released.add(name)
-    held.get(name)?.forEach(answer)
-    held.delete(name)
+    held.get(name)?.forEach((entry) => {
+      if (!entry.closed && !entry.response.writableEnded) answer(entry.response)
+    })
   },
 }
 const server = http.createServer((request, response) => {
   const name = decodeURIComponent(new URL(request.url ?? "/", "http://registry").pathname.slice(1))
-  asked.set(name, (asked.get(name) ?? 0) + 1)
-  arrival(name).resolve()
-  if (released.has(name)) return answer(response)
-  held.set(name, [...(held.get(name) ?? []), response])
+  const entry = { response, closed: false }
+  response.on("close", () => {
+    entry.closed = true
+  })
+  held.set(name, [...(held.get(name) ?? []), entry])
+  waiting
+    .filter((item) => item.name === name && (held.get(name)?.length ?? 0) >= item.count)
+    .forEach((item) => item.resolve())
+  if (released.has(name)) answer(response)
 })
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
 const npm = {
@@ -75,6 +80,7 @@ afterAll(() => {
     if (value !== undefined) process.env[key] = value
   })
   Array.from(held.keys()).forEach((name) => registry.release(name))
+  waiting.forEach((item) => item.resolve())
   server.closeAllConnections()
   server.close()
 })
@@ -127,10 +133,12 @@ it.live(
         expect(await models()).toBe(false)
         expect(await api.location.trust.update({ location, trust: true })).toMatchObject({ trusted: true })
         expect(await models()).toBe(true)
-        // The second grant activates the folder's plugins again, and that activation may ask for the package once more
-        // (the fetch retries nothing): every request that came is still open, none given up.
-        const seen = registry.seen(name)
-        expect({ asked: seen.requests >= 1, open: seen.open }).toEqual({ asked: true, open: seen.requests })
+        // The revoke ends the activation that was installing the package, and the install stops and closes its request
+        // before it lets go of the install folder (core's npm.test.ts, 'Npm.add interrupted'). The second grant's
+        // activation installs anew and asks once more: one request closed, one open, never two installs at once.
+        await registry.requested(name, 2)
+        expect(registry.seen(name)).toEqual({ requests: 2, open: 1 })
+        expect(held.get(name)?.[0]?.closed).toBe(true)
         registry.release(name)
       })
     }),
