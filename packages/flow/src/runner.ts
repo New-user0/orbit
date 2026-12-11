@@ -257,8 +257,11 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   // The policy of a node that sets `value`, or the run's when it sets none. A `null` is a value, as it is for the load of
   // a YAML file, and not the run's default. A node's `auto` puts it in bypass only when the person passed `--auto`: in a
-  // run without it the node runs as `reject`, in default, and is named in one notice at the end of the run (the
-  // coordinator decision of 11 Dec, a workflow file cannot grant bypass alone).
+  // run without it the node runs as `reject`, in default (the coordinator decision of 11 Dec, a workflow file cannot
+  // grant bypass alone). Such a node is named in one notice at the end of the run once a session of it runs in default
+  // in this run (`adopt`): a node, iteration or turn the run reuses from the store, or whose attempt ends before its
+  // session exists, opens none, and a member's continued session keeps the policy its first turn found (class 9).
+  const downgraded = new Set<string>()
   const held = new Set<string>()
   const nodePolicy = (node: string, value: unknown) => {
     const policy = value === undefined ? (options.permissions ?? "reject") : value
@@ -268,8 +271,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       throw halted
     }
     if (policy !== "auto" || options.permissions === "auto") return policy as "reject" | "auto"
-    // A replay opens no session, so it has nothing to say about one.
-    if (!source) held.add(node)
+    downgraded.add(node)
     return "reject" as const
   }
   const listener = new AbortController()
@@ -283,7 +285,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   // The first session that does start in bypass says so, once as well.
   let warned = false
   let skipping = false
-  const adopt = (session: string, policy: Policy, managed: boolean, directory: string) => {
+  // `owner` is the node, verify node or team member whose `permissions` gave the session its policy.
+  const adopt = (session: string, policy: Policy, managed: boolean, directory: string, owner: string) => {
+    if (policy === "reject" && downgraded.has(owner)) held.add(owner)
     if (managed && !warned) log(MANAGED_NOTICE)
     warned ||= managed
     const bypass = policy === "auto" && !managed
@@ -345,11 +349,13 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   // `within.worktree` shares another node's worktree (a verify loop's iterations); `within.directory` runs the agent in
-  // a directory without committing there (a reviewer reading a worktree).
+  // a directory without committing there (a reviewer reading a worktree). `owner` is the node whose `permissions` this
+  // agent runs by: a verify node's, for its iterations.
   const agent = async (
     node: string,
     requested: AgentOptions,
     within: { readonly worktree?: string; readonly directory?: string } = {},
+    owner = node,
   ): Promise<AgentResult> => {
     begin(node)
     const agentOptions = { ...requested, model: requested.model ?? defaultModel }
@@ -415,7 +421,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
           policy: permissions,
           started: (session, managed) => {
             sessions.push(session)
-            adopt(session, permissions, managed, directory)
+            adopt(session, permissions, managed, directory, owner)
           },
         }).catch(
           (error: unknown): Attempt => ({
@@ -529,6 +535,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
             : verifyOptions.prompt,
         },
         { worktree: node },
+        node,
       )
       add(work)
       if (work.status === "failed")
@@ -598,8 +605,9 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
 
   // One member's turn in a team: a prompt to the member's session (a new one on the first turn), recorded like an
-  // attempt so a resumed run reuses it.
+  // attempt so a resumed run reuses it. `owner` names the member, as its `permissions` were read.
   const turn = async (
+    owner: string,
     node: string,
     input: {
       readonly prompt: string
@@ -642,7 +650,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       policy: input.permissions,
       // A member's later turns continue its session, which keeps the policy its first turn found.
       started: (session, managed) =>
-        adopt(session, answers?.policy(session) ?? input.permissions, managed, input.directory),
+        adopt(session, answers?.policy(session) ?? input.permissions, managed, input.directory, owner),
     }).catch(
       (error: unknown): Attempt => ({
         session: input.session ?? "",
@@ -708,7 +716,7 @@ export async function run(options: RunOptions): Promise<RunResult> {
       const pending = inbox.get(name) ?? []
       inbox.set(name, [])
       const session = sessions.get(name)
-      const result = await turn(`${node}/${name}#${state.turns}`, {
+      const result = await turn(`${node}/${name}`, `${node}/${name}#${state.turns}`, {
         prompt: [
           ...(session ? [] : [introduction({ name, goal: teamOptions.goal, members: teamOptions.members, lead })]),
           ...(session || pending.length > 0 || Object.keys(board).length > 0 ? [update(pending, board)] : []),

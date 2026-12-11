@@ -249,8 +249,8 @@ to continue without it (`permissions: "reject"`, the default). The run never app
 Pass `--auto` on `orb flow run`, `orb flow resume` or `orb eval` to start in the bypass permission mode the sessions of
 the nodes that set `permissions: "auto"` and of those that set no `permissions`. A node that sets `"reject"` stays in
 the default mode. Without `--auto` no node starts in bypass, whatever the file says: a node that sets `"auto"` runs in
-the default mode, its requests are rejected, and the run ends with one line on stderr that names each such node and
-says to run with `--auto`. Bypass lets through the questions that no rule wrote, such as the one
+the default mode, its requests are rejected, and the run ends with one line on stderr that names each such node that
+ran a session in default in that run (not one a resume reuses from an earlier run) and says to run with `--auto`. Bypass lets through the questions that no rule wrote, such as the one
 for a folder outside the project. A request that bypass still asks about, such as one that your own `ask` rules lead
 to, reaches the run and is rejected, and the agent is told that the action needs permission even though
 the node skips permission prompts. Rules you configured as `deny` stay denied either way. The judge of a verify node

@@ -4460,7 +4460,9 @@ runs in a sandbox, set `ORBIT_SANDBOXED=1` in the server's environment.
 A node of `orb flow run` or `orb flow resume` that sets `permissions: auto` (an agent or verify node, a team member, or a
 template that fills in as `auto`) now starts in the bypass permission mode only when you pass `--auto`. Without it, the
 node runs in default, asked for by name, what it asks is rejected with the unattended feedback, and the run ends with one
-line on stderr that names each such node and says to run with `--auto`. Before, the file's `auto` alone started the node
+line on stderr that names each such node and says to run with `--auto`. The line names only the nodes that run a
+session in default in that run: a node that `orb flow resume` reuses from an earlier run is not named, and neither is a
+node whose model is not available, since neither starts a session. Before, the file's `auto` alone started the node
 in bypass. An `orb eval` suite cannot set `permissions`, so its tasks run in bypass with `--auto` and in default without
 it, as before. The trust check of a folder that is not trusted still lists the nodes that set `auto`, and now says that
 they run in bypass in a run with `--auto`.

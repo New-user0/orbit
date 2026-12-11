@@ -1634,6 +1634,165 @@ test("a replay of a run whose auto node ran without --auto names no node, since 
   expect(heldLines(lines)).toEqual([])
 })
 
+// The line names a node only once a session of it runs in default in this run (class 9): the coordinator decision of 11
+// Dec asks it to name the nodes held in default, and a node that opens no session in this run was held in nothing.
+// The first run is started with `--auto`, so `first`, which writes `auto`, runs in bypass, and the run waits at a gate;
+// the resume, without `--auto`, reuses `first` from the store, as an agent node, a verify node's iteration or a team
+// member's turn, and runs `second`, an agent node that writes `auto` too (an agent node, as the stub server gives every
+// session one ID, which a team would continue). The line names `second` alone. Mutation: record the node when its
+// `permissions` are read, before the reuse, and every row names `first` (`first/lead`) as well.
+const reusedSurfaces: ReadonlyArray<{
+  readonly name: string
+  readonly step: (ctx: Context, id: string) => Promise<unknown>
+}> = [
+  {
+    name: "an agent node",
+    step: (ctx, id) => ctx.agent(id, { prompt: "go", worktree: false, permissions: "auto" }),
+  },
+  {
+    name: "a verify node's iteration",
+    step: (ctx, id) =>
+      ctx.verify(id, { prompt: "go", worktree: false, checks: [], maxIterations: 1, permissions: "auto" }),
+  },
+  {
+    name: "a team member's turn",
+    step: (ctx, id) =>
+      ctx.team(id, {
+        goal: "go",
+        worktree: false,
+        maxRounds: 1,
+        members: { lead: { role: "lead", permissions: "auto" } },
+      }),
+  },
+]
+// Every reply ends a team, whose lead is done once it says so.
+const finishing = (t: ReturnType<typeof server>) =>
+  ({
+    ...t.client,
+    message: {
+      list: async () => ({
+        data: [{ id: "msg_1", type: "assistant", content: [{ type: "text", text: "<done>ok</done>" }], tokens: {} }],
+      }),
+    },
+  }) as unknown as OrbitClient
+for (const surface of reusedSurfaces)
+  test(`a resume without --auto does not name an auto node it reuses from the store: ${surface.name}`, async () => {
+    const directory = await fs.mkdtemp(path.join(root, "run-"))
+    const workflow: Workflow = {
+      name: "held",
+      run: async (ctx) => {
+        await surface.step(ctx, "first")
+        await ctx.gate("wait", { message: "go on?" })
+        return ctx.agent("second", { prompt: "go", worktree: false, permissions: "auto" })
+      },
+    }
+    const options = { directory, trusted: true, file: path.join(directory, "workflow.ts"), workflow }
+    const original = server()
+    const first = await deadline(run({ ...options, client: finishing(original), permissions: AUTO }), original)
+    expect(first).toMatchObject({ status: "waiting" })
+    expect(original.creates).toEqual([{ mode: "bypass", allowBypass: true }])
+    const store = Store.at(directory)
+    expect(store.decide((first as { id: string }).id, "wait", true)).toBeUndefined()
+    store.close()
+    const t = server()
+    const lines: string[] = []
+
+    const result = await deadline(
+      run({ ...options, client: finishing(t), resume: (first as { id: string }).id, log: (line) => lines.push(line) }),
+      t,
+    )
+
+    expect(result).toMatchObject({ status: "succeeded" })
+    expect(lines).toContainEqual(expect.stringMatching(/^= first\S* \(recorded\)$/))
+    expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
+    expect(heldLines(lines)).toEqual([
+      "! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: second. Run with --auto to let them run in bypass.",
+    ])
+  }, 30_000)
+
+// The other ways a node held out of bypass opens no session in default in this run (class 9). An attempt whose model is
+// not available ends before its session exists, so the node is not named, and `second`, which runs, is. A resumed team
+// member whose first turn ran in bypass under the first run's `--auto` continues that session, which keeps bypass, so
+// the resume without `--auto` does not say the member runs in default. Mutations: record the node when its
+// `permissions` are read, and the first test names `missing`; record it for any session its turns adopt, whatever the
+// session's policy, and the second names `crew/lead`.
+test("a run without --auto does not name an auto node whose attempt ends before its session exists", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server()
+  const lines: string[] = []
+
+  const result = await deadline(
+    run({
+      client: t.client,
+      directory,
+      trusted: true,
+      file: path.join(directory, "workflow.ts"),
+      workflow: {
+        name: "held",
+        run: async (ctx) => {
+          await ctx.agent("missing", {
+            prompt: "go",
+            worktree: false,
+            model: "ollama/missing",
+            permissions: "auto",
+            onError: "continue",
+          })
+          return ctx.agent("second", { prompt: "go", worktree: false, permissions: "auto" })
+        },
+      },
+      log: (line) => lines.push(line),
+    }),
+    t,
+  )
+
+  expect(result).toMatchObject({ status: "succeeded" })
+  expect(lines).toContainEqual(expect.stringMatching(/^✗ missing: Model ollama\/missing is not available/))
+  expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
+  expect(heldLines(lines)).toEqual([
+    "! This run was started without --auto, so these nodes that set permissions: auto run in the default mode, not in bypass, and what they ask is rejected: second. Run with --auto to let them run in bypass.",
+  ])
+}, 30_000)
+
+test("a resume without --auto does not name a team member whose continued session kept bypass", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const workflow = (maxRounds: number): Workflow => ({
+    name: "held",
+    run: (ctx) =>
+      ctx.team("crew", {
+        goal: "go",
+        worktree: false,
+        maxRounds,
+        onError: "continue",
+        members: { lead: { role: "lead", permissions: "auto" } },
+      }),
+  })
+  const options = { directory, trusted: true, file: path.join(directory, "workflow.ts") }
+  const original = server()
+  const first = await deadline(
+    run({ ...options, client: original.client, workflow: workflow(1), permissions: AUTO }),
+    original,
+  )
+  expect(original.creates).toEqual([{ mode: "bypass", allowBypass: true }])
+  const t = server()
+  const lines: string[] = []
+
+  await deadline(
+    run({
+      ...options,
+      client: t.client,
+      workflow: workflow(2),
+      resume: (first as { id: string }).id,
+      log: (line) => lines.push(line),
+    }),
+    t,
+  )
+
+  expect(lines).toContain("> crew/lead#2")
+  expect(t.creates).toEqual([])
+  expect(t.replies.map((reply) => reply.message)).toEqual([expect.stringMatching(/nobody is here/)])
+  expect(heldLines(lines)).toEqual([])
+}, 30_000)
+
 // The root pre-check runs whenever a node would start in bypass (the coordinator decision of 11 Dec, §2a.1 step 2,
 // class 7): `--auto` and a node that writes `auto` or sets nothing, as `workflowBypass` lists them for a YAML file, which
 // is what `orb flow run` passes as `bypass`; a run that cannot be listed (`bypass` left out, a module or a suite) is taken

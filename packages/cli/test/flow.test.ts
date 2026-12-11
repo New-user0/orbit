@@ -1630,16 +1630,20 @@ test("T2 orb eval: a suite task is created in the mode the run's default maps to
 // run again, the edit of `second` runs with no reply, and the bypass notice is printed once. The oracle is the same
 // history resumed without `--auto`: `second` runs in default, its edit asks, the runner rejects it with the unattended
 // feedback, and its file is not written; when `second` writes `auto`, the resume ends with the one line that names it
-// and `--auto` (the coordinator decision of 11 Dec), and when it sets nothing (the control) there is no such line.
-// Mutations: print no bypass notice on resume, and the `--auto` rows fail; map a written `auto` without `--auto` to
-// bypass, and the row that writes it without `--auto` fails.
-for (const [auto, written] of [
-  [true, false],
-  [false, false],
-  [true, true],
-  [false, true],
+// and `--auto` (the coordinator decision of 11 Dec), and when it sets nothing (the control) there is no such line. In the
+// last row `first` writes `auto` too and the first run was started with `--auto`, so `first` ran in bypass there; the
+// resume without `--auto` reuses it from the store and opens no session for it, so the line names `second` alone
+// (class 9). Mutations: print no bypass notice on resume, and the `--auto` rows fail; map a written `auto` without
+// `--auto` to bypass, and the rows that write it without `--auto` fail; name a node when its `permissions` are read,
+// before the reuse, and the last row names `first` as well.
+for (const [auto, written, reused] of [
+  [true, false, false],
+  [false, false, false],
+  [true, true, false],
+  [false, true, false],
+  [false, true, true],
 ] as const)
-  test(`T2 orb flow resume${auto ? " --auto" : ""}: a waiting node${written ? " that writes auto" : ""} of a resumed run ${auto ? "runs in bypass" : "runs in default (oracle)"}`, async () => {
+  test(`T2 orb flow resume${auto ? " --auto" : ""}: a waiting node${written ? " that writes auto" : ""} of a resumed run ${auto ? "runs in bypass" : "runs in default (oracle)"}${reused ? ", after an auto node the run reuses" : ""}`, async () => {
     await using t = await modeFlow()
     const feed = await t.server.feed()
     const file = await t.workflow([
@@ -1648,7 +1652,7 @@ for (const [auto, written] of [
       "  - id: first",
       "    prompt: say ok",
       "    worktree: false",
-      "    permissions: reject",
+      `    permissions: ${reused ? "auto" : "reject"}`,
       "  - id: wait",
       "    type: gate",
       "    needs: [first]",
@@ -1660,8 +1664,9 @@ for (const [auto, written] of [
       ...(written ? ["    permissions: auto"] : []),
     ])
 
-    const paused = await t.flow([file])
+    const paused = await t.flow([...(reused ? ["--auto"] : []), file])
     expect(paused.code).toBe(2)
+    expect(t.creates().map((create) => create.mode)).toEqual([reused ? "bypass" : "default"])
     const id = /started (\S+)/.exec(paused.stderr)?.[1]
     expect(id).toBeDefined()
     expect((await t.orb(["flow", "approve"], [id!, "wait"])).code).toBe(0)
