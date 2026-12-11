@@ -114,6 +114,9 @@ export class Controller {
   private loading: { readonly session: string; readonly events: OrbitEvent[] } | undefined
   // The forms handed on to be asked, so that a form the pending list names again is not asked twice.
   private readonly forms = new Set<string>()
+  // The questions answered, dismissed or closed anywhere, asks and forms alike, whether or not the chat drew them. A
+  // pending list read before that can still name one, and it is not drawn or asked from that list.
+  private readonly settled = new Set<string>()
   private readonly started = new Map<string, number>()
   private readonly items = new Map<string, Item>()
   // The streamed parts whose last delta ended in a carriage return. A stream can split a CRLF across two deltas, so that
@@ -404,10 +407,10 @@ export class Controller {
 
   // The questions waiting for an answer in the session and its subagents, as the server lists them for the folder. No
   // history holds them, and the stream may have brought them while the chat could not draw them, before a load that
-  // failed or while it was down. A question drawn already, answered or not, stays as it is drawn, and a form is asked
-  // once. A list that fails, answers late or is not a list costs one log line, and an entry that is not a question costs
-  // only itself (class 7). On a server not known to be new enough nothing is asked, as for every call that boots the
-  // folder's location.
+  // failed or while it was down. A question drawn already, answered or not, stays as it is drawn, a form is asked once,
+  // and a question that settled while the lists were read is left out. A list that fails, answers late or is not a list
+  // costs one log line, and an entry that is not a question costs only itself (class 7). On a server not known to be new
+  // enough nothing is asked, as for every call that boots the folder's location.
   private async asks(sessionID: string) {
     if (!(await this.usable())) return
     const location = { directory: this.directory }
@@ -422,8 +425,15 @@ export class Controller {
     const [asked, posed] = await Promise.all([mine(requests.filter(isRequest)), mine(forms.filter(isForm))])
     // The chat started over or opened another session meanwhile: these are not its questions.
     if (this.session !== sessionID) return
-    for (const request of asked) if (!this.items.has(request.id)) this.update(permissionItem(request))
-    for (const form of posed) this.askForm(form)
+    // What settled while the lists were read and matched to the chat is left out here, after the last wait.
+    for (const request of this.unsettled(asked)) if (!this.items.has(request.id)) this.update(permissionItem(request))
+    for (const form of this.unsettled(posed)) this.askForm(form)
+  }
+
+  // The entries of a pending list that nothing has settled since. Asks and forms both go through here, so that they keep
+  // one rule.
+  private unsettled<T extends { readonly id: string }>(list: ReadonlyArray<T>) {
+    return list.filter((entry) => !this.settled.has(entry.id))
   }
 
   // The entries of a pending list, or none, with one log line, when it fails, answers late or is not a list.
@@ -1243,12 +1253,15 @@ export class Controller {
       case "form.created":
         this.askForm(event.data.form)
         return
-      // A form answered or dismissed anywhere is not asked again when a pending list read before that still names it.
+      // A question answered, dismissed or closed anywhere is not drawn or asked from a pending list read before that,
+      // which can still name it. The server closes an ask it drops, when its call is interrupted or it shuts down, with a
+      // reply too.
       case "form.replied":
       case "form.cancelled":
-        this.forms.add(event.data.id)
+        this.settled.add(event.data.id)
         return
       case "permission.replied": {
+        this.settled.add(event.data.requestID)
         const current = this.items.get(event.data.requestID)
         // The server names the files only when it approved the person's own version (class 8).
         if (current?.type === "permission")

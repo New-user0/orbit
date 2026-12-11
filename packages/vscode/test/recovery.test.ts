@@ -3650,8 +3650,8 @@ async function asking(options: {
   // The first read of the session itself is never answered, and the first history read is answered at once.
   readonly session?: "stalls"
   readonly final?: ReadonlyArray<unknown>
-  readonly requests?: () => Response
-  readonly forms?: () => Response
+  readonly requests?: () => Response | Promise<Response>
+  readonly forms?: () => Response | Promise<Response>
   readonly wait?: { read: number; grant: number }
   // A server older than workspace trust: its trust route answers 404.
   readonly trust?: "old"
@@ -3668,6 +3668,8 @@ async function asking(options: {
   // The pending lists the chat read, in order.
   const listed: string[] = []
   const lists = { requests: options.requests ?? none, forms: options.forms ?? none }
+  // Resolved on dispose, so that no list read is left waiting.
+  const holds: Array<() => void> = []
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -3787,10 +3789,26 @@ async function asking(options: {
       held.resolve()
       return opening
     },
+    // Holds the answers of the next reads of both pending lists until `release` is resolved; `reached` says both were
+    // asked for.
+    holdLists() {
+      const gate = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+      const asked = { count: 0 }
+      holds.push(gate.release.resolve)
+      const hold = (answer: () => Response | Promise<Response>) => async () => {
+        if (++asked.count === 2) gate.reached.resolve()
+        await gate.release.promise
+        return answer()
+      }
+      lists.requests = hold(lists.requests)
+      lists.forms = hold(lists.forms)
+      return gate
+    },
     [Symbol.asyncDispose]: async () => {
       controller.dispose()
       held.resolve()
       child.release.resolve()
+      holds.forEach((release) => release())
       await server.stop(true)
     },
   }
@@ -3799,11 +3817,12 @@ async function asking(options: {
 // Mutations: hold a question while the history loads, as the session's other events are, and rows 1 and 2 draw nothing;
 // read no pending list after a load that fails, or after one that loads, and rows 3 and 4 draw nothing; drop the check
 // that a listed question belongs to this chat, and rows 3 and 4 draw `per_3`; draw a listed question over the card drawn
-// already, and row 5 shows it pending again; ask a listed form again, or one that settled, and rows 6 and 7 ask it; take
-// a list's entries unchecked, and row 8 fails the open; drop any one check of `isRequest` or `isForm` (each entry of row
-// 8 that is not a question fails exactly one), and row 8 draws or asks that entry, or fails the open; refuse a field
-// without options or an option without a description, and row 8 does not ask `form_2`; leave out the log line of a list
-// that is not one, and row 9 logs nothing.
+// already, and row 5 shows it pending again; ask a listed form again, or one that settled, and rows 6 and 7 ask it; draw
+// a listed ask that settled, and rows 8 and 9 draw it pending; take a list's entries unchecked, and row 10 fails the
+// open; drop any one check of `isRequest` or `isForm` (each entry of row 10 that is not a question fails exactly one),
+// and row 10 draws or asks that entry, or fails the open; refuse a field without options or an option without a
+// description, and row 10 does not ask `form_2`; leave out the log line of a list that is not one, and row 11 logs
+// nothing.
 const questionRows: ReadonlyArray<{
   readonly name: string
   readonly history: ReadonlyArray<unknown> | "fails"
@@ -3880,6 +3899,24 @@ const questionRows: ReadonlyArray<{
     logs: 0,
   },
   {
+    name: "an ask answered elsewhere is not drawn when a list read before the answer still names it",
+    history: [],
+    during: [["permission.replied", { requestID: "per_1", reply: "once" }]],
+    requests: listing(ask("per_1")),
+    cards: {},
+    asked: [],
+    logs: 0,
+  },
+  {
+    name: "a subagent's ask closed elsewhere is not drawn when a list read before that still names it",
+    history: [],
+    during: [["permission.replied", { sessionID: "ses_child", requestID: "per_2", reply: "reject" }]],
+    requests: listing(ask("per_2", "ses_child")),
+    cards: {},
+    asked: [],
+    logs: 0,
+  },
+  {
     name: "an entry of a list that is not a question costs only itself",
     history: [],
     during: [],
@@ -3949,6 +3986,135 @@ test.each(questionRows)("questions around a history load: $name", async (row) =>
   expect(chat.cards() as Record<string, string>).toEqual(row.cards)
   expect(chat.forms).toEqual([...row.asked])
   expect(chat.logs.filter((line) => line.startsWith("could not read the pending "))).toHaveLength(row.logs)
+})
+
+// clients-ux-21 part 4, round 7 (coordinator addendum of 12 Dec): a question that settles anywhere, asks and forms alike,
+// is not drawn or asked from a pending list that still names it, whichever read hands the list on and wherever the
+// settle lands in that read. The settle comes while the history read is held, before the lists are read (`load`); while
+// both list reads are held (`read`); after they answered, while their entries are matched to the chat, which holds the
+// lookup of `ses_child` (`match`, for the session's own questions: a subagent's settle waits on that same lookup); or
+// after they were drawn (`after`, for asks, whose card the settle then marks). Each list also names a question that did
+// not settle, which is drawn or asked. Mutations: draw a listed ask that settled, and every ask row but the `after` ones
+// draws it pending; the same for forms, and every form row asks it; record a reply only for a card drawn, and every ask
+// row but the `after` ones fails; check what settled before the lookups, and every `match` row draws or asks it.
+const settledKinds: ReadonlyArray<{
+  readonly kind: string
+  readonly question: ReturnType<typeof ask> | ReturnType<typeof form>
+  readonly control: ReturnType<typeof ask> | ReturnType<typeof form>
+  readonly settles: ReadonlyArray<Sent>
+}> = [
+  {
+    kind: "an ask of the session",
+    question: ask("per_1"),
+    control: ask("per_9"),
+    settles: (["once", "always", "reject"] as const).map(
+      (reply): Sent => ["permission.replied", { requestID: "per_1", reply }],
+    ),
+  },
+  {
+    kind: "an ask of a subagent",
+    question: ask("per_1", "ses_child"),
+    control: ask("per_9", "ses_child"),
+    settles: (["reject", "once", "always"] as const).map(
+      (reply): Sent => ["permission.replied", { sessionID: "ses_child", requestID: "per_1", reply }],
+    ),
+  },
+  {
+    kind: "a form of the session",
+    question: form("form_1"),
+    control: form("form_9"),
+    settles: [
+      ["form.replied", { id: "form_1", answer: {} }],
+      ["form.cancelled", { id: "form_1" }],
+    ],
+  },
+  {
+    kind: "a form of a subagent",
+    question: form("form_1", "ses_child"),
+    control: form("form_9", "ses_child"),
+    settles: [
+      ["form.cancelled", { sessionID: "ses_child", id: "form_1" }],
+      ["form.replied", { sessionID: "ses_child", id: "form_1", answer: {} }],
+    ],
+  },
+]
+const settledRows = (["open", "failed", "retry", "reconnect"] as const).flatMap((entry) =>
+  settledKinds.flatMap((kind) =>
+    (["load", "read", "match", "after"] as const)
+      .filter(
+        (when) =>
+          (when !== "load" || entry === "open" || entry === "failed") &&
+          (when !== "match" || kind.question.sessionID === "ses_old") &&
+          (when !== "after" || kind.question.id.startsWith("per_")),
+      )
+      .map((when, index) => {
+        const settle = kind.settles[index % kind.settles.length]!
+        const asks = kind.question.id.startsWith("per_")
+        // A `match` row's other question is a subagent's, whose lookup the row holds.
+        const control = when === "match" ? { ...kind.control, sessionID: "ses_child" } : kind.control
+        return {
+          name: `${kind.kind}, ${settle[0]} ${String(settle[1].reply ?? "")}`.trimEnd(),
+          entry,
+          when,
+          settle,
+          requests: asks ? [kind.question, control] : [],
+          forms: asks ? [] : [kind.question, control],
+          cards: asks
+            ? { ...(when === "after" && { per_1: String(settle[1].reply) }), per_9: "pending" }
+            : ({} as Record<string, string>),
+          asked: asks ? [] : ["form_9"],
+        }
+      }),
+  ),
+)
+test.each(settledRows)("a question settled at $when of the $entry list read is left out: $name", async (row) => {
+  await using chat = await asking({
+    history: row.entry === "failed" || row.entry === "retry" ? "fails" : [],
+    child: row.when === "match" ? "held" : undefined,
+  })
+  const lists = () => {
+    chat.lists.requests = listing(...row.requests)
+    chat.lists.forms = listing(...row.forms)
+    return row.when === "read" ? chat.holdLists() : undefined
+  }
+  const drawn = () => chat.cards().per_9 === "pending" || chat.forms.includes("form_9")
+  // Lands the settle at the row's point of the list read that `reading` makes, and waits until that read drew its lists.
+  const land = async (reading: Promise<unknown>, gate: ReturnType<typeof lists>) => {
+    if (gate) await gate.reached.promise
+    if (row.when === "match") await chat.child.reached.promise
+    if (row.when === "after") await chat.until(drawn)
+    chat.send(row.settle)
+    await chat.settle()
+    gate?.release.resolve()
+    chat.child.release.resolve()
+    await reading
+    await chat.until(drawn)
+    await chat.settle()
+  }
+  if (row.entry === "open" || row.entry === "failed") {
+    const gate = lists()
+    const outcome = row.entry === "open" ? "opened" : "failed"
+    if (row.when === "load") expect(await chat.open([row.settle])).toBe(outcome)
+    if (row.when !== "load") await land(chat.open(), gate)
+  }
+  if (row.entry === "retry") {
+    expect(await chat.open()).toBe("failed")
+    const gate = lists()
+    await land(chat.controller.retryMode(), gate)
+    expect(chat.history).toEqual([true, false])
+  }
+  if (row.entry === "reconnect") {
+    expect(await chat.open()).toBe("opened")
+    chat.send(["server.connected", {}])
+    await chat.until(() => chat.controller["stream"] === "open")
+    const gate = lists()
+    chat.streams[0]?.close()
+    await chat.until(() => chat.streams.length > 1)
+    chat.send(["server.connected", {}])
+    await land(Promise.resolve(), gate)
+  }
+  expect(chat.cards() as Record<string, string>).toEqual(row.cards)
+  expect(chat.forms).toEqual([...row.asked])
 })
 
 // Class 7: a server older than workspace trust has not said it is new enough, so the chat reads no pending list of the
