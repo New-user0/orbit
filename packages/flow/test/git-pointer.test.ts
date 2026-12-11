@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 import { configuredWorktree, here, opened, revParse, rows, started, type Row } from "./fixture/git-pointers"
 
 // sweep-m6-b-git-trust, FU-M4-344, rows T12 and T13 (classes 1, 3, 12): `orb flow run` and `orb flow clean` ask flow's
@@ -42,7 +43,7 @@ afterEach(() => Promise.all(releases.splice(0).map((release) => release())))
 const real = (folder: string) => realpathSync.native(folder)
 
 let count = 0
-const SLOW = 180_000
+const SLOW = FLOW_STALL_LIMIT
 
 /** `orb` with `args` in `directory`, with every git it starts traced; a server with no folder trusted unless granted. */
 async function orb(directory: string, args: readonly string[]) {

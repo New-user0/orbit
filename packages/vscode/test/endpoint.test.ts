@@ -6,6 +6,7 @@ import { headers, start, version } from "../src/endpoint"
 import { launch } from "../src/program"
 import { failing, standIn } from "./fixture/orb"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // `orb` from source behind a stand-in, isolated in a temporary home so it starts its own background service.
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-endpoint-"))
@@ -15,15 +16,15 @@ await standIn(orb, root)
 afterAll(async () => {
   // Stopped through the extension's own lookup, which finds the stand-in on every platform, and waited for, so the
   // service no longer holds files in the folder when it is removed.
-  await launch(orb, ["service", "stop"], { timeout: 60_000 })
+  await launch(orb, ["service", "stop"], { timeout: VSCODE_STALL_LIMIT - 10_000 })
   await removeTree(root)
 })
 
 test("the stand-in orb runs in its own home, not the machine's", async () => {
   // Windows takes the home folder from USERPROFILE and POSIX from HOME; the stand-in sets both, so a service it starts
   // reads no config of the person running the tests.
-  expect((await launch(orb, ["debug", "paths", "home"], { timeout: 60_000 })).trim()).toBe(root)
-}, 60_000)
+  expect((await launch(orb, ["debug", "paths", "home"], { timeout: VSCODE_STALL_LIMIT - 10_000 })).trim()).toBe(root)
+}, VSCODE_STALL_LIMIT)
 
 test("starts the background service through orb and returns an endpoint that authenticates", async () => {
   const endpoint = await start(orb)
@@ -33,7 +34,7 @@ test("starts the background service through orb and returns an endpoint that aut
   expect(response.status).toBe(200)
   // A second start reuses the running service.
   expect((await start(orb)).url).toBe(endpoint.url)
-}, 120_000)
+}, VSCODE_STALL_LIMIT)
 
 test("reports why orb could not start", async () => {
   const broken = path.join(root, "broken")
@@ -49,4 +50,4 @@ test("reads the version orb prints", async () => {
   // Windows also takes the full path with its extension, which is the file the lookup completes the path above to.
   if (process.platform === "win32") expect(await version(`${orb}.exe`)).toMatch(/^v\S+$/)
   await expect(version(path.join(root, "missing"))).rejects.toThrow()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)

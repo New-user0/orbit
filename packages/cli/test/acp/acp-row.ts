@@ -23,8 +23,8 @@ export const measured = {
 
 /**
  * The limit of each kind of row: the stall limit of the measured time of what it starts (core/test/fixture/runner-stall.ts),
- * twice the stall and that time, rounded up to 5 s. One `orb acp` takes the approval rows' 2 x (120 + 79.61) = 400 s; an
- * `orb acp` with an import and an export takes 2 x (120 + 79.61 + 35.1) = 470 s.
+ * twice the stall and that time, rounded up to 5 s. One `orb acp` takes the approval rows' 2 x (228 + 79.61) = 615.2,
+ * so 620 s; an `orb acp` with an import and an export takes 2 x (228 + 79.61 + 35.1) = 685.4, so 690 s.
  */
 export const limits = { acp: APPROVAL_ROW_LIMIT, import: stallLimit(79.61 + 35.1) } as const
 

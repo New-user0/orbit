@@ -30,8 +30,9 @@ import { tempGlobalLayer } from "../../core/test/fixture/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createEmbeddedRoutes } from "../src/routes"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 it.live(
   "isolates same-directory Session tools, hooks, commands, and HTTP requests through one selector",
@@ -338,5 +339,5 @@ it.live(
       expect(boots).toEqual([first.id, second.id])
       expect(Array.from(yield* RcMap.keys(locations.rcMap))).toEqual([])
     }),
-  15_000,
+  SERVER_STALL_LIMIT,
 )

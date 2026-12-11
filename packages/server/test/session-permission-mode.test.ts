@@ -29,8 +29,9 @@ import {
   selectMode,
   startModeServer,
 } from "./fixture/mode-http"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 /** A server over a new folder with `files`, closed and removed when `body` ends. */
 async function withServer(

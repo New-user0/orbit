@@ -11,8 +11,9 @@ import { git } from "../../core/test/fixture/git"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { gitServer } from "./fixture/git-server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // sweep-m6-b-git-trust, FU-M4-345 (class 7), rows T17 and T18. A Location asks git once per folder which repository it
 // uses, and keeps the answer until a trust event (`ProjectTrust.repositoryOf`). A start of git that failed (a spawn that

@@ -8,6 +8,7 @@ import { Git } from "../src/git"
 import { run } from "../src/runner"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Classes 1 and 3 (M4 verification round 9): `orb flow run` in a folder `sub` that a person trusted, which is a repository
 // of its own inside a repository `clone` that nobody trusted. The index of `sub` holds a gitlink `inner` that names the
@@ -211,4 +212,4 @@ for (const row of rows)
       expect(result.worktrees.some((worktree) => same(worktree, found.sub))).toBe(true)
       expect(result.worktrees.some((worktree) => same(worktree, found.inner))).toBe(false)
       expect(await found.runs()).toBe(before)
-    }, 60_000)
+    }, FLOW_STALL_LIMIT)

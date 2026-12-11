@@ -81,7 +81,7 @@ test('orb run "/context" prints the report and sends nothing to the model', asyn
   expect(result.stdout).toContain("| Part | Tokens | Share |")
   expect(result.stdout).toContain(`| file | ${marker} |`)
   expect(chats).toEqual([])
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // CL2, D12 and class 9: the JSON formats print one line each, which `JSON.parse` reads.
 test('orb -p "/context" with --format result prints one result line whose result is the report, and --format json prints one context_usage line', async () => {
@@ -109,7 +109,7 @@ test('orb -p "/context" with --format result prints one result line whose result
   expect(line.sessionID).toMatch(/^ses_/)
   expect(line.usage.files.map((file: { path: string }) => file.path)).toContain(marker)
   expect(chats).toEqual([])
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // CL3, classes 1, 12 and 14: without ORBIT_TRUST_PROJECT the folder is not trusted, and the run stops before it asks for
 // anything; --trust is the control that lists the marker.
@@ -126,7 +126,7 @@ test("an untrusted folder refuses /context before any request, and --trust runs 
   expect(trusted.code).toBe(0)
   expect(trusted.stdout).toContain(`| file | ${marker} |`)
   expect(chats).toEqual([])
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // CL4: the report takes no file, so --file is a usage error, in the format that was asked for.
 test("/context with --file is refused", async () => {
@@ -140,7 +140,7 @@ test("/context with --file is refused", async () => {
   expect(json.code).toBe(1)
   expect(JSON.parse(json.stdout.trim())).toMatchObject({ type: "error", error: { message: expect.stringContaining("--file") } })
   expect(chats).toEqual([])
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // CL6, class 13: a child session, named with --session, is refused by the server with its message; an unknown session
 // named with --resume never reaches the report. Both exit 1 and ask no model.
@@ -167,7 +167,7 @@ test("a child session named with --session, and an unknown one, exit 1 with the 
   expect(missing.stderr.toLowerCase()).toContain("not found")
   expect(missing.stdout).not.toContain("## Context window")
   expect(chats).toEqual([])
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // Class 7: a server from before the route answers 404 with no body, and a server that does not answer in time is given
 // up on; each ends with one line saying which.

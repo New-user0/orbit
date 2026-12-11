@@ -6,6 +6,7 @@ import os from "os"
 import path from "path"
 import { pathToFileURL } from "url"
 import { fileLogger } from "../src/observability/logging.js"
+import { UTIL_STALL_LIMIT } from "../../core/test/fixture/runner-stall.js"
 
 // A path that a clone chose, with a sequence that sets the window title in it, and a key with a right-to-left override:
 // what a log line can carry when it names a repository's files (class 9). The plain path is the control, which a log
@@ -92,7 +93,7 @@ test("a log value with control characters is written as JSON, in the file and on
   const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
   expect(exitCode).toBe(0)
   check(stderr)
-}, 30_000)
+}, UTIL_STALL_LIMIT)
 
 // Where a value stops being bare: the first and last printable ASCII characters and every character next to the ones a
 // line cannot hold bare (space, `"`, `=`, `\`, backtick, DEL and the first and last C0 and C1 controls).

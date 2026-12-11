@@ -9,8 +9,9 @@ import { Permission } from "@orbit/schema/permission"
 import { Schema } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { createSession, modeFiles, modeOf, type ModeServer, selectMode, startModeServer } from "./fixture/mode-http"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 async function withServer(
   files: Parameters<typeof modeFiles>[1],

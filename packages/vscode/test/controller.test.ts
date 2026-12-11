@@ -12,6 +12,7 @@ import { legacyToolName } from "../src/tool-name"
 import { describe } from "../src/webview/present"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { serve } from "./fixture/serve"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // A real `orb serve` with a scripted OpenAI-compatible model: a prompt that asks to "Create <name>.txt" gets a Write call
 // for that file in the session's folder, and "Create OUT:<name>.txt" one for that file in `outside`, a folder beside
@@ -180,7 +181,7 @@ beforeAll(async () => {
   // The first trust read of the workspace boots its location, which took longer than the controller's 2 s read limit on
   // a loaded runner, and the chat then dropped the row's prompt. The rows start once the server answers that read.
   await connect().location.trust.get({ location: { directory: workspace } })
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 afterAll(async () => {
   server.process?.kill()
@@ -189,7 +190,7 @@ afterAll(async () => {
   for (const running of await Promise.all(servers.values())) await running.stop()
   await llm.stop(true)
   await removeTree(root)
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a chat shows the reply, surfaces the edit with its patch, and applies it once approved", async () => {
   const client = Orbit.make({
@@ -251,7 +252,7 @@ test("a chat shows the reply, surfaces the edit with its patch, and applies it o
   })
   other.dispose()
   controller.dispose()
-}, 90_000)
+}, VSCODE_STALL_LIMIT)
 
 const editor = "<system-reminder>\nThe person has this file open: src/app.ts\n</system-reminder>"
 
@@ -322,7 +323,7 @@ test("editor context is admitted as a hidden message before the prompt, and repl
   expect([...replayed.values()].map((item) => item.type)).toEqual(["user", "text"])
   other.dispose()
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("the context does not start a step by itself: no step begins before the prompt is admitted", async () => {
   const real = connect()
@@ -347,7 +348,7 @@ test("the context does not start a step by itself: no step begins before the pro
 
   expect(before).toBe(first)
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a context that the server is too slow to admit is dropped after the time limit, and the prompt still goes", async () => {
   const real = connect()
@@ -385,7 +386,7 @@ test("a context that the server is too slow to admit is dropped after the time l
   expect(logs.filter((line) => line.includes("Editor context was not sent"))).toHaveLength(1)
   expect([...items.values()].find((item) => item.type === "user")).toMatchObject({ text: "Slow context" })
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a message with no editor context admits no synthetic message", async () => {
   const client = connect()
@@ -399,7 +400,7 @@ test("a message with no editor context admits no synthetic message", async () =>
   const history = (await client.message.list({ sessionID, limit: 50, order: "asc" })).data
   expect(history.map((message) => message.type)).not.toContain("synthetic")
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a context the server will not admit costs only itself: one log line, and the prompt still goes", async () => {
   const real = connect()
@@ -421,7 +422,7 @@ test("a context the server will not admit costs only itself: one log line, and t
   expect(history.map((message) => message.type)).toContain("user")
   expect(history.map((message) => message.type)).not.toContain("synthetic")
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // Review of m5-quality fix loop 1 (classes 3 and 8): the open file and its selection go as the prompt's editor field, so
 // the server decides the file by the person's read rules and policies before the model is shown the selection, as it
@@ -449,7 +450,7 @@ test.each([
     else expect(sent).not.toContain("SELECTED-MARKER")
     controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // Review of m5-quality fix loop 1: reopening a session draws a slash command's prompt as the command that was run, as
@@ -485,7 +486,7 @@ test("reopening a session shows a slash command's prompt as its command and a pl
   expect(JSON.stringify([...replayed.values()])).not.toContain("EXPANDED-BODY")
   other.dispose()
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // The server of this file trusts every folder (ORBIT_TRUST_PROJECT in `isolatedEnv`), so nothing may ask about trust.
 function neverAsked(): never {
@@ -744,7 +745,7 @@ test.each([
     expect((await chat.state()).mode).toBe("default")
     chat.controller.dispose()
   },
-  90_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T10, row 14: a mode picked before the chat has a session goes with the create, and no separate `set` is made. A create
@@ -776,7 +777,7 @@ test.each([
     expect(modeOf(chat.last())).toBe("default")
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T1, row 3: Plan is a mode like the others. Choosing it puts the root in plan on the server, as the plan agent, and Ask
@@ -827,7 +828,7 @@ test("the dropdown sets the server's mode, and plan switches the agent", async (
   expect(await started()).toBe("default")
   chat.controller.dispose()
   other.controller.dispose()
-}, 90_000)
+}, VSCODE_STALL_LIMIT)
 
 // Class 13: a mode chosen before the first session that the server refuses at the create costs that prompt: one error
 // note with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it) and the
@@ -897,7 +898,7 @@ test.each([
     })
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // Class 7: a starting mode the person's config names that the server cannot use (auto, which nothing runs in M6) starts the
@@ -935,7 +936,7 @@ test.each([
     expect(notices()).toHaveLength(shown)
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // Class 8, before the first session (coordinator decision of 10 Dec, after review round 4): the button shows the mode the
@@ -1016,7 +1017,7 @@ test.each([
     expect(modeOf(chat.last())).toBe(mode)
     chat.controller.dispose()
   },
-  90_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T3, row 5 and class 13: the organization turned bypass off, and the person's setting is on. A refusal is one error note
@@ -1072,7 +1073,7 @@ test.each([
     expect((await chat.running.client.session.permissionMode.get({ sessionID: created.id })).mode).toBe("default")
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T5b, row 8: bypass is offered only to a session the person's own setting allowed it, and without the setting no request
@@ -1105,7 +1106,7 @@ test.each([
     if (!allow) expect(carrying).toEqual([])
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T5b with the setting, the documented limit (class 8): the chat asks for bypass only once the server has said it is
@@ -1141,7 +1142,7 @@ test("with the setting, a message sent before the mode is read starts a session 
   expect(view.allowBypass).toBe(false)
   expect(posted(chat.requests, "/prompt")).toHaveLength(1)
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // T6, row 9: in Accept edits the model's edit in the project is written with no card. A question the mode does not lift
 // still reaches the person as a card, and the chat never answers it for them (no auto-accept): the folder question about
@@ -1177,7 +1178,7 @@ test.each([
     expect((await chat.state()).mode).toBe(chosen ?? "default")
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T6, row 11: with the person's setting on, choosing Plan sends `allow_bypass` with the create, and the server reads plan
@@ -1196,7 +1197,7 @@ test("no card in accept-edits: Plan with the setting on sends allow_bypass, and 
   })
   expect(await chat.state()).toMatchObject({ mode: "plan", allow_bypass: true })
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // clients-ux-21 part 4: replaced attempts, dropped streams and continued replies, on the `recovery` server. The chat writes
 // down every update the controller sends and every request its client makes, and the test can cut its event stream the
@@ -1494,7 +1495,7 @@ test("titles are written out", async () => {
     "Plain title",
   ])
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // The server of this file stores a title written out already, so these rows stand in for an older server, which stores
 // and sends a title as it was given: the title of a session the chat opens and of a rename it hears of are drawn on one
@@ -1531,7 +1532,7 @@ test("an older server's raw titles and a refused prompt's reason are written out
   writtenOut(notes[0])
   expect(notes[0]).not.toContain("\n")
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // P2-T3, matrix row 17, FU-M2-083: text a model wrote keeps its line breaks and is written out; a tool's failure and a
 // provider's refusal are written out. The live chat and a chat that opens the session later draw the same. Control: the
@@ -1588,7 +1589,7 @@ test.each([
     other.dispose()
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // FU-M2-083 (class 9): the row that says what a tool did names the file the model's Read call asked for, written out on
@@ -1625,5 +1626,5 @@ test.each([
     other.dispose()
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )

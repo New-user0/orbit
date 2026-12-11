@@ -504,7 +504,7 @@ describe("permissions-3a: 1,000 rules of character classes, the first check from
         })),
       ),
     )
-  }, 300_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // What each of `Gitignore`'s reductions saves, counted rather than timed, so a row fails on the line it pins whatever the

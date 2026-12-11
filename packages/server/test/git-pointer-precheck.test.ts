@@ -19,8 +19,9 @@ import {
   type Row,
 } from "../../flow/test/fixture/git-pointers"
 import { gitServer } from "./fixture/git-server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // sweep-m6-b-git-trust, FU-M4-344 (classes 1, 3, 4, 6, 12). Git reads the config of the repository a folder's `.git` leads
 // to, `include.path` and all, as soon as it starts, so asking git where that is (`rev-parse`) already read a folder nobody
@@ -76,7 +77,7 @@ const statusOf = (built: Built, trusted: readonly string[], wait: boolean, logge
         return yield* server.status(built.directory).pipe(
           Effect.filterOrFail((files) => files.length > 0),
           Effect.retry(Schedule.spaced("50 millis")),
-          Effect.timeout("15 seconds"),
+          Effect.timeout(SERVER_STALL_LIMIT - 10_000),
         )
       }),
     )
@@ -266,7 +267,7 @@ describe("every door that starts git meets the precheck", () => {
         yield* server.llm.push(TestLLM.text("Done.", "done"))
         const sent = yield* server.request("POST", `/api/session/${id}/prompt`, { body: { text: "hello" } })
         expect(sent.status).toBe(200)
-        yield* server.sessions.wait(id).pipe(Effect.timeout("30 seconds"))
+        yield* server.sessions.wait(id).pipe(Effect.timeout(SERVER_STALL_LIMIT - 10_000))
         const request = (yield* server.llm.requests()).findLast((item) => (item.tools?.length ?? 0) > 0)
         return { empty: request !== undefined && !JSON.stringify(request).includes("Git facts for this folder") }
       }),

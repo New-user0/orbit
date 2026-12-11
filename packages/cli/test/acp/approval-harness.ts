@@ -199,7 +199,7 @@ export const toolResult = (run: Run) =>
 // (with always.subprocess.test.ts and the share-links and spelling-matrix files that register spelling-rows.ts's rows)
 // with a p50 of 10.65 s, a p95 of 23.82 s and the slowest at 79.61 s (spelling-matrix-2, run 48495708845). A row starts
 // an `orb acp`, which a stall of the runner's C: disk can hold (core/test/fixture/runner-stall.ts), so the limit is the
-// stall limit of that slowest row, twice the stall and its time, rounded up to 5 s: 400 s. One limit covers all of them
+// stall limit of that slowest row, twice the stall and its time, rounded up to 5 s: 620 s. One limit covers all of them
 // and the slowest row seen stays under half of it (approval-limit.test.ts).
 export const approvalRowTimes = { rows: 4_550, p50: 10.65, p95: 23.82, slowest: 79.61 }
 export const APPROVAL_ROW_LIMIT = stallLimit(79.61)
