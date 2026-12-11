@@ -180,10 +180,12 @@ const refusal = (tag: string, reason: string) =>
 // server's, clients-ux-52-p2): the node is created again in default, asked for by name, and its asks are rejected with
 // feedback that names policy, not the unattended run. Any other refusal (403 `not_allowed`, the root guard's 400
 // `environment`, and a 400 whose reason reads `managed`) is not mapped here: the attempt fails with the server's reason,
-// and no second create is sent. Mutations: answer `once` for an `auto` node, and the first row fails; stop on the 403
-// `managed`, or reject its asks with the unattended feedback, and the second row fails; stop on a reason this build does
-// not know, and the third row fails; create again after any refusal, and the last three rows fail; read the reason
-// without the 403's tag, and the last row fails.
+// and no second create is sent. A 403 that gives a reason this build knows as one that is not a policy's (`environment`,
+// `unsupported`, which this server sends only as a 400) is not mapped either. Mutations: answer `once` for an `auto`
+// node, and the first row fails; stop on the 403 `managed`, or reject its asks with the unattended feedback, and the
+// second row fails; stop on a reason this build does not know, and the third row fails; create again after any refusal,
+// and the last rows fail; leave `environment` or `unsupported` out of the reasons that are not a policy's, and its 403
+// row fails; read the reason without the 403's tag, and the last row fails.
 const cases = [
   {
     name: "the server starts it in bypass",
@@ -213,6 +215,18 @@ const cases = [
     refusal: refusal("PermissionModeUnavailableError", "environment"),
     creates: [{ mode: "bypass", allowBypass: true }],
     failed: "bypass refused: environment",
+  },
+  {
+    name: "a 403 names the root guard's reason",
+    refusal: refusal("PermissionModeForbiddenError", "environment"),
+    creates: [{ mode: "bypass", allowBypass: true }],
+    failed: "bypass refused: environment",
+  },
+  {
+    name: "a 403 names the reason a mode is not supported",
+    refusal: refusal("PermissionModeForbiddenError", "unsupported"),
+    creates: [{ mode: "bypass", allowBypass: true }],
+    failed: "bypass refused: unsupported",
   },
   {
     name: "a refusal that is not the 403 names managed",
@@ -441,6 +455,40 @@ test("creates a reject node in default, asked for by name, with the unattended f
       message: expect.stringContaining("runs unattended"),
     },
   ])
+})
+
+// clients-ux-52-p2 (class 7): only a refused bypass is read as policy turning it off. A create in default that a server
+// refuses with a 403, whatever its reason, fails the node with the server's reason after that one create: it is not
+// created again or counted as kept out by policy, so no managed notice is printed. Mutation: send a default create
+// through the refusal mapping of a bypass one, and the row sees a second create and the notice.
+test("a refused default create fails the node, and is not read as policy", async () => {
+  const directory = await fs.mkdtemp(path.join(root, "run-"))
+  const t = server()
+  const lines: string[] = []
+  const result = await run({
+    client: {
+      ...t.client,
+      session: {
+        ...t.client.session,
+        create: async (body: { readonly permission_mode?: unknown; readonly allow_bypass?: unknown }) => {
+          await t.client.session.create(body as never)
+          throw refusal("PermissionModeForbiddenError", "a-reason-from-a-newer-server")
+        },
+      },
+    } as unknown as OrbitClient,
+    directory,
+    trusted: true,
+    file: path.join(directory, "workflow.ts"),
+    log: (line) => lines.push(line),
+    workflow: {
+      name: "permissions",
+      run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false, retry: { maxAttempts: 1 } }),
+    },
+  })
+
+  expect(t.creates).toEqual([{ mode: "default", allowBypass: undefined }])
+  expect(result).toMatchObject({ status: "failed", error: expect.stringContaining("a-reason-from-a-newer-server") })
+  expect(lines).not.toContain(MANAGED_NOTICE)
 })
 
 // A team member keeps on its later turns, which continue its session, what its first turn's create found: in bypass,
@@ -1247,7 +1295,9 @@ test("a replay opens no event stream", async () => {
 // know, a server too old to give one, and a read that fails. A run without `auto` as its default does not stop, and
 // neither does a replay, which opens no session. Mutations: stop on any reason, and the `managed` and unknown rows fail;
 // drop the `auto` condition, and the default row fails; drop the replay condition, and the replay row fails; let a failed
-// read stop the run, and its row fails; leave the check out, and the first row fails.
+// read stop the run, and its row fails; leave the check out, and the first row fails. A run with `auto` asks once, for
+// the run's own folder, whose config entries can carry the `permission.mode` statement that refuses bypass, and a run
+// without it does not ask. Mutation: ask for another folder, and every `auto` row fails.
 const rootRows: ReadonlyArray<{
   readonly name: string
   readonly effective: () => Promise<unknown>
@@ -1294,8 +1344,13 @@ for (const row of rootRows)
   test(`a run ${row.stops ? "stops before its first node" : "goes on to its nodes"} on ${row.name}`, async () => {
     const directory = await fs.mkdtemp(path.join(root, "run-"))
     const t = server()
+    const asked: unknown[] = []
+    const effective = (input: unknown) => {
+      asked.push(input)
+      return row.effective()
+    }
     const outcome = await run({
-      client: { ...t.client, config: { effective: row.effective } } as unknown as OrbitClient,
+      client: { ...t.client, config: { effective } } as unknown as OrbitClient,
       directory,
       trusted: true,
       file: path.join(directory, "workflow.ts"),
@@ -1303,6 +1358,7 @@ for (const row of rootRows)
       workflow: { name: "permissions", run: (ctx) => ctx.agent("work", { prompt: "go", worktree: false }) },
     }).catch((error: unknown) => error)
 
+    expect(asked).toEqual(row.permissions === "auto" ? [{ location: { directory } }] : [])
     if (row.stops) {
       expect(outcome).toBeInstanceOf(EnvironmentStop)
       expect(outcome).toMatchObject({ type: "environment", message: expect.stringContaining("ORBIT_SANDBOXED=1") })
