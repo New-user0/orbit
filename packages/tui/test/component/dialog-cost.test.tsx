@@ -388,3 +388,37 @@ test("a session that is not loaded draws the cost without a catalog", async () =
   expect(flat(frame)).toContain("Spent")
   expect(flat(frame)).toContain("$1.50")
 })
+
+// clients-ux-26 part 3 (D2, FU-M2-110): a model with no price in the catalog is priced at the default model's rate, or at
+// the fixed tier, so its recorded cost is above $0 and is an estimate. The dialog says so; a priced model's figure
+// carries no such note (the control). Mutation: drop the note.
+test("cost is marked estimated for an unpriced model", async () => {
+  const unpriced = await open({
+    answer: () => json({ data: info({ cost: 0.0005, own: 0.0005, rows: [row("local", { cost: 0.0005 })] }) }),
+    models: [model("local")],
+  })
+  await using _unpriced = unpriced.setup
+  expect(flat(unpriced.frame)).toMatch(/Spent \$0\.0005/)
+  expect(flat(unpriced.frame)).toMatch(/estimated/i)
+
+  // A priced model next to it: the total is still partly an estimate, and the priced model's row is not marked.
+  const mixed = await open({
+    answer: () =>
+      json({
+        data: info({ cost: 0.5005, own: 0.5005, rows: [row("big", { cost: 0.5 }), row("local", { cost: 0.0005 })] }),
+      }),
+    models: [priced("big"), model("local")],
+  })
+  await using _mixed = mixed.setup
+  expect(flat(mixed.frame)).toMatch(/estimated/i)
+  expect(mixed.frame.split("\n").find((line) => line.includes("big"))).not.toMatch(/estimated/i)
+
+  // Control: every model priced, no note.
+  const pricedOnly = await open({
+    answer: () => json({ data: info({ cost: 0.5, own: 0.5, rows: [row("big", { cost: 0.5 })] }) }),
+    models: [priced("big")],
+  })
+  await using _priced = pricedOnly.setup
+  expect(flat(pricedOnly.frame)).toMatch(/Spent \$0\.5000/)
+  expect(flat(pricedOnly.frame)).not.toMatch(/estimated/i)
+})

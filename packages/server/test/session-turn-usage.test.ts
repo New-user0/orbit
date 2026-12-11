@@ -1,0 +1,491 @@
+// clients-ux-26 part 3 (D4, D11): `GET /api/session/:sessionID/turn/usage?message=<user message ID>` answers what the
+// turn that prompt began has spent, as the turn's limits count it (`SessionTurn.usage`): `steps` are the main session's
+// logical steps, `cost` and `tokens` include subagents and every recorded spend. The CLI reads its result figures from it.
+// Each cell drives the route through the server's real HTTP handler; the history it reads is written by the real runner
+// or by the events the runner and the recorders publish. An unknown session or message is a typed refusal (classes 7, 13).
+import fs from "node:fs/promises"
+import path from "node:path"
+import { expect, setDefaultTimeout } from "bun:test"
+import { App } from "@orbit/core/app"
+import { Bus } from "@orbit/core/bus"
+import { Database } from "@orbit/core/database/database"
+import { llmClient } from "@orbit/core/effect/app-node-platform"
+import { Watcher } from "@orbit/core/filesystem/watcher"
+import { ModelsDev } from "@orbit/core/models-dev"
+import { Session } from "@orbit/core/session"
+import { SessionEvent } from "@orbit/core/session/event"
+import { SessionInbox } from "@orbit/core/session/inbox"
+import { SessionMessage } from "@orbit/core/session/message"
+import { SessionRunnerModel } from "@orbit/core/session/runner/model"
+import { SessionMessageTable } from "@orbit/core/session/sql"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { Agent } from "@orbit/schema/agent"
+import { Location } from "@orbit/schema/location"
+import { Money } from "@orbit/schema/money"
+import { AbsolutePath } from "@orbit/schema/schema"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { Global } from "@orbit/util/global"
+import { and, asc, eq } from "drizzle-orm"
+import { Context, Effect, Layer, Stream } from "effect"
+import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
+import { AIError, InvalidProviderOutputError, LanguageModel, LLMClient } from "../../ai/src"
+import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
+import { TestLLM } from "../../ai/src/testing"
+import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+import { it } from "../../core/test/lib/effect"
+import { createEmbeddedRoutes } from "../src/routes"
+
+setDefaultTimeout(30_000)
+
+const model = SessionRunnerModel.resolved(
+  LanguageModel.make({ id: "turn-usage-model", provider: "test", route: OpenAIChat.route }),
+  {
+    capabilities: { tools: true, input: ["text"], output: ["text"] },
+    cost: [],
+    limit: { context: 200_000, output: 8_192 },
+  },
+)
+
+const tokens = { input: 10, output: 4, reasoning: 0, cache: { read: 0, write: 0 } }
+const ANSWER_MARKER = "TURN-USAGE-FIRST-ANSWER"
+
+type Answer = { readonly status: number; readonly text: string; readonly body: any }
+
+const server = Effect.gen(function* () {
+  const root = (yield* tmpdirScoped("orbit-turn-usage-")).path
+  const project = path.join(root, "project")
+  yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
+  yield* Effect.promise(() => Bun.$`git init -q`.cwd(project).quiet())
+  yield* Effect.promise(() => Bun.write(path.join(project, "notes.txt"), "notes\n"))
+  const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("side", "side_text") })))
+  const replacements: LayerNode.Replacements = [
+    Global.node.replace(
+      Global.layerWith({
+        home: path.join(root, "home"),
+        config: path.join(root, "config"),
+        data: path.join(root, "data"),
+        cache: path.join(root, "cache"),
+        state: path.join(root, "state"),
+        tmp: path.join(root, "tmp"),
+      }),
+    ),
+    Database.node.replace(Database.configured({ path: ":memory:" })),
+    Bus.node.replace(Bus.node),
+    App.node.replace(App.node),
+    ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
+    Watcher.node.replace(Watcher.configured({ enabled: false })),
+    WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: true })),
+    llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+    SessionRunnerModel.node.replace(Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) })),
+  ]
+  const context = yield* Layer.build(createEmbeddedRoutes({}, replacements).pipe(Layer.provide(HttpServer.layerServices)))
+  const sessions = Context.get(context, Session.Service)
+  const db = Context.get(context, Database.Service).db
+  const bus = Context.get(context, Bus.Service)
+  const handler = Context.get(context, HttpRouter.HttpRouter)
+    .asHttpEffect()
+    .pipe(HttpEffect.toWebHandlerWith(context))
+  const request = async (url: string, init?: RequestInit): Promise<Answer> => {
+    const response = await handler(new Request(`http://orbit.local${url}`, init))
+    const text = await response.text()
+    return { status: response.status, text, body: text ? JSON.parse(text) : {} }
+  }
+  const usageURL = (sessionID: string, messageID: string) =>
+    `/api/session/${sessionID}/turn/usage?message=${encodeURIComponent(messageID)}`
+  const create = (parentID?: Session.ID) =>
+    parentID
+      ? sessions.create({ id: Session.ID.create(), agent: Agent.ID.make("build"), parentID })
+      : sessions.create({
+          id: Session.ID.create(),
+          agent: Agent.ID.make("build"),
+          model: model.ref,
+          location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+        })
+  // The agent's steps (requests that carry tools) take the scripted answers in order; a side request such as the title
+  // has no tools and is answered with text, so it never takes a step's answer.
+  const steps: TestLLM.Response[] = []
+  yield* llm.serve((request) =>
+    (request.tools?.length ?? 0) > 0
+      ? (steps.shift() ?? TestLLM.text("done", "text_done"))
+      : TestLLM.text("side", "side_text"),
+  )
+  return {
+    project,
+    llm,
+    script: (...responses: TestLLM.Response[]) => Effect.sync(() => steps.push(...responses)),
+    /** The requests of the agent's steps made so far. */
+    stepRequests: llm.requests().pipe(Effect.map((all) => all.filter((request) => (request.tools?.length ?? 0) > 0))),
+    db,
+    bus,
+    sessions,
+    request,
+    usageURL,
+    create,
+    /** The route's answer for the turn `messageID` began. */
+    usage: (sessionID: string, messageID: string) => Effect.promise(() => request(usageURL(sessionID, messageID))),
+    /** A prompt admitted and delivered as the runner delivers it, without running a step. */
+    promptDelivered: (sessionID: Session.ID, text: string, turn?: { maxCost?: number; maxSteps?: number }) =>
+      Effect.gen(function* () {
+        const id = SessionMessage.ID.create()
+        yield* sessions.prompt({
+          id,
+          sessionID,
+          text,
+          resume: false,
+          ...(turn
+            ? {
+                turn: {
+                  ...(turn.maxCost === undefined ? {} : { maxCost: Money.USD.make(turn.maxCost) }),
+                  ...(turn.maxSteps === undefined ? {} : { maxSteps: turn.maxSteps }),
+                },
+              }
+            : {}),
+        })
+        yield* SessionInbox.promote(db, bus, sessionID, "input")
+        return id
+      }),
+    /** A response as the runner records one: started, then ended with its finish and what it cost. */
+    respond: (sessionID: Session.ID, finish: "stop" | "length" | "tool-calls", cost: number) =>
+      Effect.gen(function* () {
+        const assistantMessageID = SessionMessage.ID.create()
+        yield* bus.publish(SessionEvent.Step.Started, {
+          sessionID,
+          assistantMessageID,
+          agent: Agent.ID.make("build"),
+          model: model.ref,
+          started: Date.now(),
+        })
+        yield* bus.publish(SessionEvent.Step.Ended, {
+          sessionID,
+          assistantMessageID,
+          finish,
+          cost: Money.USD.make(cost),
+          tokens,
+        })
+        return assistantMessageID
+      }),
+    idle: (sessionID: Session.ID) => bus.publish(SessionEvent.Execution.Succeeded, { sessionID }),
+    /** The Session's assistant rows, oldest first. */
+    assistants: (sessionID: Session.ID) =>
+      db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
+        .orderBy(asc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie),
+    /** The Session's synthetic rows, oldest first, as stored. */
+    synthetics: (sessionID: Session.ID) =>
+      db
+        .select()
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "synthetic")))
+        .orderBy(asc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie),
+  }
+})
+
+// A provider answer that ended before any output, which the runner retries in the same logical step.
+const incompleteStream = () =>
+  new AIError({
+    reason: new InvalidProviderOutputError({
+      classification: "incomplete-stream",
+      message: "The provider response ended unexpectedly.",
+    }),
+  })
+
+// FU-M4-004 (D4): the turn's figure is every spend the turn's limit counts: its own responses, a subagent's, and the
+// title, compaction and side-query records. An earlier turn's spend is not this turn's. Control: the responses of the
+// Session alone (what `orb run` summed before) are below it. Mutation: read assistant rows only.
+it.live("turn usage counts subagent, title, compaction and side-query spend", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    const session = yield* s.create()
+    // An earlier turn whose spend belongs to its own prompt.
+    const earlier = yield* s.promptDelivered(session.id, "Earlier")
+    yield* s.respond(session.id, "stop", 7)
+    yield* s.idle(session.id)
+
+    const prompt = yield* s.promptDelivered(session.id, "Work", { maxCost: 5 })
+    yield* s.respond(session.id, "tool-calls", 0.1)
+    const child = yield* s.create(session.id)
+    yield* s.respond(child.id, "stop", 0.5)
+    yield* s.bus.publish(SessionEvent.UsageRecorded, {
+      sessionID: session.id,
+      source: "title",
+      cost: Money.USD.make(0.02),
+      tokens,
+    })
+    yield* s.bus.publish(SessionEvent.UsageRecorded, {
+      sessionID: session.id,
+      source: "compaction",
+      cost: Money.USD.make(0.03),
+      tokens,
+    })
+    yield* s.bus.publish(SessionEvent.SideQueryRecorded, {
+      sessionID: session.id,
+      purpose: "webfetch.summarize",
+      cost: Money.USD.make(0.04),
+      tokens,
+    })
+    yield* s.respond(session.id, "stop", 0.1)
+
+    const answer = yield* s.usage(session.id, prompt)
+    expect(answer.status).toBe(200)
+    const usage = answer.body.data
+    // Own responses 0.2, the subagent 0.5, title 0.02, compaction 0.03, side query 0.04.
+    expect(usage.cost).toBeCloseTo(0.79, 10)
+    expect(usage.cost).toBeGreaterThan(0.2)
+    // Six records of 14 tokens each: two own responses, the subagent's, title, compaction and side query.
+    expect(usage.tokens).toBe(84)
+    // Only the Session's own responses are its steps.
+    expect(usage.steps).toBe(2)
+
+    // The earlier prompt's turn holds its own response; the later turn's spend counts toward the later prompt.
+    const before = yield* s.usage(session.id, earlier)
+    expect(before.status).toBe(200)
+    expect(before.body.data.steps).toBeGreaterThanOrEqual(1)
+    expect(before.body.data.cost).toBeGreaterThanOrEqual(7)
+  }).pipe(Effect.scoped),
+)
+
+// FU-M2-076 (D1, D11): `steps` is what `--max-steps` counts: a step is one logical model response, so a pre-output retry
+// and the success it led to are one step. Control: a response that called a tool and the answer after it are two.
+// Mutation: count attempts (requests) instead of logical steps.
+it.live("turn usage steps count logical steps", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    const retried = yield* s.create()
+    const retriedPrompt = SessionMessage.ID.create()
+    yield* s.script(Stream.fail(incompleteStream()), TestLLM.textWithUsage("Done.", "text_retried", 4_000))
+    yield* s.sessions.prompt({ id: retriedPrompt, sessionID: retried.id, text: "Work", resume: false })
+    yield* s.sessions.resume(retried.id)
+    // Two attempts reached the model: the one that ended early, and its retry.
+    expect(yield* s.stepRequests).toHaveLength(2)
+    const one = yield* s.usage(retried.id, retriedPrompt)
+    expect(one.status).toBe(200)
+    expect(one.body.data.steps).toBe(1)
+
+    // Control: two logical steps.
+    const twice = yield* s.create()
+    const twicePrompt = SessionMessage.ID.create()
+    yield* s.script(
+      TestLLM.tool("call_read", "Read", { file_path: path.join(s.project, "notes.txt") }),
+      TestLLM.textWithUsage("Read it.", "text_twice", 4_000),
+    )
+    yield* s.sessions.prompt({ id: twicePrompt, sessionID: twice.id, text: "Read", resume: false })
+    yield* s.sessions.resume(twice.id)
+    const two = yield* s.usage(twice.id, twicePrompt)
+    expect(two.status).toBe(200)
+    expect(two.body.data.steps).toBe(2)
+  }).pipe(Effect.scoped),
+)
+
+// FU-M4-201: only the runner's own notices (no delivery) continue a text-only cut-off in the same logical step. A client
+// that admits a synthetic message carrying `output-limit` or `output-escalation` metadata, steered or queued, through the
+// synthetic route, does not: the cut-off and the next response are two steps. Control: the runner's notice makes them
+// one. Mutation: drop the `delivery` check.
+for (const delivery of ["steer", "queue"] as const)
+  for (const notice of ["output-limit", "output-escalation"] as const)
+    it.live(`a delivered output-limit notice does not continue a cut-off (${delivery}, ${notice})`, () =>
+      Effect.gen(function* () {
+        const s = yield* server
+        const session = yield* s.create()
+        const prompt = yield* s.promptDelivered(session.id, "Write a long answer")
+        const cut = yield* s.respond(session.id, "length", 0.1)
+        const posted = yield* Effect.promise(() =>
+          s.request(`/api/session/${session.id}/synthetic`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              text: "Continue where the answer stopped.",
+              metadata: { notice, ...(notice === "output-escalation" ? { replaces: cut } : {}) },
+              delivery,
+              resume: false,
+            }),
+          }),
+        )
+        expect(posted.status).toBe(200)
+        yield* SessionInbox.promote(s.db, s.bus, session.id, "input")
+        yield* s.respond(session.id, "stop", 0.1)
+
+        const answer = yield* s.usage(session.id, prompt)
+        expect(answer.status).toBe(200)
+        expect(answer.body.data.steps).toBe(2)
+
+        // Control: the runner's own notice, which carries no delivery, continues the cut-off in the same step.
+        const control = yield* s.create()
+        const controlPrompt = yield* s.promptDelivered(control.id, "Write a long answer")
+        const controlCut = yield* s.respond(control.id, "length", 0.1)
+        yield* s.bus.publish(SessionEvent.Synthetic, {
+          sessionID: control.id,
+          text: "Continue where the answer stopped.",
+          metadata: { notice, ...(notice === "output-escalation" ? { replaces: controlCut } : {}) },
+        })
+        yield* s.respond(control.id, "stop", 0.1)
+        const counted = yield* s.usage(control.id, controlPrompt)
+        expect(counted.status).toBe(200)
+        expect(counted.body.data.steps).toBe(1)
+      }).pipe(Effect.scoped),
+    )
+
+// FU-M4-201, `to-llm-message.ts` `withoutReplaced`: a client's synthetic message that names a response in
+// `output-escalation` metadata does not take that response out of the next request; only the runner's own escalation
+// notice replaces the attempt it names. Mutation: drop the `delivery` check where the request drops replaced attempts.
+for (const delivery of ["steer", "queue"] as const)
+  it.live(`a delivered output-limit notice does not continue a cut-off: the next request keeps the response it names (${delivery})`, () =>
+    Effect.gen(function* () {
+      const s = yield* server
+      const session = yield* s.create()
+      yield* s.script(TestLLM.text(ANSWER_MARKER, "text_first"))
+      yield* s.sessions.prompt({ sessionID: session.id, text: "First", resume: false })
+      yield* s.sessions.resume(session.id)
+      const [first] = yield* s.assistants(session.id)
+      expect(first).toBeDefined()
+      const before = (yield* s.stepRequests).length
+
+      const posted = yield* Effect.promise(() =>
+        s.request(`/api/session/${session.id}/synthetic`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            text: "CLIENT-NOTICE-MARKER",
+            metadata: { notice: "output-escalation", replaces: first!.id },
+            delivery,
+            resume: false,
+          }),
+        }),
+      )
+      expect(posted.status).toBe(200)
+      yield* s.sessions.resume(session.id)
+      const sent = (yield* s.stepRequests).slice(before)
+      expect(sent.length).toBeGreaterThan(0)
+      const carried = JSON.stringify(sent[0])
+      expect(carried).toContain("CLIENT-NOTICE-MARKER")
+      expect(carried).toContain(ANSWER_MARKER)
+
+      // Control: the runner's own escalation notice replaces the attempt it names, so the next request leaves it out.
+      const control = yield* s.create()
+      yield* s.script(TestLLM.text("RUNNER-REPLACED-MARKER", "text_control"))
+      yield* s.sessions.prompt({ sessionID: control.id, text: "First", resume: false })
+      yield* s.sessions.resume(control.id)
+      const [replaced] = yield* s.assistants(control.id)
+      yield* s.bus.publish(SessionEvent.Synthetic, {
+        sessionID: control.id,
+        text: "RUNNER-NOTICE-MARKER",
+        metadata: { notice: "output-escalation", replaces: replaced!.id },
+      })
+      const controlBefore = (yield* s.stepRequests).length
+      yield* s.sessions.prompt({ sessionID: control.id, text: "Next", resume: false })
+      yield* s.sessions.resume(control.id)
+      const controlSent = (yield* s.stepRequests).slice(controlBefore)
+      expect(controlSent.length).toBeGreaterThan(0)
+      expect(JSON.stringify(controlSent[0])).not.toContain("RUNNER-REPLACED-MARKER")
+    }).pipe(Effect.scoped),
+  )
+
+// FU-M4-201, `projector.ts` `replacedToCopy`: a fork copies a client's synthetic message as it was written; only the
+// runner's own escalation notice has the attempt it names remapped to that attempt's copy. Mutation: drop the
+// `delivery` check where the fork remaps `replaces`.
+it.live("a delivered output-limit notice does not continue a cut-off: a fork keeps the response a client's notice names", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    const session = yield* s.create()
+    yield* s.promptDelivered(session.id, "Write a long answer")
+    const cut = yield* s.respond(session.id, "length", 0.1)
+    yield* s.bus.publish(SessionEvent.Synthetic, {
+      sessionID: session.id,
+      text: "Runner notice",
+      metadata: { notice: "output-escalation", replaces: cut },
+    })
+    const posted = yield* Effect.promise(() =>
+      s.request(`/api/session/${session.id}/synthetic`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text: "Client notice",
+          metadata: { notice: "output-escalation", replaces: cut },
+          delivery: "steer",
+          resume: false,
+        }),
+      }),
+    )
+    expect(posted.status).toBe(200)
+    yield* SessionInbox.promote(s.db, s.bus, session.id, "input")
+
+    const forked = yield* Effect.promise(() =>
+      s.request(`/api/session/${session.id}/fork`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+    )
+    expect(forked.status).toBe(200)
+    const fork = Session.ID.make(forked.body.data.id)
+    const [copiedCut] = yield* s.assistants(fork)
+    expect(copiedCut).toBeDefined()
+    expect(copiedCut!.id).not.toBe(cut)
+    const notices = yield* s.synthetics(fork)
+    const runner = notices.find((row) => "text" in row.data && row.data.text === "Runner notice")
+    const client = notices.find((row) => "text" in row.data && row.data.text === "Client notice")
+    // Control: the runner's notice follows the attempt to its copy.
+    expect(runner?.data).toMatchObject({ metadata: { replaces: copiedCut!.id } })
+    expect(client?.data).toMatchObject({ metadata: { replaces: cut } })
+  }).pipe(Effect.scoped),
+)
+
+// Forced timing: a client reads the figure the moment the terminal event arrives, before anything else runs. The read
+// is fired inside the bus listener for `session.execution.succeeded`, and it must already hold the turn's last step.
+it.live("a read right after the terminal event includes the last step", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    yield* s.script(
+      TestLLM.tool("call_read", "Read", { file_path: path.join(s.project, "notes.txt") }),
+      TestLLM.textWithUsage("Last step.", "text_last", 4_000),
+    )
+    const session = yield* s.create()
+    const prompt = SessionMessage.ID.create()
+    const reads: Array<Promise<Answer>> = []
+    const unsubscribe = yield* s.bus.listen((event) =>
+      Effect.sync(() => {
+        if (event.type !== "session.execution.succeeded") return
+        if ((event.data as { sessionID?: string }).sessionID !== session.id) return
+        reads.push(s.request(s.usageURL(session.id, prompt)))
+      }),
+    )
+    yield* s.sessions.prompt({ id: prompt, sessionID: session.id, text: "Read", resume: false })
+    yield* s.sessions.resume(session.id)
+    yield* unsubscribe
+    expect(reads).toHaveLength(1)
+    const answer = yield* Effect.promise(() => reads[0]!)
+    expect(answer.status).toBe(200)
+    expect(answer.body.data.steps).toBe(2)
+    expect(answer.body.data.cost).toBeGreaterThan(0)
+  }).pipe(Effect.scoped),
+)
+
+// Classes 7 and 13: an unknown session and a message the session does not hold are typed refusals, not a zero figure.
+it.live("turn usage refuses an unknown session and an unknown message", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    const session = yield* s.create()
+    const prompt = yield* s.promptDelivered(session.id, "Work")
+    yield* s.respond(session.id, "stop", 0.1)
+
+    const missing = yield* s.usage("ses_turn_usage_missing", prompt)
+    expect(missing.status).toBe(404)
+    expect(missing.body).toMatchObject({ _tag: "SessionNotFoundError" })
+
+    const unknown = yield* s.usage(session.id, SessionMessage.ID.create())
+    expect(unknown.status).toBe(404)
+    expect(unknown.body).toMatchObject({ _tag: "MessageNotFoundError" })
+
+    // A message of another session is not this session's prompt.
+    const other = yield* s.create()
+    const otherPrompt = yield* s.promptDelivered(other.id, "Elsewhere")
+    const foreign = yield* s.usage(session.id, otherPrompt)
+    expect(foreign.status).toBe(404)
+    expect(foreign.body).toMatchObject({ _tag: "MessageNotFoundError" })
+  }).pipe(Effect.scoped),
+)

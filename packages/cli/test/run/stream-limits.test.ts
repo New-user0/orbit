@@ -74,3 +74,35 @@ test("a server that drops the limits it was sent stops the run with a version er
     expect.objectContaining({ is_error: true, outcome: "failed" }),
   ])
 }, 30_000)
+
+// clients-ux-26 part 3 (FU-M4-004, D4): the process budget counts what the server's turn usage counts, a subagent's
+// spend included, and each result reports that figure. The root session's own response cost 0.3, which is all the
+// events of the root show; the subagent it started spent 0.8 more, which only the turn usage route counts. So the
+// second message finds the budget spent and is never admitted. Mutation: sum the root's own responses on the client.
+test("the shared cost limit counts subagent spend", async () => {
+  const h = harness({ turn: { maxCost: 1, maxSteps: 5 } })
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  const id = h.state.admitted[0]
+  h.state.usage.set(id, { steps: 1, cost: 1.1, tokens: 60 })
+  h.state.messages = finished(id, "answer 0")
+  h.emit(delivered(id))
+  h.emit(stepStarted)
+  h.emit(stepEnded(0.3))
+  h.emit(succeeded)
+  await h.until((line) => line.type === "result" && line.result === "answer 0")
+
+  h.send({ type: "user", text: "two" })
+  await h.until((line) => line.type === "result" && line.subtype === "error_max_cost", 5_000)
+  h.close()
+  h.idle()
+  const code = await h.settle()
+
+  expect(h.state.usageReads).toContainEqual({ sessionID, message: id })
+  expect(h.state.prompts).toHaveLength(1)
+  const results = h.lines.filter((line) => line.type === "result")
+  expect(results.map((line) => line.cost)).toEqual([1.1, 0])
+  expect(results[0]).toMatchObject({ steps: 1 })
+  expect(results[1]).toMatchObject({ is_error: true, subtype: "error_max_cost", outcome: "failed" })
+  expect(code).toBe(1)
+}, 30_000)
