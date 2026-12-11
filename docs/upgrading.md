@@ -3021,9 +3021,19 @@ and then draw the history over it. A reply could show as two pieces, a fragment 
 the service replaced meanwhile could stay on screen. Now the chat holds what arrives during the load, draws the history,
 and then draws what it held, leaving out what the history already shows. The chat ends up as it would be if you opened
 the session again: the same replies, notices and thoughts, with the seconds a thought took counted from when it began,
-also when the end of the thought reaches the chat only after the history. If the history does not load, what was held is
-dropped and the reply's text is not drawn until the retry loads it, while a question the service asks still shows, and a
-session you leave while it loads draws nothing.
+also when the end of the thought reaches the chat only after the history. A session you leave while it loads draws
+nothing.
+
+Permission questions and forms do not wait for the history. The chat draws them as they arrive, for the session and for
+its subagents, also while the history loads and after it failed to load. It also reads the questions still waiting for
+an answer from the service after every load, whether it succeeded or failed, and after the connection comes back, so a
+question asked before you opened the session, or while the chat was disconnected, shows too. A form is asked once.
+
+Loading the history now has the chat's read time limit (two seconds a request). A history that fails to load, or does
+not come in time, leaves the session unloaded: the mode button shows "Mode not read ↻", which loads it again, and the
+composer says that nothing can be sent until then. A message sent all the same is not sent; the chat shows it in a note
+to send again. What the service sends meanwhile is kept, up to 1,000 events, and drawn on top of the history once it
+loads.
 
 **Affects:** VS Code users, and ACP clients that load a session.
 

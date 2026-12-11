@@ -458,6 +458,8 @@ class Chat implements vscode.WebviewViewProvider {
   private busy = false
   // Whether the controller's event stream is connected, which a webview that loads is told while it is not.
   private connection: "open" | "lost" = "open"
+  // Whether the session's history failed to load, which a webview that loads is told while it has.
+  private unloaded = false
   private readonly notices = createNoticeTracker()
   private models: ReadonlyArray<Model> = []
   private selected: string | undefined
@@ -619,6 +621,7 @@ class Chat implements vscode.WebviewViewProvider {
         this.items.forEach((item) => this.post({ type: "item", item }))
         this.post({ type: "busy", busy: this.busy })
         if (this.connection === "lost") this.post({ type: "connection", state: "lost" })
+        if (this.unloaded) this.post({ type: "history", failed: true })
         if (this.checks.length > 0) this.post({ type: "setup", checks: this.checks })
         if (this.models.length > 0) this.post({ type: "models", models: this.models, selected: this.selected })
         const controller = await this.connect()
@@ -799,6 +802,10 @@ class Chat implements vscode.WebviewViewProvider {
     if (update.type === "connection") {
       if (update.state === "lost") this.log.appendLine("lost the connection to the server; reconnecting")
       this.connection = update.state
+      return this.post(update)
+    }
+    if (update.type === "history") {
+      this.unloaded = update.failed
       return this.post(update)
     }
     if (update.type === "remove") {

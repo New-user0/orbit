@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
-import { Controller, type Update } from "../src/controller"
+import { Controller, heldEvents, type Update } from "../src/controller"
 import type { FormRequest, Item, ModeView, Todo } from "../src/protocol"
 import { formDescriptionRows } from "./fixture/form-description"
 
@@ -3570,6 +3570,8 @@ test.each(loadRows)("events during a history load: $name", async (row) => {
         if (update.type === "remove") items.delete(update.id)
       },
       () => Promise.resolve("later"),
+      // The history read is held while the row's events reach the chat, which its read limit must outlast.
+      { read: 30_000, grant: 30_000 },
     )
     opened.push(controller)
     const drawn = () =>
@@ -3624,4 +3626,380 @@ test.each(loadRows)("events during a history load: $name", async (row) => {
   } finally {
     await server.stop(true)
   }
+})
+
+// clients-ux-21 part 4, round 6 (coordinator decision of 12 Dec): questions come from the server's pending lists and the
+// live stream whatever a history load does, a session whose history did not load is sent nothing, and the load has a
+// time limit. The test's server holds the first history read until the events sent meanwhile have reached the chat,
+// answers it as the row says, and answers every later read with `final`. `ses_child` is a subagent of the opened session
+// and `ses_other` belongs to no session of this chat. The pending lists answer as the row says.
+const none = () => Response.json({ location: { directory: "/tmp/none" }, data: [] })
+const listing =
+  (...data: ReadonlyArray<unknown>) =>
+  () =>
+    Response.json({ location: { directory: "/tmp/none" }, data })
+const broken = () => Response.json({ message: "The list could not be read" }, { status: 500 })
+const ask = (id: string, sessionID = "ses_old") => ({ id, sessionID, action: "edit", resources: ["a.ts"] })
+const form = (id: string, sessionID = "ses_old") => ({ id, sessionID, title: "Pick one", fields: [] })
+const asked = (id: string, sessionID = "ses_old"): Sent => ["permission.asked", ask(id, sessionID)]
+const posed = (id: string, sessionID = "ses_old"): Sent => ["form.created", { sessionID, form: form(id, sessionID) }]
+
+async function asking(options: {
+  // The first history read: answered with these messages, failed, or never answered.
+  readonly history: ReadonlyArray<unknown> | "fails" | "stalls"
+  // The first read of the session itself is never answered, and the first history read is answered at once.
+  readonly session?: "stalls"
+  readonly final?: ReadonlyArray<unknown>
+  readonly requests?: () => Response
+  readonly forms?: () => Response
+  readonly wait?: { read: number; grant: number }
+}) {
+  const reached = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+  const probes = new Map<string, () => void>()
+  const loads = { count: 0, sessions: 0 }
+  const posts: string[] = []
+  const lists = { requests: options.requests ?? none, forms: options.forms ?? none }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/event")
+        return new Response(new ReadableStream<Uint8Array>({ start: (stream) => void streams.push(stream) }), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      const probe = probes.get(url.pathname)
+      if (probe) {
+        probe()
+        return new Response("not found", { status: 404 })
+      }
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/permission/request") return lists.requests()
+      if (url.pathname === "/api/form") return lists.forms()
+      if (request.method === "POST") {
+        posts.push(url.pathname)
+        if (url.pathname.endsWith("/prompt")) return Response.json({ data: { id: "msg_new" } })
+        return new Response(null, { status: 204 })
+      }
+      const id = url.pathname.split("/")[3]
+      if (url.pathname === `/api/session/${id}`) {
+        if (id === "ses_old" && options.session === "stalls" && loads.sessions++ === 0) await held.promise
+        return Response.json({ data: { id, title: "Running", ...(id === "ses_child" && { parentID: "ses_old" }) } })
+      }
+      if (url.pathname === `/api/session/${id}/permission-mode`)
+        return Response.json({ data: { mode: "default", allow_bypass: false, available: ["default", "plan"] } })
+      if (url.pathname !== `/api/session/${id}/message`) return new Response("not found", { status: 404 })
+      if (loads.count++ > 0) return Response.json({ data: options.final ?? [], cursor: {} })
+      reached.resolve()
+      if (options.session !== "stalls") await held.promise
+      if (options.history === "fails") return new Response("no", { status: 500 })
+      return Response.json({ data: options.history, cursor: {} })
+    },
+  })
+  const items = new Map<string, Item>()
+  const forms: string[] = []
+  const logs: string[] = []
+  const history: boolean[] = []
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "item") items.set(update.item.id, update.item)
+      if (update.type === "remove") items.delete(update.id)
+      if (update.type === "form") forms.push(update.form.id)
+      if (update.type === "log") logs.push(update.text)
+      if (update.type === "history") history.push(update.failed)
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+    options.wait ?? { read: 30_000, grant: 30_000 },
+  )
+  opened.push(controller)
+  const until = async (done: () => boolean) => {
+    const deadline = Date.now() + 8000
+    while (!done() && Date.now() < deadline) await Bun.sleep(10)
+    expect(done()).toBe(true)
+  }
+  await until(() => streams.length > 0)
+  const send = (sent: Sent) => {
+    const payload = { id: sent[2] ?? `evt_${count++}`, type: sent[0], created: sent[3] ?? begun }
+    const data = { sessionID: "ses_old", ...sent[1] }
+    streams.at(-1)?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...payload, data })}\n\n`))
+  }
+  // As in the table above: the chat's question about a session it does not know marks that it took every event before.
+  const settle = async () => {
+    const id = `ses_probe${count++}`
+    const probed = Promise.withResolvers<void>()
+    probes.set(`/api/session/${id}`, probed.resolve)
+    send(["session.renamed", { sessionID: id, title: "probe" }])
+    await probed.promise
+  }
+  return {
+    controller,
+    forms,
+    logs,
+    history,
+    views,
+    posts,
+    lists,
+    streams,
+    send,
+    settle,
+    until,
+    drawn: () =>
+      [...items.values()].flatMap((item) =>
+        item.type === "text" || item.type === "note" ? [`${item.type}:${item.text}`] : [],
+      ),
+    cards: () =>
+      Object.fromEntries(
+        [...items.values()].flatMap((item) => (item.type === "permission" ? [[item.id, item.status] as const] : [])),
+      ),
+    // Opens `ses_old`, sends `during` while its first history read is held, then lets that read answer.
+    async open(during: ReadonlyArray<Sent> = []) {
+      const opening = controller.open("ses_old").then(
+        () => "opened",
+        () => "failed",
+      )
+      await reached.promise
+      during.forEach(send)
+      await settle()
+      held.resolve()
+      return opening
+    },
+    [Symbol.asyncDispose]: async () => {
+      controller.dispose()
+      held.resolve()
+      await server.stop(true)
+    },
+  }
+}
+
+// Mutations: hold a question while the history loads, as the session's other events are, and rows 1 and 2 draw nothing;
+// read no pending list after a load that fails, or after one that loads, and rows 3 and 4 draw nothing; drop the check
+// that a listed question belongs to this chat, and rows 3 and 4 draw `per_3`; draw a listed question over the card drawn
+// already, and row 5 shows it pending again; ask a listed form again, or one that settled, and rows 6 and 7 ask it; take
+// a list's entries unchecked, and row 8 fails the open; leave out the log line of a list that is not one, and row 9 logs
+// nothing.
+const questionRows: ReadonlyArray<{
+  readonly name: string
+  readonly history: ReadonlyArray<unknown> | "fails"
+  readonly during: ReadonlyArray<Sent>
+  readonly requests?: () => Response
+  readonly forms?: () => Response
+  readonly cards: Record<string, string>
+  readonly asked: ReadonlyArray<string>
+  readonly logs: number
+}> = [
+  {
+    name: "an ask of the session and one of a subagent during a load that fails are drawn, though both lists fail",
+    history: "fails",
+    during: [asked("per_1"), asked("per_2", "ses_child")],
+    requests: broken,
+    forms: broken,
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: [],
+    logs: 2,
+  },
+  {
+    name: "a subagent's form during a load that fails is asked",
+    history: "fails",
+    during: [posed("form_1", "ses_child")],
+    cards: {},
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "the questions asked before the chat opened are read from the lists after a load that fails",
+    history: "fails",
+    during: [],
+    requests: listing(ask("per_1"), ask("per_2", "ses_child"), ask("per_3", "ses_other")),
+    forms: listing(form("form_1", "ses_child"), form("form_2", "ses_other")),
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "the questions asked before the chat opened are read from the lists after a load",
+    history: [],
+    during: [],
+    requests: listing(ask("per_1"), ask("per_2", "ses_child"), ask("per_3", "ses_other")),
+    forms: listing(form("form_1", "ses_child"), form("form_2", "ses_other")),
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "an ask answered during the load stays answered when a list read before the answer still names it",
+    history: [],
+    during: [asked("per_1"), ["permission.replied", { requestID: "per_1", reply: "once" }]],
+    requests: listing(ask("per_1")),
+    cards: { per_1: "once" },
+    asked: [],
+    logs: 0,
+  },
+  {
+    name: "a form asked live is not asked again when the list names it",
+    history: "fails",
+    during: [posed("form_1")],
+    forms: listing(form("form_1")),
+    cards: {},
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "a form answered elsewhere is not asked when a list read before the answer still names it",
+    history: [],
+    during: [["form.replied", { id: "form_1", answer: {} }]],
+    forms: listing(form("form_1")),
+    cards: {},
+    asked: [],
+    logs: 0,
+  },
+  {
+    name: "an entry of a list that is not a question costs only itself",
+    history: [],
+    during: [],
+    requests: listing(
+      { id: 7 },
+      { ...ask("per_9"), resources: "a.ts" },
+      { ...ask("per_7"), resources: [3] },
+      { ...ask("per_8"), metadata: null },
+      ask("per_1"),
+    ),
+    forms: listing(
+      { ...form("form_9"), fields: [{ key: 1 }] },
+      { ...form("form_8"), fields: [{ key: "pick", options: [{ value: "a" }] }] },
+      { ...form("form_7"), title: undefined },
+      form("form_1"),
+    ),
+    cards: { per_1: "pending" },
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "a list that is not a list costs one log line",
+    history: [],
+    during: [],
+    requests: () => Response.json({ data: "per_1" }),
+    forms: () => Response.json({}),
+    cards: {},
+    asked: [],
+    logs: 2,
+  },
+]
+test.each(questionRows)("questions around a history load: $name", async (row) => {
+  await using chat = await asking({ history: row.history, requests: row.requests, forms: row.forms })
+  expect(await chat.open(row.during)).toBe(row.history === "fails" ? "failed" : "opened")
+  expect(chat.cards() as Record<string, string>).toEqual(row.cards)
+  expect(chat.forms).toEqual([...row.asked])
+  expect(chat.logs.filter((line) => line.startsWith("could not read the pending "))).toHaveLength(row.logs)
+})
+
+// The ask a subagent sent during a load that failed is answered from its card, for the subagent's session, and the
+// server's answer marks the card answered. Mutation: hold the ask with the session's other events, and there is no card
+// to answer.
+test("an ask drawn during a load that fails is answered from its card", async () => {
+  await using chat = await asking({ history: "fails" })
+  expect(await chat.open([asked("per_2", "ses_child")])).toBe("failed")
+  expect(await chat.controller.reply("per_2", "once")).toBe("sent")
+  expect(chat.posts).toEqual(["/api/session/ses_child/permission/per_2/reply"])
+  chat.send(["permission.replied", { sessionID: "ses_child", requestID: "per_2", reply: "once" }])
+  await chat.settle()
+  expect(chat.cards()).toEqual({ per_2: "once" })
+})
+
+// Nothing is sent to a session whose history did not load, since its reply could not be drawn: the composer is told,
+// and a message sent all the same is one note with its text, and no prompt goes out. Once the retry loads the session
+// the composer is told again, the message goes, and its reply is drawn. Mutation: drop the check in `send`, and the
+// prompt goes to the session that did not load.
+test("a session whose history did not load is sent nothing until its retry loads it", async () => {
+  await using chat = await asking({ history: "fails", final: [reply("msg_0", spoken("Earlier."))] })
+  expect(await chat.open()).toBe("failed")
+  expect(chat.history).toEqual([true])
+  await chat.controller.send("hello")
+  expect(chat.posts).toEqual([])
+  expect(chat.drawn()).toEqual([
+    `note:This session's history did not load, so the message was not sent: its reply could not be shown. Click “Mode not read ↻” to load the session again, then send it again: "hello"`,
+  ])
+  await chat.controller.retryMode()
+  expect(chat.history).toEqual([true, false])
+  await chat.controller.send("hello")
+  expect(chat.posts).toEqual(["/api/session/ses_old/prompt"])
+  chat.send(["session.text.started", { assistantMessageID: "msg_a", ordinal: 0 }])
+  chat.send(["session.text.ended", { assistantMessageID: "msg_a", ordinal: 0, text: "The reply." }])
+  await chat.settle()
+  expect(chat.drawn().slice(1)).toEqual(["text:Earlier.", "text:The reply."])
+})
+
+// Starting over after a load that failed tells the composer it sends again, to the new session it starts. Mutation: tell
+// the composer only when a load succeeds, and it stays shut.
+test("starting over after a load that failed lets the composer send again", async () => {
+  await using chat = await asking({ history: "fails" })
+  expect(await chat.open()).toBe("failed")
+  chat.controller.reset()
+  expect(chat.history).toEqual([true, false])
+})
+
+// A load whose history, or whose session, does not come in time is a load that failed: the button shows the error and
+// the composer is told. The events that arrived meanwhile wait, and the retry folds them on top of the history it loads.
+// The read limit is short for the held read and long for the retry. Mutations: read either without the limit, and the
+// open does not end; drop the events that waited, and the retry draws only the text that came after it.
+test.each([
+  { name: "history", history: "stalls" as const },
+  { name: "session", history: [reply("msg_1", spoken(""))], session: "stalls" as const },
+])("a $name read that stalls times out to the error, and the retry folds the events that waited", async (row) => {
+  const wait = { read: 300, grant: 30_000 }
+  await using chat = await asking({ ...row, final: [reply("msg_1", spoken(""))], wait })
+  const opening = chat.controller.open("ses_old").then(
+    () => "opened",
+    () => "failed",
+  )
+  expect(await Promise.race([opening, Bun.sleep(8000).then(() => "still loading")])).toBe("failed")
+  expect(chat.history).toEqual([true])
+  expect(chat.views.at(-1)).toBe("failed")
+  chat.send(piece("msg_1", "Hel"))
+  await chat.settle()
+  expect(chat.drawn()).toEqual([])
+  wait.read = 30_000
+  await chat.controller.retryMode()
+  chat.send(piece("msg_1", "lo."))
+  await chat.settle()
+  expect(chat.drawn()).toEqual(["text:Hello."])
+})
+
+// The events that wait for a session's history are kept up to `heldEvents`, the oldest going first, and the next load
+// draws the session from its history, which shows the events that went. Mutation: keep every event, and more than
+// `heldEvents` wait.
+test("past the bound the oldest held events go, and the next load draws the session from its history", async () => {
+  const words = Array.from({ length: heldEvents + 5 }, (_, index) => `w${index} `)
+  await using chat = await asking({ history: "fails", final: [reply("msg_1", spoken(words.join("")))] })
+  expect(await chat.open([step("msg_1"), starts("msg_1")])).toBe("failed")
+  words.forEach((word) => chat.send(piece("msg_1", word)))
+  chat.send(ends("msg_1", words.join("")))
+  await chat.settle()
+  expect(chat.controller["loading"]?.events).toHaveLength(heldEvents)
+  expect(chat.controller["loading"]?.events[0]?.type).toBe("session.text.delta")
+  await chat.controller.retryMode()
+  expect(chat.drawn()).toEqual([`text:${words.join("")}`])
+})
+
+// A question asked while the stream was down is read from the pending lists once it connects again. Mutation: read no
+// list on reconnect, and there is no card and no form.
+test("a question asked while the stream was down is drawn once it connects again", async () => {
+  await using chat = await asking({ history: [] })
+  expect(await chat.open()).toBe("opened")
+  chat.send(["server.connected", {}])
+  await chat.until(() => chat.controller["stream"] === "open")
+  chat.lists.requests = listing(ask("per_1", "ses_child"))
+  chat.lists.forms = listing(form("form_1", "ses_child"))
+  chat.streams[0]?.close()
+  await chat.until(() => chat.streams.length > 1)
+  chat.send(["server.connected", {}])
+  await chat.until(() => chat.cards().per_1 === "pending" && chat.forms.length === 1)
+  expect(chat.forms).toEqual(["form_1"])
 })

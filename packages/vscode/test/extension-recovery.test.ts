@@ -124,3 +124,23 @@ test("a removed item is gone from the webview and from a reload", async () => {
   expect(drawn).toContain(whole.id)
   expect(drawn).not.toContain(draft.id)
 })
+
+// Round 6: a session whose history did not load is told to the webview, also to one that loads while it is so, and the
+// load that follows tells it again. Mutations: keep the state from the webview, and the composer still sends; leave it
+// out of a webview that loads, and the reloaded composer sends to the session that did not load.
+test("a history that did not load is a state in the composer, also after a reload", async () => {
+  posted.length = 0
+  chat().apply({ type: "history", failed: true })
+  expect(posted).toEqual([{ type: "history", failed: true }])
+
+  posted.length = 0
+  await chat().receive({ type: "ready" })
+  expect(posted.filter((message) => message.type === "history")).toEqual([{ type: "history", failed: true }])
+
+  posted.length = 0
+  chat().apply({ type: "history", failed: false })
+  expect(posted).toEqual([{ type: "history", failed: false }])
+  posted.length = 0
+  await chat().receive({ type: "ready" })
+  expect(posted.filter((message) => message.type === "history")).toEqual([])
+})

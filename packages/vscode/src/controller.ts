@@ -53,12 +53,20 @@ export type Update =
   | { readonly type: "log"; readonly text: string }
   /** The permission mode to show, as the server last confirmed it. */
   | { readonly type: "mode"; readonly view: ModeView }
+  /** The session's history did not load (`failed`), so nothing is sent to it until a retry loads it; or it now has. */
+  | { readonly type: "history"; readonly failed: boolean }
 
 /** What the person answered when asked whether to trust the folder: "later" is "Not now", and so is closing the question. */
 export type TrustAnswer = "trust" | "later"
 
 /** How long the extension waits on the server for trust before it carries on without an answer. */
 export const limits = { read: 2_000, grant: 10_000 }
+
+/**
+ * How many live events of a session wait for its history to load, or to load again after it failed. Past it the oldest
+ * goes first: a history read after that event shows it.
+ */
+export const heldEvents = 1_000
 
 /** What the chat reads from the person's settings: `orbit.allowDangerouslySkipPermissions`, read when it is needed. */
 export interface Options {
@@ -97,11 +105,15 @@ export class Controller {
   // Every read and change of the mode waits for the one before it, so a slow read never shows a mode older than the
   // answer of a change that came after it.
   private modeQueue: Promise<unknown> = Promise.resolve()
-  // The session that `open` could not load, whose button keeps the error until a retry opens it again.
+  // The session that `open` could not load, whose button keeps the error until a retry opens it again. Nothing is sent
+  // to it meanwhile, since its reply could not be drawn.
   private unloaded: string | undefined
-  // The session `open` is loading, and the live events that arrived meanwhile. They wait here until the history is drawn
-  // and its state handed on, and are then folded on top of it, so that none is drawn on a view the history then replaces.
+  // The session `open` is loading, or could not load, and its live events that arrived meanwhile, up to `heldEvents`.
+  // They wait here until a history is drawn and its state handed on, and are then folded on top of it, so that none is
+  // drawn on a view the history then replaces. Questions do not wait: no history holds them.
   private loading: { readonly session: string; readonly events: OrbitEvent[] } | undefined
+  // The forms handed on to be asked, so that a form the pending list names again is not asked twice.
+  private readonly forms = new Set<string>()
   private readonly started = new Map<string, number>()
   private readonly items = new Map<string, Item>()
   // The streamed parts whose last delta ended in a carriage return. A stream can split a CRLF across two deltas, so that
@@ -232,30 +244,39 @@ export class Controller {
 
   /** Continue an earlier session: its transcript is replayed into the chat and the next prompt goes to it. */
   async open(sessionID: string) {
+    // A retry of a session whose history did not load folds the events that waited for it on top of the history.
+    const kept = this.unloaded === sessionID ? this.loading?.events : undefined
     this.clear()
     this.session = sessionID
     this.owned.set(sessionID, Promise.resolve(true))
-    const loading = { session: sessionID, events: new Array<OrbitEvent>() }
+    const loading = { session: sessionID, events: kept ?? new Array<OrbitEvent>() }
     this.loading = loading
     // The button makes no claim until the server names the opened session's mode, which is read beside the history: the
     // chat's own menu before a session is not this session's (class 8).
     this.emit({ type: "mode", view: "reading" })
     const reading = this.readMode(sessionID)
-    const loaded = await Promise.all([this.client.session.get({ sessionID }), this.history(sessionID)]).then(
+    // Each read has the read limit, so a history that does not come is a load that failed, with its retry (class 7).
+    const loaded = await Promise.all([
+      this.client.session.get({ sessionID }, this.limit("read")),
+      this.history(sessionID),
+    ]).then(
       (found) => ({ found }),
       (error: unknown) => ({ error }),
     )
     await reading
     // The chat started over or opened another session meanwhile: this load is not drawn.
     if (this.loading !== loading) return
-    this.loading = undefined
-    // A session whose history did not load is not open: the button shows the error, and its retry opens it again. The
-    // events that waited for it are dropped, and those that follow are not drawn on a view that has no history.
+    // A session whose history did not load is not open: the button shows the error, and its retry opens it again. Its
+    // events keep waiting for that retry, and nothing is sent to it meanwhile, since its reply could not be drawn. Its
+    // questions are read all the same.
     if ("error" in loaded) {
       this.unloaded = sessionID
+      this.emit({ type: "history", failed: true })
       this.showMode(sessionID, "failed")
+      await this.asks(sessionID)
       throw loaded.error
     }
+    this.loading = undefined
     const [session, messages] = loaded.found
     // A title is the model's, a plugin's or a client's: it is drawn on one line, written out (class 9).
     if (session.title) this.emit({ type: "title", title: plain(session.title) })
@@ -367,14 +388,63 @@ export class Controller {
     this.last = last
     this.carried = carried
     for (const event of loading.events.slice(read)) if (!drawn(messages, event, false)) this.handle(event)
+    await this.asks(sessionID)
   }
 
-  // Every message of a session, oldest first, a page at a time.
+  // Every message of a session, oldest first, a page at a time, each within the read limit.
   private async history(sessionID: string, cursor?: string): Promise<SessionMessageInfo[]> {
     // A cursor already carries the order of the page it came from.
-    const page = await this.client.message.list({ sessionID, limit: 200, ...(cursor ? { cursor } : { order: "asc" }) })
+    const page = await this.client.message.list(
+      { sessionID, limit: 200, ...(cursor ? { cursor } : { order: "asc" }) },
+      this.limit("read"),
+    )
     if (!page.cursor.next || page.data.length < 200) return page.data
     return [...page.data, ...(await this.history(sessionID, page.cursor.next))]
+  }
+
+  // The questions waiting for an answer in the session and its subagents, as the server lists them for the folder. No
+  // history holds them, and the stream may have brought them while the chat could not draw them, before a load that
+  // failed or while it was down. A question drawn already, answered or not, stays as it is drawn, and a form is asked
+  // once. A list that fails, answers late or is not a list costs one log line, and an entry that is not a question costs
+  // only itself (class 7). On a server not known to be new enough nothing is asked, as for every call that boots the
+  // folder's location.
+  private async asks(sessionID: string) {
+    if (!(await this.usable())) return
+    const location = { directory: this.directory }
+    const [requests, forms] = await Promise.all([
+      this.waiting("permission requests", this.client.permission.request.list({ location }, this.limit("read"))),
+      this.waiting("forms", this.client.form.list({ location }, this.limit("read"))),
+    ])
+    const mine = async <T extends { readonly sessionID: string }>(list: ReadonlyArray<T>) => {
+      const owned = await Promise.all(list.map((entry) => this.belongs(entry.sessionID)))
+      return list.filter((_, index) => owned[index])
+    }
+    const [asked, posed] = await Promise.all([mine(requests.filter(isRequest)), mine(forms.filter(isForm))])
+    // The chat started over or opened another session meanwhile: these are not its questions.
+    if (this.session !== sessionID) return
+    for (const request of asked) if (!this.items.has(request.id)) this.update(permissionItem(request))
+    for (const form of posed) this.askForm(form)
+  }
+
+  // The entries of a pending list, or none, with one log line, when it fails, answers late or is not a list.
+  private async waiting(what: string, list: Promise<unknown>): Promise<ReadonlyArray<unknown>> {
+    const answer = await list.then(
+      (value): { readonly data: ReadonlyArray<unknown> } | { readonly error: string } => {
+        const data: unknown = typeof value === "object" && value !== null && "data" in value ? value.data : undefined
+        return Array.isArray(data) ? { data } : { error: "the answer is not a list" }
+      },
+      (error: unknown) => ({ error: message(error) }),
+    )
+    if ("data" in answer) return answer.data
+    this.emit({ type: "log", text: `could not read the pending ${what}: ${answer.error}` })
+    return []
+  }
+
+  // Hands a form on to be asked, once.
+  private askForm(form: Extract<OrbitEvent, { type: "form.created" }>["data"]["form"]) {
+    if (this.forms.has(form.id)) return
+    this.forms.add(form.id)
+    this.emit({ type: "form", form: formRequest(form) })
   }
 
   /**
@@ -382,6 +452,16 @@ export class Controller {
    * trusting the folder is asked here, before a session exists and before the model is asked anything.
    */
   async send(text: string, context?: string, shown?: string, editor?: PromptEditorContext) {
+    // A session whose history did not load could not draw the reply, so nothing is sent to it until a retry loads it.
+    if (this.session !== undefined && this.unloaded === this.session)
+      return this.update({
+        type: "note",
+        id: `history:${crypto.randomUUID()}`,
+        text:
+          "This session's history did not load, so the message was not sent: its reply could not be shown. Click “Mode not read ↻” to load the session again, then send it again: " +
+          JSON.stringify(text),
+        tone: "error",
+      })
     await this.gate()
     // A server older than workspace trust applies the folder's hooks and servers without asking, and one that has not
     // answered may be such a server, so nothing is sent to either.
@@ -619,6 +699,7 @@ export class Controller {
     this.shifts++
     this.session = undefined
     this.chosen = undefined
+    if (this.unloaded !== undefined) this.emit({ type: "history", failed: false })
     this.unloaded = undefined
     this.loading = undefined
     this.items.clear()
@@ -1052,13 +1133,14 @@ export class Controller {
       if (!sessionID || !(await this.belongs(sessionID))) continue
       // Subagents' own work stays in their sessions, as it does for the model; their permission requests and
       // questions still need an answer here.
-      if (sessionID !== this.session && !event.type.startsWith("permission.") && event.type !== "form.created") continue
-      if (this.loading) {
-        this.loading.events.push(event)
+      const question = event.type.startsWith("permission.") || event.type.startsWith("form.")
+      if (sessionID !== this.session && !question) continue
+      // The session's other events wait while its history loads, and after it failed until a retry loads it. A question
+      // is drawn at once whatever the history does, since no history holds it.
+      if (this.loading && !question) {
+        if (this.loading.events.push(event) > heldEvents) this.loading.events.shift()
         continue
       }
-      // A session whose history did not load has no view for its messages to go on in; a retry draws them.
-      if (sessionID === this.unloaded && messageEvents.has(event.type)) continue
       this.handle(event)
     }
   }
@@ -1159,7 +1241,12 @@ export class Controller {
         this.update(permissionItem(event.data))
         return
       case "form.created":
-        this.emit({ type: "form", form: formRequest(event.data.form) })
+        this.askForm(event.data.form)
+        return
+      // A form answered or dismissed anywhere is not asked again when a pending list read before that still names it.
+      case "form.replied":
+      case "form.cancelled":
+        this.forms.add(event.data.id)
         return
       case "permission.replied": {
         const current = this.items.get(event.data.requestID)
@@ -1283,6 +1370,8 @@ export class Controller {
   private async reread() {
     const sessionID = this.session
     if (!sessionID) return
+    // A question asked while the stream was down came in the gap too.
+    void this.asks(sessionID)
     const at = this.shifts
     // The client does not decode the answer, so its shape is checked here: anything but a map of the running sessions
     // says nothing about the run (class 7).
@@ -1448,6 +1537,50 @@ export function permissionItem(request: {
     // The mode the server asked in; a server older than modes does not send it.
     ...(mode && { mode }),
   }
+}
+
+// A permission request from a pending list, checked where it enters, for what its card reads (class 7).
+function isRequest(entry: unknown): entry is Parameters<typeof permissionItem>[0] {
+  if (typeof entry !== "object" || entry === null) return false
+  const value = entry as Record<string, unknown>
+  return (
+    typeof value.id === "string" &&
+    typeof value.sessionID === "string" &&
+    typeof value.action === "string" &&
+    Array.isArray(value.resources) &&
+    value.resources.every((resource) => typeof resource === "string") &&
+    (value.save === undefined || Array.isArray(value.save)) &&
+    (value.metadata === undefined || (typeof value.metadata === "object" && value.metadata !== null))
+  )
+}
+
+// A form from a pending list, checked where it enters, for what `formRequest` reads (class 7).
+function isForm(entry: unknown): entry is Parameters<typeof formRequest>[0] {
+  if (typeof entry !== "object" || entry === null) return false
+  const value = entry as Record<string, unknown>
+  const text = (item: unknown) => item === undefined || typeof item === "string"
+  return (
+    typeof value.id === "string" &&
+    typeof value.sessionID === "string" &&
+    typeof value.title === "string" &&
+    Array.isArray(value.fields) &&
+    value.fields.every((field: unknown) => {
+      if (typeof field !== "object" || field === null) return false
+      const item = field as Record<string, unknown>
+      if (typeof item.key !== "string" || !text(item.title) || !text(item.description)) return false
+      if (item.options === undefined) return true
+      return (
+        Array.isArray(item.options) &&
+        item.options.every(
+          (option: unknown) =>
+            typeof option === "object" &&
+            option !== null &&
+            typeof (option as Record<string, unknown>).label === "string" &&
+            text((option as Record<string, unknown>).description),
+        )
+      )
+    })
+  )
 }
 
 // The files of a request or a result. Each entry is checked here, where it enters, and one that is malformed costs only

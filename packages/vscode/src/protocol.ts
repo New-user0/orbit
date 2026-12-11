@@ -196,6 +196,8 @@ export type ToView =
   | { readonly type: "busy"; readonly busy: boolean }
   /** The event stream dropped (`lost`) or connected again after it had dropped (`open`). */
   | { readonly type: "connection"; readonly state: "lost" | "open" }
+  /** The session's history did not load (`failed`): nothing is sent to it until a retry loads it. */
+  | { readonly type: "history"; readonly failed: boolean }
   | { readonly type: "reset" }
   | { readonly type: "models"; readonly models: ReadonlyArray<Model>; readonly selected?: string }
   | { readonly type: "status"; readonly text: string }

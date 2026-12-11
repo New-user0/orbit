@@ -82,13 +82,14 @@ class Node {
 }
 
 const listeners: ((event: { data: unknown }) => void)[] = []
+const posted: unknown[] = []
 const body = new Node("body")
 const saved = { setInterval: globalThis.setInterval }
 const timers: ReturnType<typeof setInterval>[] = []
 
 beforeAll(async () => {
   Object.assign(globalThis, {
-    acquireVsCodeApi: () => ({ postMessage: () => {} }),
+    acquireVsCodeApi: () => ({ postMessage: (message: unknown) => void posted.push(message) }),
     document: {
       body,
       getElementById: () => null,
@@ -173,4 +174,29 @@ test("a lost connection is shown in the chat until it is open again", () => {
   expect(drawn(line)).toBe(true)
   deliver({ type: "connection", state: "open" })
   expect(drawn(line)).toBe(false)
+})
+
+// Round 6: while the session's history is not loaded the composer says why it sends nothing, its send button is
+// disabled, and Enter keeps the text in the field and sends nothing; once the history loads it sends again. Mutations:
+// leave the line out of the paint, and the composer says nothing; drop the check in `submit`, and the message goes.
+test("a session whose history did not load is sent nothing from the composer, which says why", () => {
+  const line =
+    "This session's history did not load, so nothing can be sent to it. Click “Mode not read ↻” to load it again."
+  const input = all(body).find((node) => node.tag === "textarea") as (Node & { value: string }) | undefined
+  const button = all(body).find((node) => node.title === "Send")
+  if (!input || !button) throw new Error("The webview drew no composer")
+  const enter = () => input.handlers.get("keydown")?.({ key: "Enter", shiftKey: false, preventDefault() {} })
+  deliver({ type: "history", failed: true })
+  expect(drawn(line)).toBe(true)
+  expect(button.disabled).toBe(true)
+  posted.length = 0
+  input.value = "hello"
+  enter()
+  expect(posted).toEqual([])
+  expect(input.value).toBe("hello")
+  deliver({ type: "history", failed: false })
+  expect(drawn(line)).toBe(false)
+  expect(button.disabled).toBe(false)
+  enter()
+  expect(posted).toEqual([{ type: "send", text: "hello", file: false, problems: false }])
 })
