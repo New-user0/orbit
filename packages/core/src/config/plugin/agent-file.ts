@@ -10,6 +10,7 @@ import { AbsolutePath } from "../../schema.js"
 import { ConfigAgentV1 } from "../../v1/config/agent.js"
 import { ConfigMigrateV1 } from "../../v1/config/migrate.js"
 import { LinkShare } from "@orbit/util/link-share"
+import { plain } from "@orbit/util/plain"
 import { ConfigMarkdown } from "../markdown.js"
 import { ConfigPermissionLists } from "../permission-lists.js"
 import { LegacyAgent } from "../legacy-agent.js"
@@ -47,10 +48,11 @@ export const load = Effect.fn("AgentFile.load")(function* (
     ),
   )
   const results = decoded.filter((result) => result !== undefined)
-  // One line per field or file that was dropped; the rest of the file still defines its agent.
+  // One line per field or file that was dropped; the rest of the file still defines its agent. A note names the file, and
+  // may name the agent, a key or a value, all of which the clone chose, so it is written out on one line (class 9).
   yield* Effect.forEach(
     results.flatMap((result) => result.notes).filter((note) => !reported.has(note)),
-    (note) => Effect.sync(() => reported.add(note)).pipe(Effect.andThen(Effect.logWarning(note))),
+    (note) => Effect.sync(() => reported.add(note)).pipe(Effect.andThen(Effect.logWarning(plain(note)))),
   )
   return results.flatMap((result) => (result.document === undefined ? [] : [result.document]))
 })

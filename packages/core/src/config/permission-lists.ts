@@ -3,7 +3,7 @@ export * as ConfigPermissionLists from "./permission-lists.js"
 import { isRecord } from "@orbit/ai/utils/record"
 import type { Permission } from "@orbit/schema/permission"
 import { PermissionRule } from "@orbit/schema/permission-rule"
-import { plain } from "@orbit/util/plain"
+import { plain, plainPath } from "@orbit/util/plain"
 import { PermissionNative } from "../permission/native.js"
 
 /** A problem with one entry, in the shape `ConfigNormalize` reports. */
@@ -27,8 +27,9 @@ export const isLists = (value: unknown): value is Record<string, unknown> => isR
  * The rules of a `permissions` object of `allow`, `ask` and `deny` lists of rule strings, in the native syntax. Each entry
  * is checked on its own: one that is not a string, does not parse or has a problem (`PermissionNative.problems`) is
  * reported once at its own path, with its value written out, and costs only itself; a list that is not an array is
- * reported at its key, and the other lists still load. The survivors come out as `PermissionRule.toRuleset` orders them,
- * with an origin of `source` that the loader replaces with the document's own, keeping `syntax: "native"`.
+ * reported at its key, and the other lists still load. A key in a report's path is written out as `plainPath` writes it.
+ * The survivors come out as `PermissionRule.toRuleset` orders them, with an origin of `source` that the loader replaces
+ * with the document's own, keeping `syntax: "native"`.
  */
 export function rules(
   lists: Record<string, unknown>,
@@ -37,7 +38,9 @@ export function rules(
 ): Permission.Rule[] {
   const kept = Object.fromEntries(
     Object.entries(lists).flatMap(([key, list]) => {
-      const at = [...path, key]
+      // A key is the document's own text and reaches the report's path, so one this module does not take is written out
+      // (class 9), and a key with a space at its end is not shown as the list it resembles.
+      const at = [...path, plainPath(key)]
       const effect = PermissionRule.effects.find((item) => item === key)
       if (effect === undefined) {
         const orbit = renamed[key]

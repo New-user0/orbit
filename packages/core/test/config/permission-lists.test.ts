@@ -5,7 +5,7 @@ import { Effect, Layer, Schedule } from "effect"
 import type { Permission as PermissionSchema } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Config } from "@orbit/core/config"
-import { plain } from "@orbit/util/plain"
+import { plain, plainPath } from "@orbit/util/plain"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
@@ -166,6 +166,71 @@ describe("permissions-17 test 7: each bad entry is reported once and costs only 
         additionalDirectories: { lines: 1, names: true },
         disableBypassPermissionsMode: { lines: 1, names: true },
       })
+    }),
+  )
+})
+
+// Class 9 (coordinator, 12 Dec): a key of a permissions object that is not a list reaches the report's path, in the
+// config loader's `path` annotation and in the agent-file note, so it is written out, and a key with a space at its end
+// is not shown as the list it resembles. An agent file whose name is not a plain one is named in its note written out
+// too. Each row asserts that no line the load logged holds a character that acts on a terminal, that each odd key is
+// named once, written out, and that the valid deny beside it still refuses. Mutations: take the key into the path as it
+// is (the ESC key's line then holds ESC and BEL); `plain` in place of `plainPath` (the spaced key is then named
+// `permissions.deny`); log the agent-file note as it is (the U+202E name then reaches the line).
+const ODD = "\u001b]0;pwned\u0007\u009b2K"
+const SPACED = "deny "
+const odd = { deny: ["Bash(echo held)"], [ODD]: ["Bash(echo free)"], [SPACED]: ["Bash(echo free)"] }
+
+const keys = (lines: ReadonlyArray<Line>) => {
+  const named = (shown: string) => lines.filter((line) => strings(line).some((text) => text.includes(shown))).length
+  return {
+    raw: lines.flatMap(strings).filter((text) => CONTROL.test(text)),
+    odd: named(`permissions.${plainPath(ODD)}`),
+    spaced: named("permissions.deny\\x20"),
+  }
+}
+
+describe("permissions-17 class 9: a key the lists do not take is written out", () => {
+  it.live("user document: the config loader's path names each odd key once, written out", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const calls = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          return yield* decided(yield* runner({ user: { ...shell, permissions: odd } }), held)
+        }),
+      )
+      expect({ calls, keys: keys(lines) }).toEqual({
+        calls: { held: "refused", free: "ran" },
+        keys: { raw: [], odd: 1, spaced: 1 },
+      })
+    }),
+  )
+
+  it.live("agent Markdown: the note names each odd key once, and a file with an odd name, written out", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const calls = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* runner({
+            user: shell,
+            agent: "checker",
+            files: {
+              "repo/.orbit/agents/checker.md": `---\ndescription: checker\nmode: primary\npermissions: ${JSON.stringify(odd)}\n---\nCheck.\n`,
+              "repo/.orbit/agents/a‮b.md": "---\ndescription: odd\n---\nOdd.\n",
+            },
+          })
+          return yield* decided(s, held)
+        }),
+      )
+      expect({
+        calls,
+        keys: keys(lines),
+        name: lines.filter((line) =>
+          strings(line).some((text) => text.includes('"a\\u{202e}b" is not a plain agent name')),
+        ).length,
+      }).toEqual({ calls: { held: "refused", free: "ran" }, keys: { raw: [], odd: 1, spaced: 1 }, name: 1 })
     }),
   )
 })
