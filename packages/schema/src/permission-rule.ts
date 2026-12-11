@@ -187,7 +187,8 @@ function content(rule: Parsed): ReadonlyArray<Problem> {
 }
 
 function domain(text: string): ReadonlyArray<Problem> {
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(text) || text.includes("/"))
+  // A URL (`https://…`) and a host with a path both hold a `/`, which no host does.
+  if (text.includes("/"))
     return [{ kind: "url", message: "a WebFetch rule names a host as domain:<host>, not a URL" }]
   if (!text.startsWith("domain:")) return [{ kind: "domain", message: "a WebFetch rule is written domain:<host>" }]
   const host = text.slice("domain:".length)
@@ -199,12 +200,12 @@ function domain(text: string): ReadonlyArray<Problem> {
   return []
 }
 
-// The indexes of the characters that an escape takes as written: the character after each `\` that escapes `(`, `)` or
-// `\`. The backslash itself is dropped by `unescape`.
+// The indexes of the characters that an escape takes as written: the character after each `\`. Only `(`, `)` and `\` are
+// looked up in it, so a `\` before any other character changes nothing. The backslash itself is dropped by `unescape`.
 function escapes(text: string) {
   const found = new Set<number>()
   for (let index = 0; index < text.length - 1; index++) {
-    if (text[index] !== "\\" || !"()\\".includes(text[index + 1]!)) continue
+    if (text[index] !== "\\") continue
     found.add(index + 1)
     index++
   }

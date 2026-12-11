@@ -987,9 +987,12 @@ describe("ConfigTrust.allows", () => {
 describe("permissions-17 test 10: an untrusted folder's lists keep only deny (§2.8, N13, class 8)", () => {
   // The object form of `permissions`, in an `orbit.json` at the top level and in `agents.<id>.permissions`, read by the
   // real config loader over a project that nothing trusts (`WorkspaceTrust.configured({ implicit: false })`, as
-  // `untrustedProject` builds it): the `deny` list survives and `allow` and `ask` are withheld under `permissions`.
-  // Control: the same folder trusted keeps every list. The agent file row is in `agent-entry-denies.test.ts`, which has
-  // the agent loader. Mutation: keep `ask` lists for untrusted folders (the ask rule then survives).
+  // `untrustedProject` builds it). Since trust-first the loader reads no document of that folder, so none of its lists
+  // applies (the first line); the document it reads once the folder is trusted, stamped as an untrusted folder's
+  // (`ConfigTrust.stamp`, the second line, which foreign settings go through), keeps the `deny` list and withholds
+  // `allow` and `ask` under `permissions` (§2.8). Control: the same folder trusted keeps every list. The agent file row is
+  // in `agent-entry-denies.test.ts`, which has the agent loader. Mutation: keep `ask` lists for untrusted folders (the
+  // ask rule then survives the stamp).
   const it = testEffect(Layer.empty)
   const lists = { allow: ["Bash(npm run *)"], ask: ["Bash(git push:*)"], deny: ["Bash(rm -rf *)"] }
 
@@ -1021,25 +1024,37 @@ describe("permissions-17 test 10: an untrusted folder's lists keep only deny (§
           ]),
         ),
       )
-      const project = entries.find((entry): entry is Document => entry.type === "document" && entry.scope === "project")
-      const effects = (rules: ReadonlyArray<{ readonly effect: string }> | undefined) =>
-        (rules ?? []).map((rule) => rule.effect).toSorted()
       return {
-        top: effects(project?.info.permissions),
-        agent: effects(project?.info.agents?.build?.permissions),
-        withheld: project?.withheld ?? [],
+        repo,
+        project: entries.find((entry): entry is Document => entry.type === "document" && entry.scope === "project"),
       }
     })
+  const listsOf = (project: Entry | undefined) => {
+    const document = project?.type === "document" ? project : undefined
+    const effects = (rules: ReadonlyArray<{ readonly effect: string }> | undefined) =>
+      (rules ?? []).map((rule) => rule.effect).toSorted()
+    return {
+      top: effects(document?.info.permissions),
+      agent: effects(document?.info.agents?.build?.permissions),
+      withheld: document?.withheld ?? [],
+    }
+  }
 
-  it.live("an untrusted folder's orbit.json and agents.<id>.permissions keep only the deny list", () =>
+  it.live("an untrusted folder's orbit.json loads no list, and stamped as untrusted it keeps only the deny list", () =>
     Effect.gen(function* () {
-      expect(yield* load(false)).toEqual({ top: ["deny"], agent: ["deny"], withheld: ["permissions"] })
+      expect((yield* load(false)).project).toBeUndefined()
+      const trusted = yield* load(true)
+      expect(listsOf(ConfigTrust.stamp(trusted.project!, { roots: [trusted.repo], directory: trusted.repo }))).toEqual({
+        top: ["deny"],
+        agent: ["deny"],
+        withheld: ["permissions"],
+      })
     }),
   )
 
   it.live("control: the same folder trusted keeps every list", () =>
     Effect.gen(function* () {
-      expect(yield* load(true)).toEqual({
+      expect(listsOf((yield* load(true)).project)).toEqual({
         top: ["allow", "ask", "deny"],
         agent: ["allow", "ask", "deny"],
         withheld: [],

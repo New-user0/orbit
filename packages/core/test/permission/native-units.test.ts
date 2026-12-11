@@ -62,6 +62,20 @@ describe("PermissionMatch.last: the PowerShell family", () => {
   })
 })
 
+describe("PermissionMatch.last: a Bash pattern with parts between its stars", () => {
+  // Each part between two stars is found in order after the part before it; once one is missing the rest are not looked
+  // for. Mutations: look each middle part up from the start of the command (the out-of-order row then matches); keep
+  // looking after a part is missing (the row with `--force` but no `origin` then goes on to `to`, past the end of what it found).
+  test("the middle parts are found in order, and a missing one fails the rule", () => {
+    const rules = [native("Bash", "git * --force * origin * to * main", "deny")]
+    expect({
+      inOrder: effect("Bash", "git push --force x origin y to z main", rules),
+      outOfOrder: effect("Bash", "git push origin --force to main", rules),
+      missing: effect("Bash", "git push --force to main", rules),
+    }).toEqual({ inOrder: "deny", outOfOrder: "none", missing: "none" })
+  })
+})
+
 describe("PermissionMatch.names: the MCP identity", () => {
   // `mcp__server__*` is the whole server, `mcp__server__tool` one tool, and neither names a call without an identity.
   // Mutation: compare the tool part when the rule names none (the `*` row then misses).

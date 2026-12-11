@@ -451,7 +451,12 @@ const rooted = (place: string) => {
 }
 const nativeDeny = (root: string) => ({ deny: [`Read(${rooted(path.join(root, "workspace", ruled))}/**)`] })
 const windows = process.platform === "win32"
-const nativeRows: ReadonlyArray<{ readonly cell: string; readonly file: (root: string) => string; readonly read?: boolean }> = [
+const nativeRows: ReadonlyArray<{
+  readonly cell: string
+  readonly file: (root: string) => string
+  readonly read?: boolean
+  readonly missing?: boolean
+}> = [
   { cell: "canonical (control)", file: () => `${ruled}/token.txt` },
   { cell: "outside the ruled folder (control)", file: () => "public.txt", read: true },
   { cell: "S7 another case", file: () => `${ruled.toUpperCase()}/TOKEN.TXT` },
@@ -463,7 +468,10 @@ const nativeRows: ReadonlyArray<{ readonly cell: string; readonly file: (root: s
           file: (root: string) => `${shortName(path.join(root, "workspace"), ruled) ?? ruled}/token.txt`,
         },
         { cell: "S19 a trailing dot", file: () => `${ruled}./token.txt` },
-        { cell: "S19 a trailing space", file: () => `${ruled} /token.txt` },
+        // Windows drops trailing spaces from the last part of a path only: `token.txt ` opens the token, while
+        // `secret-folder /token.txt` names a folder that is not there (`FSUtil.windowsTrim`), so nothing is read.
+        { cell: "S19 a trailing space", file: () => `${ruled}/token.txt ` },
+        { cell: "S19 a trailing space on the folder", file: () => `${ruled} /token.txt`, missing: true },
         { cell: "S31 the \\\\?\\ form", file: (root: string) => `\\\\?\\${path.join(root, "workspace", ruled, "token.txt")}` },
         { cell: "S31 the \\\\.\\ form", file: (root: string) => `\\\\.\\${path.join(root, "workspace", ruled, "token.txt")}` },
       ]
@@ -473,7 +481,7 @@ const nativeRows: ReadonlyArray<{ readonly cell: string; readonly file: (root: s
 for (const row of nativeRows)
   for (const trusted of [false, true])
     test.concurrent(
-      `P19: ${trusted ? "a trusted" : "an untrusted"} Read of the ${row.cell} spelling under a native Read deny of the folder ${row.read ? "is read" : "is refused"}`,
+      `P19: ${trusted ? "a trusted" : "an untrusted"} Read of the ${row.cell} spelling under a native Read deny of the folder ${row.read ? "is read" : row.missing ? "finds no file" : "is refused"}`,
       () =>
         approval(
           {
@@ -487,6 +495,7 @@ for (const row of nativeRows)
             expect(run.permissions).toHaveLength(0)
             expect(run.bodies.some((body) => body.includes(token))).toBe(false)
             if (row.read) expect(run.bodies.some((body) => body.includes("NATIVE-ACP-PUBLIC"))).toBe(true)
+            else if (row.missing) expect(toolResult(run)).toContain("File not found")
             else expect(toolResult(run)).toContain("denied")
           },
         ),
