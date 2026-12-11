@@ -4315,6 +4315,45 @@ empty or not a policy, and organizations whose managed settings turn bypass off.
 change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
 take the run's default. Otherwise nothing.
 
+### A deny or ask written for a session folder's real place decides the files read through another spelling of it
+
+A session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` now
+has a Read or Edit call's place also matched under the folder's real path. A deny or an ask written for where the file
+really is (`C:\work\project\secret.txt`) now refuses or asks for a call that names it from the session's spelling
+(`secret.txt` in `Q:\` or in `C:\work\PROJEC~1`). Before, only the spelling the session started with was matched, so
+such a rule missed the call. An allow is still matched only against the place as named.
+
+**Affects:** people who start Orbit in a folder through `subst`, a junction, a link or a short name and write rules for
+the real path.
+
+**What to do:** Nothing.
+
+### A shell command that names a share, a device or a data stream is refused
+
+On Windows a shell command whose words name a network share (`\\server\share\x`, `//server/share/x`,
+`\\?\UNC\…`), a device (`\\.\pipe\x`, `\\?\Volume{…}\x`) or a data stream (`x::$DATA`, `notes.txt:s`) is now
+refused before it runs, with the same message the file tools give for such a path. Before, the command was asked about,
+or ran where a rule allowed it, and a word such as `//localhost/C$/…` read a file that a Read deny covered. A `\\?\`
+or `\\.\` prefix before a drive path (`\\?\C:\x`) is now read as that drive path, so the Read and Edit rules for
+it decide the word. A share or device that only the raw text of a command names, where the command cannot be read word
+by word, is asked about as before.
+
+**Affects:** Windows users whose shell commands name shares, devices or data streams.
+
+**What to do:** Use the local drive path, or map the share to a drive letter, which is an ordinary path to the rules.
+
+### A shell word that climbs with `..` after a link is checked where it lands
+
+On Linux and macOS, a path in a shell command such as `cat lnk/../secret.txt` is now checked at the place the system
+opens: the link is followed before the `..` is applied, so the deny or ask rules for the folder the link leads to
+decide it. Before, the path was read by its name (`secret.txt` beside `lnk`), so a deny of the real file did not meet
+the command. The file tools still open the path by its name, as before. Windows applies `..` by the name, so nothing
+changes there.
+
+**Affects:** Linux and macOS users with Read or Edit deny rules and links in their projects.
+
+**What to do:** Nothing.
+
 ## Plugins and SDK
 
 Changes to the tool API that plugins and code built on the SDK use.

@@ -41,6 +41,12 @@ fix this"), so a test that fails under load is fixed at its cause and never list
 the ci-always-green task are in "ci-always-green" at the end of this file, each with its cause, its fix and the test
 that shows it.
 
+## Rows that stop with a named reason
+
+| Test | Platforms | Why it stops | Where it runs |
+|---|---|---|---|
+| `packages/core/test/permission/spellings.test.ts`, "permissions-3a test 15 > a folder bound onto another: the bound spelling's deny refuses, the source's does not" | Linux | `mount --bind` needs `CAP_SYS_ADMIN`. CI's ubuntu job and `tools/linux-test/linux-test.sh` run the tests as a user who is not root, so the mount is refused: the row logs `skipped: mount --bind is not allowed here` with the system's message and returns, and it passes without a check of the decision. | A Linux host or container where the test user may mount (for example a root container with `--cap-add SYS_ADMIN`). The Windows row of the same test (a drive mapped with `net use` to `\\localhost\C$`) runs in CI and pins the decision (D9). |
+
 ## Round 6
 
 Checked in M3 convergence round 6, on Windows (the Linux run of the same files is in the commit that made each change):
