@@ -375,21 +375,12 @@ describe("Permission", () => {
     Effect.gen(function* () {
       yield* setup()
       const saved = yield* PermissionSaved.Service
-      yield* saved.add({
-        projectID: Project.ID.global,
-        action: "bash",
-        resources: ["env *", "ls *", "FOO=1 PATH=. ls"],
-      })
+      yield* saved.add({ projectID: Project.ID.global, action: "bash", resources: ["env *", "ls *", "FOO=1 PATH=. ls"] })
       const service = yield* Permission.Service
       // Controls: the wildcard grants still lift commands that do not steer, and the exact text lifts itself.
       expect((yield* service.ask(assertion({ action: "bash", resources: ["env A=1 ls"] }))).effect).toBe("allow")
       expect((yield* service.ask(assertion({ action: "bash", resources: ["FOO=1 PATH=. ls"] }))).effect).toBe("allow")
-      for (const [index, resource] of [
-        "env PATH=. ls",
-        "env -i A=1 ls",
-        "FOO=1 PATH=./b ls",
-        "env LD_PRELOAD=./x.so ls",
-      ].entries()) {
+      for (const [index, resource] of ["env PATH=. ls", "env -i A=1 ls", "FOO=1 PATH=./b ls", "env LD_PRELOAD=./x.so ls"].entries()) {
         const asked = yield* service.ask(
           assertion({ id: Permission.ID.create(`per_steer${index}`), action: "bash", resources: [resource] }),
         )
@@ -1469,8 +1460,7 @@ describe("Permission under managed settings", () => {
     },
     {
       name: "a session ask rule",
-      arrange: () =>
-        setup().pipe(Effect.andThen(sessionRules([{ action: "Read", resource: "secrets/*", effect: "ask" }]))),
+      arrange: () => setup().pipe(Effect.andThen(sessionRules([{ action: "Read", resource: "secrets/*", effect: "ask" }]))),
       resources: ["secrets/key"],
       effect: "ask",
     },
@@ -1534,35 +1524,37 @@ describe("Permission under managed settings", () => {
       effect: "ask",
     },
   ])
-    it.effect(
-      `a managed external_directory allow over the production defaults and ${row.name} gives ${row.effect}`,
-      () =>
-        Effect.gen(function* () {
-          yield* setup()
-          const agents = yield* Agent.Service
-          yield* agents.transform((editor) => {
+    it.effect(`a managed external_directory allow over the production defaults and ${row.name} gives ${row.effect}`, () =>
+      Effect.gen(function* () {
+        yield* setup()
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          {
             // `setup` emptied the agent's rules; a new agent starts from the production defaults.
             editor.remove(Agent.ID.make("test"))
             editor.update(Agent.ID.make("test"), (agent) => {
               agent.permissions.push(...row.extra)
             })
-          })
-          yield* managed({ rules: [{ action: "external_directory", resource: "/shared/*", effect: "allow" }] })
-          const service = yield* Permission.Service
-          expect(yield* service.ask(outsideFile())).toMatchObject({ effect: row.effect })
-          // A place the managed rule does not name stays a question.
-          expect(yield* service.ask(outsideFile("/elsewhere/x.txt"))).toMatchObject({ effect: "ask" })
-        }),
+          },
+        )
+        yield* managed({ rules: [{ action: "external_directory", resource: "/shared/*", effect: "allow" }] })
+        const service = yield* Permission.Service
+        expect(yield* service.ask(outsideFile())).toMatchObject({ effect: row.effect })
+        // A place the managed rule does not name stays a question.
+        expect(yield* service.ask(outsideFile("/elsewhere/x.txt"))).toMatchObject({ effect: "ask" })
+      }),
     )
 
   it.effect("a managed external_directory allow does not lift a place that a link leads out to, nor a .env ask", () =>
     Effect.gen(function* () {
       yield* setup()
       const agents = yield* Agent.Service
-      yield* agents.transform((editor) => {
-        editor.remove(Agent.ID.make("test"))
-        editor.update(Agent.ID.make("test"), () => {})
-      })
+      yield* agents.transform((editor) =>
+        {
+          editor.remove(Agent.ID.make("test"))
+          editor.update(Agent.ID.make("test"), () => {})
+        },
+      )
       yield* managed({
         rules: [
           { action: "external_directory", resource: "/shared/*", effect: "allow" },
@@ -1571,9 +1563,7 @@ describe("Permission under managed settings", () => {
       })
       const service = yield* Permission.Service
       expect(
-        yield* service.ask(
-          assertion({ ...next(), action: "external_directory", resources: ["/shared/*"], escaped: ["/shared/*"] }),
-        ),
+        yield* service.ask(assertion({ ...next(), action: "external_directory", resources: ["/shared/*"], escaped: ["/shared/*"] })),
       ).toMatchObject({ effect: "ask" })
       expect(yield* service.ask(read(["prod.env"]))).toMatchObject({ effect: "ask" })
     }),
@@ -1808,9 +1798,9 @@ describe("Permission under managed settings", () => {
           { action: "Edit", resource: `${sessionDirectory.replaceAll("\\", "/")}/.orbit/plans/*`, effect: "allow" },
         ])
         const service = yield* Permission.Service
-        expect(yield* service.ask(assertion({ ...next(), action: "Edit", resources: [row.resource] }))).toMatchObject({
-          effect: row.effect,
-        })
+        expect(
+          yield* service.ask(assertion({ ...next(), action: "Edit", resources: [row.resource] })),
+        ).toMatchObject({ effect: row.effect })
       }),
     )
 
@@ -1994,19 +1984,9 @@ describe("Permission under managed network settings", () => {
     ["an IPv4 entry and its compatible spelling", "203.0.113.5", "http://[::203.0.113.5]/", true],
     ["an IPv4 entry and its translated spelling", "203.0.113.5", "http://[::ffff:0:203.0.113.5]/", true],
     ["an IPv4 entry and its NAT64 spelling", "203.0.113.5", "http://[64:ff9b::203.0.113.5]/", true],
-    [
-      "an IPv4 entry and the shorthand of its mapped spelling",
-      "203.0.113.5",
-      "http://[0:0:0:0:0:ffff:cb00:7105]/",
-      true,
-    ],
+    ["an IPv4 entry and the shorthand of its mapped spelling", "203.0.113.5", "http://[0:0:0:0:0:ffff:cb00:7105]/", true],
     ["a mapped entry and the dotted URL", ManagedNetwork.pattern("[::ffff:203.0.113.5]")!, "http://203.0.113.5/", true],
-    [
-      "a NAT64 entry and the mapped URL",
-      ManagedNetwork.pattern("[64:ff9b::203.0.113.5]")!,
-      "http://[::ffff:203.0.113.5]/",
-      true,
-    ],
+    ["a NAT64 entry and the mapped URL", ManagedNetwork.pattern("[64:ff9b::203.0.113.5]")!, "http://[::ffff:203.0.113.5]/", true],
     ["an IPv4 entry does not cover another address mapped", "203.0.113.5", "http://[::ffff:203.0.113.6]/", false],
     ["an IPv4 entry does not cover the address in a 6to4 prefix", "203.0.113.5", "http://[2002:cb00:7105::]/", false],
     ["the IPv6 loopback is no IPv4 address", "0.0.0.1", "http://[::1]/", false],
@@ -2120,9 +2100,7 @@ describe("Permission.denied", () => {
 
       yield* managed({ rules: [], restrictions: { network: { denied_domains: ["evil.example"] } } })
       expect(yield* service.denied(assertion({ action: "WebFetch", resources: ["https://evil.example/x"] }))).toBe(true)
-      expect(yield* service.denied(assertion({ action: "WebFetch", resources: ["https://fine.example/x"] }))).toBe(
-        false,
-      )
+      expect(yield* service.denied(assertion({ action: "WebFetch", resources: ["https://fine.example/x"] }))).toBe(false)
     }),
   )
 
