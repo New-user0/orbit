@@ -703,7 +703,12 @@ const toolLifecycleLayer = (endpoint: string) => {
       // The registry asks Permission before it runs the overlay tool, and nobody answers in this test. The rule check that
       // hides a denied tool is separate (`registry.snapshot` with a deny rule) and is still asserted.
       Permission.node.replace(
-        Layer.mock(Permission.Service, { close: Effect.void, denied: () => Effect.succeed(false), assert: () => Effect.void }),
+        Layer.mock(Permission.Service, {
+          close: Effect.void,
+          denied: () => Effect.succeed(false),
+          assert: () => Effect.void,
+          assertTool: () => Effect.succeed(false),
+        }),
       ),
     ],
   )

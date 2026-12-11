@@ -92,6 +92,9 @@ export const AssertInput = Schema.Struct({
   // rules of the action: Write, Patch and NotebookEdit ask as Edit and Workflow as Agent. Taken from the call that asks
   // (`CallTool`) when its action is the one the call's tool asks under. It stays off the public Request.
   tool: Schema.String.pipe(Schema.optional),
+  // Set on the questions of a call whose tool was asked about as a whole before it ran (`assertTool`): a native ask of
+  // that tool as a whole has had its answer, so it asks nothing more in the call. It stays off the public Request.
+  toolAsked: Schema.Boolean.pipe(Schema.optional),
   // The file an Edit or Write question is about, as the tool read it before asking (`text` without its byte order mark),
   // with the name and place its preview shows. Its presence makes the question revisable: a person may answer it once
   // with their own version, which the server diffs against `text` and hands back to the tool (class 8). It stays off the
@@ -130,12 +133,12 @@ export const CallTraits = Context.Reference<Traits | undefined>("@orbit/Permissi
 
 /**
  * The tool whose call is executing in this fiber, by its registry name, and the action it asks under (its `permission`
- * option, or its name), which the registry sets around the call. Outside a tool call it is `undefined`.
+ * option, or its name), which the registry sets around the call, and whether the call was asked about as a whole before
+ * the tool ran (`assertTool`). Outside a tool call it is `undefined`.
  */
-export const CallTool = Context.Reference<{ readonly name: string; readonly action: string } | undefined>(
-  "@orbit/Permission/CallTool",
-  { defaultValue: () => undefined },
-)
+export const CallTool = Context.Reference<
+  { readonly name: string; readonly action: string; readonly asked?: boolean } | undefined
+>("@orbit/Permission/CallTool", { defaultValue: () => undefined })
 
 /**
  * The working directories that accept-edits lets a call change files in, out of the folders given (the session folder
@@ -215,6 +218,11 @@ function steersProgram(action: string, resource: string) {
   return ToolNames.spellings(action).some((name) => name.toLowerCase() === "bash") && STEERING.test(resource)
 }
 
+/** A call of a tool that asks about its own calls, as `assertTool` takes it: the tool by its registry name. */
+export interface ToolInput extends Pick<AssertInput, "sessionID" | "agent" | "source" | "mcp"> {
+  readonly name: string
+}
+
 export interface Interface {
   readonly close: Effect.Effect<void>
   readonly ask: (input: AssertInput) => Effect.Effect<AskResult, SessionErrors.NotFoundError>
@@ -230,6 +238,13 @@ export interface Interface {
    * another is not seen here; `ask` and `assert` still run the hooks.
    */
   readonly check: (input: AssertInput) => Effect.Effect<Check, SessionErrors.NotFoundError>
+  /**
+   * Asks about a call of a tool that asks about its own calls (`Tool.Options.authorizes`) as a whole, under the tool's
+   * own name, when a native deny or ask of the whole tool names it; otherwise asks nothing. Answers whether it asked. The
+   * registry calls it before such a tool runs, so a whole-tool rule decides every call of the tool, whatever the tool
+   * asks itself.
+   */
+  readonly assertTool: (input: ToolInput) => Effect.Effect<boolean, Error | SessionErrors.NotFoundError>
   /**
    * Whether `check` denies the input by the rules: a deny of a list of rules, a policy, a managed denied domain or a
    * managed rule. A refusal of don't-ask mode is not one, and a closed service denies nothing here. A caller that must
@@ -315,6 +330,7 @@ interface Pending {
   readonly powershell?: AssertInput["powershell"]
   readonly mcp?: AssertInput["mcp"]
   readonly tool?: AssertInput["tool"]
+  readonly toolAsked?: AssertInput["toolAsked"]
   readonly original?: AssertInput["original"]
   readonly traits?: AssertInput["traits"]
   readonly fileEdit?: AssertInput["fileEdit"]
@@ -446,7 +462,7 @@ const layer = Layer.effect(
       folders: readonly MemoryTeam.Folder[],
       input: Pick<
         AssertInput,
-        "action" | "aliases" | "escaped" | "leads" | "shell" | "probe" | "powershell" | "mcp" | "tool"
+        "action" | "aliases" | "escaped" | "leads" | "shell" | "probe" | "powershell" | "mcp" | "tool" | "toolAsked"
       >,
       resource: string,
       lists: ReadonlyArray<Permission.Ruleset>,
@@ -583,7 +599,10 @@ const layer = Layer.effect(
     // the hooks and the rest.
     function managedRule(
       folders: readonly MemoryTeam.Folder[],
-      input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "tool">,
+      input: Pick<
+        AssertInput,
+        "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "tool" | "toolAsked"
+      >,
       resource: string,
       written: Permission.Ruleset,
     ) {
@@ -912,7 +931,7 @@ const layer = Layer.effect(
       if (input.tool !== undefined) return input
       const call = yield* CallTool
       if (call === undefined || ToolNames.canonical(call.action) !== ToolNames.canonical(input.action)) return input
-      return { ...input, tool: call.name }
+      return { ...input, tool: call.name, toolAsked: call.asked }
     })
 
     // A pending question as it was asked, for deciding it again.
@@ -926,6 +945,7 @@ const layer = Layer.effect(
       powershell: item.powershell,
       mcp: item.mcp,
       tool: item.tool,
+      toolAsked: item.toolAsked,
       traits: item.traits,
       fileEdit: item.fileEdit,
     })
@@ -937,18 +957,8 @@ const layer = Layer.effect(
     // The lists `check` decides with and the managed rules it ends in, one list here since only their denies count. The
     // shell tool runs in the session shell, so in PowerShell a native `PowerShell` deny names it, as it names its calls.
     const hidden = Effect.fn("Permission.hidden")(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
-      const powershell = ["powershell", "pwsh"].includes(
-        ShellSelect.name(yield* shells.resolve({ priority: "compat" })),
-      )
-      const current = managed.current()
-      const configuredRules = yield* configured(sessionID, agentID)
-      const ruled = PermissionMatch.hiddenBy([
-        ...configuredRules.lists,
-        [
-          ...current.rules,
-          ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
-        ],
-      ])
+      const powershell = yield* sessionPowerShell
+      const ruled = PermissionMatch.hiddenBy(yield* everyList(sessionID, agentID))
       // A configuration policy that refuses one agent or skill refuses its call at `check`'s policy stage, so the
       // listings leave it out too (class 8). Only a name is asked: a policy's last match for the tool as a whole (`*`)
       // would hide a tool a later statement allows part of, as a list's deny of `*` followed by an allow hides nothing.
@@ -956,6 +966,56 @@ const layer = Layer.effect(
         ruled(action, name, mcp, { ...facts, powershell }) ||
         (name !== undefined &&
           refusedByPolicy({ action, resources: [name] }) !== undefined)) satisfies PermissionMatch.Hidden
+    })
+
+    // Whether the session shell is PowerShell, which the shell tool runs its commands in.
+    const sessionPowerShell = Effect.map(shells.resolve({ priority: "compat" }), (shell) =>
+      ["powershell", "pwsh"].includes(ShellSelect.name(shell)),
+    )
+
+    // Every list of rules for the session and agent, and the managed rules with the managed rules for the agent as one.
+    const everyList = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
+      const current = managed.current()
+      const configuredRules = yield* configured(sessionID, agentID)
+      return [
+        ...configuredRules.lists,
+        [
+          ...current.rules,
+          ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
+        ],
+      ]
+    })
+
+    // A tool that asks about its own calls may ask under another action or ask nothing (LSP asks as Read, Execute asks
+    // nothing of its own), so a native rule that names it as a whole would decide none of its calls. When a native deny or
+    // ask of the whole tool names it in any list or the managed rules, its call is asked about under its own name before it
+    // runs, as the registry asks for a tool that does not ask for itself, and its own questions in the call are then not
+    // asked again by that rule (`toolAsked`). A tool's name is matched as `PermissionNative.names` matches it, by its
+    // registry name, its MCP server and tool, and for the shell, PowerShell in a PowerShell session.
+    const assertTool = Effect.fn("Permission.assertTool")(function* (input: ToolInput) {
+      const powershell = ToolNames.canonical(input.name) === ToolNames.tools.shell && (yield* sessionPowerShell)
+      const facts = { tool: input.name, mcp: input.mcp, powershell }
+      const named = (yield* everyList(input.sessionID, input.agent))
+        .flat()
+        .some(
+          (rule) =>
+            rule.origin?.syntax === "native" &&
+            rule.resource === "*" &&
+            rule.effect !== "allow" &&
+            PermissionMatch.names(input.name, rule, facts),
+        )
+      if (!named) return false
+      yield* assert({
+        sessionID: input.sessionID,
+        agent: input.agent,
+        source: input.source,
+        action: input.name,
+        ...facts,
+        resources: ["*"],
+        save: ["*"],
+        metadata: {},
+      })
+      return true
     })
 
     function request(input: AssertInput, result: Result): Request {
@@ -987,6 +1047,7 @@ const layer = Layer.effect(
         | "powershell"
         | "mcp"
         | "tool"
+        | "toolAsked"
         | "original"
         | "traits"
         | "fileEdit"
@@ -1005,6 +1066,7 @@ const layer = Layer.effect(
             powershell: input.powershell,
             mcp: input.mcp,
             tool: input.tool,
+            toolAsked: input.toolAsked,
             original: input.original,
             traits: input.traits,
             fileEdit: input.fileEdit,
@@ -1264,7 +1326,22 @@ const layer = Layer.effect(
       return pending.get(id)?.call
     })
 
-    return Service.of({ ask, assert, check, denied, allowed, hidden, consult, reply, get, forSession, list, callOf, close })
+    return Service.of({
+      ask,
+      assert,
+      assertTool,
+      check,
+      denied,
+      allowed,
+      hidden,
+      consult,
+      reply,
+      get,
+      forSession,
+      list,
+      callOf,
+      close,
+    })
   }),
 )
 
@@ -1294,6 +1371,6 @@ export const node = makeLocationNode({
 })
 
 // What a request says that a native rule may name beyond its action and resources (`PermissionMatch.Facts`).
-function factsOf(input: Pick<AssertInput, "powershell" | "mcp" | "tool">): PermissionMatch.Facts {
-  return { powershell: input.powershell, mcp: input.mcp, tool: input.tool }
+function factsOf(input: Pick<AssertInput, "powershell" | "mcp" | "tool" | "toolAsked">): PermissionMatch.Facts {
+  return { powershell: input.powershell, mcp: input.mcp, tool: input.tool, asked: input.toolAsked }
 }

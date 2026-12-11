@@ -29,6 +29,8 @@ export interface Facts {
   readonly powershell?: boolean
   /** The tool whose own question this is, by its registry name, when it asks under another action (Write as Edit). */
   readonly tool?: string
+  /** The call of `tool` was asked about as a whole before it ran (`Permission.assertTool`). */
+  readonly asked?: boolean
 }
 
 /** The families whose rules are path rules, by tool name. */

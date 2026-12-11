@@ -28,12 +28,15 @@ export const definition = (tool: Tool.Info<any, any>): ToolDefinition => ({
   ...(tool.output === undefined ? {} : { outputSchema: outputJsonSchema(tool.output) }),
 })
 
-/** The registry gate: asks about a call of a tool that does not ask for itself, or fails it. */
+/**
+ * The registry gate: asks about a call of a tool that does not ask for itself, or fails it, and answers whether it asked
+ * about the call of a tool that does as a whole (`Permission.assertTool`).
+ */
 export type Authorize = (
   tool: Tool.Info<any, any>,
   decoded: unknown,
   context: Tool.Context,
-) => Effect.Effect<void, unknown>
+) => Effect.Effect<boolean, unknown>
 
 /**
  * Runs a tool on raw input: decode it, resolve the traits of the call, let the tool refuse the call in `validate`, then
@@ -63,10 +66,17 @@ export const execute = (
       yield* tool
         .validate(decoded, resolved)
         .pipe(Effect.mapError((error: unknown) => toolError(error, Tool.ErrorCode.Validation)))
-    yield* authorize(tool, decoded, resolved).pipe(traits, Effect.mapError((error: unknown) => toolError(error)))
-    const result = yield* tool
-      .execute(decoded, resolved)
-      .pipe(traits, Effect.mapError((error: unknown) => toolError(error)))
+    const asked = yield* authorize(tool, decoded, resolved).pipe(
+      traits,
+      Effect.mapError((error: unknown) => toolError(error)),
+    )
+    // The tool's own questions are told that its call was asked about as a whole, so that ask is not put again.
+    const call = yield* Permission.CallTool
+    const result = yield* tool.execute(decoded, resolved).pipe(
+      traits,
+      Effect.provideService(Permission.CallTool, call === undefined || !asked ? call : { ...call, asked }),
+      Effect.mapError((error: unknown) => toolError(error)),
+    )
     const ran = result.input === undefined ? {} : { input: result.input }
     if (tool.output === undefined) {
       if ("output" in result) return yield* Effect.die("Tool result declared output without an output schema")

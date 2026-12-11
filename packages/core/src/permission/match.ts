@@ -65,7 +65,8 @@ export function last(
   const matched = (rule: Permission.Rule, index: number) => {
     if (!names(action, rule, facts)) return false
     if (rule.origin?.syntax === "native") {
-      if (rule.resource === "*") return true
+      // A call whose tool was asked about as a whole before it ran had its answer to a whole-tool ask of that tool.
+      if (rule.resource === "*") return !(rule.effect === "ask" && answered(rule, facts))
       if (PermissionNative.paths.has(rule.action)) return subjects.some((subject) => native(index, subject))
       return subjects.some((subject) => PermissionNative.content(rule, subject, facts))
     }
@@ -86,6 +87,12 @@ export function last(
     asked ??= PathRules.asked(rule)
   }
   return asked
+}
+
+// Whether the native `rule` names the tool of a call that was asked about as a whole before it ran: the tool by its own
+// name, not by the action it asks under (an Edit rule still decides Write's questions).
+function answered(rule: Permission.Rule, facts: Facts | undefined) {
+  return facts?.asked === true && facts.tool !== undefined && PermissionNative.names(rule, facts.tool, facts)
 }
 
 // A legacy rule's pattern against one subject. The `METHOD url` resource of a write is met only by a pattern that is `*`

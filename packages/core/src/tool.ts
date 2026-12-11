@@ -195,12 +195,21 @@ const layer = Layer.effect(
 
     // The registry gate, for every path that runs a tool: a direct call and a Code Mode inner call both pass through
     // `executeTool`. A tool that does not say it asks about the call itself is asked about here, on its permission action
-    // or its name, and a declaration that is missing or broken counts as not saying so.
-    const gate: Authorize = (tool, decoded, context) =>
-      ToolAuthorization.authorizesItself(tool, decoded).pipe(
+    // or its name, and a declaration that is missing or broken counts as not saying so. A tool that does ask for itself is
+    // asked about as a whole first when a native rule names the whole tool (`Permission.assertTool`), since what it asks
+    // itself may not be under its own name.
+    const gate: Authorize = (tool, decoded, context) => {
+      const source = { type: "tool" as const, messageID: context.messageID, id: context.id }
+      return ToolAuthorization.authorizesItself(tool, decoded).pipe(
         Effect.flatMap((authorizes) =>
           authorizes
-            ? Effect.void
+            ? permission.assertTool({
+                name: effectiveName(tool),
+                mcp: tool.options?.mcp,
+                sessionID: context.sessionID,
+                agent: context.agent,
+                source,
+              })
             : permission
                 .assert({
                   action: tool.options?.permission ?? effectiveName(tool),
@@ -209,19 +218,19 @@ const layer = Layer.effect(
                   metadata: {},
                   sessionID: context.sessionID,
                   agent: context.agent,
-                  source: { type: "tool", messageID: context.messageID, id: context.id },
+                  source,
                 })
-                .pipe(
-                  Effect.mapError(
-                    (error) =>
-                      new Tool.Error({
-                        message: error instanceof Permission.CorrectedError ? error.feedback : error.message,
-                        error,
-                      }),
-                  ),
-                ),
+                .pipe(Effect.as(false)),
+        ),
+        Effect.mapError(
+          (error) =>
+            new Tool.Error({
+              message: error instanceof Permission.CorrectedError ? error.feedback : error.message,
+              error,
+            }),
         ),
       )
+    }
 
     const executeTool = Effect.fn("Tool.execute")(function* (
       tool: Tool.Info,
