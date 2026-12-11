@@ -7,6 +7,7 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Layer } from "effect"
 import { FSUtil } from "../src/fs-util.js"
 import { xdgBase } from "../src/path.js"
+import { runProgram } from "../../core/test/fixture/run-program.js"
 import { shortPath } from "../../core/test/fixture/short-name.js"
 
 const windows = process.platform === "win32"
@@ -195,7 +196,7 @@ describe("FSUtil.Service.resolve", () => {
       const folder = path.join(root, "a-long-folder-name")
       await mkdir(folder)
       await Bun.write(path.join(folder, "a-long-file-name.txt"), "x")
-      expect([drive !== undefined, Bun.spawnSync(["subst", `${drive}:`, root]).exitCode]).toEqual([true, 0])
+      expect([drive !== undefined, (await runProgram(["subst", `${drive}:`, root])).exitCode]).toEqual([true, 0])
       const file = path.join(`${drive}:\\`, "a-long-folder-name", "a-long-file-name.txt")
       const short = shortPath(file)
       expect(short?.includes("~")).toBe(true)
@@ -207,7 +208,7 @@ describe("FSUtil.Service.resolve", () => {
         ),
       ).toBe(file)
     } finally {
-      Bun.spawnSync(["subst", `${drive}:`, "/D"])
+      await runProgram(["subst", `${drive}:`, "/D"])
       await rm(root, { recursive: true, force: true })
     }
   })
