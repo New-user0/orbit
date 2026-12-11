@@ -4453,6 +4453,23 @@ In a session whose shell is PowerShell, a native deny of `PowerShell` leaves the
 one does; in a bash session it names no tool, and Bash stays ("native and legacy PowerShell denies hide the shell" and
 "a native PowerShell deny leaves Bash in a bash session").
 
+A rule that names a whole tool decides every call of that tool, whatever the tool asks itself. Some tools ask under
+another action or ask nothing of their own (LSP asks as Read; Execute, the Code Mode tool, asks nothing), so before such
+a tool runs, a native deny or ask of the whole tool is asked about once under the tool's own name: `ask: ["LSP"]` asks
+for every LSP call and `deny: ["Execute"]` refuses every Code Mode script, for every tool the registry holds and every
+tool of an MCP server (`permission/whole-tool.test.ts`, "every registered tool"). The answer covers that rule alone for
+the call: another ask still asks, so `ask: ["Write", "Edit"]` asks twice ("an answered ask of Write does not answer an
+ask of Edit").
+
+A rule's tool name must name something: a built-in tool, an old name of one, Orbit's `external_directory`, an
+`mcp__` form, or a tool a plugin or an MCP server registers. A plugin or an MCP server registers its tools after the
+config is read, so a name none of those has is reported once, when the first step's tools are known, at the rule's path
+(`$.permissions.deny.0`, or the agent file and its path), with the rule and the name written out. Such a rule decides
+nothing: `Bassh(rm:*)`, `Wrte`, `MultiEdit` and `ListMcpResourcesTool` are each reported, while a plugin's
+`orbit_models` and an MCP server's `docs_search` are not (`config/permission-lists.test.ts`, "a name that resolves to
+nothing is reported once and decides nothing", at the `permissions`, `agents.<id>`, `agent.<id>` and `mode.<id>` keys and
+in agent and mode files).
+
 Each entry is checked on its own. One that is not a string, does not parse (an unclosed parenthesis), names a tool in
 the wrong case, gives an MCP rule a pattern, or puts a URL in a WebFetch rule or a wildcard in a WebSearch rule, is
 reported once at its path, such as `$.permissions.deny.1`, with its value
@@ -4468,7 +4485,8 @@ the object (`config/agent-entry-denies.test.ts`, test 10).
 
 **What to do:** Nothing; the array form is unchanged. To use the new form, move rules into `allow`, `ask` and `deny`
 lists and read `orb doctor` or the server log for entries it reports. Write a path rule for Write, Patch or NotebookEdit
-as `Edit(…)`.
+as `Edit(…)`. Fix a rule reported for a name that resolves to nothing, or write an MCP tool's rule as
+`mcp__<server>__<tool>`.
 
 ### Host and URL rules no longer allow a write, and a URL deny meets other spellings of its path
 
@@ -4558,7 +4576,8 @@ call is decided as it was (the generated differential and round 3's rows in test
 
 Each problem the config loader finds in a document is now logged once while the server runs, not again at each reload or
 when a session's creation reads the folder's config before its services start (`config/permission-lists.test.ts`, test
-7, which counts one line per entry).
+7, which counts one line per entry). Every key and name in a problem's path, such as an agent id, is written out with
+the characters that act on a terminal escaped ("user document: agents.<id> with U+202E and U+2066").
 
 **Affects:** people who read the server log for config problems.
 
