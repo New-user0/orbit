@@ -1635,7 +1635,7 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
       expect((yield* prepare("echo inner/leak/secret", project, home, false)).external?.escaped).toEqual([
         slash(path.join(outside, "*")),
       ])
-      expect((yield* prepare("echo lnk/../leak/secret", project, home, false)).external?.escaped).toBeUndefined()
+      expect((yield* prepare("echo lnk/../leak/secret", project, home, false)).external).toBeUndefined()
     }),
   )
 
@@ -1650,7 +1650,7 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
         `${outside}/*`,
       ])
       expect(
-        (yield* prepare("Get-Content lnk/../leak/secret", project, home, false, "pwsh")).external?.escaped,
+        (yield* prepare("Get-Content lnk/../leak/secret", project, home, false, "pwsh")).external,
       ).toBeUndefined()
     }),
   )
