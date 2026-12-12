@@ -7679,14 +7679,22 @@ last change that writes the file shows it as written to disk, after the formatte
 
 Read used to count and cut the pages of a PDF inside the Orbit server, so a crafted file could hold the server busy and
 leave it holding memory it never gave back. Each Read of a PDF now runs the parse in a child process that
-exits when the read is done; the server only reads the bytes. A PDF whose pages are not counted within 10 seconds, or
-whose page range is not cut within 120 seconds of the count, is refused with "the PDF took too long to read", and a
-child that stops before it answers gives "the PDF reader stopped before it finished". Cancelling the read ends the
-child. Two page-tree shapes that used to be read are now refused as not a well-formed PDF: a node that lists pages
-without being marked as a page tree (its pages were counted as none), and a page whose parent chain does not lead
-through page-tree nodes to the root, because it loops, passes through a dictionary that is not a page-tree node or a
-node outside the tree, names a missing object, or is absent (such a page used to be counted, and the range of one whose chain loops or names a plain dictionary
-then failed). A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
+exits when the read is done; the server only reads the bytes. The child always runs on the machine of the Orbit server,
+also for a session whose folder is on a workspace: the bytes are read from the workspace and parsed there. A PDF whose
+pages are not counted within 10 seconds, or whose page range is not cut within 120 seconds of the count, is refused with
+"the PDF took too long to read"; a child that stops before it answers gives "the PDF reader stopped before it
+finished", and one that cannot be started, as on a host that cannot start processes, gives "the PDF reader could not be
+started on this host". Cancelling the read ends the child.
+
+The page count and the page range now come from one walk of the page tree, down from the root, so a range can cut every
+page that was counted. The walk refuses, as not a well-formed PDF, a tree it cannot read the same way from both ends:
+a root that is not a page-tree node, or that names a parent of its own; a node or a page whose `/Parent` is not the node
+that lists it (one that is missing, names a missing object, a plain dictionary, itself, or a node outside the tree); a
+node that is listed twice; a node that lists pages without being marked as a page tree (its pages used to be counted as
+none); and a tree more than 1,000 levels deep. Before, some of these were counted and the range then failed, and a
+page whose parent chain climbed through 100,000 nodes outside the tree was counted and could not be cut. A page that the
+cut copies keeps what it inherits from the nodes above it, and a link from it to another page of the range leads to
+that page in the cut. A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
 
 **Affects:** models and scripts that read very large or malformed PDFs with Read.
 

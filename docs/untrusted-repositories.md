@@ -4876,14 +4876,20 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
 - **The PDF child has no memory cap.** Read no longer parses a PDF in the server (FU-M1-019, closed by
   `sweep-m6-b-pdf`). `Pdf.read` (`packages/core/src/tool/pdf.ts`) starts one child per read
   (`packages/core/src/tool/pdf-child.ts`, or the compiled binary again with `ORBIT_PDF_CHILD` set) in the temporary
-  folder, with only that variable in its environment, and gives it the bytes, never a path. The child walks the page
-  tree itself (a node reached twice, a node with kids but no `/Type /Pages`, and a page whose `/Parent` chain loops or
-  does not lead through page-tree nodes to the root are refused as corrupt), writes the count, then for a range the cut from the same parse, and exits, so the library's
-  memory and its pool of interned references go with it. The count must arrive within 10 s of the start and the cut
-  within 120 s of the count; a missed deadline, a child that ends without the line it owes and an answer past the stdout
-  bound each end the child and refuse the read with one log line, and an interrupted read ends it too. Proof: the
-  "Read parses a PDF in a child that exits after each read" rows of `packages/core/test/tool-read-pdf.test.ts` (P2 to
-  P9 and P12), its "a hostile PDF costs the reading process no memory" rows (five reads of a doubled-Flate file and a
+  folder, with only that variable in its environment, and gives it the bytes, never a path. It starts the child through
+  the host's own spawner, never the spawner of a Location placed on a workspace, and a host that can start no process
+  refuses the read as one whose reader could not be started. The count and the cut share one walk of the page tree,
+  down from the root through `/Kids` on a stack of its own and at most 1,000 levels deep: a root that is not a page-tree
+  node or names a parent, a node reached twice, a node with kids but no `/Type /Pages`, and a node or page whose
+  `/Parent` is not the node that lists it are refused as corrupt. The cut copies the pages that walk found, with what
+  they inherit, and copies each object they refer to once in a loop, so it never follows a `/Parent` and a long chain
+  of references costs no stack. The child writes the count, then for a range the cut from the same parse, and exits,
+  so the library's memory and its pool of interned references go with it. The count must arrive within 10 s of the
+  start and the cut within 120 s of the count; a missed deadline, a child that ends without the line it owes and an
+  answer past the stdout bound each end the child and refuse the read with one log line, and an interrupted read ends
+  it too. Proof: the "Read parses a PDF in a child that exits after each read" rows of
+  `packages/core/test/tool-read-pdf.test.ts` (P2 to P9 and P12, the workspace and no-spawner rows, the depth row, and
+  2,000 generated page trees cut for every range in a child process), its "a hostile PDF costs the reading process no memory" rows (five reads of a doubled-Flate file and a
   file of 500,000 references grow the reading process's heap by less than 50 MiB, against more than 50 MiB when the
   same files load in process), and `packages/core/test/pdf-compiled.test.ts`. Still open: the child itself is not
   capped in memory, as the reference caps neither of its programs, so a hostile file can still take a lot of memory
