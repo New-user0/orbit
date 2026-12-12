@@ -2,8 +2,10 @@ export * as GrepTool from "./grep.js"
 
 import type { Context } from "@orbit/plugin/effect/plugin"
 import { ToolFailure } from "@orbit/ai"
+import { SandboxPlatform } from "@orbit/util/sandbox-platform"
 import { Tool } from "../../tool.js"
 import { Effect, Schema } from "effect"
+import os from "os"
 import path from "path"
 import { Environment } from "../../environment/index.js"
 import { FileSystem } from "../../filesystem.js"
@@ -41,14 +43,14 @@ export const Input = Schema.Struct({
     description: "Use case-sensitive matching (default: true).",
   }),
   limit: FileSystem.GrepInput.fields.limit.annotate({
-    description: `Maximum number of matching lines, files, or counts to return (default: ${FileSystem.DEFAULT_GREP_LIMIT})`,
+    description: `Maximum number of matches, files, or counts to return (default: ${FileSystem.DEFAULT_GREP_LIMIT}). 0 returns every result from \`offset\` on.`,
   }),
   offset: Schema.optionalKey(NonNegativeInt).annotate({
     description: "Number of results to skip before returning `limit` results, for paging (default: 0).",
   }),
   outputMode: Schema.optionalKey(Schema.Literals(["content", "files_with_matches", "count"])).annotate({
     description:
-      '"content" returns matching lines (default), "files_with_matches" returns only file paths, most recently modified first, and "count" returns the number of matches per file.',
+      '"files_with_matches" returns only file paths, most recently modified first (default), "content" returns matching lines, and "count" returns the number of matching lines per file.',
   }),
   type: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_+-]+$/))).annotate({
     description:
@@ -61,30 +63,32 @@ export const Input = Schema.Struct({
     description: 'Lines of context to show before and after each match. Only for "content" mode.',
   }),
   before: Schema.optionalKey(ContextLines).annotate({
-    description: 'Lines of context to show before each match. Overrides `context`. Only for "content" mode.',
+    description: 'Lines of context to show before each match. Ignored when `context` is set. Only for "content" mode.',
   }),
   after: Schema.optionalKey(ContextLines).annotate({
-    description: 'Lines of context to show after each match. Overrides `context`. Only for "content" mode.',
+    description: 'Lines of context to show after each match. Ignored when `context` is set. Only for "content" mode.',
   }),
 })
 
-const Matches = Schema.Array(FileSystem.Match)
+/** A file that ripgrep matched and then took for binary. It stands for the file, and holds none of the file's bytes. */
+const BinaryFile = Schema.Struct({ entry: FileSystem.Entry, binary: Schema.Literal(true) })
+const Matches = Schema.Array(Schema.Union([FileSystem.Match, BinaryFile]))
 export const Output = Schema.Union([
   Matches,
   Schema.Struct({ files: Schema.Array(RelativePath) }),
   Schema.Struct({ counts: Schema.Array(Schema.Struct({ path: RelativePath, count: NonNegativeInt })) }),
 ])
 type EncodedOutput = typeof Matches.Encoded
+type ContentRow = typeof Matches.Type[number]
 
-const pageContent = (lines: string[], note: string | undefined) =>
-  [...lines, ...(note === undefined ? [] : ["", note])].join("\n")
+/** A match row, or the one row that stands for a binary file. */
+const isResult = (row: EncodedOutput[number]) => "binary" in row || row.submatches.length > 0
 
-/**
- * The note under an empty page of a search that stopped at the fetch cap while ripgrep still had more. No result that
- * was kept reaches the page, so there is no offset to name.
- */
-const stopped =
-  "(Results are truncated: the search stopped early because most of what it found is in files that Read rules leave out. Narrow the path or pattern to see more.)"
+const pageContent = (lines: string[], notes: ReadonlyArray<string>) =>
+  [...lines, ...(notes.length === 0 ? [] : ["", ...notes])].join("\n")
+
+/** The note under an empty files or count page of a search whose output passed ripgrep's bound. */
+const stopped = `(Results are truncated: the search stopped early because ripgrep wrote more than ${Ripgrep.MAX_OUTPUT_BYTES / 1024 / 1024} MB. Narrow the path or pattern to see more.)`
 
 /** The note under a files or count page that is not the end of the search: the offset that continues it, if any. */
 const truncation = (next: number | undefined) =>
@@ -92,26 +96,34 @@ const truncation = (next: number | undefined) =>
     ? stopped
     : `(Results are truncated. Use \`offset: ${next}\` to see more, or narrow the path or pattern.)`
 
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
+
 /**
  * Format raw search matches into concise model content. Context rows carry no submatches and print with a `-`
- * separator; a gap between rows of the same file prints as `--`.
+ * separator; a gap between rows of the same file prints as `--`. A binary file prints as one line with its path.
  */
-export const toModelContent = (matches: EncodedOutput, note?: string) => {
-  const found = matches.filter((match) => match.submatches.length > 0).length
+export const toModelContent = (matches: EncodedOutput, notes: ReadonlyArray<string> = []) => {
+  const found = matches.filter(isResult).length
   const lines = found === 0 ? ["No matches found"] : [`Found ${found} matches`]
+  const context = matches.some((row) => !isResult(row))
   let current = ""
   let previous = 0
   for (const match of matches) {
+    if ("binary" in match) {
+      if (lines.length > 1) lines.push("")
+      lines.push(`${match.entry.path}: binary file matches`)
+      current = ""
+      continue
+    }
     if (current !== match.entry.path) {
-      if (current) lines.push("")
+      if (lines.length > 1) lines.push("")
       current = match.entry.path
       lines.push(`${match.entry.path}:`)
-    } else if (match.line > previous + 1 && matches.some((row) => row.submatches.length === 0)) lines.push("  --")
+    } else if (match.line > previous + 1 && context) lines.push("  --")
     previous = match.line
     lines.push(`  Line ${match.line}${match.submatches.length === 0 ? "-" : ":"} ${match.text.replace(/\r?\n$/, "")}`)
   }
-  if (note) lines.push("", note)
-  return lines.join("\n")
+  return pageContent(lines, notes)
 }
 
 /** Grep leaf that defaults its filesystem root to the active Location. */
@@ -123,6 +135,9 @@ export const Plugin = {
     const location = yield* Location.Service
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
+    const deadline = FileSystem.grepTimeoutMs(
+      SandboxPlatform.platform({ platform: process.platform, release: os.release(), env: process.env }),
+    )
 
     yield* ctx.tool
       .transform((editor) =>
@@ -130,7 +145,7 @@ export const Plugin = {
           name,
           options: { authorizes: true, codemode: false },
           traits: { readOnly: true, concurrencySafe: true, interruptBehavior: "cancel", maxResultChars: 20_000 },
-          description: `Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with \`path\` or \`include\`. Returns matching file paths, line numbers, and line previews. A page holds up to ${FileSystem.DEFAULT_GREP_LIMIT} matches by default and stops earlier when its text would pass about ${MAX_OUTPUT_TOKENS.toLocaleString("en-US")} tokens; when results are truncated the note gives the \`offset\` that continues the search. Lines longer than ${Ripgrep.MAX_LINE_COLUMNS} characters are clipped around the first match.`,
+          description: `Search file contents using ripgrep's regular expression syntax or literal text matching. Use it to locate specific code, symbols, or text patterns, and narrow searches with \`path\` or \`include\`. By default it lists the files that match, most recently modified first; set \`outputMode\` to "content" for the matching lines with their line numbers, or to "count" for the number of matching lines in each file. A page holds up to ${FileSystem.DEFAULT_GREP_LIMIT} results by default (\`limit: 0\` lifts that), and a content page stops earlier when its text would pass about ${MAX_OUTPUT_TOKENS.toLocaleString("en-US")} tokens; when results are truncated the note gives the \`offset\` that continues the search. Lines longer than ${Ripgrep.MAX_LINE_COLUMNS} characters are clipped around the first match. A search still running after ${deadline / 1_000} seconds is stopped and returns what it found, marked as possibly incomplete.`,
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -166,6 +181,8 @@ export const Plugin = {
               const cwd = type === "directory" ? root : path.dirname(root)
               const limit = input.limit ?? FileSystem.DEFAULT_GREP_LIMIT
               const offset = input.offset ?? 0
+              // A limit of 0 lifts the cap: the page runs to the last result.
+              const end = limit === 0 ? Infinity : offset + limit
               const relative = (file: string) =>
                 RelativePath.make(path.relative(location.directory, path.resolve(cwd, file)))
               const search = {
@@ -177,20 +194,35 @@ export const Plugin = {
                 caseSensitive: input.caseSensitive,
                 type: input.type,
                 multiline: input.multiline,
-                limit: offset + limit + 1,
               }
-              const timeout = <A, E>(effect: Effect.Effect<A, E>) =>
-                effect.pipe(
-                  Effect.timeoutOrElse({
-                    duration: FileSystem.DEFAULT_SEARCH_TIMEOUT_MS,
-                    orElse: () =>
-                      Effect.fail(
-                        new ToolFailure({
-                          message: `Search timed out after ${FileSystem.DEFAULT_SEARCH_TIMEOUT_MS / 1_000} seconds. Search a narrower folder or use a tighter pattern.`,
-                        }),
-                      ),
-                  }),
-                )
+              // ripgrep runs once, in parallel, with no bound but the size of its output, so every result is collected
+              // and then sorted here: the same search pages the same order on every call. Each result is kept as it
+              // arrives, so a search that reaches its deadline is stopped and answers with what it had found.
+              const collect = <Row, E>(
+                run: (report: {
+                  readonly onRow: (row: Row) => Effect.Effect<void>
+                  readonly onCapped: () => Effect.Effect<void>
+                  readonly onBinary: (file: RelativePath) => Effect.Effect<void>
+                  readonly onSkipped: () => Effect.Effect<void>
+                }) => Effect.Effect<readonly Row[], E>,
+              ) =>
+                Effect.gen(function* () {
+                  const arrived: Row[] = []
+                  const found = { capped: false, skipped: 0, binary: [] as RelativePath[] }
+                  const done = yield* run({
+                    onRow: (row) => Effect.sync(() => void arrived.push(row)),
+                    onCapped: () => Effect.sync(() => void (found.capped = true)),
+                    onBinary: (file) => Effect.sync(() => void found.binary.push(file)),
+                    onSkipped: () => Effect.sync(() => void found.skipped++),
+                  }).pipe(
+                    Effect.map((rows) => ({ rows, incomplete: false })),
+                    Effect.timeoutOrElse({
+                      duration: deadline,
+                      orElse: () => Effect.succeed({ rows: arrived as readonly Row[], incomplete: true }),
+                    }),
+                  )
+                  return { ...found, ...done }
+                })
               // A file that a Read of it would be refused is left out before anything is sorted, counted or paged, so
               // its rows never take a place on a page. A file searched by name was decided as the root, with its leads.
               const readable = SearchFilter.make({
@@ -202,65 +234,67 @@ export const Plugin = {
                 lead: type === "directory" ? FileAccess.realPlace(target) : undefined,
                 context,
               })
-              // Ripgrep is asked again, for twice as many, while the rows left in hold fewer results than the page and
-              // the one result after it, its last answer was full (`rowsPer` rows for each result it was asked for), and
-              // the cap, counted past the page, is not reached. A search that stops at the cap while ripgrep's answer was
-              // full is `capped`: the rows left in are not all there is, so the page is never shown as the end of the
-              // search. The one timeout covers every fetch and every check.
-              const gather = <A, E>(
-                fetch: (limit: number) => Effect.Effect<readonly A[], E>,
-                fileOf: (row: A) => string,
-                results: (rows: readonly A[]) => number,
-                rowsPer = 1,
-              ) => {
-                const loop = (fetched: number): Effect.Effect<{ rows: readonly A[]; capped: boolean }, E> =>
-                  fetch(fetched).pipe(
-                    Effect.flatMap((found) =>
-                      readable(found, fileOf).pipe(
-                        Effect.flatMap((kept) =>
-                          results(kept) >= search.limit || found.length < fetched * rowsPer
-                            ? Effect.succeed({ rows: kept, capped: false })
-                            : fetched >= search.limit + SearchFilter.MAX_FETCH
-                              ? Effect.succeed({ rows: kept, capped: true })
-                              : loop(fetched * 2),
-                        ),
-                      ),
-                    ),
-                  )
-                return timeout(loop(search.limit))
-              }
-              if (input.outputMode === "files_with_matches") {
-                const found = yield* gather(
-                  (fetched) => ripgrep.files({ ...search, limit: fetched }),
-                  (file) => file,
-                  (rows) => rows.length,
+              // A search stopped at its deadline with nothing left in has not shown that nothing matches.
+              const timedOut = new ToolFailure({
+                message: `Search timed out after ${deadline / 1_000} seconds. Search a narrower folder or use a tighter pattern.`,
+              })
+              const incomplete = `(The search stopped after ${deadline / 1_000} seconds and may be incomplete. Narrow the path or pattern.)`
+              const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+              const metadata = (matches: number, truncated: boolean, stopped: boolean) => ({
+                matches,
+                truncated,
+                ...(stopped ? { incomplete: true } : {}),
+              })
+
+              const outputMode = input.outputMode ?? "files_with_matches"
+              if (outputMode === "files_with_matches") {
+                const found = yield* collect<RelativePath, Ripgrep.Error | Ripgrep.InvalidPatternError>((report) =>
+                  ripgrep.files({ ...search, ...report }),
                 )
-                const files = found.rows.map(relative)
-                const page = files.slice(offset, offset + limit)
-                const truncated = files.length > offset + limit || found.capped
+                const kept = yield* readable(found.rows, (file) => file)
+                if (found.incomplete && kept.length === 0) return yield* timedOut
+                // Newest first and by path on a tie. A file whose time cannot be read sorts as the oldest.
+                const times = new Map(
+                  yield* Effect.forEach(
+                    [...new Set(kept)],
+                    (file) =>
+                      environment.files.stat(path.resolve(cwd, file)).pipe(
+                        Effect.map((info) => [file, info.mtimeMs] as const),
+                        Effect.catch(() => Effect.succeed([file, 0] as const)),
+                      ),
+                    { concurrency: 16 },
+                  ),
+                )
+                const files = kept
+                  .toSorted((a, b) => (times.get(b) ?? 0) - (times.get(a) ?? 0) || byPath(a, b))
+                  .map(relative)
+                const page = files.slice(offset, end)
+                const more = files.length > offset + page.length || found.capped
                 return {
                   output: { files: page },
                   content: pageContent(
                     page.length === 0
                       ? ["No files found"]
                       : [`Found ${page.length} files`, ...page.map((file) => path.resolve(location.directory, file))],
-                    truncated ? truncation(page.length === 0 ? undefined : offset + page.length) : undefined,
+                    [
+                      ...(more ? [truncation(page.length === 0 ? undefined : offset + page.length)] : []),
+                      ...(found.incomplete ? [incomplete] : []),
+                    ],
                   ),
-                  metadata: { matches: page.length, truncated },
+                  metadata: metadata(page.length, more || found.incomplete, found.incomplete),
                 }
               }
-              if (input.outputMode === "count") {
-                const found = yield* gather(
-                  (fetched) => ripgrep.count({ ...search, limit: fetched }),
-                  (row) => row.path,
-                  (rows) => rows.length,
+              if (outputMode === "count") {
+                const found = yield* collect<Ripgrep.FileCount, Ripgrep.Error | Ripgrep.InvalidPatternError>(
+                  (report) => ripgrep.count({ ...search, ...report }),
                 )
-                const counts = found.rows.map((row) => ({
-                  path: relative(row.path),
-                  count: row.count,
-                }))
-                const page = counts.slice(offset, offset + limit)
-                const truncated = counts.length > offset + limit || found.capped
+                const kept = yield* readable(found.rows, (row) => row.path)
+                if (found.incomplete && kept.length === 0) return yield* timedOut
+                const counts = kept
+                  .toSorted((a, b) => byPath(a.path, b.path))
+                  .map((row) => ({ path: relative(row.path), count: row.count }))
+                const page = counts.slice(offset, end)
+                const more = counts.length > offset + page.length || found.capped
                 const total = page.reduce((sum, row) => sum + row.count, 0)
                 return {
                   output: { counts: page },
@@ -268,39 +302,52 @@ export const Plugin = {
                     page.length === 0
                       ? ["No matches found"]
                       : [
-                          `Found ${total} matches in ${page.length} files`,
+                          `Found ${plural(total, "matching line", "matching lines")} in ${plural(page.length, "file", "files")}`,
                           ...page.map((row) => `${path.resolve(location.directory, row.path)}: ${row.count}`),
                         ],
-                    truncated ? truncation(page.length === 0 ? undefined : offset + page.length) : undefined,
+                    [
+                      ...(more ? [truncation(page.length === 0 ? undefined : offset + page.length)] : []),
+                      ...(found.incomplete ? [incomplete] : []),
+                    ],
                   ),
-                  metadata: { matches: total, truncated },
+                  metadata: metadata(total, more || found.incomplete, found.incomplete),
                 }
               }
-              const before = input.before ?? input.context
-              const after = input.after ?? input.context
-              const found = yield* gather(
-                (fetched) => ripgrep.grep({ ...search, before, after, limit: fetched }),
-                (match) => match.entry.path,
-                (rows) => rows.filter((row) => row.submatches.length > 0).length,
-                // Ripgrep is given room for the context rows of every match.
-                1 + (before ?? 0) + (after ?? 0),
+              // `context` wins over the one-sided counts.
+              const before = input.context ?? input.before
+              const after = input.context ?? input.after
+              const found = yield* collect<FileSystem.Match, Ripgrep.Error | Ripgrep.InvalidPatternError>((report) =>
+                ripgrep.grep({ ...search, ...report, before, after }),
               )
-              const rows = found.rows.map((match) =>
-                FileSystem.Match.make({
-                  ...match,
-                  entry: FileSystem.Entry.make({ ...match.entry, path: relative(match.entry.path) }),
-                }),
+              const kept = yield* readable(
+                [
+                  ...found.rows,
+                  ...found.binary.map((file) => ({
+                    entry: FileSystem.Entry.make({ path: file, type: "file" }),
+                    binary: true as const,
+                  })),
+                ],
+                (row) => row.entry.path,
               )
+              if (found.incomplete && kept.length === 0) return yield* timedOut
+              // Records were written and none could be read: that is not a search that found nothing (class 7).
+              if (kept.length === 0 && found.skipped > 0)
+                return yield* new ToolFailure({
+                  message: `The search output could not be read: ripgrep wrote ${plural(found.skipped, "result", "results")} that could not be decoded. Search again, or narrow the path or pattern.`,
+                })
+              // By path, and each file's rows in the order ripgrep wrote them, which is line order.
+              const rows: ContentRow[] = kept
+                .toSorted((a, b) => byPath(a.entry.path, b.entry.path))
+                .map((row) => ({ ...row, entry: FileSystem.Entry.make({ ...row.entry, path: relative(row.entry.path) }) }))
               // Page by matches, keeping each match's surrounding context rows with it.
-              const ordinals = rows.reduce<number[]>(
-                (all, row) => [...all, (all.at(-1) ?? -1) + (row.submatches.length > 0 ? 1 : 0)],
-                [],
-              )
+              // Counted in one pass: with no cap, a search can hold tens of thousands of rows.
+              let counted = -1
+              const ordinals = rows.map((row) => (counted += isResult(row) ? 1 : 0))
               const matches = rows.filter((row, index) => {
                 const ordinal = ordinals[index]!
-                if (row.submatches.length > 0) return ordinal >= offset && ordinal < offset + limit
+                if (isResult(row)) return ordinal >= offset && ordinal < end
                 // A context row belongs to the next match before it, or the previous one after it.
-                return ordinal + 1 >= offset && ordinal < offset + limit
+                return ordinal + 1 >= offset && ordinal < end
               })
               const total = (ordinals.at(-1) ?? -1) + 1
               const absolute = matches.map((match) => ({
@@ -308,25 +355,36 @@ export const Plugin = {
                 entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
               }))
               // Each match's group runs to the next match row, so it keeps its trailing context.
-              const cuts = matches.flatMap((row, index) => (row.submatches.length > 0 ? [index] : [])).slice(1)
+              const cuts = matches.flatMap((row, index) => (isResult(row) ? [index] : [])).slice(1)
               cuts.push(matches.length)
+              const notes = [
+                ...(found.incomplete ? [incomplete] : []),
+                ...(found.skipped > 0
+                  ? [
+                      `(${plural(found.skipped, "result", "results")} could not be read and ${found.skipped === 1 ? "is" : "are"} not shown.)`,
+                    ]
+                  : []),
+              ]
               const note = (shown: number) =>
                 `(Results are truncated: showing matches ${offset + 1}-${offset + shown}. Use \`offset: ${offset + shown}\` to see more, or narrow the path or pattern.)`
               const render = (count: number) => {
                 const rendered = absolute.slice(0, cuts[count - 1] ?? 0)
-                const more = count < cuts.length || total > offset + limit || found.capped
-                return toModelContent(rendered, more ? note(count) : undefined)
+                const more = count < cuts.length || total > end || found.capped
+                return toModelContent(rendered, [...(more ? [note(count)] : []), ...notes])
               }
               // The largest number of matches whose rendered text fits the page budget; always at least one, so
               // paging advances.
               const fits = (count: number) => Token.estimate(render(count)) <= MAX_OUTPUT_TOKENS
               const count = fits(cuts.length) ? cuts.length : largest(cuts.length, fits)
-              const kept = absolute.slice(0, cuts[count - 1] ?? 0)
-              const truncated = count < cuts.length || total > offset + limit || found.capped
+              const shown = absolute.slice(0, cuts[count - 1] ?? 0)
+              const truncated = count < cuts.length || total > end || found.capped || found.incomplete
               return {
-                output: matches.slice(0, kept.length),
-                content: matches.length === 0 ? toModelContent([], found.capped ? stopped : undefined) : render(count),
-                metadata: { matches: kept.filter((row) => row.submatches.length > 0).length, truncated },
+                output: matches.slice(0, shown.length),
+                content:
+                  matches.length === 0
+                    ? toModelContent([], [...(found.capped ? [stopped] : []), ...notes])
+                    : render(count),
+                metadata: metadata(shown.filter(isResult).length, truncated, found.incomplete),
               }
             }).pipe(
               Effect.mapError((error) =>

@@ -116,7 +116,7 @@ export const linkRows = [
           name: "Grep path",
           tool: "Grep",
           rule: "Grep",
-          args: { pattern: "apiKey", path: "cfg" },
+          args: { pattern: "apiKey", path: "cfg", outputMode: "content" },
           place: (root: string) =>
             path.join(root, "config"),
           acted: keySent,

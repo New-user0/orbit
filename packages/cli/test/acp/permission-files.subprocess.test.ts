@@ -97,7 +97,7 @@ const home = [
         {
           tool: "Grep",
           rule: "Grep",
-          args: { pattern: "HOME-MARKER", path: "~/config" },
+          args: { pattern: "HOME-MARKER", path: "~/config", outputMode: "content" },
           place: (root: string) => path.join(root, "config"),
           acted: (_root: string, bodies: string[]) => bodies.some((body) => body.includes(marker)),
         },
@@ -386,7 +386,7 @@ if (Bun.which("rg"))
           {
             tool: "Grep",
             permissions: readDeny,
-            args: () => ({ pattern: "MARKER", path: row.path }),
+            args: () => ({ pattern: "MARKER", path: row.path, outputMode: "content" }),
             setup: spellingSetup,
           },
           async (run) => {

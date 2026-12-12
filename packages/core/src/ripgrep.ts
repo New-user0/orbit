@@ -1,6 +1,6 @@
 export * as Ripgrep from "./ripgrep.js"
 
-import { Context, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { Entry, Match } from "@orbit/schema/filesystem"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
@@ -23,6 +23,8 @@ export const MAX_LINE_COLUMNS = 500
 const LINE_LEAD_COLUMNS = 100
 /** Most characters one match record (a multiline match) keeps; later lines are summarized. */
 export const MAX_RECORD_CHARS = 20_000
+/** Most bytes of ripgrep's output one search reads. The rest is not read, and the caller is told (`onCapped`). */
+export const MAX_OUTPUT_BYTES = 20 * 1024 * 1024
 /** Version-control folders that no search or listing reaches into. */
 export const VCS_DIRECTORIES = [".git", ".svn", ".hg", ".bzr", ".jj", ".sl"] as const
 // A bare name excludes the folder and any file of that name (a worktree's `.git` pointer), at any depth.
@@ -46,7 +48,20 @@ const RawMatch = Schema.Struct({
     ),
   }),
 })
+// The last record of a file. A `binary_offset` says ripgrep met a NUL byte in it after the rows it had already written.
+const RawEnd = Schema.Struct({
+  type: Schema.Literal("end"),
+  data: Schema.Struct({ path: RawText, binary_offset: Schema.NullOr(NonNegativeInt) }),
+})
 const decodeJsonRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
+const decodeMatch = Schema.decodeUnknownOption(RawMatch)
+const decodeEnd = Schema.decodeUnknownOption(RawEnd)
+
+// What a content search reads from ripgrep, in the order it comes.
+type GrepEvent =
+  | { readonly kind: "row"; readonly row: GrepRow }
+  | { readonly kind: "binary"; readonly path: string }
+  | { readonly kind: "skipped" }
 
 type GrepRow = {
   readonly path: string
@@ -87,7 +102,7 @@ export interface GlobInput {
   readonly signal?: AbortSignal
 }
 
-export interface GrepInput {
+export interface GrepInput<Row = never> {
   readonly cwd: string
   readonly pattern: string
   readonly file?: string
@@ -101,8 +116,20 @@ export interface GrepInput {
   /** Lines of context before and after each match; context rows come back with no submatches. */
   readonly before?: number
   readonly after?: number
-  readonly limit: number
+  /** Most results to read. With none, ripgrep's whole output is read, up to `MAX_OUTPUT_BYTES` of it. */
+  readonly limit?: number
   readonly signal?: AbortSignal
+  /** Told of each result as it arrives, so a caller that stops the search early keeps what it was told of. */
+  readonly onRow?: (row: Row) => Effect.Effect<void>
+  /** Told when ripgrep's output passed `MAX_OUTPUT_BYTES`: the results are then not all there is. */
+  readonly onCapped?: () => Effect.Effect<void>
+  /**
+   * `grep` only. Told of each file that ripgrep matched and then took for binary. None of that file's rows is returned,
+   * so no byte of it reaches the caller.
+   */
+  readonly onBinary?: (path: RelativePath) => Effect.Effect<void>
+  /** `grep` only. Told of each match or context record that could not be decoded; it is left out. */
+  readonly onSkipped?: () => Effect.Effect<void>
 }
 
 export interface FileCount {
@@ -113,11 +140,12 @@ export interface FileCount {
 export interface Interface {
   readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error>
   readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error>
-  readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidPatternError>
-  /** Paths of files with at least one match, most recently modified first. */
-  readonly files: (input: GrepInput) => Effect.Effect<readonly RelativePath[], Error | InvalidPatternError>
-  /** Match counts per file. */
-  readonly count: (input: GrepInput) => Effect.Effect<readonly FileCount[], Error | InvalidPatternError>
+  /** Matching rows and their context rows: each file's together and in line order, the files in no set order. */
+  readonly grep: (input: GrepInput<Match>) => Effect.Effect<readonly Match[], Error | InvalidPatternError>
+  /** Paths of files with at least one match, in no set order. */
+  readonly files: (input: GrepInput<RelativePath>) => Effect.Effect<readonly RelativePath[], Error | InvalidPatternError>
+  /** The number of matching lines in each file, in no set order. */
+  readonly count: (input: GrepInput<FileCount>) => Effect.Effect<readonly FileCount[], Error | InvalidPatternError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/Ripgrep") {}
@@ -240,6 +268,59 @@ const normalizePath = (value: string) =>
 const isInvalidPattern = (stderr: string) =>
   stderr.includes("regex parse error") || stderr.includes("error parsing regex")
 
+// ripgrep could not start its worker threads, as on a system out of processes or threads (EAGAIN).
+const isThreadFailure = (stderr: string) => /failed to spawn thread|EAGAIN|os error 11\b/i.test(stderr)
+
+class ThreadError extends Schema.TaggedError<ThreadError>()("Ripgrep.ThreadError", { message: Schema.String }) {}
+
+/**
+ * Holds each file's rows until its `end` record, then passes them on, or, when ripgrep took the file for binary, passes
+ * on only its path. A record that does not decode is passed on as skipped, and so is a row whose file never ended.
+ */
+const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>) =>
+  records.pipe(
+    Stream.mapAccum(
+      () => new Map<string, GrepRow[]>(),
+      (held, json): readonly [Map<string, GrepRow[]>, ReadonlyArray<GrepEvent>] => {
+        const type = typeof json === "object" && json !== null && "type" in json ? json.type : undefined
+        if (type === "match" || type === "context") {
+          const match = decodeMatch(json)
+          if (Option.isNone(match)) return [held, [{ kind: "skipped" }]]
+          const row = toRow(match.value)
+          held.set(row.path, [...(held.get(row.path) ?? []), row])
+          return [held, []]
+        }
+        const end = type === "end" ? decodeEnd(json) : Option.none()
+        if (Option.isNone(end)) return [held, []]
+        const file = normalizePath(decodeText(end.value.data.path).text)
+        const rows = held.get(file) ?? []
+        held.delete(file)
+        if (end.value.data.binary_offset !== null) return [held, [{ kind: "binary", path: file }]]
+        return [held, rows.map((row) => ({ kind: "row", row }))]
+      },
+      { onHalt: (held) => [...held.values()].flat().map(() => ({ kind: "skipped" })) },
+    ),
+  )
+
+const toRow = (match: typeof RawMatch.Type): GrepRow => {
+  const lines = decodeText(match.data.lines, match.data.submatches.slice(0, MAX_SUBMATCHES))
+  return {
+    path: normalizePath(decodeText(match.data.path).text),
+    line_number: match.data.line_number,
+    absolute_offset: match.data.absolute_offset,
+    text: lines.text,
+    submatches: lines.submatches,
+  }
+}
+
+const toMatch = (row: GrepRow) =>
+  Match.make({
+    entry: Entry.make({ path: RelativePath.make(row.path), type: "file" }),
+    line: row.line_number,
+    offset: row.absolute_offset,
+    ...clipLine(row.text, row.submatches),
+  })
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -249,50 +330,70 @@ const layer = Layer.effect(
     const run = <A>(input: {
       readonly cwd: string
       readonly args: string[]
-      readonly limit: number
+      readonly limit?: number
       readonly signal?: AbortSignal
-      readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
+      /** Turns ripgrep's lines into results. */
+      readonly parse: <E>(lines: Stream.Stream<string, E>) => Stream.Stream<A, E | Error>
       readonly pattern?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
+      readonly onCapped?: () => Effect.Effect<void>
     }) => {
-      const program = Effect.scoped(
-        Effect.gen(function* () {
-          // The lookup's message says where ripgrep was looked for and how to provide it, so it is the error shown.
-          const filepath = yield* binary.filepath.pipe(Effect.mapError((cause) => failure(cause.message, cause)))
-          // Hosted environments will resolve rg through their driver image; the spawner is the execution seam.
-          const handle = yield* environment.spawner.spawn(
-            ChildProcess.make(filepath, input.args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
-          )
-          const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
-            Effect.map((output) => output.buffer.toString("utf8")),
-            Effect.forkScoped,
-          )
-          let observed = 0
-          const rows = yield* Stream.decodeText(handle.stdout).pipe(
-            Stream.splitLines,
-            Stream.filter((line) => line.length > 0),
-            Stream.mapEffect(input.parse),
-            Stream.filter((row): row is A => row !== undefined),
-            Stream.tap((row) => {
-              if (!input.onItem || observed++ >= input.limit) return Effect.void
-              return input.onItem(row)
-            }),
-            Stream.take(input.limit + 1),
-            Stream.runCollect,
-          )
-          const truncated = rows.length > input.limit
-          if (truncated) return rows.slice(0, input.limit)
+      const attempt = (args: string[]) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            // The lookup's message says where ripgrep was looked for and how to provide it, so it is the error shown.
+            const filepath = yield* binary.filepath.pipe(Effect.mapError((cause) => failure(cause.message, cause)))
+            // Hosted environments will resolve rg through their driver image; the spawner is the execution seam.
+            const handle = yield* environment.spawner.spawn(
+              ChildProcess.make(filepath, args, { cwd: input.cwd, extendEnv: true, stdin: "ignore" }),
+            )
+            const stderrFiber = yield* collectStream(handle.stderr, ERROR_BYTES).pipe(
+              Effect.map((output) => output.buffer.toString("utf8")),
+              Effect.forkScoped,
+            )
+            let observed = 0
+            let read = 0
+            const items = input.parse(
+              Stream.decodeText(handle.stdout).pipe(
+                Stream.splitLines,
+                Stream.filter((line) => line.length > 0),
+                // Whole lines only, so the last line read is never cut short.
+                Stream.takeWhile((line) => (read += Buffer.byteLength(line) + 1) <= MAX_OUTPUT_BYTES),
+              ),
+            ).pipe(
+              Stream.tap((row) => {
+                if (!input.onItem || (input.limit !== undefined && observed++ >= input.limit)) return Effect.void
+                return input.onItem(row)
+              }),
+            )
+            const rows = yield* (input.limit === undefined ? items : Stream.take(items, input.limit + 1)).pipe(
+              Stream.runCollect,
+            )
+            if (input.limit !== undefined && rows.length > input.limit) return rows.slice(0, input.limit)
+            // ripgrep is stopped with the scope, so the rest of its output is never waited for.
+            if (read > MAX_OUTPUT_BYTES) {
+              if (input.onCapped) yield* input.onCapped()
+              return rows
+            }
 
-          const code = yield* handle.exitCode
-          const stderr = yield* Fiber.join(stderrFiber)
-          if (input.pattern && code === 2 && isInvalidPattern(stderr)) {
-            return yield* new InvalidPatternError({ pattern: input.pattern, message: stderr.trim() })
-          }
-          if (code !== 0 && code !== 1 && code !== 2) {
-            return yield* failure(stderr.trim() || `ripgrep failed with code ${code}`)
-          }
-          return code === 1 ? [] : rows
-        }),
+            const code = yield* handle.exitCode
+            const stderr = yield* Fiber.join(stderrFiber)
+            if (input.pattern && code === 2 && isInvalidPattern(stderr)) {
+              return yield* new InvalidPatternError({ pattern: input.pattern, message: stderr.trim() })
+            }
+            if (code !== 0 && code !== 1 && rows.length === 0 && isThreadFailure(stderr)) {
+              return yield* new ThreadError({ message: stderr.trim() })
+            }
+            if (code !== 0 && code !== 1 && code !== 2) {
+              return yield* failure(stderr.trim() || `ripgrep failed with code ${code}`)
+            }
+            return code === 1 ? [] : rows
+          }),
+        )
+      // A ripgrep that could not start its threads is run once more with one thread, for this search only.
+      const program = attempt(input.args).pipe(
+        Effect.catchTag("Ripgrep.ThreadError", () => attempt(["--threads=1", ...input.args])),
+        Effect.catchTag("Ripgrep.ThreadError", (error) => Effect.fail(failure(error.message))),
       )
       const abortable = input.signal ? program.pipe(Effect.raceFirst(waitForAbort(input.signal))) : program
       return abortable.pipe(
@@ -337,7 +438,7 @@ const layer = Layer.effect(
             ...vcsGlobs,
             ".",
           ],
-          parse: (line) => Effect.succeed(normalizePath(line)),
+          parse: (lines) => lines.pipe(Stream.map(normalizePath)),
         }).pipe(
           Effect.map((result) =>
             result.map((relative) =>
@@ -364,112 +465,66 @@ const layer = Layer.effect(
             ...vcsGlobs,
             ".",
           ],
-          parse: (line) => {
-            const relative = normalizePath(line)
-            return Effect.succeed(
-              Entry.make({
-                path: RelativePath.make(relative),
-                type: "file",
-              }),
-            )
-          },
+          parse: (lines) =>
+            lines.pipe(Stream.map((line) => Entry.make({ path: RelativePath.make(normalizePath(line)), type: "file" }))),
           onItem: input.onEntry,
         }).pipe(Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause)))),
       grep: (input) =>
-        run<GrepRow>({
+        run<GrepEvent>({
           ...input,
           // Context rows count toward the row limit too, so leave room for them around every match.
-          limit: input.limit * (1 + (input.before ?? 0) + (input.after ?? 0)),
+          limit: input.limit === undefined ? undefined : input.limit * (1 + (input.before ?? 0) + (input.after ?? 0)),
           args: [
             ...searchArgs(input),
             "--json",
-            // Without a sort ripgrep searches files in parallel and the order changes per call, so an offset would page a different order.
-            "--sort=path",
             ...(input.before ? [`--before-context=${input.before}`] : []),
             ...(input.after ? [`--after-context=${input.after}`] : []),
             "--",
             input.pattern,
             input.file ?? ".",
           ],
-          parse: (line) =>
-            decodeJsonRecord(line).pipe(
-              Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause)),
-              Effect.flatMap((json) => {
-                if (
-                  !json ||
-                  typeof json !== "object" ||
-                  !("type" in json) ||
-                  (json.type !== "match" && json.type !== "context")
-                )
-                  return Effect.undefined
-                // One record that cannot be decoded costs only itself.
-                return Schema.decodeUnknownEffect(RawMatch)(json).pipe(
-                  Effect.map((match) => {
-                    const lines = decodeText(match.data.lines, match.data.submatches.slice(0, MAX_SUBMATCHES))
-                    return {
-                      path: normalizePath(decodeText(match.data.path).text),
-                      line_number: match.data.line_number,
-                      absolute_offset: match.data.absolute_offset,
-                      text: lines.text,
-                      submatches: lines.submatches,
-                    }
-                  }),
-                  Effect.catch((cause) =>
-                    Effect.logWarning("Skipping a ripgrep record that could not be decoded", cause).pipe(
-                      Effect.as(undefined),
-                    ),
-                  ),
-                )
-              }),
+          parse: (lines) =>
+            groupFiles(
+              lines.pipe(
+                Stream.mapEffect((line) =>
+                  decodeJsonRecord(line).pipe(Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause))),
+                ),
+              ),
             ),
-        }).pipe(
-          Effect.map((result) =>
-            result.map((match) =>
-              Match.make({
-                entry: Entry.make({
-                  path: RelativePath.make(match.path),
-                  type: "file",
-                }),
-                line: match.line_number,
-                offset: match.absolute_offset,
-                ...clipLine(match.text, match.submatches),
-              }),
-            ),
-          ),
-        ),
+          onItem: (event) => {
+            if (event.kind === "row") return input.onRow ? input.onRow(toMatch(event.row)) : Effect.void
+            if (event.kind === "binary")
+              return input.onBinary ? input.onBinary(RelativePath.make(event.path)) : Effect.void
+            // One record that cannot be decoded costs only itself.
+            return Effect.logWarning("Skipping a ripgrep record that could not be decoded").pipe(
+              Effect.andThen(() => (input.onSkipped ? input.onSkipped() : Effect.void)),
+            )
+          },
+        }).pipe(Effect.map((events) => events.flatMap((event) => (event.kind === "row" ? [toMatch(event.row)] : [])))),
       files: (input) =>
         run<RelativePath>({
           ...input,
-          args: [
-            ...searchArgs(input),
-            "--files-with-matches",
-            "--sortr=modified",
-            "--",
-            input.pattern,
-            input.file ?? ".",
-          ],
-          parse: (line) => Effect.succeed(RelativePath.make(normalizePath(line))),
+          args: [...searchArgs(input), "--files-with-matches", "--", input.pattern, input.file ?? "."],
+          parse: (lines) => lines.pipe(Stream.map((line) => RelativePath.make(normalizePath(line)))),
+          onItem: input.onRow,
         }),
       count: (input) =>
         run<FileCount>({
           ...input,
-          // Sorted so that paging with an offset sees the same order on every call.
-          args: [
-            ...searchArgs(input),
-            "--count-matches",
-            "--with-filename",
-            "--sort=path",
-            "--",
-            input.pattern,
-            input.file ?? ".",
-          ],
+          // `--count` counts matching lines, not every match on them.
+          args: [...searchArgs(input), "--count", "--with-filename", "--", input.pattern, input.file ?? "."],
           // Paths may contain colons; the count is always after the last one.
-          parse: (line) => {
-            const split = line.lastIndexOf(":")
-            const count = Number(line.slice(split + 1))
-            if (split < 0 || !Number.isInteger(count)) return Effect.undefined
-            return Effect.succeed({ path: RelativePath.make(normalizePath(line.slice(0, split))), count })
-          },
+          parse: (lines) =>
+            lines.pipe(
+              Stream.map((line) => {
+                const split = line.lastIndexOf(":")
+                const count = Number(line.slice(split + 1))
+                if (split < 0 || !Number.isInteger(count)) return undefined
+                return { path: RelativePath.make(normalizePath(line.slice(0, split))), count }
+              }),
+              Stream.filter((row) => row !== undefined),
+            ),
+          onItem: input.onRow,
         }),
     })
   }),

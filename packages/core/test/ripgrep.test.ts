@@ -205,9 +205,10 @@ describe("Ripgrep", () => {
       const ripgrep = yield* Ripgrep.Service
 // A file named like a version-control folder (a worktree's `.git` pointer) is excluded too; .github and .gitignore are not.
       const kept = [".github/workflow.yml", ".gitignore", "ok.ts"].map((file) => RelativePath.make(file))
-      expect((yield* ripgrep.grep({ cwd: tmp.path, pattern: "needle", limit: 20 })).map((row) => row.entry.path)).toEqual(kept)
+      // The adapter gives no order: ripgrep searches in parallel.
+      expect((yield* ripgrep.grep({ cwd: tmp.path, pattern: "needle", limit: 20 })).map((row) => row.entry.path).toSorted()).toEqual(kept)
       expect((yield* ripgrep.files({ cwd: tmp.path, pattern: "needle", limit: 20 })).toSorted()).toEqual(kept)
-      expect((yield* ripgrep.count({ cwd: tmp.path, pattern: "needle", limit: 20 })).map((row) => row.path)).toEqual(kept)
+      expect((yield* ripgrep.count({ cwd: tmp.path, pattern: "needle", limit: 20 })).map((row) => row.path).toSorted()).toEqual(kept)
       expect((yield* ripgrep.glob({ cwd: tmp.path, pattern: "**/*", hidden: true, limit: 20 })).map((e) => e.path).toSorted()).toEqual(kept)
       expect((yield* ripgrep.find({ cwd: tmp.path, pattern: "*", hidden: true, limit: 20 })).map((e) => e.path).toSorted()).toEqual(kept)
     }),
@@ -367,7 +368,10 @@ describe("Ripgrep", () => {
         ]),
       )
       const ripgrep = yield* Ripgrep.Service
-      const rows = yield* ripgrep.grep({ cwd: tmp.path, pattern: "needle", before: 1, limit: 10 })
+      // In file order: each file's rows come together, and the files in no set order.
+      const rows = (yield* ripgrep.grep({ cwd: tmp.path, pattern: "needle", before: 1, limit: 10 })).toSorted((a, b) =>
+        a.entry.path.localeCompare(b.entry.path),
+      )
       expect(rows.map((row) => row.entry.path)).toEqual(["a-latin.txt", "a-latin.txt", "b-clean.txt"].map((file) => RelativePath.make(file)))
       expect(rows[0]!.text).toBe("caf\uFFFD\n")
       expect(rows[0]!.submatches).toEqual([])

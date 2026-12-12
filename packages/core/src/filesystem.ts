@@ -4,8 +4,9 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import path from "path"
 import { Context, Effect, Layer, Schema } from "effect"
 import { FSUtil } from "@orbit/util/fs-util"
+import { SandboxPlatform } from "@orbit/util/sandbox-platform"
 import { Location } from "./location.js"
-import { AbsolutePath, PositiveInt, RelativePath } from "./schema.js"
+import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath } from "./schema.js"
 import { FileSystemSearch } from "./filesystem/search.js"
 import { Entry, FileSystem, FindInput, Write } from "@orbit/schema/filesystem"
 export { Entry, Match, Submatch } from "@orbit/schema/filesystem"
@@ -71,6 +72,10 @@ export const DEFAULT_SEARCH_LIMIT = 100
 export const DEFAULT_GREP_LIMIT = 250
 export const DEFAULT_SEARCH_TIMEOUT_MS = 30_000
 
+/** Grep's deadline on a kind of system: longer under WSL, where reading files is slower. */
+export const grepTimeoutMs = (kind: SandboxPlatform.Kind | undefined) =>
+  kind === "wsl1" || kind === "wsl2" ? 60_000 : 20_000
+
 export class GlobInput extends Schema.Class<GlobInput>("FileSystem.GlobInput")({
   pattern: Schema.String,
   path: Schema.optionalKey(RelativePath),
@@ -84,7 +89,8 @@ export class GrepInput extends Schema.Class<GrepInput>("FileSystem.GrepInput")({
   include: Schema.optionalKey(Schema.String),
   literal: Schema.optionalKey(Schema.Boolean),
   caseSensitive: Schema.optionalKey(Schema.Boolean),
-  limit: Schema.optionalKey(PositiveInt),
+  /** 0 lifts the cap. */
+  limit: Schema.optionalKey(NonNegativeInt),
 }) {}
 
 export const Event = FileSystem.Event

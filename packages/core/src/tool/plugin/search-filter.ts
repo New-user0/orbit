@@ -6,8 +6,9 @@ import type { Tool } from "../../tool.js"
 import type { Permission } from "../../permission.js"
 
 /**
- * How many more results than the page and the one result after it ripgrep is asked for, at most, while looking for
- * enough that a Read deny leaves in. A search that stops there while ripgrep still had more is marked truncated.
+ * How many more results than the page and the one result after it Glob asks ripgrep for, at most, while looking for
+ * enough that a Read deny leaves in. A search that stops there while ripgrep still had more is marked truncated. Grep
+ * asks once, for everything, and filters all of it.
  */
 export const MAX_FETCH = 5_000
 

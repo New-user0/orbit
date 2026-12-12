@@ -182,7 +182,7 @@ describe("search tools", () => {
           yield* withTools(tmp.path, (registry) =>
             Effect.gen(function* () {
               const glob = yield* executeTool(registry, call("Glob", { pattern: "*" }))
-              const grep = yield* executeTool(registry, call("Grep", { pattern: "needle" }))
+              const grep = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "needle" }))
 
               expect(glob.metadata).toEqual({ count: FileSystem.DEFAULT_SEARCH_LIMIT, truncated: true })
               expect(grep.metadata).toEqual({ matches: FileSystem.DEFAULT_GREP_LIMIT, truncated: true })
@@ -216,7 +216,7 @@ describe("search tools", () => {
           let offset = 0
           let pages = 0
           while (true) {
-            const result = yield* executeTool(registry, call("Grep", { pattern: "needle", context: 20, offset }))
+            const result = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "needle", context: 20, offset }))
             const text = result.content?.[0]?.type === "text" ? result.content[0].text : ""
             const found = (result.output as { line: number; submatches: unknown[] }[])
               .filter((row) => row.submatches.length > 0)
@@ -328,12 +328,12 @@ describe("search tools", () => {
         Effect.gen(function* () {
           const text = (result: { content?: readonly { type: string; text?: string }[] }) =>
             result.content?.[0]?.type === "text" ? (result.content[0].text ?? "") : ""
-          const single = yield* executeTool(registry, call("Grep", { pattern: "import.*from", path: "min.js" }))
+          const single = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "import.*from", path: "min.js" }))
           expect(text(single)).toContain("Found 1 matches")
           expect(single.metadata).toMatchObject({ matches: 1 })
           const multi = yield* executeTool(
             registry,
-            call("Grep", { pattern: "function \\w+\\(\\) \\{.*?\\n\\}", multiline: true, path: "fn.js" }),
+            call("Grep", { outputMode: "content", pattern: "function \\w+\\(\\) \\{.*?\\n\\}", multiline: true, path: "fn.js" }),
           )
           expect(text(multi)).toContain("Found 1 matches")
           expect(multi.metadata).toMatchObject({ matches: 1 })
@@ -376,7 +376,7 @@ describe("search tools", () => {
         yield* Effect.promise(() => Bun.write(path.join(tmp.path, "long.txt"), line + "\n"))
         yield* withTools(tmp.path, (registry) =>
           Effect.gen(function* () {
-            const result = yield* executeTool(registry, call("Grep", { pattern: "needle" }))
+            const result = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "needle" }))
             const rows = result.output as { text: string; submatches: { text: string; start: number; end: number }[] }[]
             expect(rows).toHaveLength(1)
             const row = rows[0]!
@@ -410,11 +410,11 @@ describe("search tools", () => {
             result.content?.[0]?.type === "text" ? (result.content[0].text ?? "") : ""
           const struct = yield* executeTool(
             registry,
-            call("Grep", { pattern: "struct S \\{.*?\\n\\}", multiline: true, path: "s.rs" }),
+            call("Grep", { outputMode: "content", pattern: "struct S \\{.*?\\n\\}", multiline: true, path: "s.rs" }),
           )
           expect(text(struct)).toContain("field_29: Some<")
           expect(text(struct)).not.toContain("[line truncated")
-          const big = yield* executeTool(registry, call("Grep", { pattern: "start.*end", multiline: true, path: "big.txt" }))
+          const big = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "start.*end", multiline: true, path: "big.txt" }))
           expect(text(big)).toContain("[match continues for")
           expect(Token.estimate(text(big))).toBeLessThanOrEqual(GrepTool.MAX_OUTPUT_TOKENS)
         }),
@@ -433,7 +433,7 @@ describe("search tools", () => {
       )
       yield* withTools(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* executeTool(registry, call("Grep", { pattern: "needle" }))
+          const result = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "needle" }))
           expect(result.content?.[0]?.type === "text" ? result.content[0].text : "").toContain("Found 2 matches")
         }),
       )
@@ -473,14 +473,14 @@ describe("search tools", () => {
           Effect.andThen(
             withTools(tmp.path, (registry) =>
               Effect.gen(function* () {
-                const file = yield* executeTool(registry, call("Grep", { path: "target.txt", pattern: "needle" }))
+                const file = yield* executeTool(registry, call("Grep", { outputMode: "content", path: "target.txt", pattern: "needle" }))
                 expect(file).toMatchObject({
                   status: "completed",
                   output: [{ entry: { path: "target.txt" }, line: 1, text: "needle\n" }],
                   metadata: { matches: 1, truncated: false },
                 })
 
-                const directory = yield* executeTool(registry, call("Grep", { path: ".", pattern: "needle" }))
+                const directory = yield* executeTool(registry, call("Grep", { outputMode: "content", path: ".", pattern: "needle" }))
                 expect(directory).toMatchObject({
                   status: "completed",
                   metadata: { matches: 2, truncated: false },
@@ -505,7 +505,7 @@ describe("search tools", () => {
       Effect.promise(() => tmpdir()),
       (tmp) =>
         Effect.promise(() => fs.writeFile(path.join(tmp.path, "file.txt"), "haystack\n")).pipe(
-          Effect.andThen(withTools(tmp.path, (registry) => executeTool(registry, call("Grep", { pattern: "needle" })))),
+          Effect.andThen(withTools(tmp.path, (registry) => executeTool(registry, call("Grep", { outputMode: "content", pattern: "needle" })))),
           Effect.tap((result) =>
             Effect.sync(() => {
               expect(result).toMatchObject({
@@ -917,19 +917,19 @@ describe("search tools", () => {
           })
           expect(counts.metadata).toEqual({ matches: 3, truncated: false })
 
-          const typed = yield* executeTool(registry, call("Grep", { pattern: "needle", type: "py" }))
+          const typed = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "needle", type: "py" }))
           expect(typed.metadata).toEqual({ matches: 1, truncated: false })
 
           const paged = yield* executeTool(
             registry,
-            call("Grep", { pattern: "needle", path: "a.ts", offset: 1, limit: 1 }),
+            call("Grep", { outputMode: "content", pattern: "needle", path: "a.ts", offset: 1, limit: 1 }),
           )
           expect(paged.metadata).toEqual({ matches: 1, truncated: false })
           expect(text(paged)).toContain("Line 6: needle a2")
           // The match line, not "a1" alone: the random temporary folder in the result's path can hold those letters.
           expect(text(paged)).not.toContain("needle a1")
 
-          const context = yield* executeTool(registry, call("Grep", { pattern: "needle", path: "a.ts", context: 1 }))
+          const context = yield* executeTool(registry, call("Grep", { outputMode: "content", pattern: "needle", path: "a.ts", context: 1 }))
           expect(context.metadata).toEqual({ matches: 2, truncated: false })
           expect(text(context)).toContain(
             [
@@ -945,7 +945,7 @@ describe("search tools", () => {
 
           const multiline = yield* executeTool(
             registry,
-            call("Grep", { pattern: "two.three", path: "a.ts", multiline: true }),
+            call("Grep", { outputMode: "content", pattern: "two.three", path: "a.ts", multiline: true }),
           )
           expect(multiline.metadata).toEqual({ matches: 1, truncated: false })
         }),
@@ -1525,15 +1525,14 @@ describe("sweep-m6-b-grep", () => {
   )
 
   // T14, the duration choice on its own (D8): 60 s on WSL 1 and WSL 2, 20 s on every other kind of system. Glob keeps its
-  // 30 s. The builder exports the choice as `FileSystem.grepTimeoutMs`. Mutation: 30 s.
+  // 30 s. The choice is `FileSystem.grepTimeoutMs`. Mutation: 30 s.
   it.live("T14: the deadline for each kind of system", () =>
     Effect.sync(() => {
-      const grepTimeoutMs = (
-        FileSystem as unknown as { grepTimeoutMs?: (kind: SandboxPlatform.Kind | undefined) => number }
-      ).grepTimeoutMs
-      expect(typeof grepTimeoutMs).toBe("function")
       expect(
-        (["linux", "darwin", "win32", "wsl1", "wsl2", undefined] as const).map((each) => [each, grepTimeoutMs?.(each)]),
+        (["linux", "darwin", "win32", "wsl1", "wsl2", undefined] as const).map((each) => [
+          each,
+          FileSystem.grepTimeoutMs(each),
+        ]),
       ).toEqual([
         ["linux", 20_000],
         ["darwin", 20_000],
