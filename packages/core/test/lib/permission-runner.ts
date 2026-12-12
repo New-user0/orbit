@@ -10,11 +10,14 @@ import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
+import { ManagedSettings } from "@orbit/core/managed-settings"
 import { Permission } from "@orbit/core/permission"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
+import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import type { LayerNode } from "@orbit/util/effect/layer-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { repository } from "../fixture/git"
 import { modeServer } from "../fixture/mode-server"
@@ -82,6 +85,20 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     if (setup.managed) await fs.writeFile(managed, JSON.stringify(setup.managed))
   })
   const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+  // The server's own managed settings service, the one `Permission` is fed by, kept for a test that subscribes to it. It
+  // is built as the server builds it, over the root's managed folder.
+  let managedSettings: ManagedSettings.Interface | undefined
+  const managedNode = makeGlobalNode({
+    service: ManagedSettings.Service,
+    layer: ManagedSettings.layer({ directory: path.dirname(managed) }).pipe(
+      Layer.tap((built) =>
+        Effect.sync(() => {
+          managedSettings = Context.get(built, ManagedSettings.Service)
+        }),
+      ),
+    ),
+    deps: [FSUtil.node, Watcher.node, ManagedPolicy.node, Global.node],
+  })
   const scope = yield* Scope.make()
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
   const context = yield* Layer.buildWithScope(
@@ -98,6 +115,7 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
             }),
           ),
           ...(setup.watch ? [Watcher.node.replace(Watcher.testLayer)] : []),
+          ManagedSettings.node.replace(managedNode),
           ...(setup.replace ?? []),
         ],
       }),
@@ -118,6 +136,8 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
   const sessionID = created.id
   const inLocation = Context.get(context, Instance.Service).provide(created)
   const permission = yield* inLocation(Permission.Service.use(Effect.succeed))
+  if (managedSettings === undefined) return yield* Effect.die(new Error("the server did not read its managed settings"))
+  const managedService = managedSettings
 
   /** Admits a prompt and waits until the session is idle again. */
   const prompt = (text: string) =>
@@ -140,6 +160,10 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     permission,
     /** The server's managed layer, which `Permission` reads the managed rules from. */
     policy: Context.get(context, ManagedPolicy.Service),
+    /** The server's managed settings files, as it last read them, and the snapshot after each reload. */
+    managedSettings: managedService,
+    /** The test watcher, which tells the server a file changed when `watch` is set. */
+    watcher: Context.get(context, Watcher.Test),
     prompt,
     /** Every model request the runner made, in order. */
     requests: llm.requests(),

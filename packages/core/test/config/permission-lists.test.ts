@@ -131,6 +131,21 @@ describe("permissions-17 test 7: each bad entry is reported once and costs only 
     })),
   )
 
+  // permissions-17 part 2 (§2.6 "Per file", §4.2 row "managed drop-in"): a managed drop-in's lists are converted on their
+  // own, so each bad entry is reported once at its path in that file and the valid deny beside it still refuses. The
+  // valid deny is `Bash(echo held:*)`, which denies `echo held` only when it is read in the native syntax. Mutation:
+  // stamp the managed rules with an origin that drops `syntax` (`Permission.stamp`); `echo held` then runs.
+  it.live("managed drop-in (E36 to E42)", () =>
+    door(36, () => ({
+      user: shell,
+      files: {
+        "managed/managed-settings.d/20-team.json": JSON.stringify({
+          permissions: { ...lists, deny: ["Bash(echo held:*)", ...lists.deny.slice(1)] },
+        }),
+      },
+    })),
+  )
+
   // §2.2, N14: the keys of another product's object that Orbit takes under its own names are reported, each once,
   // naming Orbit's key, and the lists beside them still load. Mutation: drop the unsupported-key report.
   it.live("N14: defaultMode, additionalDirectories and disableBypassPermissionsMode name Orbit's keys", () =>
