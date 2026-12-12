@@ -13,7 +13,7 @@
 // release (the malformed, control and endless Workers never close, and their `terminated` never resolves).
 import { describe, expect, jest, test } from "bun:test"
 import path from "node:path"
-import { Effect, Exit, Option, Schema } from "effect"
+import { Effect, Exit, Fiber, Option, Schema } from "effect"
 import { WorkerDeadline } from "@orbit/util/worker-deadline"
 
 const Reply = Schema.Struct({ failures: Schema.Array(Schema.Unknown) })
@@ -148,6 +148,36 @@ test("starts the deadline again once the Worker says it has started", async () =
   })().finally(() => jest.useRealTimers())
 
   expect(Exit.getSuccess(exit)).toEqual(Option.some({ failures: [] }))
+}, 60_000)
+
+// No deadline clock outlives the wait, whether a reply ended it or an interrupt did: a clock left behind would hold the
+// process open for up to the whole deadline after the check is over. The clock is faked so its timers can be counted.
+// Mutations: keep the clock when the reply settles the run (the "replied" count is 1); keep it when the wait is
+// interrupted (the "interrupted" count is 1).
+test("leaves no deadline clock behind once the Worker has replied or the wait is interrupted", async () => {
+  jest.useFakeTimers()
+  const counts = await (async () => {
+    const replied = await Effect.runPromiseExit(
+      WorkerDeadline.run(fixture("answer"), {}, { deadline: 10_000, decode: Schema.decodeUnknownOption(Reply) }),
+    )
+    const afterReply = jest.getTimerCount()
+    const started = Promise.withResolvers<void>()
+    const fiber = Effect.runFork(
+      WorkerDeadline.run(
+        fixture("endless"),
+        {},
+        { deadline: 10_000, decode: Schema.decodeUnknownOption(Reply), onStarted: started.resolve },
+      ),
+    )
+    await started.promise
+    const interrupted = await Effect.runPromiseExit(Fiber.interrupt(fiber))
+    return {
+      replied: Exit.isSuccess(replied) && afterReply,
+      interrupted: Exit.isSuccess(interrupted) && jest.getTimerCount(),
+    }
+  })().finally(() => jest.useRealTimers())
+
+  expect(counts).toEqual({ replied: 0, interrupted: 0 })
 }, 60_000)
 
 // Which Worker the host starts (class 7, a result for every host): the web's where there is one, Node's worker_threads
