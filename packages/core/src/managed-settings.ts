@@ -225,15 +225,24 @@ const loadFile = Effect.fnUntraced(function* (fs: FSUtil.Interface, source: stri
   } satisfies Loaded & { source: string }
 })
 
+/**
+ * `rules` with `origin` in place of the one each had, keeping only the syntax it is written in (the native lists give
+ * `syntax: "native"`, `ConfigPermissionLists`). The syntax says how a rule is matched, never what it may decide, so a
+ * rule keeps no other part of an origin it claims (class 8). A managed file and a person's document convert their rules
+ * with this one function, so a native rule of either is matched as the same native rule.
+ */
+export function withOrigin(rules: Permission.Ruleset, origin: Permission.Origin) {
+  return Permission.stamp(rules, origin).map((rule, index) =>
+    rules[index]!.origin?.syntax === "native" ? { ...rule, origin: { ...origin, syntax: "native" as const } } : rule,
+  )
+}
+
 // The file's rules, its own and each agent's, converted before the files merge: each takes the managed origin with this
-// file as its document, whatever origin it claims (class 8), and keeps only the syntax it is written in, so a native
-// rule of the file is matched as the native rule it is. The normalizer gave both as rule lists.
+// file as its document, whatever origin it claims (class 8), and keeps only the syntax it is written in (`withOrigin`).
+// The normalizer gave both as rule lists.
 function stamped(encoded: Readonly<Record<string, unknown>>, source: string): Record<string, unknown> {
   const origin: Permission.Origin = { source: "managed", document: source }
-  const stamp = (rules: Permission.Ruleset) =>
-    Permission.stamp(rules, origin).map((rule, index) =>
-      rules[index]!.origin?.syntax === "native" ? { ...rule, origin: { ...origin, syntax: "native" as const } } : rule,
-    )
+  const stamp = (rules: Permission.Ruleset) => withOrigin(rules, origin)
   const agents = encoded.agents as Readonly<Record<string, Record<string, unknown>>> | undefined
   return {
     ...encoded,
