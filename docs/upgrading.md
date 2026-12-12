@@ -4509,13 +4509,18 @@ registry holds and every tool of an MCP server (`permission/whole-tool.test.ts`,
 ask is the tool's own question, so it shows what the call does, as a rule naming everything the call does would: the
 file Read opens, the diff an Edit, Write or NotebookEdit makes (which a person may still revise), the pattern Glob or
 Grep searches for, the URL and method WebFetch fetches, and the command Bash runs. LSP asks as Read, so `ask: ["LSP"]`
-asks with the file LSP reads. A shell command that asks nothing of its own, such as an assignment, is asked about as a
-whole with the command when a native rule names the shell ("the approval of a whole-tool ask shows the file, the diff,
-the pattern, the URL and the command"), so a native rule for that command decides it too: `ask: ["Bash(x=1)"]` asks
-before `x=1` runs. Execute, the Code Mode tool, puts no question of its own, so a native deny or ask of `Execute` is
-asked about before the script runs, as the registry asks about a tool that does not ask for itself; a legacy rule of
-`Execute`, a rule with content and another tool's rule leave it unasked ("only a native rule naming its tool asks about
-a call that puts no question of its own"). No allow rule, grant or mode answers a whole-tool ask without a person: an
+asks with the file LSP reads. A shell command that asks nothing of its own, such as an assignment, a comment or `cd`
+into a folder of the project, is asked about as a whole with the command when a native deny or ask of the shell meets
+it ("the approval of a whole-tool ask shows the file, the diff, the pattern, the URL and the command"): `ask: ["Bash"]`
+and `ask: ["Bash(x=1)"]` ask before `x=1` runs, and `deny: ["Bash(cd:*)"]` refuses `cd sub`, under the Plan agent as
+under build. A native rule the command does not meet (`deny: ["Bash(rm:*)"]`) and a native allow put no question to it,
+so neither the Plan agent's ask nor a legacy `Bash * ask` beside them asks about `cd sub` or `x=1`, as they did not
+without the native rule ("a native rule that does not meet a call that asks nothing puts no question to it, in Plan mode
+too"; for PowerShell, "a whole-tool PowerShell ask asks for a command that asks nothing itself"). Execute, the Code Mode
+tool, puts no question of its own, so a native deny or ask of `Execute` is asked about before the script runs, as the
+registry asks about a tool that does not ask for itself; a legacy rule of `Execute`, a rule with content the call does
+not meet, a native allow (also under an agent that asks about everything) and another tool's rule leave it unasked
+("only a native rule naming its tool asks about a call that puts no question of its own"). No allow rule, grant or mode answers a whole-tool ask without a person: an
 allow in the project's document, an "always" given to the same call before and bypass each still ask, and a deny
 beside the ask refuses ("an allow, a grant or a mode does not answer a whole-tool ask, and a deny beside it refuses").
 

@@ -232,13 +232,16 @@ export interface Interface {
    */
   readonly check: (input: AssertInput) => Effect.Effect<Check, SessionErrors.NotFoundError>
   /**
-   * Whether a native rule (`Bash`, `Bash(cd:*)`, `PowerShell`, `Execute`) names the input's tool, in any list or the
-   * managed rules. A call that would put no question of its own asks `input` when one does (`assert`), so the native rules
-   * of its tool decide it, a whole-tool ask included: the registry for a tool that puts none (`Tool.Options.asks`), the
-   * shell tool for a command that asks nothing (an assignment, a comment). `input` is the question that call puts then,
-   * built from the call's resolved values.
+   * Whether the native rules that name the input's tool (`Bash`, `Bash(cd:*)`, `PowerShell`, `Execute`), on their own,
+   * deny or ask the input: every list and the managed rules, each left with only those rules, decided as `assert` decides
+   * each resource. A call that would put no question of its own asks `input` then (`assert`), so a native rule that meets
+   * it decides it, a whole-tool ask included: the registry for a tool that puts none (`Tool.Options.asks`), the shell
+   * tool for a command that asks nothing (an assignment, a comment, a change of folder). A native allow, a native rule
+   * the input does not meet, a legacy rule and a mode's rule never raise that question, so no other list's ask (a mode's,
+   * a legacy whole ask, the fallthrough) reaches a call that no native rule decides. `input` is the question that call
+   * puts then, built from the call's resolved values.
    */
-  readonly nativelyNamed: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
+  readonly nativelyAsked: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
   /**
    * Whether `check` denies the input by the rules: a deny of a list of rules, a policy, a managed denied domain or a
    * managed rule. A refusal of don't-ask mode is not one, and a closed service denies nothing here. A caller that must
@@ -975,14 +978,19 @@ const layer = Layer.effect(
       ]
     })
 
-    // Whether a native rule names the input's tool in any list or the managed rules, its name matched as
-    // `PermissionNative.names` matches it: by the tool and, for the shell, PowerShell in a PowerShell session.
-    const nativelyNamed = Effect.fn("Permission.nativelyNamed")(function* (input: AssertInput) {
-      return (yield* everyList(input.sessionID, input.agent))
-        .flat()
-        .some(
-          (rule) => rule.origin?.syntax === "native" && PermissionMatch.names(input.action, rule, factsOf(input)),
-        )
+    // What the native rules decide about the input on their own: each list and the managed rules keep only their native
+    // rules, and each resource is decided by them as `assert` decides it, so only a rule that names the input's tool
+    // (`PermissionNative.names`: for the shell, PowerShell in a PowerShell session) and meets it speaks. Only a deny or an
+    // ask counts: when no native rule meets the input the answer is the fallthrough, which counts as nothing.
+    const nativelyAsked = Effect.fn("Permission.nativelyAsked")(function* (input: AssertInput) {
+      const lists = (yield* everyList(input.sessionID, input.agent)).map((rules) =>
+        rules.filter((rule) => rule.origin?.syntax === "native"),
+      )
+      const folders = yield* memoryFolders(input.action)
+      return input.resources.some((resource) => {
+        const rule = decide(folders, input, resource, lists)
+        return rule.effect !== "allow" && !PermissionMatch.isFallthrough(rule)
+      })
     })
 
     function request(input: AssertInput, result: Result): Request {
@@ -1294,7 +1302,7 @@ const layer = Layer.effect(
     return Service.of({
       ask,
       assert,
-      nativelyNamed,
+      nativelyAsked,
       check,
       denied,
       allowed,

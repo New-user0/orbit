@@ -196,8 +196,9 @@ const layer = Layer.effect(
     // The registry gate, for every path that runs a tool: a direct call and a Code Mode inner call both pass through
     // `executeTool`. A tool that does not say it asks about the call itself is asked about here, on its permission action
     // or its name, and a declaration that is missing or broken counts as not saying so. A tool that asks for itself but
-    // puts no question of its own (`Tool.Options.asks`) is asked about here the same way when a native rule names it, so
-    // a whole-tool ask or deny of it decides its calls too.
+    // puts no question of its own (`Tool.Options.asks`) is asked about here the same way only when a native rule of it
+    // denies or asks the call (`Permission.nativelyAsked`), so a whole-tool ask or deny of it decides its calls too, and
+    // no other rule (a native allow, an agent's ask of `*`) puts a question to it.
     const gate: Authorize = (tool, decoded, context) => {
       const asked: Permission.AssertInput = {
         action: tool.options?.permission ?? effectiveName(tool),
@@ -213,7 +214,7 @@ const layer = Layer.effect(
           if (!authorizes) return permission.assert(asked)
           if (tool.options?.asks !== false) return Effect.void
           return permission
-            .nativelyNamed(asked)
+            .nativelyAsked(asked)
             .pipe(Effect.flatMap((named) => (named ? permission.assert(asked) : Effect.void)))
         }),
         Effect.mapError(

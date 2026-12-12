@@ -661,21 +661,34 @@ describe("permissions-17: a whole-tool PowerShell deny hides the shell in a Powe
   )
 
   // A whole-tool PowerShell ask decides every call of the shell in a PowerShell session, one that asks nothing of its own
-  // included (a comment): the shell tool asks about it as a whole when a native rule names the shell
-  // (`Permission.nativelyNamed`), which names it by the command's PowerShell fact. Control: with no rule the same call runs
-  // unasked. Mutations: leave the PowerShell fact out of `nativelyNamed` (`factsOf`), or ask nothing for such a command
-  // (`ShellGuard.prepare`); the ask row then runs.
+  // included (a comment): the shell tool asks about it as a whole when a native rule of the shell denies or asks it
+  // (`Permission.nativelyAsked`), which names it by the command's PowerShell fact and meets it without case. A rule for
+  // another command and an allow leave it unasked (review round 7). Control: with no rule the same call runs unasked.
+  // Mutations: leave the PowerShell fact out of `nativelyAsked` (`factsOf`), or ask nothing for such a command
+  // (`ShellGuard.prepare`): the ask rows then run; count any native rule of the shell: the deny and allow rows are asked.
   ;(powershell ? it.live : it.live.skip)(
     "a whole-tool PowerShell ask asks for a command that asks nothing itself (needs PowerShell)",
     () =>
       Effect.gen(function* () {
         const shell = powershell ?? "pwsh"
         const note: Call = { id: "note", name: "PowerShell", input: { command: "# note", description: "check" } }
-        const run = (permissions: unknown) =>
-          Effect.scoped(Effect.flatMap(runner({ user: { shell, permissions } }), (s) => decidedEach(s, [note])))
-        expect({ none: yield* run([]), ask: yield* run({ ask: ["PowerShell"] }) }).toEqual({
+        // The Plan agent asks about every shell command its rules reach, so a question raised for the comment would be put.
+        const run = (permissions: unknown, agent?: string) =>
+          Effect.scoped(Effect.flatMap(runner({ user: { shell, permissions }, agent }), (s) => decidedEach(s, [note])))
+        expect({
+          none: yield* run([]),
+          ask: yield* run({ ask: ["PowerShell"] }),
+          "plan, no rule": yield* run([], "plan"),
+          "plan, the command's rule in another case": yield* run({ ask: ["PowerShell(# NOTE)"] }, "plan"),
+          "plan, another command's deny": yield* run({ deny: ["PowerShell(Remove-Item:*)"] }, "plan"),
+          "plan, another command's allow": yield* run({ allow: ["PowerShell(Get-Date)"] }, "plan"),
+        }).toEqual({
           none: { note: "ran" },
           ask: { note: "asked" },
+          "plan, no rule": { note: "ran" },
+          "plan, the command's rule in another case": { note: "asked" },
+          "plan, another command's deny": { note: "ran" },
+          "plan, another command's allow": { note: "ran" },
         })
       }),
   )

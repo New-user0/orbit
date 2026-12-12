@@ -42,6 +42,8 @@ const files = {
   "repo/note.txt": "note\n",
   "repo/book.ipynb": JSON.stringify({ cells: [], metadata: {}, nbformat: 4, nbformat_minor: 5 }),
   "outside/far.txt": "far\n",
+  // A folder of the project that `cd sub` changes to, which asks nothing of its own.
+  "repo/sub/.keep": "",
   "config/skills/whole-skill/SKILL.md": "---\nname: whole-skill\ndescription: a skill\n---\nwhole skill body\n",
 }
 
@@ -522,13 +524,13 @@ describe("permissions-17: a whole-tool rule decides every call of every register
   )
 
   // A call that puts no question of its own (Execute's, a shell assignment) is asked about before it runs only when a
-  // native rule names its tool, and then its tool's native rules decide it: a whole-tool ask asks, a rule for the
-  // assignment asks for it, a rule with content that the Execute call's `*` does not meet and an allow leave it unasked.
-  // A legacy rule of the whole tool, alone or beside a native rule of another tool, leaves it unasked too. Mutations
-  // (`Permission.nativelyNamed`): take a legacy rule as naming the tool: the legacy cell is asked; take a native rule of
-  // any tool as naming it: the cell of the legacy rule beside another tool's native rule is asked; leave out the
-  // command's own rule (only a rule of the whole shell): the assignment's rule cell answers `other`; keep the spaces
-  // around the command (`ShellGuard.prepare`): the rule no longer meets the spaced assignment.
+  // native rule of its tool denies or asks it: a whole-tool ask asks, a rule for the assignment asks for it, a rule with
+  // content that the Execute call's `*` does not meet and an allow leave it unasked. A legacy rule of the whole tool,
+  // alone or beside a native rule of another tool, leaves it unasked too. Mutations (`Permission.nativelyAsked`): take a
+  // legacy rule as one of the tool's: the legacy cell is asked; take a native rule of any tool: the cell of the legacy
+  // rule beside another tool's native rule is asked; leave out the command's own rule (only a rule of the whole shell):
+  // the assignment's rule cell answers `other`; keep the spaces around the command (`ShellGuard.prepare`): the rule no
+  // longer meets the spaced assignment.
   it.live("only a native rule naming its tool asks about a call that puts no question of its own", () =>
     Effect.gen(function* () {
       const execute = (yield* table).rows.find((item) => item.name === "Execute")!
@@ -564,6 +566,94 @@ describe("permissions-17: a whole-tool rule decides every call of every register
         "assignment's rule": "asked once",
         "assignment's rule, spaces around the command": "asked once",
         "another command's rule": "other",
+      })
+    }),
+  )
+
+  // Review round 7 of p1 (class 7/8, a native rule changes the decision of a call it does not match): a call that puts no
+  // question of its own is asked about only when a native rule of its tool decides it on its own (`nativelyAsked`). A
+  // native rule that does not meet the call (an unrelated deny, any allow) never puts it in front of the other lists: the
+  // Plan agent's mode ask, a legacy whole ask, an agent's ask of `*`. A native rule that meets it still asks or refuses,
+  // under Plan and build alike. Every cell runs through the runner: the rule in the document, a prompt, the scripted
+  // call, the real registry and `Permission`. Mutations (`Permission.nativelyAsked`): count any native rule naming the
+  // tool (round 6's check): the Plan cells with an unrelated deny or allow, the build cell beside a legacy ask and the
+  // Execute allow of other content are asked; decide with every list, not the native rules alone: the Plan cells with no
+  // rule are asked; count a native allow: the cells of an allow the call meets (the command's, the whole Execute) are
+  // asked; count the fallthrough: every cell of a rule the call does not meet is asked.
+  it.live("a native rule that does not meet a call that asks nothing puts no question to it, in Plan mode too", () =>
+    Effect.gen(function* () {
+      const execute = (yield* table).rows.find((item) => item.name === "Execute")!
+      const shell = (command: string): Row => ({
+        name: "Bash",
+        asks: "Bash",
+        call: () => ({ name: "Bash", input: { command, description: "inert" } }),
+      })
+      const inert = ["x=1", "# note", "cd sub"]
+      // Every inert command in one server with `permissions` (the person's document) and `more`, one step each.
+      const each = (permissions: unknown, more: Partial<Setup> = {}) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const s = yield* serve(permissions, more)
+            const decided = yield* Effect.forEach(inert, (command) =>
+              outcome(s, shell(command)).pipe(Effect.map((value) => [command, value] as const)),
+            )
+            return Object.fromEntries(decided)
+          }),
+        )
+      const one = (row: Row, permissions: unknown, more: Partial<Setup> = {}) =>
+        Effect.scoped(Effect.flatMap(serve(permissions, more), (s) => outcome(s, row)))
+      const plan = { agent: "plan" }
+      const unasked = Object.fromEntries(inert.map((command) => [command, "other"]))
+      // An agent whose own list asks about every call.
+      const asker = {
+        agent: "asker",
+        user: { agents: { asker: { description: "asks", permissions: [rule("*", "*", "ask")] } } },
+      }
+      expect({
+        "plan, no rule": yield* each(undefined, plan),
+        "plan, native unrelated deny": yield* each({ deny: ["Bash(rm:*)"] }, plan),
+        "plan, native unrelated allow": yield* each({ allow: ["Bash(npm test)"] }, plan),
+        "plan, legacy deny": yield* each([rule("Bash", "rm *", "deny")], plan),
+        "build, legacy whole ask beside a native unrelated deny": yield* each(
+          { deny: ["Bash(rm:*)"] },
+          { project: { permissions: [rule("Bash", "*", "ask")] } },
+        ),
+        "plan, native whole ask": yield* one(shell("x=1"), { ask: ["Bash"] }, plan),
+        "plan, native ask of the command": yield* one(shell("x=1"), { ask: ["Bash(x=1)"] }, plan),
+        "plan, native deny of the command": yield* one(shell("cd sub"), { deny: ["Bash(cd:*)"] }, plan),
+        "build, native whole ask": yield* one(shell("x=1"), { ask: ["Bash"] }),
+        "build, native ask of the command": yield* one(shell("x=1"), { ask: ["Bash(x=1)"] }),
+        "build, native deny of the command": yield* one(shell("cd sub"), { deny: ["Bash(cd:*)"] }),
+        "build, legacy whole ask beside a native allow of the command": yield* one(
+          shell("x=1"),
+          { allow: ["Bash(x=1)"] },
+          { project: { permissions: [rule("Bash", "*", "ask")] } },
+        ),
+        "Execute, agent asks everything, no rule": yield* one(execute, undefined, asker),
+        "Execute, agent asks everything, native allow of other content": yield* one(
+          execute,
+          { allow: ["Execute(x)"] },
+          asker,
+        ),
+        "Execute, agent asks everything, native whole allow": yield* one(execute, { allow: ["Execute"] }, asker),
+        "Execute, agent asks everything, native whole ask": yield* one(execute, { ask: ["Execute"] }, asker),
+      }).toEqual({
+        "plan, no rule": unasked,
+        "plan, native unrelated deny": unasked,
+        "plan, native unrelated allow": unasked,
+        "plan, legacy deny": unasked,
+        "build, legacy whole ask beside a native unrelated deny": unasked,
+        "plan, native whole ask": "asked once",
+        "plan, native ask of the command": "asked once",
+        "plan, native deny of the command": "denied",
+        "build, native whole ask": "asked once",
+        "build, native ask of the command": "asked once",
+        "build, native deny of the command": "denied",
+        "build, legacy whole ask beside a native allow of the command": "other",
+        "Execute, agent asks everything, no rule": "other",
+        "Execute, agent asks everything, native allow of other content": "other",
+        "Execute, agent asks everything, native whole allow": "other",
+        "Execute, agent asks everything, native whole ask": "asked once",
       })
     }),
   )

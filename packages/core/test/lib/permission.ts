@@ -11,7 +11,7 @@ export const permissionLayer = (overrides: Partial<Permission.Interface> = {}) =
     close: Effect.void,
     denied: () => Effect.succeed(false),
     // No rule names a tool as a whole, so a call that puts no question of its own asks nothing.
-    nativelyNamed: () => Effect.succeed(false),
+    nativelyAsked: () => Effect.succeed(false),
     check: () => Effect.succeed({ effect: "allow", stage: "allow" }),
     consult: () => Effect.void,
     // Leaves every tool in. A suite whose steps must leave out what the rules deny builds `permissionNode`.

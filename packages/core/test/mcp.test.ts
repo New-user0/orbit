@@ -528,7 +528,7 @@ const permissions = Layer.mock(Permission.Service, {
       yield* decision
     }),
   // No native rule names Code Mode's Execute here, so a script is not asked about before it runs.
-  nativelyNamed: () => Effect.succeed(false),
+  nativelyAsked: () => Effect.succeed(false),
 })
 const events = Layer.mock(Bus.Service, { subscribe: () => Stream.never })
 const it = testEffect(
