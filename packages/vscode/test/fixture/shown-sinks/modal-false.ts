@@ -1,7 +1,8 @@
 import vscode from "vscode"
 import { noticeText, shown } from "../../../src/notify"
 
-// `modal: false` is a notification, which draws links, so `shown` alone is not enough there; `modal: true` is a dialog.
+// `modal: false` is a notification, which draws links, and `modal: true` a dialog. Each is VS Code's own call outside
+// ui.ts, so each is found whatever its text; ui.ts's `warn` takes only `noticeText`'s text and `dialog` only `shown`'s.
 export function raw(text: string) {
   vscode.window.showWarningMessage(shown(text), { modal: false })
 }

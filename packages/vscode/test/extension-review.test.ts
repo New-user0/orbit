@@ -74,7 +74,10 @@ const stub = (overrides: Record<string, unknown> = {}): unknown =>
     construct: () => stub() as object,
   })
 
-const uri = (parts: { scheme: string; path: string }): Uri => ({ ...parts, toString: () => `${parts.scheme}:${parts.path}` })
+const uri = (parts: { scheme: string; path: string }): Uri => ({
+  ...parts,
+  toString: () => `${parts.scheme}:${parts.path}`,
+})
 
 // What the extension sets on VS Code's own objects, kept for the sink rows (clients-ux-21 part 2): the status bar items,
 // the lines of the output channel, the Runs view's provider and its tree items, and the terminals it opens.
@@ -209,7 +212,10 @@ const vscode = stub({
       filesystems.set(scheme, provider)
       return stub()
     },
-    registerTextDocumentContentProvider: (scheme: string, provider: { provideTextDocumentContent(uri: Uri): string }) => {
+    registerTextDocumentContentProvider: (
+      scheme: string,
+      provider: { provideTextDocumentContent(uri: Uri): string },
+    ) => {
       contents.set(scheme, provider)
       return stub()
     },
@@ -315,7 +321,13 @@ beforeEach(() => {
 // looked up (and when it is not there, the folders above it are made), written, and looked up again. Any step that throws
 // fails the save, and the document stays unsaved.
 function editing(target: Uri, text: string) {
-  const attempt = (run: () => unknown) => Promise.resolve().then(run).then(() => true, () => false)
+  const attempt = (run: () => unknown) =>
+    Promise.resolve()
+      .then(run)
+      .then(
+        () => true,
+        () => false,
+      )
   const document = {
     uri: target,
     isDirty: true,
@@ -366,7 +378,9 @@ test("the extension registers the review file system, opens the diff with the re
   expect(marked).toContain("per_glue")
   // The left side is the text that was read, and the writable side holds the proposal.
   expect(contents.get("orbit-proposed")!.provideTextDocumentContent(left)).toBe("one\n")
-  expect(contents.get("orbit-proposed")!.provideTextDocumentContent(uri({ scheme: "orbit-proposed", path: "/x" }))).toBe("")
+  expect(
+    contents.get("orbit-proposed")!.provideTextDocumentContent(uri({ scheme: "orbit-proposed", path: "/x" })),
+  ).toBe("")
   expect(new TextDecoder().decode(system().readFile(right) as Uint8Array)).toBe("two\n")
   expect(system().stat(right)).toMatchObject({ size: 4 })
 
@@ -386,6 +400,25 @@ test("a review file system has only the review's sides, and saving one answers w
   const [, , right] = await open("per_saved")
   await system().writeFile(right, new TextEncoder().encode("mine\n"), { create: false, overwrite: true })
   expect(replies).toEqual([["per_saved", "once", "mine\n"]])
+})
+
+// Class 9 (clients-ux-21 part 5, round 7): the server's reason a save was refused is the error VS Code shows when the
+// save fails, so it is written out on one line, as `ui.reviewFiles` writes it. Control: the reason's words stay. Mutation:
+// let the save's error through as it came, and the row fails.
+test("a refused save fails with the server's reason written out", async () => {
+  const [, , right] = await open("per_refused_save")
+  const reason = "a\x1b]0;x\x07 b\x1b[2K c\x9b d‮\nnext"
+  const controller = (await chat().controller) as Record<string, unknown>
+  const error = await standing({ ...controller, reply: async () => ({ refused: reason }) }, () =>
+    Promise.resolve()
+      .then(() => system().writeFile(right, new TextEncoder().encode("mine\n"), { create: false, overwrite: true }))
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      ),
+  )
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).message).toBe("a\\x1b]0;x\\x07 b\\x1b[2K c\\x9b d\\u{202e}\\nnext")
 })
 
 test("the Accept and Reject title actions answer through the controller, and Accept saves unsaved edits", async () => {
@@ -520,7 +553,11 @@ test("View changes opens one multi-file diff, and Restore files asks before it r
   const view = executed.at(-1)!
   expect(view[0]).toBe("vscode.changes")
   expect(view[1]).toMatch(/^Orbit: changes in this prompt \(1 file\) \([a-z0-9]{6}\)$/)
-  expect((view[2] as Uri[][])[0]?.map((side) => side.scheme)).toEqual(["orbit-proposed", "orbit-proposed", "orbit-proposed"])
+  expect((view[2] as Uri[][])[0]?.map((side) => side.scheme)).toEqual([
+    "orbit-proposed",
+    "orbit-proposed",
+    "orbit-proposed",
+  ])
 
   answer.title = undefined
   await chat().receive({ type: "restore", messageID: "msg_1" })
@@ -754,7 +791,8 @@ test("a review tab moved to another group or window answers nothing, and closing
 
 test("an auto save of a review answers nothing, and a save by the person replies once with its text", async () => {
   const [, , right] = await open("per_autosave")
-  const willSave = (target: Uri, reason: number) => saving.forEach((listener) => listener({ document: { uri: target }, reason }))
+  const willSave = (target: Uri, reason: number) =>
+    saving.forEach((listener) => listener({ document: { uri: target }, reason }))
   // VS Code's own auto save, after a delay or when the editor loses focus, hands the review a draft.
   for (const reason of [reasons.AfterDelay, reasons.FocusOut]) {
     willSave(right, reason)
@@ -805,7 +843,9 @@ test("a question answered elsewhere while its tab has unsaved edits closes the t
   const [, , right, title] = await open("per_edited_elsewhere")
   const document = editing(right, "edited\n")
   // While the tab is open, the folders above its side are folders.
-  expect(system().stat(uri({ scheme: "orbit-review", path: path.posix.dirname(right.path) }))).toMatchObject({ type: 2 })
+  expect(system().stat(uri({ scheme: "orbit-review", path: path.posix.dirname(right.path) }))).toMatchObject({
+    type: 2,
+  })
   chat().apply({ type: "item", item: { ...question, status: "once" } })
   await Bun.sleep(50)
   expect(document.isDirty).toBe(false)
@@ -1220,9 +1260,7 @@ test.each([
     },
   ]
   const prompts: string[] = []
-  await standing({ send: async (text: string) => void prompts.push(text) }, async () =>
-    commands.get(command)!(),
-  )
+  await standing({ send: async (text: string) => void prompts.push(text) }, async () => commands.get(command)!())
   expect(prompts).toHaveLength(1)
   const text = prompts[0] ?? ""
   if (kind === "plain") {
@@ -1644,29 +1682,45 @@ async function failing(name: string, fails: ReadonlyArray<string>, text: string)
 
 // clients-ux-21 part 2 (class 9), the sinks no row above reaches: what `orb` wrote when the background service could not
 // start goes to the output channel written out with its lines kept, and the Runs view's failure to read a run names the
-// run, from the run store a clone ships, written out with no link. Mutation: drop the run's name from the failure, or
-// log the failed start on one line, and the row fails (dropping `shown` fails `shown-sinks.test.ts`).
+// run, from the run store a clone ships, written out on that run's only child, with the whole error in its tooltip and
+// the log. Mutation: drop the run's name from the failure, or log the failed start on one line, and the row fails
+// (dropping `shown` does not compile).
 test("the failed start's log line and the Runs view's failure to read a run write their text out", async () => {
   const previous = { path: program.path, controller: chat().controller }
-  const before = { errors: errors.length, logged: logged.length }
+  const before = logged.length
+  const tree = trees.get("orbit.runs")!
+  const read = { errors: 0, logged: 0, children: [] as unknown[] }
   try {
     await failing("start-orb", ["service"], `${hostile}\nnext\n`)
     chat().controller = undefined
     expect(await (chat() as unknown as { connect(): Promise<unknown> }).connect()).toBeUndefined()
-    const failed = logged.slice(before.logged).filter((line) => line.startsWith("failed: "))
+    const failed = logged.slice(before).filter((line) => line.startsWith("failed: "))
     expect(failed).toHaveLength(1)
     writtenOut(failed[0], "lines")
     expect(failed[0].endsWith("\nnext")).toBe(true)
 
-    await failing("show-orb", ["show"], `${hostile}\n`)
-    expect(await trees.get("orbit.runs")!.getChildren({ kind: "run", run: `run-${hostile}` })).toEqual([])
+    // A root listing names the folder the run's nodes are listed in; this `orb` lists no runs.
+    await failing("show-orb", ["show"], `${hostile}\nnext\n`)
+    await standing(trustedFolder, () => tree.getChildren())
+    read.errors = errors.length
+    read.logged = logged.length
+    read.children = await tree.getChildren({ kind: "run", run: `run-${hostile}` })
   } finally {
     program.path = previous.path
     chat().controller = previous.controller
   }
-  const notice = String(errors.slice(before.errors).at(-1)![0])
-  writtenOut(notice, "notice")
-  expect(notice.replaceAll("\\[", "[").replaceAll("\\]", "]")).toStartWith("Could not read run-a\\x1b]0;x\\x07")
+  expect(read.children).toHaveLength(1)
+  const failure = tree.getTreeItem(read.children[0])
+  writtenOut(failure.label, "line")
+  expect(failure.label).toStartWith("Could not read run-a\\x1b]0;x\\x07")
+  writtenOut(failure.tooltip, "lines")
+  expect(failure.tooltip!.endsWith("\nnext")).toBe(true)
+  // The log keeps the whole error, and no notification speaks for one run.
+  const line = logged.slice(read.logged)
+  expect(line).toHaveLength(1)
+  writtenOut(line[0], "lines")
+  expect(line[0]).toStartWith("Could not read run-a\\x1b]0;x\\x07")
+  expect(errors.length).toBe(read.errors)
 })
 
 // clients-ux-21 part 2 (class 9): the line that says how the background service is started names `orbit.executable` as

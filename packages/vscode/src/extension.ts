@@ -25,6 +25,33 @@ import type { Check, FromView, Item, ModeView, Model, ToView, TrustView, Workspa
 import { restoreQuestion, Review, type Side } from "./review.js"
 import { RunsView, type Folder } from "./runs-view.js"
 import { prompt, tooltip, trusted } from "./trust.js"
+import {
+  attach,
+  blank,
+  changes,
+  dialog,
+  diff,
+  environment,
+  fail,
+  inform,
+  input,
+  keep,
+  line,
+  outputChannel,
+  panel,
+  panelTitle,
+  pick,
+  post,
+  reviewFiles,
+  run,
+  setContext,
+  statusItem,
+  statusText,
+  statusTooltip,
+  terminal,
+  viewDescription,
+  warn,
+} from "./ui.js"
 
 // The review that is open in this window, so that `deactivate` disposes it before VS Code closes its tabs.
 let active: Review | undefined
@@ -40,44 +67,17 @@ export function activate(context: vscode.ExtensionContext) {
   // The terminal UIs linked through the bridge review in the same tabs, so a prompt from the chat closes theirs too.
   ideBridge(context, editor, chat.log, review)
   // The editable side of a review. Saving it hands the text to the review, which answers the question through the
-  // server; nothing is written to disk here. An error names the review's file, whose path the repository chose, and
-  // VS Code shows that name as given, so it is written out (class 9).
-  const changed = new vscode.EventEmitter<vscode.FileChangeEvent[]>()
-  const reviewFiles: vscode.FileSystemProvider = {
-    onDidChangeFile: changed.event,
-    watch: () => new vscode.Disposable(() => {}),
-    stat: (uri) => {
-      const text = review.provider.readFile(uri.path)
-      if (text) return { type: vscode.FileType.File, ctime: 0, mtime: 0, size: text.length }
-      if (review.provider.folder(uri.path)) return { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0 }
-      throw vscode.FileSystemError.FileNotFound(shown(uri.toString(true)))
-    },
-    readFile: (uri) => {
-      const text = review.provider.readFile(uri.path)
-      if (!text) throw vscode.FileSystemError.FileNotFound(shown(uri.toString(true)))
-      return text
-    },
-    writeFile: (uri, content) => review.provider.writeFile(uri.path, content),
-    readDirectory: () => [],
-    createDirectory: (uri) => {
-      throw vscode.FileSystemError.NoPermissions(shown(uri.toString(true)))
-    },
-    delete: (uri) => {
-      throw vscode.FileSystemError.NoPermissions(shown(uri.toString(true)))
-    },
-    rename: (uri) => {
-      throw vscode.FileSystemError.NoPermissions(shown(uri.toString(true)))
-    },
-  }
+  // server; nothing is written to disk here.
   context.subscriptions.push(
     { dispose: () => review.dispose() },
-    changed,
-    vscode.workspace.registerFileSystemProvider(REVIEW, reviewFiles, { isCaseSensitive: true }),
+    ...reviewFiles(REVIEW, review.provider),
     vscode.workspace.registerTextDocumentContentProvider(PROPOSED, {
       provideTextDocumentContent: (uri) => review.text(uri.path) ?? "",
     }),
     // Only a tab the person closes answers; the review forgets a tab before it closes one itself.
-    vscode.window.tabGroups.onDidChangeTabs((event) => event.closed.forEach((tab) => void closedByPerson(review, tab.label))),
+    vscode.window.tabGroups.onDidChangeTabs((event) =>
+      event.closed.forEach((tab) => void closedByPerson(review, tab.label)),
+    ),
     // Only a save by the person answers: VS Code's auto save, after a delay or on a change of focus, does not.
     vscode.workspace.onWillSaveTextDocument((event) => {
       if (event.document.uri.scheme === REVIEW)
@@ -105,11 +105,11 @@ export function activate(context: vscode.ExtensionContext) {
     // The Orbit activity bar icon opens the chat tab and leaves the Explorer beside it, as the side bar holds no chat.
     vscode.window.registerWebviewViewProvider("orbit.start", {
       resolveWebviewView: (view) => {
-        view.webview.html = "<!doctype html><html><body></body></html>"
+        blank(view.webview)
         const open = () => {
           if (!view.visible) return
           void chat.reveal()
-          void vscode.commands.executeCommand("workbench.view.explorer")
+          void run("workbench.view.explorer")
         }
         open()
         view.onDidChangeVisibility(open)
@@ -125,7 +125,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("orbit.askSelection", async () => {
       const selection = editor.selection()
       if (!selection) return
-      const question = await vscode.window.showInputBox({ prompt: "Ask Orbit about the selection" })
+      const question = await input({ prompt: shown("Ask Orbit about the selection") })
       if (question) await chat.send(ask(selection, question))
     }),
     vscode.commands.registerCommand("orbit.explainSelection", async () => {
@@ -134,7 +134,7 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.commands.registerCommand("orbit.fixDiagnostics", async () => {
       const problems = editor.problems()
-      if (!problems) return void vscode.window.showInformationMessage("Orbit: no problems in this file")
+      if (!problems) return void inform(noticeText("Orbit: no problems in this file"))
       await chat.send(fix(problems.file, problems.diagnostics))
     }),
     vscode.commands.registerCommand("orbit.trust", async () => {
@@ -145,19 +145,17 @@ export function activate(context: vscode.ExtensionContext) {
     // `orb`, and the folder is the workspace. The terminal opens in the chat's folder, and only once it is trusted.
     vscode.commands.registerCommand("orbit.openTerminal", async () => {
       const program = find(executable())
-      if (!program) return void vscode.window.showErrorMessage(noticeText(`Orbit: ${missing(executable())}`))
+      if (!program) return void fail(noticeText(`Orbit: ${missing(executable())}`))
       const folder = await chat.workFolder(true)
-      if ("refusal" in folder) return void vscode.window.showWarningMessage(noticeText(`Orbit: ${folder.refusal}`))
-      vscode.window
-        .createTerminal({
-          name: "Orbit",
-          shellPath: program,
-          cwd: folder.directory,
-          // An older orb took its working directory from PWD, which VS Code's own environment would otherwise supply.
-          env: { PWD: folder.directory },
-          location: vscode.TerminalLocation.Editor,
-        })
-        .show()
+      if ("refusal" in folder) return void warn(noticeText(`Orbit: ${folder.refusal}`))
+      terminal({
+        name: shown("Orbit"),
+        shellPath: program,
+        cwd: folder.directory,
+        // An older orb took its working directory from PWD, which VS Code's own environment would otherwise supply.
+        env: { PWD: folder.directory },
+        location: vscode.TerminalLocation.Editor,
+      }).show()
     }),
   )
 }
@@ -220,22 +218,20 @@ function ideBridge(context: vscode.ExtensionContext, editor: EditorState, log: v
       directory: IdeLock.directory(),
       folders: folders(),
       ideName: vscode.env.appName,
-      log: (line) => log.appendLine(shown(line, "lines")),
+      log: (text) => line(log, shown(text, "lines")),
       diff: review.bridge,
       // Not persistent: a terminal of a reloaded window gets the new port and never a stale one.
       environment: (port) => {
         const variables = context.environmentVariableCollection
         variables.persistent = false
-        variables.description = "Lets the Orbit terminal UI find this window's Orbit bridge."
+        environment(variables, shown("Lets the Orbit terminal UI find this window's Orbit bridge."))
         if (port === undefined) variables.delete("ORBIT_EDITOR_SSE_PORT")
         else variables.replace("ORBIT_EDITOR_SSE_PORT", String(port))
       },
     }).then(
       (next) => next,
       (error: unknown) => {
-        log.appendLine(
-          shown(`IDE bridge: could not start: ${error instanceof Error ? error.message : "error"}`, "lines"),
-        )
+        line(log, shown(`IDE bridge: could not start: ${error instanceof Error ? error.message : "error"}`, "lines"))
         return undefined
       },
     )
@@ -255,13 +251,16 @@ function ideBridge(context: vscode.ExtensionContext, editor: EditorState, log: v
     }),
     vscode.commands.registerCommand("orbit.mentionSelection", async () => {
       const current = editor.editor()
-      if (!current) return void vscode.window.showInformationMessage("Orbit: open a file to mention first")
+      if (!current) return void inform(noticeText("Orbit: open a file to mention first"))
       const range = lines(current.selection.start, current.selection.end)
       const sent = bridge?.mention(
-        { filePath: upperDrive(current.document.uri.fsPath), ...(range && { lineStart: range.startLine, lineEnd: range.endLine }) },
+        {
+          filePath: upperDrive(current.document.uri.fsPath),
+          ...(range && { lineStart: range.startLine, lineEnd: range.endLine }),
+        },
         await vscode.window.activeTerminal?.processId,
       )
-      if (!sent) void vscode.window.showInformationMessage("Orbit: no Orbit terminal UI is connected to this window")
+      if (!sent) void inform(noticeText("Orbit: no Orbit terminal UI is connected to this window"))
     }),
   )
 }
@@ -388,13 +387,14 @@ class EditorState implements vscode.Disposable {
     return workspaceView({
       folder: path.basename(this.root ?? directory(this)),
       file: editor && this.place(editor),
-      selection: selection && editor && {
-        file: selection.file,
-        startLine: selection.startLine,
-        endLine: selection.endLine,
-        startColumn: editor.selection.start.character + 1,
-        endColumn: editor.selection.end.character + 1,
-      },
+      selection: selection &&
+        editor && {
+          file: selection.file,
+          startLine: selection.startLine,
+          endLine: selection.endLine,
+          startColumn: editor.selection.start.character + 1,
+          endColumn: editor.selection.end.character + 1,
+        },
       problems: problems && { file: problems.file, count: problems.diagnostics.length },
       includeFile: includeOpenFile(),
     })
@@ -429,14 +429,9 @@ class Chat implements vscode.WebviewViewProvider {
         .filter((folder) => folder.uri.scheme === "file")
         .map((folder) => folder.uri.fsPath),
     // Next to the chat, so the conversation and the proposal are side by side.
-    show: (tab) =>
-      vscode.commands.executeCommand("vscode.diff", uri(tab.left), uri(tab.right), shown(tab.title), {
-        viewColumn: vscode.ViewColumn.Beside,
-        preview: false,
-      }),
+    show: (tab) => diff(uri(tab.left), uri(tab.right), shown(tab.title), vscode.ViewColumn.Beside),
     changes: (view) =>
-      vscode.commands.executeCommand(
-        "vscode.changes",
+      changes(
         shown(view.title),
         view.entries.map((entry) => [uri(entry.label), uri(entry.left), uri(entry.right)]),
       ),
@@ -444,15 +439,12 @@ class Chat implements vscode.WebviewViewProvider {
     // Opening the same two sides again in the tab's own group brings that tab forward instead of adding another.
     reveal: async (title) => {
       const group = vscode.window.tabGroups.all.find((entry) => entry.tabs.some((tab) => tab.label === title))
-      const input = group?.tabs.find((tab) => tab.label === title)?.input
-      if (!group || !(input instanceof vscode.TabInputTextDiff)) return
-      await vscode.commands.executeCommand("vscode.diff", input.original, input.modified, shown(title), {
-        viewColumn: group.viewColumn,
-        preview: false,
-      })
+      const sides = group?.tabs.find((tab) => tab.label === title)?.input
+      if (!group || !(sides instanceof vscode.TabInputTextDiff)) return
+      await diff(sides.original, sides.modified, shown(title), group.viewColumn)
     },
     note: (text, tone) => void this.controller?.then((controller) => controller?.note(text, tone)),
-    warn: (text) => void vscode.window.showWarningMessage(noticeText(text)),
+    warn: (text) => void warn(noticeText(text)),
     unmark: (id) => void this.controller?.then((controller) => controller?.reviewing(id, false)),
   })
   private view: vscode.WebviewView | undefined
@@ -489,26 +481,20 @@ class Chat implements vscode.WebviewViewProvider {
   // How many trust answers and changes of orbit.executable have come. A listing counts them from its start, so one that
   // came while it waited, before it set `unanswered`, still draws the views again (class 3).
   private answers = 0
-  private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
-  private readonly untrusted = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 101)
+  private readonly status = statusItem(100, shown("Orbit"), "orbit.open")
+  private readonly untrusted = statusItem(101, shown("Orbit trust"), "orbit.trust")
 
-  readonly log = vscode.window.createOutputChannel("Orbit")
+  readonly log = outputChannel(shown("Orbit"))
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly editor: EditorState,
   ) {
-    this.status.command = "orbit.open"
-    this.status.name = "Orbit"
-    this.untrusted.command = "orbit.trust"
-    this.untrusted.name = "Orbit trust"
-    this.untrusted.text = "$(workspace-untrusted) Orbit · untrusted"
+    statusText(this.untrusted, shown("$(workspace-untrusted) Orbit · untrusted"))
     this.paint()
     this.status.show()
+    keep(context, this.log, this.status, this.untrusted)
     context.subscriptions.push(
-      this.log,
-      this.status,
-      this.untrusted,
       this.folderChanged,
       editor.onDidChange(() => this.post({ type: "workspace", workspace: editor.workspace() })),
       // Until the chat connects, the Runs view lists the root of the file in view, which an action would connect in, so
@@ -539,7 +525,7 @@ class Chat implements vscode.WebviewViewProvider {
   /** Sidebar placement. */
   resolveWebviewView(view: vscode.WebviewView) {
     this.view = view
-    this.attach(view.webview)
+    this.listen(view.webview)
     view.onDidDispose(() => (this.view = undefined))
   }
 
@@ -551,20 +537,14 @@ class Chat implements vscode.WebviewViewProvider {
       dark: vscode.Uri.joinPath(this.context.extensionUri, "images", "orbit-dark.svg"),
     }
     this.retitle()
-    this.attach(panel.webview)
+    this.listen(panel.webview)
     panel.onDidDispose(() => (this.panel = undefined))
   }
 
   async reveal() {
-    if (placement() === "sidebar") return void (await vscode.commands.executeCommand("orbit.chat.focus"))
+    if (placement() === "sidebar") return void (await run("orbit.chat.focus"))
     if (this.panel) return this.panel.reveal()
-    this.adopt(
-      vscode.window.createWebviewPanel("orbit.chat", "Orbit", vscode.ViewColumn.Active, {
-        enableScripts: true,
-        retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, "dist")],
-      }),
-    )
+    this.adopt(panel(shown("Orbit"), vscode.Uri.joinPath(this.context.extensionUri, "dist")))
   }
 
   async send(text: string, context?: string, shown?: string, editor?: PromptEditorContext) {
@@ -592,23 +572,29 @@ class Chat implements vscode.WebviewViewProvider {
   async outputStyle() {
     const controller = await this.connect()
     if (!controller) return
-    const picked = await vscode.window.showQuickPick(
+    const picked = await pick(
       [
-        { label: "Default", description: "Concise answers focused on the task", value: "default" },
+        { label: shown("Default"), description: shown("Concise answers focused on the task"), value: "default" },
         {
-          label: "Explanatory",
-          description: "Adds short design notes about the codebase and choices",
+          label: shown("Explanatory"),
+          description: shown("Adds short design notes about the codebase and choices"),
           value: "explanatory",
         },
-        { label: "Learning", description: "Leaves small ORBIT:YOURS pieces for you to write", value: "learning" },
+        {
+          label: shown("Learning"),
+          description: shown("Leaves small ORBIT:YOURS pieces for you to write"),
+          value: "learning",
+        },
       ],
-      { title: "Orbit output style" },
+      { title: shown("Orbit output style") },
     )
     if (!picked) return
     const done = await controller.outputStyle(picked.value === "default" ? null : picked.value)
     if (!done)
-      void vscode.window.showWarningMessage(
-        "Orbit: the output style was not changed, because the server cannot say whether the folder is trusted. Run orb service restart if it is old, or try again.",
+      void warn(
+        noticeText(
+          "Orbit: the output style was not changed, because the server cannot say whether the folder is trusted. Run orb service restart if it is old, or try again.",
+        ),
       )
   }
 
@@ -616,14 +602,14 @@ class Chat implements vscode.WebviewViewProvider {
     const controller = await this.connect()
     if (!controller) return
     const sessions = await controller.sessions()
-    if (sessions.length === 0) return void vscode.window.showInformationMessage("Orbit: no sessions in this folder yet")
-    const picked = await vscode.window.showQuickPick(
+    if (sessions.length === 0) return void inform(noticeText("Orbit: no sessions in this folder yet"))
+    const picked = await pick(
       sessions.map((session) => ({
-        label: shown(session.title ?? "") || "Untitled session",
+        label: shown(session.title ?? "") || shown("Untitled session"),
         description: shown(ago(session.time.updated)),
         id: session.id,
       })),
-      { placeHolder: "Continue a session from this folder" },
+      { placeHolder: shown("Continue a session from this folder") },
     )
     if (!picked) return
     await this.reset()
@@ -631,10 +617,12 @@ class Chat implements vscode.WebviewViewProvider {
     await controller.open(picked.id)
   }
 
-  private attach(webview: vscode.Webview) {
-    const media = vscode.Uri.joinPath(this.context.extensionUri, "dist")
-    webview.options = { enableScripts: true, localResourceRoots: [media] }
-    webview.html = page(webview, media)
+  private listen(webview: vscode.Webview) {
+    attach(
+      webview,
+      vscode.Uri.joinPath(this.context.extensionUri, "dist"),
+      placement() === "sidebar" ? "sidebar" : "editor",
+    )
     webview.onDidReceiveMessage((message: FromView) => void this.receive(message))
   }
 
@@ -663,8 +651,8 @@ class Chat implements vscode.WebviewViewProvider {
         return this.send(message.text, sent.context, sent.shown, sent.editor)
       }
       case "starter": {
-        if (message.starter === "explain") return vscode.commands.executeCommand("orbit.explainSelection")
-        if (message.starter === "fix") return vscode.commands.executeCommand("orbit.fixDiagnostics")
+        if (message.starter === "explain") return run("orbit.explainSelection")
+        if (message.starter === "fix") return run("orbit.fixDiagnostics")
         return this.send(review())
       }
       case "stop":
@@ -681,19 +669,14 @@ class Chat implements vscode.WebviewViewProvider {
         const files = await (await this.controller)?.changes(message.messageID)
         if (!files) return
         if (files.length === 0)
-          return void vscode.window.showInformationMessage("Orbit: this prompt changed no files with the file tools.")
+          return void inform(noticeText("Orbit: this prompt changed no files with the file tools."))
         return this.diffs.changes(files)
       }
       case "restore":
         return (await this.controller)?.restore(message.messageID, async (dry) => {
           const question = restoreQuestion(dry, this.editor.root ?? directory(this.editor))
-          const restore: vscode.MessageItem = { title: "Restore" }
-          const choice = await vscode.window.showWarningMessage(
-            shown(question.message),
-            { modal: true, detail: shown(question.detail, "lines") },
-            restore,
-          )
-          return choice === restore
+          const restore = { title: shown("Restore") }
+          return (await dialog(shown(question.message), shown(question.detail, "lines"), restore)) === restore
         })
       case "model": {
         const model = this.models.find((item) => `${item.providerID}/${item.id}` === message.model)
@@ -721,13 +704,13 @@ class Chat implements vscode.WebviewViewProvider {
     const controller = await this.connect()
     if (!controller) return
     const grant = await controller.review().catch((error: unknown) => {
-      void vscode.window.showErrorMessage(
+      void fail(
         noticeText(`Orbit: could not trust the folder: ${error instanceof Error ? error.message : String(error)}`),
       )
       return undefined
     })
-    if (grant) return void vscode.window.showInformationMessage(noticeText(`Orbit: ${trusted(grant)}`))
-    if (!this.trust) void vscode.window.showInformationMessage("Orbit: nothing in this folder needs a decision.")
+    if (grant) return void inform(noticeText(`Orbit: ${trusted(grant)}`))
+    if (!this.trust) void inform(noticeText("Orbit: nothing in this folder needs a decision."))
   }
 
   /**
@@ -765,14 +748,9 @@ class Chat implements vscode.WebviewViewProvider {
   // it. Closing the dialog, with Esc or the button, is "Not now".
   private async askTrust(trust: TrustView): Promise<TrustAnswer> {
     const question = prompt(trust)
-    const accept: vscode.MessageItem = { title: shown(question.accept) }
-    const later: vscode.MessageItem = { title: "Not now", isCloseAffordance: true }
-    const choice = await vscode.window.showWarningMessage(
-      shown(question.message),
-      { modal: true, detail: shown(question.detail, "lines") },
-      accept,
-      later,
-    )
+    const accept = { title: shown(question.accept) }
+    const later = { title: shown("Not now"), isCloseAffordance: true }
+    const choice = await dialog(shown(question.message), shown(question.detail, "lines"), accept, later)
     return choice?.title === accept.title ? "trust" : "later"
   }
 
@@ -818,14 +796,14 @@ class Chat implements vscode.WebviewViewProvider {
   private connect() {
     this.controller ??= (async () => {
       this.post({ type: "status", text: "Starting Orbit…" })
-      this.log.appendLine(shown(`starting: ${find(executable()) ?? executable()} service start --json`, "lines"))
+      line(this.log, shown(`starting: ${find(executable()) ?? executable()} service start --json`, "lines"))
       const found = await version(executable()).then(
         (value) => ({ ok: true, text: `orb ${value} found` }),
         (error: unknown) => ({ ok: false, text: `orb not found: ${error instanceof Error ? error.message : error}` }),
       )
       this.check(found)
       const endpoint = await start(executable())
-      this.log.appendLine(shown(`connected: ${endpoint.url}`, "lines"))
+      line(this.log, shown(`connected: ${endpoint.url}`, "lines"))
       this.check({ ok: true, text: `Background service · ${new URL(endpoint.url).host}` })
       const client = Orbit.make({ baseUrl: endpoint.url, headers: headers(endpoint) })
       this.post({ type: "status", text: "" })
@@ -845,7 +823,7 @@ class Chat implements vscode.WebviewViewProvider {
     return this.controller.catch((error: unknown) => {
       this.controller = undefined
       const text = error instanceof Error ? error.message : String(error)
-      this.log.appendLine(shown(`failed: ${text}`, "lines"))
+      line(this.log, shown(`failed: ${text}`, "lines"))
       this.check({ ok: false, text: `Could not start orb: ${text}` })
       this.post({ type: "status", text: `Could not start orb: ${text}. Check the orbit.executable setting.` })
       // Until the chat connects, a listing lists the root of the file in view, not that orb did not start.
@@ -856,7 +834,7 @@ class Chat implements vscode.WebviewViewProvider {
 
   // What the controller tells the window.
   private apply(update: Update) {
-    if (update.type === "log") return this.log.appendLine(shown(update.text, "lines"))
+    if (update.type === "log") return line(this.log, shown(update.text, "lines"))
     if (update.type === "trust") return this.trusting(update)
     if (update.type === "mode") {
       this.mode = update.view
@@ -870,7 +848,7 @@ class Chat implements vscode.WebviewViewProvider {
       return this.post(update)
     }
     if (update.type === "connection") {
-      if (update.state === "lost") this.log.appendLine("lost the connection to the server; reconnecting")
+      if (update.state === "lost") line(this.log, shown("lost the connection to the server; reconnecting"))
       this.connection = update.state
       return this.post(update)
     }
@@ -929,8 +907,8 @@ class Chat implements vscode.WebviewViewProvider {
     if (!next) return
     const choice =
       next.level === "warning"
-        ? vscode.window.showWarningMessage(noticeText(next.text), "Open")
-        : vscode.window.showInformationMessage(noticeText(next.text), "Open")
+        ? warn(noticeText(next.text), shown("Open"))
+        : inform(noticeText(next.text), shown("Open"))
     void choice.then((picked) => (picked === "Open" ? this.reveal() : undefined))
   }
 
@@ -943,56 +921,40 @@ class Chat implements vscode.WebviewViewProvider {
 
   private retitle() {
     const title = this.title ? `Orbit · ${this.title}` : "Orbit · New session"
-    if (this.panel) this.panel.title = shown(title)
-    if (this.view) this.view.description = shown(this.title)
+    if (this.panel) panelTitle(this.panel, shown(title))
+    if (this.view) viewDescription(this.view, shown(this.title))
   }
 
   // The status bar mirrors the chat: what needs the user first, then whether Orbit is working.
   private paint() {
     const waiting = this.items.some((item) => item.type === "permission" && item.status === "pending")
     const model = this.models.find((item) => `${item.providerID}/${item.id}` === this.selected)
-    this.status.text = waiting
-      ? "$(warning) Orbit · needs review"
-      : this.busy
-        ? "$(loading~spin) Orbit · working"
-        : `$(circle-filled) Orbit${model ? ` · ${shown(model.name)}` : ""}`
+    statusText(
+      this.status,
+      shown(
+        waiting
+          ? "$(warning) Orbit · needs review"
+          : this.busy
+            ? "$(loading~spin) Orbit · working"
+            : `$(circle-filled) Orbit${model ? ` · ${model.name}` : ""}`,
+      ),
+    )
     this.status.backgroundColor = waiting ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined
-    this.status.tooltip = waiting ? "Orbit is waiting for your review" : "Open Orbit"
+    statusTooltip(this.status, shown(waiting ? "Orbit is waiting for your review" : "Open Orbit"))
   }
 
   // The indicator shows while the folder is untrusted, and the command is offered then only.
   private paintTrust() {
-    void vscode.commands.executeCommand("setContext", "orbit.untrusted", this.trust !== undefined)
+    void setContext("orbit.untrusted", this.trust !== undefined)
     if (!this.trust) return this.untrusted.hide()
-    this.untrusted.tooltip = shown(tooltip(this.trust))
+    statusTooltip(this.untrusted, shown(tooltip(this.trust)))
     this.untrusted.show()
   }
 
   private post(message: ToView) {
-    void this.panel?.webview.postMessage(shownMessage(message))
-    void this.view?.webview.postMessage(shownMessage(message))
+    void post(this.panel?.webview, shownMessage(message))
+    void post(this.view?.webview, shownMessage(message))
   }
-}
-
-function page(webview: vscode.Webview, media: vscode.Uri) {
-  const nonce = crypto.randomUUID().replaceAll("-", "")
-  const script = webview.asWebviewUri(vscode.Uri.joinPath(media, "webview.js"))
-  const style = webview.asWebviewUri(vscode.Uri.joinPath(media, "webview.css"))
-  const layout = placement() === "sidebar" ? "sidebar" : "editor"
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}';">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<link rel="stylesheet" href="${style}">
-<title>Orbit</title>
-</head>
-<body class="${layout}">
-<div id="app"></div>
-<script nonce="${nonce}" src="${script}"></script>
-</body>
-</html>`
 }
 
 // Right after the service starts, the model list can precede provider discovery (Ollama, Tachyon): retry briefly.

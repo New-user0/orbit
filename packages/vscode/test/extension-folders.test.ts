@@ -27,6 +27,8 @@ const callLog = path.join(temporary, "calls.log")
 const stall = path.join(temporary, "stall")
 // While this file is there, every `orb flow` command the stand-in `orb` runs fails, as a locked run store makes it.
 const flowBroken = path.join(temporary, "flow-broken")
+// While this file is there, `orb flow show`, which lists a run's nodes, fails the same way, and every other command works.
+const showBroken = path.join(temporary, "show-broken")
 
 type Uri = { scheme: string; fsPath: string; toString(): string }
 type Folder = { uri: Uri; name: string; index: number }
@@ -95,8 +97,19 @@ const treeView = (id: string, options: unknown) => {
   })
 }
 
+// A tree item keeps what the extension draws on it.
+class TreeItem {
+  description?: string
+  tooltip?: string
+  constructor(
+    readonly label: string,
+    readonly collapsibleState: unknown,
+  ) {}
+}
+
 const vscode = stub({
   EventEmitter,
+  TreeItem,
   window: stub({
     activeTextEditor: undefined,
     onDidChangeActiveTextEditor: (listener: (typeof switched)[number]) => {
@@ -209,6 +222,7 @@ type Controller = { schedule(): void }
 const chat = () => providers.get("orbit.chat") as Chat
 type Provider = {
   getChildren(entry?: unknown): Promise<unknown[]>
+  getTreeItem(entry: unknown): TreeItem
   onDidChangeTreeData(listener: () => void): unknown
 }
 
@@ -227,6 +241,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await fs.rm(stall, { force: true })
   await fs.rm(flowBroken, { force: true })
+  await fs.rm(showBroken, { force: true })
   service.broken = false
   service.old = false
   service.delay = 0
@@ -623,6 +638,50 @@ test("a refresh of the Runs view reads trust once, and its expanded runs list th
   expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
   expect(await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })).toEqual([])
   expect(await flows()).toHaveLength(refused)
+}, 60_000)
+
+// Class 3, a node listing that fails (coordinator decision of 12 December, after review round 6): its error shows on that
+// run alone, as the run's one child, with the whole error in its tooltip. The views keep naming the folder the refresh
+// read, with no message, no window notice speaks for one run, and the run beside it still lists its nodes in that
+// folder, with no trust read of its own.
+// Mutation: on a failed node listing, set every view's description to undefined and its message to "Could not list
+// runs", and the views row fails; show the failure as a window error again (`this.fail`), and the notices row fails;
+// return no children, and the child row fails.
+test("a node listing that fails shows its error on that run only, and the views still name the folder", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  const before = { reads: reads.length, messages: messages.length, flows: (await flows()).length }
+
+  await runs("orbit.runs").getChildren()
+  await Bun.write(showBroken, "")
+  const failed = await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })
+  await fs.rm(showBroken, { force: true })
+  const listed = await runs("orbit.runs").getChildren({ kind: "run", run: "run_other" })
+
+  expect(failed).toHaveLength(1)
+  const child = runs("orbit.runs").getTreeItem(failed[0])
+  expect({ label: child.label, tooltip: child.tooltip }).toEqual({
+    label: "Could not read run_folders: the run store is locked",
+    tooltip: "the run store is locked",
+  })
+  // The failure is an entry of its own, so it has no children and no actions.
+  expect(await runs("orbit.runs").getChildren(failed[0])).toEqual([])
+  expect(listed).toEqual([])
+  for (const id of ["orbit.runs", "orbit.runs.explorer"])
+    expect({ id, description: shown(id).description, message: shown(id).message }).toEqual({
+      id,
+      description: path.basename(chatRoot),
+      message: undefined,
+    })
+  expect(messages.slice(before.messages)).toEqual([])
+  expect(reads.length - before.reads).toBe(1)
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 3), same(entry.cwd)])).toEqual([
+    [["flow", "ls", "--format"], same(chatRoot)],
+    [["flow", "show", "run_folders"], same(chatRoot)],
+    [["flow", "show", "run_other"], same(chatRoot)],
+  ])
 }, 60_000)
 
 // A root listing that fails is an error of that listing alone: the views list nothing and show the error, and they still
@@ -1335,7 +1394,7 @@ async function standInOrb() {
         `if (process.argv.includes("--version")) console.log("orb v0.0.0-folders")`,
         `else if (process.argv.includes("flow")) {`,
         `  fs.appendFileSync(${JSON.stringify(flowLog)}, JSON.stringify({ args, cwd: process.cwd(), pwd: process.env.PWD }) + "\\n")`,
-        `  if (fs.existsSync(${JSON.stringify(flowBroken)})) {`,
+        `  if (fs.existsSync(${JSON.stringify(flowBroken)}) || (args[1] === "show" && fs.existsSync(${JSON.stringify(showBroken)}))) {`,
         `    console.error("the run store is locked")`,
         `    process.exit(1)`,
         `  }`,

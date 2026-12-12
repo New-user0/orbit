@@ -3,10 +3,12 @@ import vscode from "vscode"
 import { noticeText, shown } from "./notify.js"
 import { find, missing } from "./program.js"
 import { decide, decisionText, nodeItem, nodes, orb, runItem, runs, type Item } from "./runs.js"
+import { fail, inform, input, line, terminal, trees, treeText, warn, type TreeSource } from "./ui.js"
 
 type Entry =
   | { readonly kind: "run"; readonly run: string }
   | { readonly kind: "node"; readonly run: string; readonly node: string }
+  | { readonly kind: "failed"; readonly run: string; readonly error: Error }
 
 /** The folder the view lists and acts in, or why it may not, which names that folder. */
 export type Folder = { readonly directory: string } | { readonly refusal: string }
@@ -15,9 +17,9 @@ export type Folder = { readonly directory: string } | { readonly refusal: string
 // when the run store changes on disk, which happens on every step of a run, so a running workflow updates live. `folder`
 // says which folder that is and whether work may start in it; with `ask` the trust question comes first, which an
 // action asks and a listing does not.
-export class RunsView implements vscode.TreeDataProvider<Entry> {
+export class RunsView implements TreeSource<Entry> {
   private readonly changed = new vscode.EventEmitter<Entry | undefined>()
-  readonly onDidChangeTreeData = this.changed.event
+  readonly onDidChange = this.changed.event
   private readonly items = new Map<string, Item>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private views: vscode.TreeView<Entry>[] = []
@@ -34,11 +36,8 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     const watcher = vscode.workspace.createFileSystemWatcher("**/.orbit/runs.db*")
     const refresh = () => this.refresh()
     // With the chat in an editor tab, runs are listed in the Explorer instead of the Orbit side bar.
-    this.views = ["orbit.runs", "orbit.runs.explorer"].map((id) =>
-      vscode.window.createTreeView(id, { treeDataProvider: this }),
-    )
+    this.views = trees(context, ["orbit.runs", "orbit.runs.explorer"], this)
     context.subscriptions.push(
-      ...this.views,
       watcher,
       watcher.onDidChange(refresh),
       watcher.onDidCreate(refresh),
@@ -56,7 +55,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
         if ("refusal" in folder) return this.refuse(folder.refusal)
         const output = await orb(this.executable(), folder.directory, ["flow", "clean"]).catch((error: Error) => error)
         if (output instanceof Error) return this.fail("Could not clean runs", output)
-        vscode.window.showInformationMessage(noticeText(output))
+        inform(noticeText(output))
       }),
     )
   }
@@ -67,31 +66,41 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     this.timer = setTimeout(() => this.changed.fire(undefined), 300)
   }
 
-  getTreeItem(entry: Entry) {
+  item(entry: Entry) {
+    // A run whose nodes could not be read shows why as its only child, so the error stays on that run.
+    if (entry.kind === "failed")
+      return {
+        label: shown(`Could not read ${entry.run}: ${entry.error.message.split("\n")[0]}`),
+        tooltip: shown(entry.error.message, "lines"),
+        icon: "error",
+        expandable: false,
+      }
     const key = entry.kind === "run" ? entry.run : `${entry.run}\u0000${entry.node}`
     const item = this.items.get(key)
-    const tree = new vscode.TreeItem(
-      shown(item?.label ?? (entry.kind === "run" ? entry.run : entry.node)),
-      entry.kind === "run" ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
-    )
-    tree.id = key
-    tree.description = shown(item?.description)
-    tree.tooltip = shown(item?.tooltip, "lines")
-    tree.contextValue = item?.context
-    if (item) tree.iconPath = new vscode.ThemeIcon(item.icon)
-    return tree
+    return {
+      id: key,
+      label: shown(item?.label ?? (entry.kind === "run" ? entry.run : entry.node)),
+      description: shown(item?.description),
+      tooltip: shown(item?.tooltip, "lines"),
+      context: item?.context,
+      icon: item?.icon,
+      expandable: entry.kind === "run",
+    }
   }
 
-  async getChildren(entry?: Entry): Promise<Entry[]> {
+  async children(entry?: Entry): Promise<Entry[]> {
     // A run's nodes are listed in the folder the last root listing decided, whose trust that refresh read once. A node
     // listing reads no trust of its own and leaves the views' description and message as the root listing set them, so
-    // the views never name one folder while listing in another (class 3).
+    // the views never name one folder while listing in another (class 3). A node listing that fails shows its error on
+    // that run alone.
     if (entry) {
       if (entry.kind !== "run" || !this.directory) return []
-      const list = await nodes(this.executable(), this.directory, entry.run).catch((error: Error) =>
-        this.fail(`Could not read ${entry.run}`, error),
-      )
-      return (list ?? []).map((node) => {
+      const list = await nodes(this.executable(), this.directory, entry.run).catch((error: Error) => error)
+      if (list instanceof Error) {
+        line(this.log, shown(`Could not read ${entry.run}: ${list.message}`, "lines"))
+        return [{ kind: "failed", run: entry.run, error: list }]
+      }
+      return list.map((node) => {
         this.items.set(`${entry.run}\u0000${node.id}`, nodeItem(node))
         return { kind: "node" as const, run: entry.run, node: node.id }
       })
@@ -99,10 +108,12 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     const folder = await this.folder(false)
     this.directory = "directory" in folder ? folder.directory : undefined
     // Each view names the folder it lists, or says why it lists nothing.
-    for (const view of this.views) {
-      view.description = "directory" in folder ? shown(named(folder.directory)) : undefined
-      view.message = "refusal" in folder ? shown(folder.refusal) : undefined
-    }
+    for (const view of this.views)
+      treeText(
+        view,
+        "directory" in folder ? shown(named(folder.directory)) : undefined,
+        "refusal" in folder ? shown(folder.refusal) : undefined,
+      )
     if ("refusal" in folder) return []
     const list = await runs(this.executable(), folder.directory).catch((error: Error) =>
       this.fail("Could not list runs", error),
@@ -118,10 +129,10 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     const folder = await this.folder(true)
     if ("refusal" in folder) return this.refuse(folder.refusal)
     const text = decisionText(approve, entry.node, entry.run)
-    const note = await vscode.window.showInputBox({
+    const note = await input({
       title: shown(text.title),
-      prompt: "An optional note the workflow receives with the decision",
-      placeHolder: "Note (optional)",
+      prompt: shown("An optional note the workflow receives with the decision"),
+      placeHolder: shown("Note (optional)"),
     })
     if (note === undefined) return
     const result = await decide(this.executable(), folder.directory, {
@@ -132,7 +143,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     }).catch((error: Error) => error)
     if (result instanceof Error) return this.fail(text.failure, result)
     this.refresh()
-    const choice = await vscode.window.showInformationMessage(noticeText(text.done), "Resume")
+    const choice = await inform(noticeText(text.done), shown("Resume"))
     if (choice === "Resume") this.terminal(["flow", "resume", entry.run])
   }
 
@@ -143,23 +154,22 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     if (!program) return void this.fail("Could not open a terminal", new Error(missing(this.executable())))
     const folder = await this.folder(true)
     if ("refusal" in folder) return this.refuse(folder.refusal)
-    const terminal = vscode.window.createTerminal({
+    terminal({
       name: shown(`orb ${args.slice(0, 2).join(" ")}`),
       shellPath: program,
       shellArgs: args,
       cwd: folder.directory,
       env: { PWD: folder.directory },
-    })
-    terminal.show()
+    }).show()
   }
 
   private refuse(text: string) {
-    void vscode.window.showWarningMessage(noticeText(`Orbit: ${text}`))
+    void warn(noticeText(`Orbit: ${text}`))
   }
 
   private fail(message: string, error: Error) {
-    this.log.appendLine(shown(`${message}: ${error.message}`, "lines"))
-    vscode.window.showErrorMessage(noticeText(`${message}: ${error.message.split("\n")[0]}`))
+    line(this.log, shown(`${message}: ${error.message}`, "lines"))
+    fail(noticeText(`${message}: ${error.message.split("\n")[0]}`))
     return undefined
   }
 }

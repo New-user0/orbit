@@ -1,6 +1,20 @@
 import { body, plain } from "@orbit/flow/plain"
 import type { Item, ToView } from "./protocol.js"
 
+// Text that went through the one escape (class 9). Each brand's key is a symbol only this file declares, and only the
+// escapes below make a value of these types. `src/ui.ts`, the only file that hands text to VS Code, takes nothing else
+// where VS Code shows text, and `packages/vscode/test/shown-sinks.test.ts` fails when any other file names a brand or
+// makes one some other way.
+declare const line: unique symbol
+declare const link: unique symbol
+declare const post: unique symbol
+/** Text `shown` wrote out. */
+export type Shown = string & { readonly [line]: true }
+/** Text `noticeText` wrote out, which no notification draws as a link. */
+export type Notice = Shown & { readonly [link]: true }
+/** A message for the chat webview whose every string `shownMessage` wrote out. */
+export type Posted = ToView & { readonly [post]: true }
+
 /**
  * The one escape for text the extension hands to VS Code or to the chat webview (class 9). A server, a model, a tool
  * server, a run store or a file chose most of it, so its control and format characters are written out: ESC and the
@@ -8,14 +22,12 @@ import type { Item, ToView } from "./protocol.js"
  * reorder what the person reads. A `line` (a title, a label, a placeholder, a notification) is put on one line by
  * `plain`; `lines` (a dialog's detail, a document, a log line, the chat's text) keeps its line breaks and tabs, as
  * `body` does. Both are idempotent, so text written out already passes unchanged, and so does Orbit's own fixed text.
- * `packages/vscode/test/shown-sinks.test.ts` finds every VS Code call and webview post that takes text and fails when its
- * text does not come from here.
  */
-export function shown(text: string, shape?: "line" | "lines"): string
-export function shown(text: string | undefined, shape?: "line" | "lines"): string | undefined
+export function shown(text: string, shape?: "line" | "lines"): Shown
+export function shown(text: string | undefined, shape?: "line" | "lines"): Shown | undefined
 export function shown(text: string | undefined, shape: "line" | "lines" = "line") {
   if (text === undefined) return undefined
-  return shape === "line" ? plain(text) : body(text)
+  return (shape === "line" ? plain(text) : body(text)) as Shown
 }
 
 /**
@@ -23,8 +35,8 @@ export function shown(text: string | undefined, shape: "line" | "lines" = "line"
  * only through `textContent`, so no markup forms, and this keeps control and format characters out of what it draws,
  * whatever builds the message. Keys, numbers and booleans pass as they are.
  */
-export function shownMessage(message: ToView): ToView {
-  return deep(message) as ToView
+export function shownMessage(message: ToView) {
+  return deep(message) as Posted
 }
 
 function deep(value: unknown): unknown {
@@ -41,7 +53,7 @@ function deep(value: unknown): unknown {
  * when clicked, so no link, command link or code span can form (class 9).
  */
 export function noticeText(text: string) {
-  return shown(text).replace(/[[\]()`]/g, "\\$&")
+  return shown(text).replace(/[[\]()`]/g, "\\$&") as Notice
 }
 
 /**

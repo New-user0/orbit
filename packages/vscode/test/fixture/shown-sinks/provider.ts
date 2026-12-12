@@ -1,11 +1,15 @@
 import vscode from "vscode"
 import { shown } from "../../../src/notify"
 
-// A provider hands VS Code what its methods return: a method whose return type is VS Code's, and a method of a class
-// that implements VS Code's provider, whose interface gives the return type.
-export const annotated = {
-  getTreeItem(text: string): vscode.TreeItem {
+// A provider hands VS Code what its methods answer: an object typed as VS Code's provider, a class that implements it,
+// and one whose text is written out. Each answers VS Code outside ui.ts, so each is found by the member VS Code calls;
+// a tree source of ui.ts (`trees`) is the way to answer one.
+export const annotated: vscode.TreeDataProvider<string> = {
+  getTreeItem(text) {
     return { label: text }
+  },
+  getChildren() {
+    return []
   },
 }
 

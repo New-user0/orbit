@@ -149,12 +149,14 @@ test("a program is started in one place, and a session only by Controller.send",
   // Every way to start a process from the extension host: it goes through `launch`, which finds the program on PATH.
   expect(where(/\bchild_process\b/)).toEqual(["program.ts"])
   expect(where(/\b(?:execFile|execFileSync|exec|execSync|spawn|spawnSync|fork)\s*\(/)).toEqual(["program.ts"])
-  // A terminal runs a program too. Both callers start the one `find` returned and type no command into a shell.
-  expect(where(/\bcreateTerminal\s*\(/)).toEqual(["extension.ts", "runs-view.ts"])
+  // A terminal runs a program too. ui.ts makes every terminal with the program its callers give (`terminal`), and both
+  // callers start the one `find` returned and type no command into a shell.
+  expect(where(/\bcreateTerminal\s*\(/)).toEqual(["ui.ts"])
   expect(where(/\bsendText\s*\(/)).toEqual([])
+  expect(where(/(?<![.\w])terminal\s*\(\s*\{/)).toEqual(["extension.ts", "runs-view.ts"])
   for (const file of ["extension.ts", "runs-view.ts"]) {
     const text = sources.get(file) ?? ""
-    expect({ file, terminals: text.match(/\bcreateTerminal\s*\(/g)?.length }).toEqual({
+    expect({ file, terminals: text.match(/(?<![.\w])terminal\s*\(\s*\{/g)?.length }).toEqual({
       file,
       terminals: text.match(/shellPath:\s*program\b/g)?.length,
     })
