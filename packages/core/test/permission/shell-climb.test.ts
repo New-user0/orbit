@@ -58,6 +58,9 @@ const BASH: ReadonlyArray<Row> = [
   { command: "cd -P olnk/.. && echo x > notes.txt", opens: "outside/notes.txt", writes: true, expect: ["asked", "refused"] },
   // By its name `ilnk/../..` is above the repository, where bash's `cd` goes; the system would stay in `repo`.
   { command: "cd ilnk/../.. && cat outside/secret.txt", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+  // A script a command starts is in the folders that command starts in (the coordinator's decision of 12 Dec).
+  { command: "cd olnk && bash -c 'cat ../secret.txt'", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+  { command: "cd ../outside && bash -c 'cat secret.txt'", opens: "outside/secret.txt", expect: ["asked", "refused"] },
   // The controls: a real folder, so both placements are the repository's own file.
   { command: "cat plain/../secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
   { command: "cd -P plain/.. && cat secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
@@ -68,6 +71,37 @@ const POWERSHELL: ReadonlyArray<Row> = [
   { command: "Get-Content olnk/../secret.txt", opens: "repo/secret.txt", expect: ["asked", "refused"] },
   { command: "Set-Location olnk/..; Get-Content secret.txt", opens: "repo/secret.txt", expect: ["asked", "refused"] },
   { command: "Get-Content plain/../secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
+]
+
+// The folder-change class (the coordinator's decision of 12 Dec): a script a command starts begins in the folders that
+// command starts in, every spelling of a folder change is followed, and a word whose folder cannot be told asks. Each row
+// runs under the agent's own rules, then under the same rules and a Read deny of `repo/plain/s.txt`; `repo/s.txt` is the
+// decoy that a word placed from the session folder would name. The row's model call is the reviewer's.
+//
+// Mutations: start a nested script from the session folder (`nest` without `start`): the `bash -c`, `sh -c`, `pushd`
+// and PowerShell rows run under the deny; take `builtin` and `command` for ordinary programs (`folderChange` without
+// them): those two rows run; treat a folder change that cannot be placed as a no-op (no `lost` question in the guard):
+// the `$X`, substitution, `eval` and `Join-Path` rows run with no question.
+const FOLDER_BASH: ReadonlyArray<Row> = [
+  { command: "cat s.txt", opens: "repo/s.txt", expect: ["ran", "ran"] },
+  { command: "cd plain && bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: "cd plain; sh -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: "pushd plain && bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: "builtin cd plain; cat s.txt", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: "command cd plain; cat s.txt", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: 'cd "$X"; cat s.txt', opens: "repo/s.txt", expect: ["asked", "asked"] },
+  { command: 'cd "$(echo plain)"; cat s.txt', opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  { command: "eval cd plain; cat s.txt", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  // Its words are still placed from every folder it may be in, so the deny meets them before anything asks.
+  { command: 'bash -c "$(echo cat plain/s.txt)"', opens: "repo/plain/s.txt", expect: ["asked", "refused"] },
+  { command: 'bash -c "$S"', opens: "repo/s.txt", expect: ["asked", "asked"] },
+]
+
+const FOLDER_POWERSHELL = (host: string): ReadonlyArray<Row> => [
+  { command: "Get-Content s.txt", opens: "repo/s.txt", expect: ["ran", "ran"] },
+  { command: `Set-Location plain; ${host} -Command 'Get-Content s.txt'`, opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: "Set-Location plain; bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: "Set-Location (Join-Path . plain); Get-Content s.txt", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
 ]
 
 const fixture = (shell: string) =>
@@ -81,6 +115,8 @@ const fixture = (shell: string) =>
     },
     links: { "repo/olnk": "outside/deep", "repo/ilnk": "repo/deep/a" },
   })
+
+const folders = (shell: string) => runner({ user: { shell }, files: tokenFiles(["repo/s.txt", "repo/plain/s.txt"]) })
 
 // The shell tool is offered as `PowerShell` when that is the session's shell.
 const callFor = (s: Runner, shell: string, row: Row, id: string): Call => ({
@@ -108,6 +144,27 @@ const run = (s: Runner, shell: string, row: Row, index: number) =>
     return [own[`own-${index}`], denied[`deny-${index}`]]
   })
 
+// One call under the agent's own rules, then one under the same rules and the Read deny of `repo/plain/s.txt`.
+const runFolder = (s: Runner, shell: string, row: Row, index: number) =>
+  Effect.gen(function* () {
+    const own = yield* step(s, [callFor(s, shell, row, `own-${index}`)])
+    const denied = yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* replace(s, () => true, [rule("Read", slashed(path.join(s.root, "repo/plain/s.txt")), "deny")])
+        return yield* step(s, [callFor(s, shell, row, `deny-${index}`)])
+      }),
+    )
+    return [own[`own-${index}`], denied[`deny-${index}`]]
+  })
+
+const folderTable = (shell: string, rows: ReadonlyArray<Row>) =>
+  Effect.gen(function* () {
+    const s = yield* folders(shell)
+    const seen: unknown[] = []
+    for (const [index, row] of rows.entries()) seen.push([row.command, ...(yield* runFolder(s, shell, row, index))])
+    expect(seen).toEqual(rows.map((row) => [row.command, ...row.expect]))
+  })
+
 const table = (shell: string, rows: ReadonlyArray<Row>) =>
   Effect.gen(function* () {
     const s = yield* fixture(shell)
@@ -121,5 +178,12 @@ describe("permissions-3a: a shell word that climbs after a link is checked where
   it.live(`bash (${windows ? "Git Bash" : "Linux"})`, () => table("bash", BASH))
   ;(powershell ? it.live : it.live.skip)(`PowerShell (${powershell ?? "no host"})`, () =>
     table(powershell!, POWERSHELL),
+  )
+})
+
+describe("permissions-3a: a script a command starts, and every folder change, are placed from where the shell is", () => {
+  it.live(`bash (${windows ? "Git Bash" : "Linux"})`, () => folderTable("bash", FOLDER_BASH))
+  ;(powershell ? it.live : it.live.skip)(`PowerShell (${powershell ?? "no host"})`, () =>
+    folderTable(powershell!, FOLDER_POWERSHELL(powershell!)),
   )
 })

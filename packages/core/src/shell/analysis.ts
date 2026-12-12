@@ -37,6 +37,16 @@ export type Context = {
   home: string
   /** For `cd <cwd>`. */
   cwd: string
+  /**
+   * The folders a script starts in when a command of an outer script starts it (`nest`): those of that command, both ways,
+   * and whether an earlier folder change there led somewhere unknown. The top level starts in `cwd`.
+   */
+  start?: ShellPaths.Facts["scopes"][number]
+  /**
+   * The folder a PowerShell location argument that holds a variable names, when the shell defines that variable for folders
+   * (`$HOME`, `$env:NAME`); undefined for any other. The guard supplies it; without it such a change leads somewhere unknown.
+   */
+  folder?: (text: string) => string | undefined
   env: Record<string, string | undefined>
   /** True when the shell would start `head` from the working folder. `inspect` supplies it; pure tests may omit it. */
   local?: (head: string) => boolean
@@ -1309,11 +1319,13 @@ export function nest(analysis: Analysis, ctx: Context, parse: (script: Script) =
   if (scripts.length === 0) return analysis
   if (level > NESTING) return { ...analysis, deep: true }
   const nested = scripts.map((script) => {
-    const inner: Context = { ...ctx, shell: script.program }
+    // The script starts in the folders of the command that starts it, so a `cd` before it (`cd x && bash -c 'cat y'`)
+    // places its words as it places the words of the commands beside it.
+    const inner: Context = { ...ctx, shell: script.program, start: analysis.paths.scopes[script.command] }
     const parsed = parse(script)
     const made = parsed === undefined ? opaque(dialect(script.program, ctx), { class: "unsupported", reason: "nested:parse" }) : analyze(script.text, inner, parsed)
     const commands = made.commands.map((item) => (item.origin === "top" ? { ...item, origin: "script" as const } : item))
-    return { command: script.command, text: script.text, analysis: nest({ ...made, commands }, ctx, parse, level + 1) }
+    return { command: script.command, text: script.text, analysis: nest({ ...made, commands }, inner, parse, level + 1) }
   })
   return { ...analysis, nested }
 }

@@ -739,6 +739,50 @@ describe("ShellGuard.authorize", () => {
       )
     })
 
+  // permissions-3a-p2, the coordinator's decision of 12 Dec (classes 3 and 4): a script a command starts begins in the
+  // folders of that command, every spelling of a folder change moves them, the words of a script Orbit cannot read are
+  // placed from where it starts, and where the folder a word is opened from cannot be told the command is asked about as
+  // the root of the drive. Each row: whether that root is asked about with no rule in force, and whether a Read deny of
+  // `sub/s` refuses the command. Mutations: `nest` without `start` (the nested `cd sub` rows are not refused); no
+  // `launchWords` (the `cmd /c type` row is not refused); no `lost` question (every row that asks about the root stops);
+  // `peeled` without `builtin` and `command` and `folderChange` without them (those rows are not refused); `changes`
+  // without `lost` (the top-level unreadable rows stop asking).
+  const root = /^(?:[A-Za-z]:)?\/\*$/
+  const subS = (input: Permission.AssertInput) =>
+    input.action === "Read" && input.resources.some((resource) => slash(resource).endsWith("sub/s"))
+  for (const [command, rooted, refused] of [
+    ["cat s", false, false],
+    ["cd sub && bash -c 'cat s'", false, true],
+    ["cd sub; sh -c 'cat s'", false, true],
+    ["builtin cd sub; cat s", false, true],
+    ["command cd sub; cat s", false, true],
+    ["cd sub && cmd /c type s", false, true],
+    ["cd sub && bash -c 'for f in s; do cat $f; done'", false, true],
+    ["pwsh -c 'Get-Content s'", false, false],
+    ['cmd /c "cd sub & type s"', true, false],
+    ["find . -exec sh -c 'cd sub; cat s' \\;", true, false],
+    ["pwsh -EncodedCommand AAAA", true, false],
+    ["pwsh -wd sub -c 'Get-Content s'", true, false],
+    ["bash -c 'for d in sub; do cd $d; done; cat s'", true, false],
+    ["cd - ; cat s", true, false],
+    ["popd; cat s", true, false],
+    ["eval cd sub; cat s", true, false],
+    ["for d in sub; do cd $d; done; cat s", true, false],
+    // Input Orbit cannot read (the unknown `$Y`) takes `builtin` and `command` off a folder change too.
+    ['builtin cd sub; cat s; echo "$Y"', false, true],
+    ['command cd "$X"; cat s', true, false],
+    ['cd "$X"; cat s', true, false],
+    ['bash -c "$S"', true, false],
+  ] as const)
+    it.live(`places a word from the folder its script starts in, or asks: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false)
+        const external = asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources)
+        const denied = yield* run(command, subS)
+        expect([external.some((resource) => root.test(slash(resource))), Exit.isFailure(denied)]).toEqual([rooted, refused])
+      }),
+    )
+
   // A path or module spelling of a location cmdlet names a program or script of the folder, and code in a location
   // cmdlet's arguments runs, so neither drops out of the shell request (a person's or an organization's `Bash * deny` sees
   // it). The plain cmdlet and its aliases are the control: they run no program and make no request.

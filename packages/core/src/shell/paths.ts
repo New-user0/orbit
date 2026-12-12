@@ -144,7 +144,9 @@ function start(ctx: Context, powershell: boolean, homeChanged: boolean): State {
   const set = ctx.env.HOME
   // Git Bash may set HOME; PowerShell's `~` is its own $HOME, the profile folder, whatever HOME says.
   const home = !powershell && set !== undefined && set !== "" && ctx.path.isAbsolute(set) ? set : ctx.home
-  return { ctx, powershell, home, homeChanged, bases: [ctx.cwd], trails: [{ from: ctx.cwd, path: "" }], lost: false, drives: false, facts: empty() }
+  // A script that a command starts is in the folders that command starts in (`ShellAnalysis.nest`), not the session's.
+  const from = ctx.start ?? { bases: [ctx.cwd], trails: [{ from: ctx.cwd, path: "" }], lost: false }
+  return { ctx, powershell, home, homeChanged, bases: [...from.bases], trails: [...from.trails], lost: from.lost, drives: false, facts: empty() }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -717,11 +719,16 @@ export function bash(input: BashInput): Facts {
     else operands(state, index, command, ctx)
     if (command.wrapper) refuse(state, index, "wrapper")
     const words = command.argv.slice(command.argv.length - command.inner.length + 1)
-    if (DIRECTORY.has(name)) {
+    const moved = folderChange(command.inner, ctx)
+    if (moved) {
       if (!(input.dropped && index === 0)) state.facts.directoryChanges++
       // A change the read-only check refused (an option such as `-P`) reported no read, so its target is recorded here.
-      change(state, index, name, words, !verdict.ok)
-    } else if (name === "xargs" && words.some((item) => PATH_COMMANDS.has(item.value))) refuse(state, index, "stdin")
+      change(state, index, moved.name, words.slice(moved.at), !verdict.ok)
+    } else if (name === "eval" && words.some((item) => !item.literal || /(?:^|[\s;&|(])(?:cd|chdir|pushd|popd)(?:[\s;&|)]|$)/.test(item.value)))
+      // `eval` runs its words as a script: one that changes folder, or that is built as the command runs, leaves later
+      // relative paths unknown.
+      state.lost = true
+    else if (name === "xargs" && words.some((item) => PATH_COMMANDS.has(item.value))) refuse(state, index, "stdin")
     else if (PATH_COMMANDS.has(name)) {
       const sink: Sink = (role, item) => void word(state, index, role, item)
       if (!emit(name, words, sink, state)) refuse(state, index, name === "dd" ? "operand" : "option")
@@ -857,6 +864,22 @@ function bareVerdict(commands: Command[], command: Command, ctx: Context) {
 function headName(raw: string, ctx: Context) {
   if (ctx.platform !== "win32") return raw
   return raw.toLowerCase().replace(/\.exe$/, "")
+}
+
+/**
+ * The folder change a command makes, by every spelling of it: `cd`, `chdir`, `pushd` and `popd`, also after `builtin` or
+ * `command` (`-p` included; `-v` and `-V` only look the name up). `at` is the index in the command's words (its argv after
+ * the program) of the first word after the change's own name.
+ */
+export function folderChange(inner: readonly string[], ctx: Context) {
+  const at = inner.findIndex((item, index) => {
+    const name = headName(item, ctx)
+    if (DIRECTORY.has(name)) return true
+    // Every word before the change is `builtin`, `command` or an option of `command` that still runs it.
+    return !(index < inner.length - 1 && (name === "builtin" || name === "command" || (/^-p+$/.test(item) && inner[index - 1] === "command")))
+  })
+  if (at < 0 || !DIRECTORY.has(headName(inner[at]!, ctx))) return undefined
+  return { name: headName(inner[at]!, ctx), at }
 }
 
 // `cd`, `pushd` and `popd`. A literal target adds a base; anything the text cannot place leaves later relative paths unknown.
@@ -1111,7 +1134,8 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
   const wrote = state.facts.files.some((item) => item.command === index && item.via === "argument" && item.role !== "read")
   if (writes && !wrote && !table.entry.onlyWithPath && !piped) bad("no-path")
   if (head === "new-psdrive") state.drives = true
-  if (LOCATION.has(head)) target(state, index, head, found.filter((item) => item.role === "chdir").map((item) => item.value), given.has("stackname"))
+  if (LOCATION.has(head))
+    target(state, index, head, found.filter((item) => item.role === "chdir").map((item) => item.value), given.has("stackname"), piped || command.input !== undefined)
 }
 
 function join(parent: string, name: string) {
@@ -1123,12 +1147,20 @@ function sibling(old: string, name: string) {
   return cut < 0 ? name : old.slice(0, cut + 1) + name
 }
 
-// Set-Location and Push-Location with a constant target add a base; everything else leaves later paths unknown.
-function target(state: State, index: number, head: string, values: Value[], stack: boolean) {
+// Set-Location and Push-Location with a constant target, or one that a variable the shell defines for folders names
+// (`ctx.folder`), add a base; a Set-Location with no target goes home (PowerShell 7), and one with a stack name only
+// chooses the stack. Everything else leaves later paths unknown, as does a target the pipeline may give (`piped`).
+function target(state: State, index: number, head: string, values: Value[], stack: boolean, piped: boolean) {
   const only = values.length === 1 ? values[0] : undefined
-  if (head === "pop-location" || head === "new-psdrive" || stack || !only || !only.literal || only.text === "-" || only.text === "+")
+  // New-PSDrive moves no location: the drive paths it may change are judged by `state.drives`.
+  if (head === "new-psdrive" || (head === "set-location" && stack && !piped)) return
+  if (head === "set-location" && values.length === 0 && !piped)
+    return move(state, { command: index, role: "read", text: state.home, literal: true }, false)
+  if (head === "pop-location" || piped || !only || only.text === "-" || only.text === "+")
     return void (state.lost = true)
-  move(state, { command: index, role: "read", text: only.text, literal: true }, false)
+  const text = only.literal ? only.text : state.ctx.folder?.(only.text)
+  if (text === undefined) return void (state.lost = true)
+  move(state, { command: index, role: "read", text, literal: true }, false)
 }
 
 function redirects(state: State, input: PowerShellInput) {

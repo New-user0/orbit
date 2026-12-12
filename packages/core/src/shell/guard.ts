@@ -11,6 +11,7 @@ import { Permission } from "../permission.js"
 import { ProjectTrust } from "../project-trust.js"
 import { aliasNames, aliasTarget, inspect, LOCATION, type Analysis, type Command, type Context } from "./analysis.js"
 import { LinkShare } from "@orbit/util/link-share"
+import { ShellLaunch } from "./launch.js"
 import { ShellParse } from "./parse.js"
 import { PowerShellParse } from "./powershell-parse.js"
 import { ShellPaths } from "./paths.js"
@@ -74,16 +75,21 @@ export type Input = {
   words?: readonly string[]
   /** The folders the command may write when it runs inside the sandbox. Unset when it runs without one. */
   writable?: readonly string[]
+  /** Input that could not be analysed changes folder to a place its text does not give (`adrift`). */
+  adrift?: boolean
 }
 
 const isPowerShell = (analysis: Analysis) => analysis.dialect === "powershell-5.1" || analysis.dialect === "pwsh"
 
-type Level = { analysis: Analysis; text: string; depth: number }
+/** One level of the input: the input itself, or a script it starts, with the folders that script starts in. */
+type Level = { analysis: Analysis; text: string; depth: number; start?: ShellPaths.Facts["scopes"][number] }
 
-function levels(analysis: Analysis, text: string, depth = 0): Level[] {
+function levels(analysis: Analysis, text: string, depth = 0, start?: Level["start"]): Level[] {
   return [
-    { analysis, text, depth },
-    ...(analysis.nested ?? []).flatMap((item) => levels(item.analysis, item.text, depth + 1)),
+    { analysis, text, depth, ...(start ? { start } : {}) },
+    ...(analysis.nested ?? []).flatMap((item) =>
+      levels(item.analysis, item.text, depth + 1, analysis.paths.scopes[item.command]),
+    ),
   ]
 }
 
@@ -239,7 +245,70 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   const worded = yield* Effect.forEach(input.words ?? [], (word) =>
     resolvePlace({ candidates: [word], kind: "file", role: "read", removal: false, change: false, level: 0 }),
   )
-  const everything = [...resolved, ...extra, ...guessed, ...worded]
+  // The words of a script that a level starts and Orbit cannot read (a nested script that does not parse, `cmd /c`, a
+  // shell that `find -exec` starts), each placed from every folder that script starts in, by its name and where the
+  // system opens it: a deny meets them as it meets the words of a script it reads (class 3).
+  const unread = all.flatMap((level) => [
+    ...(level.depth > 0 && level.analysis.opaque !== undefined
+      ? fragmentWords(level.text, isPowerShell(level.analysis)).map((word) => ({ word, scope: level.start }))
+      : []),
+    ...level.analysis.commands.flatMap((command, index) =>
+      ShellLaunch.launch(command, input.ctx.platform)?.kind === "opaque"
+        ? launchWords(command).map((word) => ({ word, scope: level.analysis.paths.scopes[index] }))
+        : [],
+    ),
+  ])
+  const placed = yield* Effect.forEach(unread, ({ word, scope }) =>
+    Effect.gen(function* () {
+      const from = scope ?? { bases: [input.cwd.absolute], trails: [{ from: input.cwd.absolute, path: "" }] }
+      const opened = yield* Effect.forEach(from.trails, (trail) =>
+        access.opens(trail.from, ShellPaths.along(trail, word, input.ctx).path),
+      )
+      return yield* resolvePlace({
+        candidates: [...new Set([...from.bases.map((base) => FileAccess.resolvePath(base, word)), ...opened])],
+        kind: "file",
+        role: "read",
+        removal: false,
+        change: false,
+        level: 0,
+      })
+    }),
+  )
+  // Where a word cannot be placed because the folder it is opened from cannot be told, the command may open a file in any
+  // folder, so it is asked about as the root of the working folder's drive, which no allow for a folder of the project
+  // lifts: a relative word after a folder change that leads somewhere unknown, a script that is built as the command
+  // runs or encoded, or one Orbit cannot read that changes folder itself (the coordinator's decision of 12 Dec).
+  const lost =
+    input.adrift === true ||
+    unread.some((item) => item.scope?.lost === true && !path.isAbsolute(FSUtil.windowsPath(item.word, input.ctx.platform))) ||
+    all.some(
+      (level) =>
+        level.analysis.paths.files.some((operand) => operand.flags.includes("directory")) ||
+        (level.depth > 0 &&
+          level.analysis.opaque !== undefined &&
+          adrift(level.text, level.analysis.dialect, input.ctx.platform, true)) ||
+        level.analysis.commands.some(
+          (command) =>
+            ShellLaunch.launch(command, input.ctx.platform)?.kind === "opaque" &&
+            (command.argv.some((word) => !word.literal) ||
+              [command.text, ...command.argv.map((word) => word.value)].some((text) =>
+                adrift(text, "bash", input.ctx.platform, true),
+              )),
+        ),
+    )
+  const unknown = lost
+    ? [
+        yield* resolvePlace({
+          candidates: [path.parse(input.cwd.absolute).root],
+          kind: "directory",
+          role: "read",
+          removal: false,
+          change: false,
+          level: 0,
+        }),
+      ]
+    : []
+  const everything = [...resolved, ...extra, ...guessed, ...worded, ...placed, ...unknown]
 
   const git = ShellSafety.runsGit(input.analysis, input.ctx.platform)
   const probed = git ? yield* probeGit(all, input.cwd.absolute, input.ctx) : { bare: [], dynamic: false }
@@ -405,6 +474,8 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     home: os.homedir(),
     cwd: input.cwd.absolute,
     env: input.env,
+    // As `expansions` reads it for the folder question; `$PWD` is wherever an earlier change led, which is not known here.
+    folder: (text) => (/\$PWD/i.test(text) ? undefined : ShellParse.directoryArgument(text, true, input.cwd.absolute, input.shell)),
   }
   // The one parse of the call. Input that cannot be analysed is a value here, never an error.
   const analysis = yield* inspect(input.command, ctx, { nested: true }).pipe(
@@ -471,6 +542,7 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     loose: yield* read(loose.filter((folder) => !directories.includes(folder))),
     words: yield* read(opensFiles),
     writable: input.writable,
+    adrift: fragmentary && adrift(input.command, analysis.dialect, process.platform),
   })
   // A plain word of the command that a link in an untrusted project leads out of it, such as `cfg/orbit.json` in
   // `cat cfg/orbit.json`, is asked about as the folder it really is in. A path the command builds as it runs is not.
@@ -1120,14 +1192,22 @@ export function locations(
   shell = "",
   raw = false,
 ) {
+  return changes(text, dialect, platform, cwd, shell, raw).folders
+}
+
+// The folders of `locations`, and whether a change leads somewhere its text does not give (`lost`): a target built as
+// it runs, `-`, `popd`, `Pop-Location`, and a bash `cd` or `pushd` with no target.
+function changes(text: string, dialect: Analysis["dialect"], platform: NodeJS.Platform, cwd: string, shell: string, raw: boolean) {
   const ps = dialect === "powershell-5.1" || dialect === "pwsh"
+  const lost: boolean[] = []
   const found = ShellSafety.fragments(readable(text, ps, raw)).flatMap((whole) => variants(whole, ps, raw).flatMap((fragment) => {
-    const words = fragmentTokens(fragment, ps)
+    const words = peeled(fragmentTokens(fragment, ps), ps)
     if (words.length === 0) return []
     const head = words[0]!.value
     // A module-qualified name (`Microsoft.PowerShell.Management\Set-Location`) is the cmdlet.
     const name = ps ? head.replace(/^.*\\/, "").toLowerCase() : head
     const target = ps ? (aliasTarget(name, dialect, platform) ?? name) : head
+    if (target === (ps ? "pop-location" : "popd")) lost.push(true)
     if (!(ps ? MOVES.has(target) && target !== "pop-location" : target === "cd" || target === "pushd")) return []
     // A comment ends the words; bash takes only the first operand of cd and pushd.
     const comment = words.findIndex((word, index) => index > 0 && /^(#|<#)/.test(word.raw))
@@ -1142,26 +1222,95 @@ export function locations(
         ? [os.homedir()]
         : []
     const ender = operands.findIndex((item) => item.value === "--")
-    return [...home, ...(ps ? operands : bashOperands(operands).slice(0, 1)).flatMap((item, index, rest) => {
+    const targets = ps ? operands : bashOperands(operands).slice(0, 1)
+    if (!ps && targets.length === 0) lost.push(true)
+    return [...home, ...targets.flatMap((item, index, rest) => {
       if (ps && index === ender) return []
       const positional = ps && ender !== -1 && index > ender
       const bound = ps && !positional ? colonBound(item, rest[index + 1]) : undefined
       if (bound !== undefined && !pathParameter(bound.name)) return []
       const word = bound?.word ?? item
-      if (bound === undefined && !positional && /^[-–—―]/.test(item.raw)) return []
+      if (bound === undefined && !positional && /^[-–—―]/.test(item.raw)) {
+        if (item.raw === "-") lost.push(true)
+        return []
+      }
+      if (ps && word.value === "+") lost.push(true)
       if (ps && (word.value === "" || word.value.includes("$"))) {
         const folder = ShellParse.directoryArgument(word.value, true, cwd, shell)
         if (folder !== undefined) return [folder]
       }
       const dynamic = word.value.search(/[$`(]/)
       if (dynamic === -1) return [word.value]
+      // The word after a bare `-Name:` is that parameter's value, which its own turn above has judged.
+      if (!(ps && index > 0 && /^[-–—―]\w+:$/.test(rest[index - 1]!.value))) lost.push(true)
       const prefix = word.value.slice(0, dynamic)
       const slash = Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\"))
       return slash === -1 ? [] : [prefix.slice(0, slash + 1)]
     })]
   }))
   // A value that follows `-Name:` is read both as that value and as a word of its own.
-  return distinct(found)
+  return { folders: distinct(found), lost: lost.length > 0 }
+}
+
+/**
+ * Whether text that Orbit cannot analyse leaves the folder its later words are opened from unknown: a folder change that
+ * `changes` cannot place, or with `strict` any folder change, for a script whose changes nothing follows; or a shell or
+ * `eval` it starts with a script that is built as it runs, or a PowerShell that is handed an encoded script or a folder
+ * of its own to start in.
+ */
+function adrift(text: string, dialect: Analysis["dialect"], platform: NodeJS.Platform, strict = false) {
+  const ps = dialect === "powershell-5.1" || dialect === "pwsh"
+  // The reading with comments and strings taken out: the raw one splits a braced variable (`${env:X}`) at its braces.
+  if (!strict && changes(text, dialect, platform, "", "", false).lost) return true
+  const dynamic = (word: Token) => /[$`(%]/.test(word.raw)
+  return ShellSafety.fragments(readable(text, ps, true)).some((fragment) => {
+    const words = peeled(fragmentTokens(fragment, ps), ps)
+    const head = words[0]
+    if (head === undefined) return false
+    const rest = words.slice(1)
+    const name = ps ? head.value.replace(/^.*\\/, "").toLowerCase() : head.value
+    const target = ps ? (aliasTarget(name, dialect, platform) ?? name) : name
+    // `cmd` takes `cd..` and `cd\x` as a folder change too.
+    if (strict && (ps ? MOVES.has(target) : /^(?:cd|chdir|pushd|popd)$/i.test(target) || /^(?:cd|chdir)[.\\/]/i.test(target)))
+      return true
+    const program = ShellLaunch.programName(head.value, platform)
+    if (!ShellLaunch.isShell(program) && !["eval", "iex", "invoke-expression"].includes(target)) return false
+    const own = ["encodedcommand", "ec", "encodedarguments", "workingdirectory", "wd"]
+    return rest.some(
+      (word) =>
+        dynamic(word) ||
+        ((program === "pwsh" || program === "powershell") &&
+          own.includes(ShellLaunch.powershellParameter(word.value)?.name ?? "")),
+    )
+  })
+}
+
+// The words of a fragment from the command it runs: without the keywords before it, and without `builtin` and `command`
+// (and `command -p`), which run the command that follows as it is (FU-M3-237).
+function peeled(words: Token[], ps: boolean) {
+  if (ps) return words
+  const at = words.findIndex(
+    (word, index) =>
+      !(
+        KEYWORD.has(word.value) ||
+        (index < words.length - 1 && (word.value === "builtin" || word.value === "command")) ||
+        (/^-p+$/.test(word.value) && words[index - 1]?.value === "command")
+      ),
+  )
+  return at < 0 ? [] : words.slice(at)
+}
+
+const KEYWORD = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "time", "{"])
+
+// The words a command that starts a shell Orbit cannot read hands it, and the words of each script handed over as one word,
+// split as the shell would split them; not `cmd`'s own switches (`/c`), which would read as a Git Bash drive.
+function launchWords(command: Command) {
+  return distinct([
+    ...fragmentWords(command.text),
+    ...command.argv.filter((word) => word.literal).flatMap((word) => fragmentWords(`_ ${word.value}`)),
+  ])
+    .map(redirected)
+    .filter((word) => word !== "" && !/^\/[A-Za-z?]$/.test(word) && !ShellReadOnly.nullSink(word))
 }
 
 /**

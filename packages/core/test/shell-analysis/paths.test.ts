@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { ShellPaths } from "../../src/shell/paths"
 import { CMDLETS, type Entry } from "../../src/shell/paths-table"
-import { bash, linux, powershell, pwsh, pwshLinux, windows } from "./helper"
+import { bash, linux, nest, powershell, pwsh, pwshLinux, windows } from "./helper"
 import { pathCases } from "./path-cases"
 import win51 from "./cmdlets-win51.json"
 import linux7 from "./cmdlets-linux7.json"
@@ -758,7 +758,8 @@ describe("PowerShell directory changes", () => {
     ["Set-Location sub; Remove-Item x", 1, ["remove C:\\work\\x|C:\\work\\sub\\x"]],
     ["Set-Location sub", 0, []],
     ["Set-Location .; Remove-Item x", 1, ["remove C:\\work\\x"]],
-    ["Set-Location -StackName s; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
+    // A stack name alone chooses the stack; the location stays.
+    ["Set-Location -StackName s; Remove-Item x", 1, ["remove C:\\work\\x"]],
     ["Set-Location $d; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
     ["Pop-Location; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
   ] as const)("%s", (text, count, expected) => {
@@ -927,5 +928,50 @@ describe("the module is pure", () => {
       expect(powershell(text, pwsh()).opaque).toBeUndefined()
       expect(powershell(text, pwshLinux()).opaque).toBeUndefined()
     }
+  })
+})
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec (classes 3 and 4): every spelling of a folder change moves the
+// folders later words are placed from, a script a command starts begins in the folders of that command, and a change the
+// text cannot place leaves later relative words unknown. Mutations: `folderChange` without `builtin` and `command` (their
+// rows keep only `/work/x`); `eval` not taken as a change (its rows are placed from `/work`); `nest` without `start` (the
+// nested rows are placed from `/work` alone); `ctx.folder` not read (the `$d` row stays dynamic).
+describe("folder changes: every spelling, and the scripts a command starts", () => {
+  test.each([
+    ["builtin cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["command cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["command -p cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["builtin pushd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    // `command -v` only looks the name up.
+    ["command -v cd; rm x", ["remove /work/x"]],
+    ["eval cd sub; rm x", ["remove x [directory] (dynamic)"]],
+    ["eval 'cd sub'; rm x", ["remove x [directory] (dynamic)"]],
+    ["eval echo hi; rm x", ["remove /work/x"]],
+  ])("%s", (text, expected) => {
+    expect(files(bash(text))).toEqual(expected)
+  })
+
+  test.each([
+    ["bash -c 'rm x'", ["remove /work/x"]],
+    ["cd sub && bash -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["cd sub; sh -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["pushd sub && zsh -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["builtin cd sub && dash -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["popd; bash -c 'rm x'", ["remove x [directory] (dynamic)"]],
+  ])("%s", (text, expected) => {
+    expect(nest(bash(text), linux()).nested?.map((item) => files(item.analysis))).toEqual([expected])
+  })
+
+  test("a script two levels down starts where the level above it is", () => {
+    const result = nest(bash("cd a && bash -c \"cd b && sh -c 'rm x'\""), linux())
+    const deepest = result.nested?.[0]?.analysis.nested?.[0]?.analysis
+    expect(deepest ? files(deepest) : undefined).toEqual(["remove /work/x|/work/a/x|/work/b/x|/work/a/b/x"])
+  })
+
+  test("a location that a variable the shell defines for folders names moves the folders", () => {
+    const folder = (text: string) => (text === "$d" ? "C:\\elsewhere" : undefined)
+    expect(files(powershell("Set-Location $d; Remove-Item x", pwsh({ folder })))).toEqual([
+      "remove C:\\work\\x|C:\\elsewhere\\x",
+    ])
   })
 })
