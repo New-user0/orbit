@@ -45,6 +45,7 @@ const BAD = {
   "wildcard in WebSearch": "WebSearch(orbit *)",
 } as const
 const lists = { deny: ["Bash(echo held)", ...Object.values(BAD)], ask: "Bash(echo asked)" }
+const DROPIN = path.join("managed", "managed-settings.d", "20-team.json")
 
 /** Each cell of a door's row: the path its one diagnostic names and the value it writes out. */
 const cells = (first: number) => [
@@ -56,8 +57,12 @@ const cells = (first: number) => [
 
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/
 
-/** What the door's load reported for each cell: how many lines name its path, and whether one writes its value out. */
-const reported = (lines: ReadonlyArray<Line>, first: number) =>
+/**
+ * What the door's load reported for each cell: how many lines name its path, and whether one writes its value out. With
+ * `source`, also whether each of those lines names that file as its source (§2.6: a bad entry costs only itself, at its
+ * file and path).
+ */
+const reported = (lines: ReadonlyArray<Line>, first: number, source?: string) =>
   Object.fromEntries(
     cells(first).map(([cell, kind, at_, value]) => {
       const found = at(lines, at_)
@@ -67,16 +72,25 @@ const reported = (lines: ReadonlyArray<Line>, first: number) =>
           lines: found.length,
           quoted: found.some((line) => strings(line).some((text) => text.includes(plain(value)))),
           clean: found.every((line) => strings(line).every((text) => !CONTROL.test(text))),
+          ...(source === undefined ? {} : { source: found.every((line) => strings(line).includes(source)) }),
         },
       ]
     }),
   )
 
-const expected = (first: number) =>
-  Object.fromEntries(cells(first).map(([cell, kind]) => [`${cell} ${kind}`, { lines: 1, quoted: true, clean: true }]))
+const expected = (first: number, source?: string) =>
+  Object.fromEntries(
+    cells(first).map(([cell, kind]) => [
+      `${cell} ${kind}`,
+      { lines: 1, quoted: true, clean: true, ...(source === undefined ? {} : { source: true }) },
+    ]),
+  )
 
-/** Starts the server of one door row with its log lines captured, and makes the two calls of every row. */
-const door = (first: number, setup: (root: string) => Setup | Effect.Effect<Setup>) =>
+/**
+ * Starts the server of one door row with its log lines captured, and makes the two calls of every row. `source`, a path
+ * relative to the runner's root, is the file each cell's line must name as its source.
+ */
+const door = (first: number, setup: (root: string) => Setup | Effect.Effect<Setup>, source?: string) =>
   Effect.gen(function* () {
     const lines: Line[] = []
     const result = yield* logged(
@@ -85,12 +99,12 @@ const door = (first: number, setup: (root: string) => Setup | Effect.Effect<Setu
         const scratch = (yield* tmpdirScoped()).path
         const given = setup(scratch)
         const s = yield* runner(Effect.isEffect(given) ? yield* given : given)
-        return yield* decided(s, held)
+        return { calls: yield* decided(s, held), source: source === undefined ? undefined : path.join(s.root, source) }
       }),
     )
-    expect({ calls: result, cells: reported(lines, first) }).toEqual({
+    expect({ calls: result.calls, cells: reported(lines, first, result.source) }).toEqual({
       calls: { held: "refused", free: "ran" },
-      cells: expected(first),
+      cells: expected(first, result.source),
     })
   })
 
@@ -134,16 +148,22 @@ describe("permissions-17 test 7: each bad entry is reported once and costs only 
   // permissions-17 part 2 (§2.6 "Per file", §4.2 row "managed drop-in"): a managed drop-in's lists are converted on their
   // own, so each bad entry is reported once at its path in that file and the valid deny beside it still refuses. The
   // valid deny is `Bash(echo held:*)`, which denies `echo held` only when it is read in the native syntax. Mutation:
-  // stamp the managed rules with an origin that drops `syntax` (`Permission.stamp`); `echo held` then runs.
+  // stamp the managed rules with an origin that drops `syntax` (`Permission.stamp`); `echo held` then runs. Each cell's
+  // one line names the drop-in as its source. Mutation: name the managed folder as the source of a file's problems
+  // (`problem` in `loadFile`); every cell's `source` is then false.
   it.live("managed drop-in (E36 to E42)", () =>
-    door(36, () => ({
-      user: shell,
-      files: {
-        "managed/managed-settings.d/20-team.json": JSON.stringify({
-          permissions: { ...lists, deny: ["Bash(echo held:*)", ...lists.deny.slice(1)] },
-        }),
-      },
-    })),
+    door(
+      36,
+      () => ({
+        user: shell,
+        files: {
+          [DROPIN]: JSON.stringify({
+            permissions: { ...lists, deny: ["Bash(echo held:*)", ...lists.deny.slice(1)] },
+          }),
+        },
+      }),
+      DROPIN,
+    ),
   )
 
   // §2.2, N14: the keys of another product's object that Orbit takes under its own names are reported, each once,
