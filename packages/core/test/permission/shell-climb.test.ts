@@ -261,7 +261,16 @@ const notEvery = (item: { action: string; resource: string; effect: string }) =>
   !(item.action === "*" && item.resource === "*" && item.effect === "allow")
 
 const lifting = (shell: string) =>
-  runner({ user: { shell }, allowBypass: true, files: tokenFiles(["repo/s.txt", "repo/plain/s.txt", "repo/other.txt", "repo/deep/s.txt"]) })
+  runner({
+    user: { shell },
+    allowBypass: true,
+    files: {
+      ...tokenFiles(["repo/s.txt", "repo/plain/s.txt", "repo/other.txt", "repo/deep/s.txt"]),
+      // Scripts a command may run in the shell itself, each of which changes folder.
+      "repo/go.sh": "cd plain\n",
+      "repo/go.ps1": "Set-Location plain\n",
+    },
+  })
 
 // One call of `command` under a column: its rules in place of the built-in allow, and its mode, then the default again.
 const under = (
@@ -371,6 +380,136 @@ const deniedPowerShell = (shell: string) =>
     }
     expect(seen).toEqual(DENIED_POWERSHELL.map((command) => [command, "refused", "ran"]))
   })
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec after review round 7, and its addendum after the gate on
+// 7c70ba9e (classes 3 and 4). Every word of input Orbit cannot place is read as its shell reads it (`ShellWords`), the
+// folders it can reach are bounded only when every folder change is a plain folder and nothing runs unread in the shell
+// itself, a word that is still a wildcard meets a deny where it could name the denied file, and a command's own folder
+// option is a folder change. Each row reads `repo/plain/s.txt` (or would, where a program is missing) under the agent's
+// own rules plus the Read deny of that file, in the default mode and then in bypass with nothing else allowing the shell:
+// it is refused in both. The controls are placed and run in bypass under the deny.
+//
+// Mutations, each run on this table and failing it: words placed as written (`fragmentTokens` with the reader before
+// this round); a wildcard `cd` taken as bounded (`changes` returning the wildcard word as a folder); a wildcard word
+// placed as a name (no `glob` probe); the option table finding nothing; no brace expansion, no `$''` reading, inner
+// double quotes or escapes kept (`ShellWords`); bash cut at every brace; a backtick no cut (the substitution row). A
+// script run in the shell itself taken as bounded is pinned in `shell-guard.test.ts` ("leaves the folders untold").
+// Run on the head before this round (7c70ba9e), every row ran or asked, and none was refused, except these, which it
+// already refused and which stay as pins: `env -C plain`, `env --chdir=plain`, `timeout`/`nice env -C plain`, the
+// backtick-substitution and `'a;b'` loops, and PowerShell's backtick and `''` spellings.
+const ROUND7_BASH: ReadonlyArray<string> = [
+  "for i in 1 2; do cat s.txt; cd pla*; done",
+  'for i in 1 2; do cat s.txt; cd "pl"ain; done',
+  "for i in 1 2; do cat s.txt; cd pl\\ain; done",
+  "for i in 1 2; do cat s.txt; cd pl{a..a}in; done",
+  "for i in 1 2; do cat s.txt; cd `echo plain`; done",
+  "for i in 1 2; do echo `cat s.txt`; cd plain; done",
+  ". ./go.sh; cat s.txt",
+  "source go.sh && cat s.txt",
+  "for i in 1 2; do cat s\\.txt; cd plain; done",
+  'for i in 1 2; do cat s"".txt; cd plain; done',
+  "for i in 1 2; do cat $'s.txt'; cd plain; done",
+  "for i in 1 2; do cat s{,}.txt; cd plain; done",
+  // A quoted separator does not end the word after it.
+  "for i in 1 2; do cat 'a;b' s.txt; cd plain; done",
+  "for i in 1 2; do cat s*; cd plain; done",
+  'cd "$X"; cat s?txt',
+  // The folder-option table: a literal value is a folder the words are placed from, a value built as it runs leaves the
+  // folders untold. `timeout` and `nice` pass the folder on.
+  "env -C plain cat s.txt",
+  'env -C "$X" cat s.txt',
+  "env --chdir=plain cat s.txt",
+  "git -C plain diff --no-index s.txt s.txt",
+  'git -C "$X" diff --no-index s.txt s.txt',
+  "make -C plain -f s.txt",
+  'make --directory="$X" -f s.txt',
+  "tar -C plain -cf x.tar s.txt",
+  'tar -C "$X" -cf x.tar s.txt',
+  "npm --prefix plain exec cat s.txt",
+  'npm --prefix "$X" exec cat s.txt',
+  "pnpm -C plain exec cat s.txt",
+  'pnpm --dir "$X" exec cat s.txt',
+  "yarn --cwd plain exec cat s.txt",
+  'yarn --cwd "$X" exec cat s.txt',
+  "cargo --manifest-path plain/Cargo.toml run s.txt",
+  'cargo --manifest-path "$X" run s.txt',
+  "sudo -D plain cat s.txt",
+  'sudo --chdir="$X" cat s.txt',
+  "timeout 5 env -C plain cat s.txt",
+  'timeout 5 env -C "$X" cat s.txt',
+  "nice env -C plain cat s.txt",
+  'nice env -C "$X" cat s.txt',
+]
+
+const ROUND7_POWERSHELL: ReadonlyArray<string> = [
+  "foreach ($i in 1,2) { Get-Content s.txt; Set-Location pl*n }",
+  ".\\go.ps1; Get-Content s.txt",
+  ". .\\go.ps1; Get-Content s.txt",
+  "& .\\go.ps1; Get-Content s.txt",
+  "foreach ($i in 1,2) { Get-Content s`.txt; Set-Location plain }",
+  "foreach ($i in 1,2) { Get-Content s''.txt; Set-Location plain }",
+  "foreach ($i in 1,2) { Get-Content s*; Set-Location plain }",
+  "foreach ($i in 1,2) { Get-Content s.txt; Set-Location p`lain }",
+]
+
+// The controls: a wildcard that cannot name the denied file, and a program whose `-C` is no folder.
+const ROUND7_CONTROLS = (shell: string): ReadonlyArray<readonly [string, string]> =>
+  shell === "bash"
+    ? [
+        ["for i in 1 2; do cat o*.txt; cd plain; done", "repo/other.txt"],
+        ["grep -C 3 . s.txt", "repo/s.txt"],
+      ]
+    : [["foreach ($i in 1,2) { Get-Content o*.txt; Set-Location plain }", "repo/other.txt"]]
+
+const round7 = (shell: string, commands: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const s = yield* lifting(shell)
+    const deny = rule("Read", slashed(path.join(s.root, "repo/plain/s.txt")), "deny")
+    const seen: unknown[] = []
+    for (const [index, command] of commands.entries()) {
+      const row: Row = { command, opens: "repo/plain/s.txt", expect: ["ran", "ran"] }
+      const own = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* replace(s, () => true, [deny])
+          return (yield* step(s, [callFor(s, shell, row, `own-${index}`)]))[`own-${index}`]
+        }),
+      )
+      seen.push([command, own, yield* under(s, shell, row, [deny], "bypass", `bypass-${index}`)])
+    }
+    for (const [index, [command, opens]] of ROUND7_CONTROLS(shell).entries())
+      seen.push([command, "control", yield* under(s, shell, { command, opens, expect: ["ran", "ran"] }, [deny], "bypass", `control-${index}`)])
+    expect(seen).toEqual([
+      ...commands.map((command) => [command, "refused", "refused"]),
+      ...ROUND7_CONTROLS(shell).map(([command]) => [command, "control", "ran"]),
+    ])
+  })
+
+// The file a command writes is read as its shell reads it too: an escaped or partly quoted redirect target meets an Edit
+// deny of the file it names. Mutation: the redirect target as written (`WRITTEN` read without `ShellWords`: both rows run).
+const ROUND7_WRITES: ReadonlyArray<string> = [
+  "for i in 1 2; do echo x > n\\otes.txt; cd plain; done",
+  'for i in 1 2; do echo x > "n"otes.txt; cd plain; done',
+]
+
+const round7Writes = (shell: string) =>
+  Effect.gen(function* () {
+    const s = yield* lifting(shell)
+    const deny = rule("Edit", slashed(path.join(s.root, "repo/plain/notes.txt")), "deny")
+    const seen: unknown[] = []
+    for (const [index, command] of ROUND7_WRITES.entries()) {
+      const row: Row = { command, opens: "repo/plain/notes.txt", writes: true, expect: ["ran", "ran"] }
+      seen.push([command, yield* under(s, shell, row, [deny], "bypass", `write-${index}`)])
+    }
+    expect(seen).toEqual(ROUND7_WRITES.map((command) => [command, "refused"]))
+  })
+
+describe("permissions-3a-p2: words as the shell reads them, and a bounded set as an allowlist (round 7)", () => {
+  it.live(`bash (${windows ? "Git Bash" : "Linux"}): refused in default and in bypass`, () => round7("bash", ROUND7_BASH))
+  it.live(`bash (${windows ? "Git Bash" : "Linux"}): a written file`, () => round7Writes("bash"))
+  ;(powershell ? it.live : it.live.skip)(`PowerShell (${powershell ?? "no host"}): refused in default and in bypass`, () =>
+    round7(powershell!, ROUND7_POWERSHELL),
+  )
+})
 
 describe("permissions-3a-p2: what lifts a command Orbit cannot place, and the deny that holds before it", () => {
   it.live(`bash (${windows ? "Git Bash" : "Linux"}): the owner's order of 14 Oct`, () => orderTable("bash"))

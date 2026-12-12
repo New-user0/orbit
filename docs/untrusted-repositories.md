@@ -4888,10 +4888,19 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   location, a change whose target cannot be told (`cd "$X"`, `popd`), code a command hands on unread (`eval`, `trap`,
   `source`, `xargs`, `find -exec` and `-execdir`, `command bash -c`, a shell or interpreter fed from input, PowerShell's
   dot-source, Invoke-Expression and script files), and input the analysis cannot walk that holds a folder change or such
-  code. Such a command (`ShellGuard`'s `unplaced`; FU-M3-236) is decided in the owner's order of 14 Oct: a deny of its
-  text or a fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder
-  it starts in closed under its literal folder changes, both ways, up to 64 folders), refuses it in every mode, and
-  where those folders cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`); then
+  code, or a command with its own folder option (`env -C`, `git -C`, `make -C`, `tar -C`, `npm --prefix`, `pnpm -C`,
+  `yarn --cwd`, `cargo --manifest-path`, `sudo -D`, `chroot`, `-WorkingDirectory`; one table, `FOLDER_OPTIONS`). Such a
+  command (`ShellGuard`'s `unplaced`; FU-M3-236) is decided in the owner's order of 14 Oct: a deny of its text or a
+  fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder it starts
+  in closed under its plain folder changes and option folders, both ways, up to 64 folders), refuses it in every mode.
+  Every word, target and option value is read as its shell reads it by the one reader the straight-line walk of bash
+  shares (`ShellWords`: quotes, escapes, `$'...'`, PowerShell backticks, brace expansion). The folders count as told only
+  when every change is a plain folder once read and no code runs unread in the shell itself (an allowlist: a wildcard
+  or built target, `CDPATH`, `cdable_vars`, `source`, `.`, `eval`, a sourced or called PowerShell script and a program
+  named as it runs all leave them untold), and where they cannot be told a deny meets each relative word as a trailing
+  path (`Permission`'s `trailed`); a word that is still a wildcard once read meets a deny of a file it could match
+  (`AssertInput.glob`, `PermissionWitness`), in placed code too (`shell-words.test.ts`; `shell-climb.test.ts`, "words as
+  the shell reads them"; `mode-working.test.ts`, "a wildcard word meets a deny"); then
   a rule for its whole text decides; otherwise it asks with no "always", which bypass and an allow of the shell with no
   specifier lift and a prefix allow does not. A folder outside the project it can change to is asked about, and the
   root of the drive where its folders reach it or cannot be told (`shell-guard.test.ts`, "cannot place a word in a

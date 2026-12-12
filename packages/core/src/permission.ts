@@ -19,6 +19,7 @@ import { PermissionMatch } from "./permission/match.js"
 import { PathRules } from "./permission/rules.js"
 import { PermissionNative } from "./permission/native.js"
 import { PermissionMode } from "./permission/mode.js"
+import { PermissionWitness } from "./permission/witness.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -129,6 +130,11 @@ export const AssertInput = Schema.Struct({
   // them from a folder that cannot be told. A deny meets such a word as a trailing path: one that denies a place ending
   // in the word's parts (a deny of `repo/plain/s.txt` meets `s.txt` and `plain/s.txt`). It stays off the public Request.
   trailing: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a deny-only check whose resources are shell words that are still wildcards once read (`s*`),
+  // which the shell matches against the disk. A deny meets such a word where it could name a file the deny names: each
+  // wildcard part is filled with a name that both the word and the deny's part name (`PermissionWitness`). It stays off
+  // the public Request.
+  glob: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "Permission.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 export type Traits = NonNullable<AssertInput["traits"]>
@@ -440,26 +446,79 @@ const layer = Layer.effect(
     // word's, so a deny of `repo/plain/s.txt` meets `s.txt` and `plain/s.txt`, one of `**/.env` meets `.env`, and one of
     // `secret/**` meets `a/b.txt` (the coordinator's decision of 12 Dec after review round 6 of permissions-3a-p2; the
     // last case from its test gate).
-    const trailed = (input: Pick<AssertInput, "action" | "resources" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) => [
+    //
+    // The deny's place is filled in where its pattern does not name its own spelling (`x/[ab]/s.txt` names `x/a/s.txt`),
+    // and a word that is still a wildcard (`AssertInput.glob`) has each wildcard part filled with a name that both it and
+    // the deny's part it stands in for name (`s*` against `s.txt` is `s.txt`), so the deny's own matcher decides a place
+    // the word could name (the decision after review round 7).
+    const trailed = (input: Pick<AssertInput, "action" | "resources" | "powershell" | "mcp" | "tool" | "glob">, rules: Permission.Ruleset) => [
       ...new Set(
         input.resources.flatMap((word) => {
           const parts = trailingParts(word)
           if (parts.length === 0) return []
           return [
-            parts.join("/"),
-            ...rules.flatMap((rule) => {
-              if (rule.effect !== "deny" || !PermissionMatch.names(input.action, rule, factsOf(input))) return []
-              const place = deniedPlace(rule).split(/[\\/]/)
-              // The word may be opened below a folder the deny names (`secret/**` meets `a/b.txt` as `secret/a/b.txt`), so
-              // each count of the place's last parts, up to the word's, is replaced in turn; the place keeps its first part.
-              return parts.flatMap((_, index) =>
-                place.length > index + 1 ? [[...place.slice(0, place.length - index - 1), ...parts].join("/")] : [],
+            filled(parts, [], input.glob === true).join("/"),
+            ...denials(input, rules).flatMap((denial) =>
+              // The word may be opened below a folder the deny names (`secret/**` meets `a/b.txt` as `secret/a/b.txt`),
+              // so each count of the place's last parts, up to the word's, is replaced in turn; the place keeps its first
+              // part. The replaced parts stand against the word's last parts.
+              parts.flatMap((_, index) => {
+                const place = denial.place
+                if (place.length <= index + 1) return []
+                const replaced = place.slice(place.length - index - 1)
+                const against = parts.map((_, at) => replaced[replaced.length - (parts.length - at)])
+                return [
+                  [
+                    ...place.slice(0, place.length - index - 1).map(denial.sample),
+                    ...filled(parts, against.map((part) => part && denial.pattern(part)), input.glob === true),
+                  ].join("/"),
+                ]
+              }),
+            ),
+          ]
+        }),
+      ),
+    ]
+    // The places a deny may name for a shell word that is still a wildcard where its folder is known (`AssertInput.glob`
+    // without `trailing`): the word with each wildcard part filled with a name that both it and the part of the deny's
+    // place it stands against name, the parts read from the start up to the deny's first `**` and from the end after it.
+    const patterned = (input: Pick<AssertInput, "action" | "resources" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) => [
+      ...new Set(
+        input.resources.flatMap((word) => {
+          const parts = path.resolve(location.directory, word).replaceAll("\\", "/").split("/")
+          return [
+            filled(word.split("/"), [], true).join("/"),
+            ...denials(input, rules).map((denial) => {
+              const deep = denial.place.indexOf("**")
+              const against = parts.map((_, at) =>
+                deep === -1 || at < deep ? denial.place[at] : denial.place[denial.place.length - (parts.length - at)],
               )
+              return filled(parts, against.map((part) => part && denial.pattern(part)), true).join("/")
             }),
           ]
         }),
       ),
     ]
+    // Each deny of the input's action, with its place split into parts, how a part is read as a pattern in
+    // `PermissionWitness`'s spelling, and a name the part names. A native path rule has `*`, `?` and classes; a wildcard
+    // rule `*` and `?` alone; a literal rule none.
+    const denials = (input: Pick<AssertInput, "action" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) =>
+      rules.flatMap((rule) => {
+        if (rule.effect !== "deny" || !PermissionMatch.names(input.action, rule, factsOf(input))) return []
+        const native = rule.origin?.syntax === "native" && ["Read", "Edit"].includes(ToolNames.canonical(rule.action))
+        const literal = native && rule.resource.startsWith(PathRules.LITERAL)
+        const pattern = (part: string) =>
+          literal ? part.replace(/[*?[\\]/g, "\\$&") : native ? part : part.replace(/[[\\]/g, "\\$&")
+        return [{ place: deniedPlace(rule).split(/[\\/]/), sample: (part: string) => PermissionWitness.sample(pattern(part)), pattern }]
+      })
+    // A word's parts with each wildcard part filled: with a name it shares with the part it stands against, or else with
+    // a name of its own. A word that is no pattern keeps its parts.
+    const filled = (parts: readonly string[], against: readonly (string | undefined)[], glob: boolean) =>
+      parts.map((part, at) => {
+        if (!glob || !PermissionWitness.glob(part)) return part
+        const other = against[at]
+        return (other === undefined ? undefined : PermissionWitness.meet(part, other)) ?? PermissionWitness.sample(part)
+      })
     // The place a deny names, as its matcher reads it: a wildcard rule's pattern as written, which its matcher compares
     // with the spelling it is given; a native path rule's pattern below its anchor (the root, a drive, the home folder, its
     // document's folder or the session folder, `PathRules`). A `!` rule gives a place nothing matches.
@@ -850,7 +909,12 @@ const layer = Layer.effect(
         ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
       ]
       // A shell word whose folder cannot be told is tried at every place a deny of its action may name for it.
-      const input = given.trailing === true ? { ...given, resources: trailed(given, [...all, ...layer]) } : given
+      const input =
+        given.trailing === true
+          ? { ...given, resources: trailed(given, [...all, ...layer]) }
+          : given.glob === true
+            ? { ...given, resources: patterned(given, [...all, ...layer]) }
+            : given
       const folders = yield* memoryFolders(input.action)
       const each = input.resources.map((resource) =>
         decide(folders, input, resource, [...configuredRules.lists, approvals]),

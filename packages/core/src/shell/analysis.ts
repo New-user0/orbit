@@ -12,6 +12,7 @@ import { ShellParse } from "./parse.js"
 import { ShellPaths } from "./paths.js"
 import { PowerShellParse } from "./powershell-parse.js"
 import { ShellReadOnly } from "./readonly.js"
+import { ShellWords } from "./words.js"
 import { ShellWrappers } from "./wrappers.js"
 
 // What a shell command does, as data. The permission layers and the tool runtime read this model and decide; nothing
@@ -248,7 +249,7 @@ function fail(reason: string, kind?: Opaque["class"]): never {
 // The marker for a value that is not known before the command runs. The control-character pre-check keeps it out of
 // any real command text.
 const UNKNOWN = "\u0001"
-const BRACE = /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/
+
 const SHELL_VARIABLES = new Set(
   "HOME PWD OLDPWD USER LOGNAME SHELL PATH HOSTNAME UID EUID PPID RANDOM SECONDS LINENO TMPDIR BASH_VERSION BASHPID SHLVL HISTFILE IFS".split(
     " ",
@@ -753,13 +754,13 @@ class BashWalk {
   word(node: Node, scope: Scope, mode: "arg" | "assign", origin: Command["origin"]): Word {
     switch (node.type) {
       case "word": {
-        if (BRACE.test(node.text)) fail("word:brace")
+        if (ShellWords.BRACE.test(node.text)) fail("word:brace")
         const bad = node.text.startsWith("~") && !/^~(?:\/|$)/.test(node.text)
         return {
-          value: node.text.replace(/\\(.)/gs, "$1"),
+          value: ShellWords.unescaped(node.text),
           literal: !bad,
           quoted: false,
-          glob: unescapedGlob(node.text),
+          glob: ShellWords.globbed(node.text),
           arithmetic: false,
           tilde: node.text.startsWith("~") && !bad,
           ...(ASSIGNMENT_TILDE.test(node.text) ? { equalsTilde: true as const } : {}),
@@ -792,7 +793,7 @@ class BashWalk {
 
   concatenation(node: Node, scope: Scope, mode: "arg" | "assign", origin: Command["origin"]): Word {
     const masked = kids(node).map((child) => (child.type === "string" || child.type === "raw_string" ? "x" : child.text)).join("")
-    if (BRACE.test(masked)) fail("word:brace")
+    if (ShellWords.BRACE.test(masked)) fail("word:brace")
     const parts = kids(node).map((child) => this.word(child, scope, mode, origin))
     const first = parts[0]
     // `~` followed by a quote is not a tilde prefix the shell expands, and not a path either.
@@ -827,7 +828,7 @@ class BashWalk {
       // The tree drops newlines between children; they come back from the gap in the source.
       out += this.source.slice(position, child.startIndex)
       position = child.endIndex
-      if (child.type === "string_content") out += child.text.replace(/\\([$`"\\])/g, "$1")
+      if (child.type === "string_content") out += ShellWords.doubleQuoted(child.text)
       else if (child.type === "$") out += "$"
       else if (child.type === "simple_expansion") out += this.variable(child, scope, "quoted")
       else if (child.type === "command_substitution") out += this.stringSubstitution(child, scope)
@@ -919,7 +920,7 @@ class BashWalk {
 
   target(node: Node, scope: Scope, origin: Command["origin"]): Word {
     if (node.type === "word") {
-      if (BRACE.test(node.text)) fail("redirect:brace")
+      if (ShellWords.BRACE.test(node.text)) fail("redirect:brace")
       return this.word(node, scope, "arg", origin)
     }
     if (node.type === "number") {
@@ -960,14 +961,6 @@ function kids(node: Node) {
 
 function plain(value: string): Word {
   return { value, literal: !value.includes(UNKNOWN), quoted: false, glob: false, arithmetic: false, tilde: false }
-}
-
-function unescapedGlob(text: string) {
-  for (let index = 0; index < text.length; index++) {
-    if (text[index] === "\\") index++
-    else if ("*?[]".includes(text[index])) return true
-  }
-  return false
 }
 
 // The command as a person reads it: values substituted, a part that is not known shown as a placeholder.

@@ -825,7 +825,7 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
 // has. Mutations: `trailed` not called (every `trailing` row reads false); `deniedPlace` without the native anchors (the
 // native rows read false).
 describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as a trailing path", () => {
-  const probe = (action: string, resources: string[], trailing = true): Permission.AssertInput => ({
+  const probe = (action: string, resources: string[], trailing = true, glob = false): Permission.AssertInput => ({
     id: Permission.ID.create(),
     sessionID,
     action,
@@ -833,6 +833,7 @@ describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as 
     probe: true,
     traits,
     ...(trailing ? { trailing: true } : {}),
+    ...(glob ? { glob: true } : {}),
   })
   const slashed = (place: string) => place.replaceAll("\\", "/")
   const rooted = (place: string) => {
@@ -913,6 +914,53 @@ describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as 
         "a native deny below a folder, a word in a folder of its own": true,
         "an absolute deny below a folder, a word in a folder of its own": true,
       })
+    }),
+  )
+
+  // permissions-3a-p2, the coordinator's decision of 12 Dec after review round 7: a shell word that is still a wildcard
+  // once read (`AssertInput.glob`) meets a deny where it could name the denied file, as a trailing path where its folder
+  // cannot be told and from its folder where it can; and a deny whose pattern does not name its own spelling (`[ab]`)
+  // still meets a word (the gate on 7c70ba9e). Mutations: the wildcard filled with a name of its own only (`filled`
+  // without `meet`: every wildcard row that can name the file reads false); `patterned` not called (the anchored rows
+  // read false); the deny's place used as spelled (`sample` not applied: the class row reads false); a literal rule's
+  // place filled in as a pattern (the literal `[ab]` row reads false); a wildcard rule read with classes (the
+  // bracket-name row reads false); case kept (the case row reads false). On the head before this round (7c70ba9e) every
+  // wildcard row that reads true here, and the class row, read false; the brace, literal and bracket-name rows read true
+  // there too and stay as pins.
+  it.effect("a wildcard word meets a deny where it could name the denied file", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const permission = yield* Permission.Service
+      const deny = (resource: string): Permission.Ruleset => [{ action: "Read", resource, effect: "deny" }]
+      const local = (file: string) => slashed(path.join(folder, file))
+      const rows: ReadonlyArray<readonly [string, Permission.Ruleset, Permission.AssertInput, boolean]> = [
+        ["trailing `s*`", deny(slashed(secret)), probe("Read", ["s*"], true, true), true],
+        ["trailing `*.txt`", deny(slashed(secret)), probe("Read", ["*.txt"], true, true), true],
+        ["trailing `s?txt`", deny(slashed(secret)), probe("Read", ["s?txt"], true, true), true],
+        ["trailing `[s].txt`", deny(slashed(secret)), probe("Read", ["[s].txt"], true, true), true],
+        ["trailing `S*`, another case", deny(slashed(secret)), probe("Read", ["S*"], true, true), true],
+        ["trailing `pl*/s.txt`", deny(slashed(secret)), probe("Read", ["pl*/s.txt"], true, true), true],
+        ["trailing `*.md`", deny(slashed(secret)), probe("Read", ["*.md"], true, true), false],
+        ["trailing `other/s*`", deny(slashed(secret)), probe("Read", ["other/s*"], true, true), false],
+        ["trailing `.e*` under a native deny anywhere", [native("**/.env")], probe("Read", [".e*"], true, true), true],
+        ["anchored `plain/s*`", deny(local("plain/s.txt")), probe("Read", ["plain/s*"], false, true), true],
+        ["anchored `plain/*.md`", deny(local("plain/s.txt")), probe("Read", ["plain/*.md"], false, true), false],
+        ["anchored `other/s*`", deny(local("plain/s.txt")), probe("Read", ["other/s*"], false, true), false],
+        ["anchored, absolute", deny(slashed(secret)), probe("Read", [`${slashed(path.join(root, "elsewhere", "plain"))}/s*`], false, true), true],
+        ["anchored under a deny with `**`", deny(`${slashed(folder)}/**/s.txt`), probe("Read", ["plain/s*"], false, true), true],
+        ["a deny with a class, a literal word", [native("secret/[ab]/s.txt")], probe("Read", ["s.txt"]), true],
+        ["a deny with a class, another file", [native("secret/[ab]/s.txt")], probe("Read", ["t.txt"]), false],
+        // No matcher expands braces, so a deny's braces are a name; a wildcard rule has no classes, so its `[ab]` is too.
+        ["a deny with braces, a literal word", [native("secret/{a,b}/s.txt")], probe("Read", ["s.txt"]), true],
+        ["a wildcard deny with a bracket in its name", deny(`${slashed(path.join(root, "elsewhere", "[ab]"))}/s.txt`), probe("Read", ["s.txt"]), true],
+        ["a literal deny with a class in its name", [native(`=${rooted(path.join(root, "elsewhere", "[ab]", "s.txt")).slice(1)}`)], probe("Read", ["s.txt"]), true],
+      ]
+      const decided: unknown[] = []
+      for (const [name, rules, input] of rows) {
+        yield* setup(rules)
+        decided.push([name, yield* permission.denied(input)])
+      }
+      expect(decided).toEqual(rows.map(([name, , , expected]) => [name, expected]))
     }),
   )
 

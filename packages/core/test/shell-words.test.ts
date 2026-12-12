@@ -1,0 +1,151 @@
+import { describe, expect, test } from "bun:test"
+import { ShellWords } from "@orbit/core/shell/words"
+import { PermissionWitness } from "@orbit/core/permission/witness"
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec after review round 7: every word of input Orbit cannot place is
+// read the way its shell reads it, by the one reader the straight-line walk of bash shares (classes 3 and 4). Each row is
+// a word as written and what the shell makes of it: its value, whether anything in it is expanded as it runs, and whether
+// it is still a wildcard. Mutations, each failing rows here: escapes kept (the backslash rows); double-quoted text kept
+// as written (the double-quote rows); no `$''` reading (the ANSI-C rows); no brace expansion (the brace rows).
+describe("ShellWords: a word as its shell reads it", () => {
+  const BASH: ReadonlyArray<readonly [string, string, boolean, boolean]> = [
+    ["s.txt", "s.txt", true, false],
+    ["'s.txt'", "s.txt", true, false],
+    ['"s.txt"', "s.txt", true, false],
+    ['s"".txt', "s.txt", true, false],
+    ["s''.txt", "s.txt", true, false],
+    ['"pl"ain', "plain", true, false],
+    ["pl'ai'n", "plain", true, false],
+    ["s\\.txt", "s.txt", true, false],
+    ["pl\\ain", "plain", true, false],
+    ["a\\ b", "a b", true, false],
+    ["$'s.txt'", "s.txt", true, false],
+    ["$'\\x73.txt'", "s.txt", true, false],
+    ["$'\\163.txt'", "s.txt", true, false],
+    ['$"s.txt"', "s.txt", true, false],
+    ['"a\\"b"', 'a"b', true, false],
+    ['"a\\nb"', "a\\nb", true, false],
+    // A quote left open by a cut runs to the end.
+    ["'cat s.txt", "cat s.txt", true, false],
+    ["s.txt'", "s.txt", true, false],
+    // Expanded as it runs.
+    ["$X", "$X", false, false],
+    ['"$X"/s', "$X/s", false, false],
+    ["../out/${X}", "../out/${X}", false, false],
+    ["$(pwd)/s", "$(pwd)/s", false, false],
+    ["`pwd`/s", "`pwd`/s", false, false],
+    ['"$', "$", false, false],
+    ["$", "$", false, false],
+    ["'$X'", "$X", true, false],
+    ["a$ b", "a$", true, false],
+    // Wildcards, and the same characters quoted or escaped.
+    ["pla*", "pla*", true, true],
+    ["s?txt", "s?txt", true, true],
+    ["[s].txt", "[s].txt", true, true],
+    ["'pla*'", "pla*", true, false],
+    ['"s?txt"', "s?txt", true, false],
+    ["pla\\*", "pla*", true, false],
+  ]
+  for (const [raw, value, literal, glob] of BASH)
+    test(`bash ${raw}`, () => {
+      const words = ShellWords.bash(raw)
+      expect([words.length, words[0]!.value, words[0]!.literal, words[0]!.glob]).toEqual([
+        raw === "a$ b" ? 2 : 1,
+        value,
+        literal,
+        glob,
+      ])
+    })
+
+  // Brace expansion makes several words of one, as bash makes them; braces bash leaves as written, or that make more than
+  // 64 words, are not read as names. Mutation: no expansion (`expand` giving the word back: the rows keep their braces).
+  const BRACES: ReadonlyArray<readonly [string, ReadonlyArray<string>, boolean]> = [
+    ["pl{a..a}in", ["plain"], true],
+    ["{s,t}.txt", ["s.txt", "t.txt"], true],
+    ["s{,}.txt", ["s.txt", "s.txt"], true],
+    ["a{1..3..2}", ["a1", "a3"], true],
+    ["{01..02}", ["01", "02"], true],
+    ["{c..a}", ["c", "b", "a"], true],
+    ["{a,{b,c}}", ["a", "b", "a", "c"], true],
+    ["'{s,t}'.txt", ["{s,t}.txt"], true],
+    ["\\{s,t}.txt", ["{s,t}.txt"], true],
+    ["{plain}", ["{plain}"], true],
+    ["{a..}", ["{a..}"], false],
+    ["{1..100}", ["{1..100}"], false],
+  ]
+  for (const [raw, values, literal] of BRACES)
+    test(`bash braces ${raw}`, () => {
+      const words = ShellWords.bash(raw)
+      expect([words.map((word) => word.value), words.every((word) => word.literal)]).toEqual([[...values], literal])
+    })
+
+  test("bash splits at blanks outside quotes only", () => {
+    expect(ShellWords.bash(`cd "pl ain" x\\ y $(echo a b) 'c d'`).map((word) => word.value)).toEqual([
+      "cd",
+      "pl ain",
+      "x y",
+      "$(echo a b)",
+      "c d",
+    ])
+  })
+
+  const POWERSHELL: ReadonlyArray<readonly [string, string, boolean, boolean]> = [
+    ["s.txt", "s.txt", true, false],
+    ["'s.txt'", "s.txt", true, false],
+    ["s''.txt", "s.txt", true, false],
+    ["s`.txt", "s.txt", true, false],
+    ["p`lain", "plain", true, false],
+    ["pl`ain", "pl\x07in", true, false],
+    ["'it''s'", "it's", true, false],
+    ["\"a`\"b\"", 'a"b', true, false],
+    ["'a`b'", "a`b", true, false],
+    ["$X", "$X", false, false],
+    ['"$X"', "$X", false, false],
+    ["'$X'", "$X", true, false],
+    ["pl*n", "pl*n", true, true],
+    ["'pl*n'", "pl*n", true, true],
+  ]
+  for (const [raw, value, literal, glob] of POWERSHELL)
+    test(`PowerShell ${raw}`, () => {
+      const words = ShellWords.powershell(raw)
+      expect([words.length, words[0]!.value, words[0]!.literal, words[0]!.glob]).toEqual([1, value, literal, glob])
+    })
+})
+
+// The names Permission fills a wildcard with (`PermissionWitness`): one both patterns name, or none. Mutations: a class
+// read as its spelling (the class rows find nothing); case kept (the case row finds nothing). Braces are names, as no
+// rule's matcher expands them, and a backslash makes the character after it a name.
+describe("PermissionWitness: a name two patterns share", () => {
+  const MEET: ReadonlyArray<readonly [string, string, string | undefined]> = [
+    ["s*", "s.txt", "s.txt"],
+    ["*.txt", "s.txt", "s.txt"],
+    ["s?txt", "s.txt", "s.txt"],
+    ["[s].txt", "s.txt", "s.txt"],
+    ["[!t].txt", "s.txt", "s.txt"],
+    ["*.md", "s.txt", undefined],
+    ["s*", "*.txt", "s.txt"],
+    ["S*", "s.TXT", "s.TXT"],
+    ["*", "[ab]", "a"],
+    ["s*", "{t,s}.txt", undefined],
+    ["*", "*", "x"],
+    ["[ab]", "[cd]", undefined],
+  ]
+  for (const [word, part, expected] of MEET)
+    test(`${word} and ${part}`, () => {
+      const found = PermissionWitness.meet(word, part)
+      expect(found === undefined ? undefined : found.toLowerCase()).toEqual(expected?.toLowerCase())
+    })
+
+  test("a pattern names its own sample", () => {
+    expect(["[ab]", "{a,b}.txt", "*", "x?", "plain", "", "[!a]", "\\[ab]"].map(PermissionWitness.sample)).toEqual([
+      "a",
+      "{a,b}.txt",
+      "x",
+      "xx",
+      "plain",
+      "",
+      "x",
+      "[ab]",
+    ])
+  })
+})

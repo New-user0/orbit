@@ -4439,9 +4439,6 @@ describe("ShellTool guard (PowerShell)", () => {
     ["git", undefined],
     ["git.exe status", undefined],
     ["git 'push origin'", undefined],
-    ["& $c x", undefined],
-    ["Invoke-Expression 'x'", undefined],
-    ["iex 'x'", undefined],
     ["pwsh -c x", undefined],
     ["node x.js", undefined],
     ["ForEach-Object { }", undefined],
@@ -4504,6 +4501,23 @@ describe("ShellTool guard (PowerShell)", () => {
             const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["reject"])
             expect(result.requests).toHaveLength(1)
             expect(result.requests[0]?.save).toEqual(save)
+          }),
+        ),
+      options,
+    )
+
+  // Code run in the shell itself that Orbit does not read leaves the folders its words are opened from untold, so the
+  // root of the drive is asked about first (permissions-3a-p2, the decision after review round 7: "bounded" is an
+  // allowlist); the command's own question then offers nothing to save.
+  for (const command of ["& $c x", "Invoke-Expression 'x'", "iex 'x'"])
+    test(
+      `asks about the root, then offers nothing to save, for ${command}`,
+      () =>
+        ask((registry, fixture) =>
+          Effect.gen(function* () {
+            const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["once", "reject"])
+            expect(result.requests.map((request) => request.action)).toEqual(["external_directory", "Bash"])
+            expect(result.requests[1]?.save).toBeUndefined()
           }),
         ),
       options,
@@ -4685,10 +4699,11 @@ describe("ShellTool guard (PowerShell)", () => {
       ask((registry, fixture) =>
         Effect.gen(function* () {
           const command = "Write-Output \"unterminated; iex 'calc'"
-          const asked = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["reject"])
-          expect(asked.requests).toHaveLength(1)
-          expect(asked.requests[0]?.resources[0]).toBe(command)
-          expect(asked.requests[0]?.save).toBeUndefined()
+          // `iex` runs code in the shell itself that Orbit does not read, so the root of the drive is asked about first.
+          const asked = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["once", "reject"])
+          expect(asked.requests).toHaveLength(2)
+          expect(asked.requests[1]?.resources[0]).toBe(command)
+          expect(asked.requests[1]?.save).toBeUndefined()
 
           yield* permissions([
             { action: "Bash", resource: "*", effect: "allow" },

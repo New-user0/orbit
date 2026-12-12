@@ -17,6 +17,7 @@ import { PowerShellParse } from "./powershell-parse.js"
 import { ShellPaths } from "./paths.js"
 import { ShellReadOnly } from "./readonly.js"
 import { ShellSafety } from "./safety.js"
+import { ShellWords } from "./words.js"
 import { ShellWrappers } from "./wrappers.js"
 
 // The effectful half of the shell permission check. The analysis says which files a command names and what it does to
@@ -47,7 +48,7 @@ export type Place = {
  * A deny-only check of the person's Read or Edit rules. A `trailing` one holds relative words of input whose folder cannot
  * be told, which a deny meets as a trailing path (`Permission.AssertInput.trailing`).
  */
-export type Probe = { action: "Read" | "Edit"; resources: string[]; trailing?: true }
+export type Probe = { action: "Read" | "Edit"; resources: string[]; trailing?: true; glob?: true }
 
 export type Facts = {
   places: Place[]
@@ -84,6 +85,8 @@ export type Input = {
    * place the command may read, so a place outside the project is asked about and a Read deny meets it.
    */
   words?: readonly string[]
+  /** Those of `words` that are still wildcards once read, absolute: each names the files it matches (`Probe.glob`). */
+  patterns?: readonly string[]
   /** The folders the command may write when it runs inside the sandbox. Unset when it runs without one. */
   writable?: readonly string[]
   /** Input that could not be analysed changes folder to a place its text does not give (`adrift`). */
@@ -330,13 +333,28 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       return { raw, lost: found.lost, folders: found.folders.map(native(script)) }
     }),
   )
+  // A command's own folder option is a folder change (the coordinator's addendum after the gate on 7c70ba9e).
+  const options = scripts.map((script) => ({ script, found: optionMoves(script.text, script.ps, input.ctx.platform) }))
   const moves = distinct([
     ...changed.flatMap((item) => item.folders),
-    ...scripts.flatMap((script) => optionMoves(script.text).folders.map(native(script))),
+    ...options.flatMap((item) => item.found.folders.map(native(item.script))),
   ])
   // `opens` follows links through `ProjectTrust`, which names a share without reading it (class 6).
   const both = (folder: string, word: string) =>
     access.opens(folder, word).pipe(Effect.map((opened) => distinct([FileAccess.resolvePath(folder, word), opened])))
+  // The resource of a pattern placed from a folder: the folder before its first wildcard part as FileAccess names it,
+  // with the parts from there on as written. A folder FileAccess refuses to name is given as it is spelled.
+  const patternResource = (candidate: string) => {
+    const parts = candidate.split(input.ctx.platform === "win32" ? /[\\/]/ : "/")
+    const found = parts.findIndex((part) => /[*?[\]]/.test(part))
+    const at = found === -1 ? parts.length - 1 : found
+    const folder = parts.slice(0, at).join("/") || "/"
+    const tail = parts.slice(at).join("/")
+    return access.resolve({ path: folder, kind: "directory" }).pipe(
+      Effect.map((target) => (target.resource === "." ? tail : `${target.resource}/${tail}`)),
+      Effect.orElseSucceed(() => `${folder}/${tail}`),
+    )
+  }
   // A share is never asked the disk (class 6), so a change to one leaves the folders untold.
   const share = (place: string) =>
     input.ctx.platform === "win32" && (/^[\\/]{2}/.test(place) || ShellReadOnly.windowsShare(place))
@@ -356,56 +374,53 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       if (seen.length + fresh.length > REACH) return undefined
       return yield* close([...seen, ...fresh], fresh)
     })
-  // The folders cannot be told after a change whose target cannot be read, under `find -execdir`, or after a command
-  // whose program is decided as it runs, which may be `cd` itself.
+  // The folders are bounded only when every folder change is a plain folder once read as the shell reads it, and nothing
+  // can move the shell that the text does not show (the coordinator's decision of 12 Dec after review round 7: an
+  // allowlist). Anything else leaves them untold: a target or option value that is built as it runs or is a wildcard,
+  // `find -execdir`, a `cd` that `CDPATH` or `cdable_vars` may send elsewhere, and code run unread in the shell itself
+  // (`callsUnread`: `source`, `.`, `eval`, a PowerShell script, a program named as it runs).
   const bounded =
     unplacedInput &&
     !lost &&
     !changed.some((item) => item.lost && !item.raw) &&
-    !scripts.some((script) => EXECDIR.test(script.text) || optionMoves(script.text).lost) &&
-    // A program named as it runs moves only the commands that run after it, so it matters beside another one. A
-    // PowerShell expression statement has no head; a call on a variable or a block is `dynamic`.
-    !(
-      all.reduce((total, item) => total + item.analysis.commands.length, 0) > 1 &&
-      all.some((level) =>
-        level.analysis.commands.some((command) =>
-          isPowerShell(level.analysis) ? command.source?.dynamic === true : command.dynamicHead,
-        ),
-      )
-    )
+    !options.some((item) => item.found.lost) &&
+    !scripts.some((script) => EXECDIR.test(script.text) || LOOKUP.test(script.text)) &&
+    (input.ctx.env.CDPATH ?? "") === "" &&
+    !all.some((level) => callsUnread(level, input.ctx)) &&
+    // A script handed to another shell may source code into that shell, and its later words run from wherever it leads.
+    !scripts.some((script) => unreadText(script.text, script.ps, script.dialect, input.ctx.platform) === "caller")
   const reach = bounded ? yield* close([input.cwd.absolute], [input.cwd.absolute]) : undefined
-  // The words to place: the arguments of every script, read; and the files it writes, which an Edit deny meets.
-  const argued = distinct(
-    [
-      ...scripts.flatMap((script) => fragmentWords(script.text, script.ps).map(native(script))),
-      ...unread.map((item) => item.word),
-    ]
-      .map(redirected)
-      // A fragment cut inside a quoted script leaves a quote on the word at the cut (`../s'`).
-      .flatMap((word) => [word, word.replace(/^["']+|["']+$/g, "")]),
+  // The words to place, each read as its shell reads it (`ShellWords`): the arguments of every script, and the files it
+  // writes, which an Edit deny meets. A word that is still a wildcard once read is a pattern of names (`glob`).
+  const argued = distinctWords(
+    scripts.flatMap((script) =>
+      readWords(script.text, script.ps, false).map((word) => ({ word: native(script)(redirected(word.value)), glob: word.glob })),
+    ),
   ).filter(
-    (word) =>
-      // Not `cmd`'s own switches (`/c`), which would read as a Git Bash drive.
-      word !== "" &&
-      !/[$`]/.test(word) &&
-      !/^\/[A-Za-z?]$/.test(word) &&
-      !ShellReadOnly.nullSink(word),
+    (item) =>
+      // Not `cmd`'s own switches (`/c`), which would read as a Git Bash drive, and not a script handed on in single
+      // quotes that still holds an expansion once read (`bash -c 'cat $X'`), which is code and no file.
+      item.word !== "" &&
+      !/^\/[A-Za-z?]$/.test(item.word) &&
+      !ShellReadOnly.nullSink(item.word) &&
+      !/[$`]/.test(item.word),
   )
   const words = [
-    ...argued.map((word) => ({ word, role: "read" as const })),
-    ...distinct([
+    ...argued.map((item) => ({ ...item, role: "read" as const })),
+    ...distinctWords([
       ...all.flatMap((level) =>
         level.analysis.paths.files.flatMap((operand) =>
-          WRITES.has(operand.role) && operand.form !== "dynamic" ? [operand.prefix ?? operand.spelled] : [],
+          WRITES.has(operand.role) && operand.form !== "dynamic" ? [{ word: operand.prefix ?? operand.spelled, glob: false }] : [],
         ),
       ),
       // The target of every write redirect in the text, which input the analysis cannot walk has no operand for.
       ...scripts.flatMap((script) =>
         [...script.text.matchAll(WRITTEN)]
-          .map((match) => native(script)(match[2]!))
-          .filter((word) => !/[$`]/.test(word) && !ShellReadOnly.nullSink(word)),
+          .flatMap((match) => fragmentTokens(match[1]!, script.ps).slice(0, 1))
+          .filter((word) => word.literal && !ShellReadOnly.nullSink(word.value))
+          .map((word) => ({ word: native(script)(word.value), glob: word.glob })),
       ),
-    ]).map((word) => ({ word, role: "write" as const })),
+    ]).map((item) => ({ ...item, role: "write" as const })),
   ]
   const relative = (word: string) =>
     !word.startsWith("~") && !path.isAbsolute(FSUtil.windowsPath(word, input.ctx.platform))
@@ -420,7 +435,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   // name one place from different folders; a folder outside the project that the input can be in is asked about as the
   // folder it is (`visited`, class 4).
   const spots = yield* Effect.forEach(
-    placements,
+    placements.filter((item) => !item.glob),
     (item) =>
       both(item.folder, item.word).pipe(
         Effect.map((candidates) => candidates.map((candidate) => `${item.role}\0${candidate}`)),
@@ -435,6 +450,28 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     },
     { concurrency: 8 },
   )
+  // A pattern placed from a folder is a pattern of the places it may name there, both ways, which Permission meets with
+  // each deny as a pattern (`Probe.glob`): its folder is named as FileAccess names it, and its wildcard parts follow.
+  const patterned = yield* Effect.forEach(
+    placements.filter((item) => item.glob),
+    (item) =>
+      both(item.folder, item.word).pipe(
+        Effect.flatMap((candidates) => Effect.forEach(candidates, (candidate) => patternResource(candidate))),
+        Effect.map((resources) => ({ role: item.role, resources })),
+      ),
+    { concurrency: 8 },
+  )
+  const unreadPatterns = yield* Effect.forEach(input.patterns ?? [], patternResource)
+  // A wildcard operand of code Orbit places is such a pattern too, from each folder the shell may be in there: its
+  // folder alone is the place it is asked about, which no deny of a file in it meets.
+  const operandPatterns = yield* Effect.forEach(
+    operands.filter((item) => item.operand.form === "glob"),
+    (item) =>
+      Effect.forEach(item.operand.bases, (base) => both(base, item.operand.spelled)).pipe(
+        Effect.flatMap((candidates) => Effect.forEach(distinct(candidates.flat()), patternResource)),
+        Effect.map((resources) => ({ role: WRITES.has(item.operand.role) ? ("write" as const) : ("read" as const), resources })),
+      ),
+  )
   // A folder the input may change to but that is not there is one the shell never is in. Folders that reach the root of
   // a drive (`cd ..` repeated) are every folder above the working one, which the question about the root stands for.
   const rootward = (reach ?? []).some((folder) => path.parse(folder).root === folder)
@@ -445,16 +482,31 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         (folder) =>
           resolvePlace({ candidates: [folder], kind: "directory", role: "read", removal: false, change: false, level: 0 }),
       )
+  const action = (role: "read" | "write") => (role === "read" ? ("Read" as const) : ("Edit" as const))
   const trailing: Probe[] =
     unplacedInput && reach === undefined
-      ? (["read", "write"] as const).flatMap((role) => {
-          const resources = words.filter((item) => item.role === role && relative(item.word)).map((item) => item.word)
-          return resources.length === 0 ? [] : [{ action: role === "read" ? "Read" : "Edit", resources, trailing: true }]
-        })
+      ? (["read", "write"] as const).flatMap((role) =>
+          [false, true].flatMap((glob): Probe[] => {
+            const resources = words
+              .filter((item) => item.role === role && item.glob === glob && relative(item.word))
+              .map((item) => item.word)
+            return resources.length === 0
+              ? []
+              : [{ action: action(role), resources, trailing: true, ...(glob ? { glob: true as const } : {}) }]
+          }),
+        )
       : []
+  const patterns: Probe[] = (["read", "write"] as const).flatMap((role) => {
+    const resources = distinct(
+      [...patterned, ...operandPatterns, { role: "read" as const, resources: unreadPatterns }]
+        .filter((item) => item.role === role)
+        .flatMap((item) => item.resources),
+    )
+    return resources.length === 0 ? [] : [{ action: action(role), resources, glob: true }]
+  })
   // A relative argument whose folder cannot be told may be a file in any folder; a program's name is looked up elsewhere.
   const unknown =
-    lost || rootward || (unplacedInput && reach === undefined && argued.some(relative))
+    lost || rootward || (unplacedInput && reach === undefined && argued.some((item) => relative(item.word)))
       ? [
           yield* resolvePlace({
             candidates: [path.parse(input.cwd.absolute).root],
@@ -516,6 +568,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         return resources.length === 0 ? [] : [{ action, resources }]
       }),
       ...trailing,
+      ...patterns,
     ],
     bare,
     findings: [
@@ -697,7 +750,10 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   // else places what such a command opens, so each is placed as a file it may read, but for the folders it changes to,
   // which are placed as folders above, and the null sinks, which open nothing. The order of its commands is not known,
   // so a relative word is placed from the working folder and from every folder the input changes to.
-  const fragments = fragmentary ? [...fragmentWords(input.command, ps), ...fragmentWords(input.command, ps, true)] : []
+  const readings = fragmentary ? [...readWords(input.command, ps, false), ...readWords(input.command, ps, true)] : []
+  const fragments = distinct(readings.map((word) => word.value))
+  // A word that is still a wildcard once read names the files it matches there, which a deny meets as a pattern.
+  const globs = distinct(readings.filter((word) => word.glob).map((word) => redirected(word.value)))
   const changes = [...directories, ...loose]
   const files = fragments
     .map(redirected)
@@ -708,6 +764,10 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     ...files,
     ...changes.flatMap((folder) => files.filter(relative).map((word) => `${folder}/${word}`)),
   ])
+  const opensPatterns = distinct([
+    ...globs,
+    ...changes.flatMap((folder) => globs.filter(relative).map((word) => `${folder}/${word}`)),
+  ])
   const gathered = yield* facts({
     analysis,
     text: input.command,
@@ -716,6 +776,7 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
     directories: yield* read(directories),
     loose: yield* read(loose.filter((folder) => !directories.includes(folder))),
     words: yield* read(opensFiles),
+    patterns: yield* read(opensPatterns),
     writable: input.writable,
     adrift: fragmentary && adrift(input.command, analysis.dialect, process.platform),
   })
@@ -782,6 +843,7 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
         resources: probe.resources,
         probe: true,
         ...(probe.trailing ? { trailing: true } : {}),
+        ...(probe.glob ? { glob: true } : {}),
         ...input.base,
       }),
     ),
@@ -1014,6 +1076,10 @@ export function request(
 
 function distinct<A>(list: readonly A[]) {
   return [...new Set(list)]
+}
+
+function distinctWords<A extends { word: string; glob: boolean }>(list: readonly A[]) {
+  return list.filter((item, index) => list.findIndex((other) => other.word === item.word && other.glob === item.glob) === index)
 }
 
 // Input that Orbit cannot analyse is asked about as a whole and as its fragments, with no saved grant: a fragment can deny
@@ -1389,7 +1455,7 @@ export function locations(
 function changes(text: string, dialect: Analysis["dialect"], platform: NodeJS.Platform, cwd: string, shell: string, raw: boolean) {
   const ps = dialect === "powershell-5.1" || dialect === "pwsh"
   const lost: boolean[] = []
-  const found = ShellSafety.fragments(readable(text, ps, raw)).flatMap((whole) => variants(whole, ps, raw).flatMap((fragment) => {
+  const found = pieces(readable(text, ps, raw), ps).flatMap((whole) => variants(whole, ps, raw).flatMap((fragment) => {
     const words = peeled(fragmentTokens(fragment, ps), ps)
     if (words.length === 0) return []
     const head = words[0]!.value
@@ -1430,11 +1496,14 @@ function changes(text: string, dialect: Analysis["dialect"], platform: NodeJS.Pl
         const folder = ShellParse.directoryArgument(word.value, true, cwd, shell)
         if (folder !== undefined) return [folder]
       }
-      const dynamic = word.value.search(/[$`(]/)
-      if (dynamic === -1) return [word.value]
+      // A folder the word names as it is read; a wildcard leads to whichever folder matches, which the text does not
+      // give (`cd pla*`, `Set-Location pl*n`), unless `-LiteralPath` takes it as written.
+      if (word.literal && (!word.glob || (bound !== undefined && /^l/i.test(bound.name)))) return [word.value]
       // The word after a bare `-Name:` is that parameter's value, which its own turn above has judged.
       if (!(ps && index > 0 && /^[-–—―]\w+:$/.test(rest[index - 1]!.value))) lost.push(true)
-      const prefix = word.value.slice(0, dynamic)
+      if (word.literal) return []
+      const dynamic = word.value.search(/[$`({]/)
+      const prefix = dynamic === -1 ? "" : word.value.slice(0, dynamic)
       const slash = Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\"))
       return slash === -1 ? [] : [prefix.slice(0, slash + 1)]
     })]
@@ -1454,7 +1523,7 @@ function adrift(text: string, dialect: Analysis["dialect"], platform: NodeJS.Pla
   // The reading with comments and strings taken out: the raw one splits a braced variable (`${env:X}`) at its braces.
   if (!strict && changes(text, dialect, platform, "", "", false).lost) return true
   const dynamic = (word: Token) => /[$`(%]/.test(word.raw)
-  return ShellSafety.fragments(readable(text, ps, true)).some((fragment) => {
+  return pieces(readable(text, ps, true), ps).some((fragment) => {
     const words = peeled(fragmentTokens(fragment, ps), ps)
     const head = words[0]
     if (head === undefined) return false
@@ -1495,8 +1564,10 @@ function adrift(text: string, dialect: Analysis["dialect"], platform: NodeJS.Pla
 function unplaced(level: Level, ctx: Context) {
   const analysis = level.analysis
   const ps = isPowerShell(analysis)
-  if (analysis.opaque !== undefined) return unreadText(level.text, ps, analysis.dialect, ctx.platform)
-  if (analysis.deep || analysis.commands.some((command) => runsUnread(command, ps, ctx.platform))) return true
+  if (analysis.opaque !== undefined) return unreadText(level.text, ps, analysis.dialect, ctx.platform) !== undefined
+  // A command's own folder option moves what it runs (`env -C sub cat s`), which nothing places in order.
+  if (optionMoves(level.text, ps, ctx.platform).named) return true
+  if (analysis.deep || analysis.commands.some((command) => runsUnread(command, ps, ctx.platform) !== undefined)) return true
   if (ps)
     return (
       LOCATION_API.test(level.text) ||
@@ -1508,23 +1579,43 @@ function unplaced(level: Level, ctx: Context) {
   )
 }
 
+/**
+ * Whether input Orbit cannot place may run code in its own shell that Orbit does not read, which can change the folder
+ * as `cd` does with no folder change in the text: `source`, `.`, `eval`, `trap`, an alias, a program named as it runs, a
+ * PowerShell script, call or alias, and scripts nested deeper than Orbit reads. The folders such input can reach cannot
+ * be told. Code that runs in a process of its own (`bash -c`, `xargs`, `find -exec`, `Start-Process`) cannot move this
+ * shell, and its own folder changes are in the text.
+ */
+function callsUnread(level: Level, ctx: Context) {
+  const analysis = level.analysis
+  const ps = isPowerShell(analysis)
+  if (analysis.opaque !== undefined) return unreadText(level.text, ps, analysis.dialect, ctx.platform) === "caller"
+  return (
+    analysis.deep === true ||
+    (ps && LOCATION_API.test(level.text)) ||
+    analysis.commands.some((command) => runsUnread(command, ps, ctx.platform) === "caller")
+  )
+}
+
 // The most folders `ShellGuard.facts` places a word of input it cannot place from; past it, the folders count as untold.
 const REACH = 64
-// A write redirect (`>`, `>>`, `>|`, `2>`, `&>`, PowerShell's `*>`) and its target; not `<>` or a copy of a descriptor.
-const WRITTEN = /(?<![<>&\d*])[\d*&]?>{1,2}\|?\s*(["']?)([^\s;&|<>()"'`&]+)\1/g
+// A write redirect (`>`, `>>`, `>|`, `2>`, `&>`, PowerShell's `*>`) and its target word as written, quotes and escapes
+// included (`ShellWords` reads it); not `<>` or a copy of a descriptor.
+const WRITTEN = /(?<![<>&\d*])[\d*&]?>{1,2}\|?\s*((?:"[^"]*"|'[^']*'|\\.|[^\s;&|<>()`"'\\])+)/g
 // `find` runs these in the folder of each file it finds, which can be any folder below where it starts.
 const EXECDIR = /(?:^|\s)-(?:execdir|okdir)(?=\s|$)/
+// What makes a bash `cd` look its target up somewhere other than the working folder.
+const LOOKUP = /\b(?:CDPATH|cdable_vars)\b/
 
 /**
  * The texts of input Orbit cannot place that may hold a script or a word it opens, with the dialect of the level they are
- * in: each level's own text and each of its commands' text, and every quoted word in them that holds more than one word,
- * which a shell may be handed (`echo 'cd sub; cat s' | bash`, `bash <<< 'cat s'`, `eval 'cd sub'`).
+ * in: each level's own text, and every quoted word in it that holds more than one word, which a shell may be handed
+ * (`echo 'cd sub; cat s' | bash`, `bash <<< 'cat s'`, `eval 'cd sub'`).
  */
 function scriptsOf(all: Level[]) {
   return all.flatMap((level) => {
     const ps = isPowerShell(level.analysis)
-    const texts = distinct([level.text, ...level.analysis.commands.map((command) => command.text)])
-    return [...texts, ...quoted(texts, ps, 0)].map((text) => ({ text, ps, dialect: level.analysis.dialect }))
+    return [level.text, ...quoted([level.text], ps, 0)].map((text) => ({ text, ps, dialect: level.analysis.dialect }))
   })
 }
 
@@ -1532,48 +1623,104 @@ function scriptsOf(all: Level[]) {
 const SCRIPT = /[\s;&|]/
 
 // The quoted scripts inside `texts` that input Orbit cannot analyse hands on (`bash -c 'cd a; cat s'`, `eval 'cat s'`),
-// read out of them to the depth Orbit reads nested scripts.
+// read out of them to the depth Orbit reads nested scripts. Each text is read as written, cut at its separators whatever
+// the quotes (`pieces`), so a quoted script is read command by command, each word of it as its shell reads it there.
 function quoted(texts: readonly string[], ps: boolean, depth: number): string[] {
   if (depth >= 3) return []
   const found = distinct(
-    texts.flatMap((text) => [...fragmentWords(text, ps), ...fragmentWords(text, ps, true)].filter((word) => SCRIPT.test(word))),
+    texts.flatMap((text) =>
+      pieces(readable(text, ps, true), ps).flatMap((piece) =>
+        fragmentTokens(piece, ps).flatMap((word) => (SCRIPT.test(word.value) ? [word.value] : [])),
+      ),
+    ),
   ).filter((word) => !texts.includes(word))
   return found.length === 0 ? [] : [...found, ...quoted(found, ps, depth + 1)]
 }
 
 /**
- * The folders an option or a program in `text` names for the command it starts to run in (`env -C dir`, `make
- * --directory=dir`, `chroot dir`, PowerShell's `-WorkingDirectory dir`), and whether one of them is built as it runs. In
- * input Orbit cannot place, each is a folder a word may be opened from.
+ * The options that set the folder a program runs in, by program (the coordinator's addendum of 12 Dec after the gate on
+ * 7c70ba9e): each is a folder change, under the rules of `cd`. `short` is the one-letter option and `long` the long ones,
+ * which GNU programs also take shortened; `file` says the value names a file in the folder, and `operand` that the
+ * program's first operand is the folder (`chroot sub cat s`). PowerShell takes a parameter by any prefix of two letters
+ * or more, and a cmdlet by its aliases. `timeout`, `nice` and any other program that starts another pass the folder on:
+ * the option is read wherever in a command its program is named.
  */
-function optionMoves(text: string) {
-  const words = text.split(/[\s;|&()<>{}'"]+/).filter((word) => word !== "")
-  const found = words.flatMap((word, index) => {
-    const bound = /^(?:--chdir|--directory|--cwd|--working-directory|-workingdirectory|-wd)[=:](.+)$/i.exec(word)
-    if (bound) return [bound[1]!]
-    const next = words[index + 1]
-    return next !== undefined && (word === "-C" || CHDIR.test(word)) ? [next] : []
-  })
-  return { folders: found.filter((folder) => !/[$`%]/.test(folder)), lost: found.some((folder) => /[$`%]/.test(folder)) }
+const FOLDER_OPTIONS: Record<string, { short?: string; long: readonly string[]; file?: true; operand?: true; ps?: true }> = {
+  env: { short: "C", long: ["chdir"] },
+  git: { short: "C", long: [] },
+  make: { short: "C", long: ["directory"] },
+  tar: { short: "C", long: ["directory"] },
+  npm: { long: ["prefix"] },
+  pnpm: { short: "C", long: ["dir"] },
+  yarn: { long: ["cwd"] },
+  cargo: { long: ["manifest-path"], file: true },
+  sudo: { short: "D", long: ["chdir"] },
+  chroot: { long: [], operand: true },
+  "start-process": { long: ["workingdirectory", "wd"], ps: true },
+  pwsh: { long: ["workingdirectory", "wd"], ps: true },
+  powershell: { long: ["workingdirectory", "wd"], ps: true },
 }
 
-const CHDIR = /^(?:--chdir|--directory|--cwd|--working-directory|-workingdirectory|-wd|chroot)$/i
+/**
+ * The folders that the folder options of `text` name (`FOLDER_OPTIONS`), read as the shell reads them; whether one is
+ * not a plain folder (built as it runs, or a wildcard); and whether the text holds one at all. In input Orbit cannot
+ * place, each is a folder a word may be opened from.
+ */
+function optionMoves(text: string, ps: boolean, platform: NodeJS.Platform) {
+  const values = pieces(readable(text, ps, true), ps).flatMap((fragment) => {
+    const words = fragmentTokens(fragment, ps)
+    return words.flatMap((word, index) => optionValues(words.slice(index + 1), folderOptions(word.value, ps, platform)))
+  })
+  return {
+    folders: values.flatMap((value) =>
+      value.word.literal && !value.word.glob ? [value.file ? path.dirname(value.word.value) : value.word.value] : [],
+    ),
+    lost: values.some((value) => !value.word.literal || value.word.glob),
+    named: values.length > 0,
+  }
+}
+
+function folderOptions(program: string, ps: boolean, platform: NodeJS.Platform) {
+  const name = ShellLaunch.programName(program, platform).toLowerCase()
+  return FOLDER_OPTIONS[ps ? (aliasTarget(name, "pwsh", platform) ?? name) : name]
+}
+
+// The values of the folder options of one program among the words after its name.
+function optionValues(words: readonly Token[], entry: (typeof FOLDER_OPTIONS)[string] | undefined) {
+  if (entry === undefined) return []
+  const value = (taken: Token | undefined, fused?: string) =>
+    taken === undefined ? [] : [{ word: fused === undefined ? taken : { ...taken, value: fused }, file: entry.file === true }]
+  if (entry.operand) return value(words.find((word) => !word.value.startsWith("-")))
+  return words.flatMap((word, index) => {
+    if (entry.ps) {
+      const match = /^[-–—―](\w+)(?::(.*))?$/s.exec(word.value)
+      const name = match?.[1]?.toLowerCase() ?? ""
+      if (!entry.long.some((long) => long === name || (name.length >= 2 && long.startsWith(name)))) return []
+      return match![2] === undefined ? value(words[index + 1]) : value(word, match![2])
+    }
+    if (entry.short !== undefined && word.value === `-${entry.short}`) return value(words[index + 1])
+    if (entry.short !== undefined && word.value.startsWith(`-${entry.short}`) && !word.value.startsWith("--"))
+      return value(word, word.value.slice(2))
+    const long = /^--([\w-]+)(?:=(.*))?$/s.exec(word.value)
+    if (long === null || !entry.long.some((name) => name === long[1] || (long[1]!.length >= 3 && name.startsWith(long[1]!))))
+      return []
+    return long[2] === undefined ? value(words[index + 1]) : value(word, long[2])
+  })
+}
+
+// PowerShell's call operator before what it runs (`& $x`, `& .\go.ps1`), not `&&`, `&>` or `>&`.
+const CALL = /(?<![&>\w])&(?![&>])\s*[^\s;|)}]/
 
 // The .NET spellings of a PowerShell location change, which a method call makes with no command.
-const LOCATION_API = /\$ExecutionContext|SetLocation|PushCurrentLocation|PopLocation/i
+const LOCATION_API = /\$ExecutionContext|SetLocation|PushCurrentLocation|PopLocation|CurrentDirectory/i
 
-// Bash builtins and programs that run code or programs Orbit does not read, or that change how a later name resolves.
-const UNREAD = new Set(["eval", "source", ".", "trap", "xargs", "parallel", "coproc", "fc", "alias", "chroot"])
+// Bash builtins that run code Orbit does not read in the shell itself, or that change how a later name resolves.
+const CALLER = new Set(["eval", "source", ".", "trap", "fc", "alias"])
+// Those that start what they run as a process of its own.
+const PROCESS = new Set(["xargs", "parallel", "coproc"])
 // The PowerShell counterparts, by cmdlet.
-const UNREAD_CMDLETS = new Set([
-  "invoke-expression",
-  "invoke-command",
-  "start-process",
-  "start-job",
-  "start-threadjob",
-  "set-alias",
-  "new-alias",
-])
+const CALLER_CMDLETS = new Set(["invoke-expression", "invoke-command", "set-alias", "new-alias"])
+const PROCESS_CMDLETS = new Set(["start-process", "start-job", "start-threadjob"])
 // PowerShell's own functions that change location (`cd..`, `cd\`), which are not aliases of Set-Location.
 const LOCATION_FUNCTIONS = /^cd(?:\.\.|[\\/~])$/i
 // Programs that take a script on standard input when they are given no operand.
@@ -1581,39 +1728,58 @@ const INTERPRETER =
   /^(?:python[\d.]*|py|pypy[\d.]*|node|nodejs|bun|deno|perl[\d.]*|ruby[\d.]*|php[\d.]*|lua(?:jit|[\d.]*)|tclsh[\d.]*|wish[\d.]*|rscript|julia|osascript|irb|jshell|groovy|ts-node|tsx)$/i
 
 /**
- * Whether a command runs code that Orbit does not read: a program whose name is decided as it runs, a wrapper whose
- * options cannot be read, a shell given a script Orbit cannot read (`ShellLaunch`), `eval`, `trap`, `source` and `.`,
- * `command` or `builtin` running a shell, `xargs`, `find -exec` (`-execdir`, `-ok`, `-okdir`), an interpreter that reads
- * its script from standard input, and in PowerShell a call whose target is not a name Orbit can read (a script block, a
- * variable), Invoke-Expression, a script, PowerShell's own `cd..` and `cd\`, and a job or a process, which start in a
- * folder of their own.
+ * Whether a command runs code that Orbit does not read, and where: in the shell itself (`caller`), where it can change
+ * the folder as `cd` does, or in a process of its own (`process`). In the shell: a program whose name is decided as it
+ * runs, `eval`, `trap`, `source` and `.`, an alias, and in PowerShell a call whose target is not a name Orbit can
+ * read (a script block, a variable), Invoke-Expression, Invoke-Command, an alias, a script, and PowerShell's own `cd..`
+ * and `cd\`. In a process: a wrapper whose options cannot be read, a shell given a script Orbit cannot read
+ * (`ShellLaunch`), `command` or `builtin` running a shell, `xargs`, `find -exec` (`-execdir`, `-ok`, `-okdir`), an
+ * interpreter that reads its script from standard input, and a PowerShell job or process. `eval` or `trap` of a script
+ * Orbit reads, and `source` of the null device, run in the shell only code the text shows (`read`): still not placed in
+ * order, but they leave the folders the input can reach told.
  */
-function runsUnread(command: Command, ps: boolean, platform: NodeJS.Platform) {
-  if (command.wrapper === "unanalysable" || ShellLaunch.launch(command, platform)?.kind === "opaque") return true
-  if (ps)
-    return (
+function runsUnread(command: Command, ps: boolean, platform: NodeJS.Platform): "caller" | "process" | "read" | undefined {
+  if (command.wrapper === "unanalysable" || ShellLaunch.launch(command, platform)?.kind === "opaque") return "process"
+  if (ps) {
+    if (
       command.source?.dynamic === true ||
-      UNREAD_CMDLETS.has(command.head) ||
+      CALLER_CMDLETS.has(command.head) ||
       LOCATION_FUNCTIONS.test(command.head) ||
       // A script runs in the same runspace, so its `Set-Location` outlives it: one named with `.ps1`, or by a path
       // without a program's extension, which PowerShell finds as `<path>.ps1` too (`.\build`, `. .\env`).
       /\.ps[dm]?1$/i.test(command.head) ||
-      (/[\\/]/.test(command.head) && !/\.(?:exe|com|bat|cmd)$/i.test(command.head)) ||
-      (command.head === "foreach-object" && command.argv.some((word) => /^[-–—―]pa/i.test(word.value)))
+      (/[\\/]/.test(command.head) && !/\.(?:exe|com|bat|cmd)$/i.test(command.head))
     )
-  if (command.dynamicHead) return true
+      return "caller"
+    return PROCESS_CMDLETS.has(command.head) ||
+      (command.head === "foreach-object" && command.argv.some((word) => /^[-–—―]pa/i.test(word.value)))
+      ? "process"
+      : undefined
+  }
+  if (command.dynamicHead) return "caller"
   const program = runs(command.inner)
-  if (program.length === 0) return false
+  if (program.length === 0) return undefined
   const name = ShellLaunch.programName(program[0]!, platform)
-  if (UNREAD.has(name)) return true
+  if (CALLER.has(name)) return readCode(name, command.argv.slice(command.argv.length - program.length + 1)) ? "read" : "caller"
+  if (PROCESS.has(name)) return "process"
   // `command bash -c ...`: the script is handed on through a builtin that `ShellLaunch` does not look through.
-  if (program.length < command.inner.length && ShellLaunch.isShell(name)) return true
-  if (name === "find") return ShellWrappers.find([...program]).exec.length > 0
-  return (
-    INTERPRETER.test(name) &&
+  if (program.length < command.inner.length && ShellLaunch.isShell(name)) return "process"
+  if (name === "find") return ShellWrappers.find([...program]).exec.length > 0 ? "process" : undefined
+  return INTERPRETER.test(name) &&
     (command.piped === true || command.redirects.some((item) => item.op === "<" || item.op.startsWith("<<"))) &&
     program.slice(1).every((word) => word.startsWith("-"))
-  )
+    ? "process"
+    : undefined
+}
+
+// Whether `eval`, `trap`, `source` or `.` runs only code Orbit reads: `eval` and `trap` given their script as one
+// literal word holding more than one word, which `quoted` reads (`eval 'cat s'`), and `source` or `.` of the null
+// device, which holds none.
+function readCode(name: string, args: readonly { value: string; literal: boolean }[]) {
+  const first = args[0]
+  if (first === undefined || !first.literal) return false
+  if (name === "source" || name === ".") return args.length === 1 && ShellReadOnly.nullSink(first.value)
+  return (name === "trap" || (name === "eval" && args.length === 1)) && SCRIPT.test(first.value)
 }
 
 // The program a command runs after `builtin` and `command` (and `command -p`); none for `command -v` or `-V`, which only
@@ -1628,41 +1794,57 @@ function runs(inner: readonly string[]): readonly string[] {
   return runs(rest.slice(flags.length))
 }
 
-// For input Orbit cannot analyse: whether a piece of it, split at every separator whatever the quotes (so a change in a
-// quoted substitution is a piece of its own), changes folder or runs code Orbit does not read. A shell or an interpreter
-// counts wherever it is, since what it reads cannot be told here, and so does PowerShell's call operator.
+/**
+ * For input Orbit cannot analyse: whether a piece of it, split at every separator whatever the quotes (so a change in a
+ * quoted substitution is a piece of its own), changes folder (`move`, a folder option included) or runs code Orbit does
+ * not read, in the shell itself (`caller`) or in a process (`process`), as `runsUnread` says. A shell or an interpreter
+ * counts wherever it is, since what it reads cannot be told here, and so does PowerShell's call operator, which may run a
+ * script in the shell itself.
+ */
 function unreadText(text: string, ps: boolean, dialect: Analysis["dialect"], platform: NodeJS.Platform) {
-  if (ps && (text.includes("&") || LOCATION_API.test(text))) return true
-  return text
+  if (ps && (CALL.test(text) || LOCATION_API.test(text))) return "caller" as const
+  // PowerShell 7's `&&`, `||` and `&` (a job): input Orbit cannot read in order, but no code it does not see.
+  if (ps && text.includes("&")) return "read" as const
+  const kinds = text
     .replace(/`\r?\n/g, "")
     .split(ps ? /[;|\r\n{}()]/ : /[;|\r\n{}()&`]/)
-    .some((piece) => {
-      // A PowerShell assignment hands its variable what the command after it gives (`$x = Set-Location sub`).
-      const tokens = fragmentTokens(ps ? piece.trim().replace(/^(?:\$[\w:]+\s*[+\-*/%]?=\s*)+/, "") : piece.trim(), ps)
-      // A bash assignment before a command applies to it, and `X=1 cd x` still changes folder.
-      const start = ps ? 0 : tokens.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token.raw))
-      const words = peeled(start === -1 ? [] : tokens.slice(start), ps)
-      const head = words[0]
-      if (head === undefined) return false
-      // `source`'s other spelling, and a bash program named by a variable.
-      if (head.raw === "." || (!ps && /^["']?\$[A-Za-z_{]/.test(head.raw))) return true
-      const name = ps ? head.value.replace(/^.*\\/, "").toLowerCase() : head.value
-      const target = ps ? (aliasTarget(name, dialect, platform) ?? name) : name
-      const program = ShellLaunch.programName(head.value, platform)
-      if (ShellLaunch.isShell(program) || INTERPRETER.test(program)) return true
-      if (ps)
-        return (
-          MOVES.has(target) ||
-          UNREAD_CMDLETS.has(target) ||
-          LOCATION_FUNCTIONS.test(target) ||
-          /\.ps[dm]?1$/i.test(target)
-        )
-      return (
-        /^(?:cd|chdir|pushd|popd)$/.test(target) ||
-        UNREAD.has(target) ||
-        (target === "find" && words.some((word) => /^-(?:exec|execdir|ok|okdir)$/.test(word.value)))
-      )
-    })
+    .map((piece) => pieceKind(piece, ps, dialect, platform))
+  return kinds.includes("caller") ? ("caller" as const) : kinds.find((kind) => kind !== undefined)
+}
+
+function pieceKind(piece: string, ps: boolean, dialect: Analysis["dialect"], platform: NodeJS.Platform) {
+  // A PowerShell assignment hands its variable what the command after it gives (`$x = Set-Location sub`).
+  const tokens = fragmentTokens(ps ? piece.trim().replace(/^(?:\$[\w:]+\s*[+\-*/%]?=\s*)+/, "") : piece.trim(), ps)
+  // A bash assignment before a command applies to it, and `X=1 cd x` still changes folder.
+  const start = ps ? 0 : tokens.findIndex((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token.raw))
+  const words = peeled(start === -1 ? [] : tokens.slice(start), ps)
+  const head = words[0]
+  if (head === undefined) return undefined
+  // `source`'s other spelling and PowerShell's dot-sourcing, and a bash program named by a variable.
+  if (head.raw === ".") return !ps && readCode(".", words.slice(1)) ? ("read" as const) : ("caller" as const)
+  if (!ps && /^["']?\$[A-Za-z_{]/.test(head.raw)) return "caller" as const
+  if (words.some((word, index) => optionValues(words.slice(index + 1), folderOptions(word.value, ps, platform)).length > 0))
+    return "move" as const
+  const name = ps ? head.value.replace(/^.*\\/, "").toLowerCase() : head.value
+  const target = ps ? (aliasTarget(name, dialect, platform) ?? name) : name
+  const program = ShellLaunch.programName(head.value, platform)
+  if (ShellLaunch.isShell(program) || INTERPRETER.test(program)) return "process" as const
+  if (ps) {
+    if (MOVES.has(target)) return "move" as const
+    if (
+      CALLER_CMDLETS.has(target) ||
+      LOCATION_FUNCTIONS.test(target) ||
+      /\.ps[dm]?1$/i.test(target) ||
+      (/[\\/]/.test(head.value) && !/\.(?:exe|com|bat|cmd)$/i.test(head.value))
+    )
+      return "caller" as const
+    return PROCESS_CMDLETS.has(target) ? ("process" as const) : undefined
+  }
+  if (/^(?:cd|chdir|pushd|popd)$/.test(target)) return "move" as const
+  if (CALLER.has(target)) return readCode(target, words.slice(1)) ? ("read" as const) : ("caller" as const)
+  if (PROCESS.has(target) || (target === "find" && words.some((word) => /^-(?:exec|execdir|ok|okdir)$/.test(word.value))))
+    return "process" as const
+  return undefined
 }
 
 // The words of a fragment from the command it runs: without the keywords before it, and without `builtin` and `command`
@@ -1695,29 +1877,35 @@ function launchWords(command: Command) {
 
 /**
  * The literal words of the fragments of an input that was not analysed, without the first word of each fragment, flags,
- * comments and anything built as the command runs: what a command in it may open as a path. A PowerShell word is joined
- * the way its argument mode joins it, and a parameter bound with a colon gives its value.
+ * comments and anything built as the command runs: what a command in it may open as a path. Each is read as its shell
+ * reads it (`ShellWords`): quotes taken away and escapes undone, so `s\\.txt` and `s"".txt` are `s.txt`. A PowerShell word
+ * is joined the way its argument mode joins it, and a parameter bound with a colon gives its value.
  */
 export function fragmentWords(text: string, ps = false, raw = false) {
-  return distinct(
-    ShellSafety.fragments(readable(text, ps, raw)).flatMap((whole) => variants(whole, ps, raw).flatMap((fragment) => {
+  return distinct(readWords(text, ps, raw).map((word) => word.value))
+}
+
+// The words of `fragmentWords`, with whether each is still a wildcard after it is read.
+function readWords(text: string, ps: boolean, raw: boolean): Token[] {
+  return pieces(readable(text, ps, raw), ps).flatMap((whole) =>
+    variants(whole, ps, raw).flatMap((fragment) => {
       const words = fragmentTokens(fragment, ps).slice(1)
       const comment = words.findIndex((word) => /^(#|<#)/.test(word.raw))
-      return (comment === -1 ? words : words.slice(0, comment)).flatMap((word, index, rest) => {
-        if (/[$`]/.test(word.raw)) return []
+      return (comment === -1 ? words : words.slice(0, comment)).flatMap((word, index, rest): Token[] => {
         const bound = ps ? colonBound(word, rest[index + 1]) : undefined
-        if (bound !== undefined) {
-          const value = /[$`]/.test(bound.word.raw) ? "" : bound.word.value
-          return value === "" ? [] : [value]
-        }
-        const value = ps
-          ? word.value
-          : unquoted(word.raw.startsWith("-") && word.raw.includes("=") ? word.raw.slice(word.raw.indexOf("=") + 1) : word.raw)
-        if (value === "" || (ps ? /^[-–—―]/ : /^-/).test(value)) return []
+        if (bound !== undefined) return bound.word.literal && bound.word.value !== "" ? [bound.word] : []
+        // A long option fused to its value (`--file=x`) gives the value.
+        const item =
+          !ps && word.value.startsWith("-") && word.value.includes("=")
+            ? { ...word, value: word.value.slice(word.value.indexOf("=") + 1) }
+            : word
+        if (!item.literal || item.value === "" || (ps ? /^[-–—―]/ : /^-/).test(item.value)) return []
         // The elements of a PowerShell array argument `a,b` are words of their own.
-        return ps && value.includes(",") ? [value, ...value.split(",").filter((item) => item !== "")] : [value]
+        return ps && item.value.includes(",")
+          ? [item, ...item.value.split(",").flatMap((value) => (value === "" ? [] : [{ ...item, value }]))]
+          : [item]
       })
-    })),
+    }),
   )
 }
 
@@ -1729,8 +1917,54 @@ function redirected(word: string) {
 
 // The text that is split into fragments. The raw reading is the text as written: it models no strings or comments, so
 // it cannot lose a folder to a misreading of them. The other reading takes comments out.
+// In bash a backtick starts or ends a substitution, so it cuts the text as a separator does (`` cd `pwd`/x `` is no
+// change to a folder the text gives); `ShellSafety.fragments` would only take it out.
 const readable = (text: string, ps: boolean, raw: boolean) =>
-  ps ? (raw ? text : psText(text)) : bashText(text, raw)
+  ps ? (raw ? text : psText(text)) : bashText(text, raw).replaceAll("`", ";")
+
+// Text cut into the commands it may run at every separator that no escape holds, whatever the quotes, so a script in
+// quotes is cut into its commands too. A piece that starts inside quotes is read twice: starting with that quote, so its
+// words are read as the shell reads them there (`'a;b' s` gives `b' s`, read as `'b' s`; `sh -c 'cd a; cat s'` gives
+// `cat s'`, read as the script `'cat s'`), and as it is, so a quote this reading takes wrongly (a PowerShell
+// here-string, an apostrophe in a word) can only add words. Bash cuts at a brace only where the brace stands alone (a
+// group, `{ cd x; }`), since inside a word it is an expansion that `ShellWords` makes (`pl{a..a}in` is `plain`);
+// PowerShell cuts at every brace, and a backtick before a line break joins the lines. As `ShellSafety.fragments` does, a
+// piece loses a PowerShell assignment before its command and a leading `&` or `.`.
+function pieces(text: string, ps: boolean) {
+  const source = ps ? text.replace(/`\r?\n/g, "") : text.replace(/(^|[\s;&|()])[{}](?=[\s;&|()]|$)/g, "$1;")
+  const found: string[] = []
+  let quote: string | undefined
+  let open = ""
+  let start = 0
+  for (let at = 0; at < source.length; at++) {
+    const char = source[at]!
+    const closing = quote === undefined ? undefined : ps ? ShellWords.CLOSING[quote]! : quote
+    // An escape: a backslash in bash outside single quotes, a backtick in PowerShell outside single quotes.
+    if ((ps ? char === "`" : char === "\\") && !closing?.startsWith("'")) {
+      at++
+      continue
+    }
+    if (closing === undefined && (ps ? ShellWords.CLOSING[char] !== undefined : char === "'" || char === '"')) quote = char
+    else if (closing?.includes(char)) {
+      if (ps && closing.includes(source[at + 1] ?? "\0")) at++
+      else quote = undefined
+    } else if ((ps ? /[;|\r\n{}()&]/ : /[;|\r\n()&]/).test(char)) {
+      found.push(...cut(open, source.slice(start, at)))
+      start = at + 1
+      open = quote ?? ""
+    }
+  }
+  found.push(...cut(open, source.slice(start)))
+  return found
+    .map((piece) => {
+      const rest = piece.trim()
+      const command = ps ? rest.replace(/^(?:\$[\w:]+\s*(?:[+\-*/%]?=)\s*)+/, "") : rest
+      return command.replace(/^[&.]\s+/, "").trim()
+    })
+    .filter((piece) => piece !== "")
+}
+
+const cut = (open: string, piece: string) => (open === "" ? [piece] : [open + piece, piece])
 
 // The raw reading of PowerShell reads each fragment two ways and takes the union of what they find: as written (words end
 // at the first word that starts with `#` or `<#`), and with the block comments that close in the fragment blanked. A
@@ -1829,7 +2063,7 @@ function psText(text: string) {
       at += found.length
       continue
     }
-    const closing = CLOSING[char]
+    const closing = ShellWords.CLOSING[char]
     if (closing === undefined) {
       out += char
       at++
@@ -1869,64 +2103,12 @@ function psText(text: string) {
 // backslash is a path separator, a backtick joins lines, and `fragments` does that.
 const joined = (text: string) => text.replace(/\\\r?\n/g, "")
 
-type Token = { raw: string; value: string }
+type Token = ShellWords.Word
 
-// The closing quote of each opening quote that PowerShell accepts, curly ones included.
-const CLOSING: Record<string, string> = {
-  '"': '"“”„',
-  "'": "'‘’‚‛",
-  "“": '"“”„',
-  "”": '"“”„',
-  "„": '"“”„',
-  "‘": "'‘’‚‛",
-  "’": "'‘’‚‛",
-  "‚": "'‘’‚‛",
-  "‛": "'‘’‚‛",
-}
-
-// Words split at blanks, with a quoted word kept whole. A PowerShell word is read as its argument mode reads it: quoted
-// pieces and plain text next to each other are one word, so `a"b c"` is the word `ab c`, and its value has no quote
-// characters (a doubled quote inside quotes is one quote character).
+// The words of a fragment, read as its shell reads them (`ShellWords`): the reading Orbit gives every word of input it
+// cannot place, the same the straight-line walk gives each part of a word.
 function fragmentTokens(fragment: string, ps: boolean): Token[] {
-  if (!ps) return (fragment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((raw) => ({ raw, value: unquoted(raw) }))
-  const tokens: Token[] = []
-  let raw = ""
-  let value = ""
-  let quote: string | undefined
-  for (let at = 0; at < fragment.length; at++) {
-    const char = fragment[at]!
-    if (quote === undefined && /\s/.test(char)) {
-      if (raw !== "") tokens.push({ raw, value })
-      raw = ""
-      value = ""
-      continue
-    }
-    raw += char
-    if (quote === undefined) {
-      if (CLOSING[char] === undefined) value += char
-      else quote = char
-      continue
-    }
-    if (!CLOSING[quote]!.includes(char)) {
-      value += char
-      continue
-    }
-    if (CLOSING[quote]!.includes(fragment[at + 1] ?? "\u0000")) {
-      value += char
-      raw += fragment[at + 1]
-      at++
-      continue
-    }
-    quote = undefined
-    // A word that starts with a quote ends at its closing quote; one that starts unquoted keeps joining (`a'b'c`).
-    if (CLOSING[raw[0]!] !== undefined) {
-      tokens.push({ raw, value })
-      raw = ""
-      value = ""
-    }
-  }
-  if (raw !== "") tokens.push({ raw, value })
-  return tokens
+  return ps ? ShellWords.powershell(fragment) : ShellWords.bash(fragment)
 }
 
 // -Name:value as one word, or `-Name:` followed by its value as the next word.
@@ -1935,12 +2117,16 @@ function parameterOf(token: Token) {
   return match === null ? { parameter: undefined, bound: false } : { parameter: match[1]!, bound: match[2] === ":" }
 }
 
-function colonBound(token: Token, next: Token | undefined) {
+function colonBound(token: Token, next: Token | undefined): { name: string; word: Token } | undefined {
   const match = /^[-–—―](\w+):(.*)$/s.exec(token.value)
   if (!match) return undefined
-  if (match[2] !== "") return { name: match[1]!, word: { raw: token.raw.slice(token.raw.indexOf(":") + 1), value: match[2]! } }
+  if (match[2] !== "")
+    return {
+      name: match[1]!,
+      word: { ...ShellWords.powershell(token.raw.slice(token.raw.indexOf(":") + 1))[0]!, value: match[2]! },
+    }
   // A quoted empty value (`-Path:''`) leaves no word after the colon.
-  return { name: match[1]!, word: next ?? { raw: "", value: "" } }
+  return { name: match[1]!, word: next ?? { raw: "", value: "", literal: true, glob: false } }
 }
 
 // -Path, -LiteralPath and -PSPath (-LP in PowerShell 7), with the abbreviations PowerShell accepts (`-p` also fits
@@ -1954,4 +2140,3 @@ const pathParameter = (name: string) => {
   )
 }
 
-const unquoted = (word: string) => word.replace(/^(["'])(.*)\1$/, "$2")

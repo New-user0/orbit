@@ -4564,13 +4564,24 @@ and a loop, `if`, subshell, substitution or PowerShell block that changes no fol
 decided in this order, the reference's:
 
 1. A deny refuses it, in every mode, bypass included: a deny written for the whole text or for one of its fragments, or
-   a Read or Edit deny of a file one of its words names from any folder the command can reach. Those folders are the
-   folder it starts in and every folder its literal folder changes lead to, in any order and any number of times, both
-   by the name and where the system opens it (a change into a folder that is not there is not followed further). Where
-   they cannot be told (a change whose target is built as the command runs, `find -execdir`, a program named by a
-   variable), a deny meets each relative word as the end of the path it names: a deny of `repo/plain/s.txt` refuses
-   `cd "$X"; cat s.txt` and `cd "$X"; cat plain/s.txt`, and a deny of a whole folder (`repo/plain/**`) refuses
-   `cd "$X"; cat deep/s.txt`, which may name `repo/plain/deep/s.txt`.
+   a Read or Edit deny of a file one of its words names from any folder the command can reach. Each word, folder target
+   and option value is read as the shell reads it: quotes, backslash and PowerShell backtick escapes, `$'...'` and brace
+   expansion are applied first, so `s\.txt`, `s"".txt` and `s{,}.txt` are `s.txt`, and `cd "pl"ain` and `cd pl{a..a}in`
+   go to `plain`. Those folders are the folder it starts in and every folder its plain folder changes lead to, in any
+   order and any number of times, both by the name and where the system opens it (a change into a folder that is not
+   there is not followed further). A command's own folder option is such a change: `env -C`/`--chdir`, `git -C`, `make
+   -C`/`--directory`, `tar -C`/`--directory`, `npm --prefix`, `pnpm -C`/`--dir`, `yarn --cwd`, `cargo
+   --manifest-path` (its folder), `sudo -D`/`--chdir`, `chroot`'s folder and PowerShell's `-WorkingDirectory`, also
+   behind `timeout`, `nice` or another program. The folders cannot be told when a change's target or option value is
+   built as the command runs or is a wildcard (`cd pla*`, `Set-Location pl*n`), under `find -execdir`, when `CDPATH` or
+   `cdable_vars` is in play, and when code runs in the shell itself without Orbit reading it, which can change folder
+   with no change in the text: `source go.sh`, `. ./go.sh`, `eval`, `trap`, an alias, a program named by a variable, and
+   in PowerShell `.\go.ps1`, `. .\go.ps1`, `& .\go.ps1`, Invoke-Expression and Invoke-Command. Then a deny meets each
+   relative word as the end of the path it names: a deny of `repo/plain/s.txt` refuses `cd "$X"; cat s.txt` and
+   `cd "$X"; cat plain/s.txt`, and a deny of a whole folder (`repo/plain/**`) refuses `cd "$X"; cat deep/s.txt`, which
+   may name `repo/plain/deep/s.txt`. A word that is still a wildcard once read (`cat s*`, `cat *.txt`) is refused by a
+   deny of a file it could match, from each folder it can be opened in or as the end of a path, and so is such a word in
+   any command Orbit places (`cat s*` beside a deny of `s.txt`).
 2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
 3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
    specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,
@@ -4588,8 +4599,9 @@ are:
 - code a command hands on that Orbit does not read: `eval`, `trap`, `source` and `.`, `xargs`, `find -exec`, `-execdir`,
   `-ok` and `-okdir`, `command bash -c` and `builtin eval`, a shell or an interpreter that reads its script from a pipe,
   a here-string or a here-document (`echo ... | bash`, `node <<< ...`), a program named by a variable, a wrapper whose
-  options Orbit cannot read (`env -C dir`), `alias`, and in PowerShell dot-sourcing, Invoke-Expression, Invoke-Command,
+  options Orbit cannot read, `alias`, and in PowerShell dot-sourcing, Invoke-Expression, Invoke-Command,
   Start-Process, Start-Job, a `.ps1` script, `ForEach-Object -Parallel` and a call whose target is not a name;
+- a command with its own folder option from the list above (`git -C sub status`, `make -C sub`, `env -C sub cat s`);
 - a folder change whose target cannot be told (`cd "$X"`, `popd`, `Pop-Location`), as above;
 - input the analysis cannot walk (a function, `case`, a brace group, an unknown variable) that holds any folder change or
   any of that code. Such input that holds neither is placed from the folder it starts in, as before.
@@ -4604,7 +4616,7 @@ each time. Under the built-in `* *` allow, an allow of `Bash`, or bypass, they r
 they reach a folder outside the project.
 
 **What to do:** Approve them as they come, allow the exact command, or ask the agent for straight-line commands
-(`cd b && make` instead of `(cd b && make)`).
+(`cd b && make` instead of `(cd b && make)` or `make -C b`).
 
 PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
 place the shell does not open: the stricter answer is kept.
