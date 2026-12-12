@@ -118,7 +118,7 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
     },
     catch: () => new Pdf.Error({ resource, reason: "corrupt" }),
   })
-  return { library, document, pages }
+  return { document, pages }
 })
 
 /** What a page takes from the page-tree nodes above it, the nearest first, as the walk carried it down. */
@@ -133,7 +133,8 @@ type Inherited = Map<PDFName, PDFObject>
 const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, last: number) =>
   Effect.tryPromise({
     try: async () => {
-      const { PDFDocument, PDFPage, PDFRef, PDFDict, PDFPageLeaf, PDFArray, PDFStream, PDFName } = loaded.library
+      // `load` imported the library already, so this import is the same module, at no cost.
+      const { PDFDocument, PDFPage, PDFRef, PDFDict, PDFPageLeaf, PDFArray, PDFStream, PDFName } = await import("pdf-lib")
       // No producer or date stamp: the library's name would reach the model and the bytes would differ per run.
       const target = await PDFDocument.create({ updateMetadata: false })
       const copies = new Map<PDFRef, PDFRef>()

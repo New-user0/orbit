@@ -11,7 +11,7 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, PlatformError, Sink, Stream, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
-import { PDFArray, PDFContext, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib"
+import { PDFArray, PDFContext, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFStream, PDFString } from "pdf-lib"
 import { Config } from "@orbit/core/config"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
@@ -1255,6 +1255,13 @@ describe("Read parses a PDF in a child that exits after each read", () => {
           )
         }
       }
+      // The child's own answer, run in this process, refuses each of them the same way, whole and by range.
+      for (const [name, bytes] of Object.entries(refused)) {
+        for (const range of [undefined, { first: 1 }]) {
+          const lines = yield* Stream.runCollect(PdfChild.answer(bytes, range, PdfChild.load))
+          expect({ name, range, lines }).toEqual({ name, range, lines: [{ refused: "corrupt" }] })
+        }
+      }
     }),
     CORE_STALL_LIMIT,
   )
@@ -1303,19 +1310,22 @@ describe("Read parses a PDF in a child that exits after each read", () => {
   }, CORE_STALL_LIMIT)
 
   // Supporting, for the cut's copy: a page keeps what it inherits from the node above it; an annotation that names
-  // another page of the range names that page's copy; and a cut page brings no other page of the source along, as its
-  // /Parent would. Mutations: drop the inherited entries; leave the pages' own references unmapped; keep a page's
-  // /Parent when it is copied.
+  // another page of the range names that page's copy; a content stream keeps its bytes, and an object its dictionary
+  // names is copied with it; and a cut page brings no other page of the source along, as its /Parent would.
+  // Mutations: drop the inherited entries; leave the pages' own references unmapped; copy a stream without following
+  // its dictionary; keep a page's /Parent when it is copied.
   test("a cut page keeps what it inherits, links to the cut's own pages, and leaves the rest of the source behind", async () => {
     // Random bytes, so that the object streams of the cut cannot compress them away.
     const heavy = Buffer.from(crypto.getRandomValues(new Uint8Array(100_000))).toString("hex")
     const bytes = rawPdf([
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 150 200] >>",
-      "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] /Contents 7 0 R >>",
       "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 200] >>",
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 130 200] /Heavy <${heavy}> >>`,
       "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Dest [4 0 R /Fit] >>",
+      "<< /Length 9 /Extra 8 0 R >>\nstream\nBT ET q Q\nendstream",
+      "<< /Marker 42 >>",
     ])
     const [count, line] = await Effect.runPromise(
       Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 2 }, PdfChild.load)),
@@ -1328,6 +1338,9 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     const [first, second] = document.getPages()
     const annotation = first.node.Annots()!.lookup(0, PDFDict)
     expect(annotation.lookup(PDFName.of("Dest"), PDFArray).get(0)).toBe(second.ref)
+    const contents = first.node.lookup(PDFName.of("Contents"), PDFStream)
+    expect(Buffer.from(contents.getContents()).toString("latin1")).toBe("BT ET q Q")
+    expect(contents.dict.lookup(PDFName.of("Extra"), PDFDict).get(PDFName.of("Marker"))).toEqual(PDFNumber.of(42))
   })
 
   // P12, row 15: the child starts from an absolute program, in the temporary folder, and is given bytes, never a path.
