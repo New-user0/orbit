@@ -7505,6 +7505,12 @@ describe("SessionRunnerLLM", () => {
 
       expect(exit._tag).toBe("Failure")
       if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+      // The busy period ends as the person's stop, which releases the execution claim. Mutation: put back
+      // `reason ?? "shutdown"` in `SessionExecution.terminal`; this reads shutdown.
+      expect(SessionExecution.terminal(exit as Exit.Exit<void, SessionRunner.RunError>)).toEqual({
+        type: "interrupted",
+        reason: "user",
+      })
       expect(s.requests).toHaveLength(1)
       expect(yield* s.context).toMatchObject([
         Expected.user("Call declined from Code Mode"),
