@@ -3007,7 +3007,9 @@ view through `orb flow ls`, as before, and follows you to another folder. Once t
 in a folder that is not trusted and says why in the view, and it does the same when the service cannot say whether the
 folder is trusted or `orb` does not start. It lists again by itself when the folder is trusted, the chat connects or you
 add, remove or reorder the workspace's folders, and when the service answers or you change `orbit.executable` while it
-was waiting to say why it lists nothing.
+was waiting to say why it lists nothing. A run whose steps cannot be read now shows why as that run's one entry, with
+the whole error in its tooltip and the output channel, instead of an error notification, and the view keeps naming its
+folder.
 With one folder nothing changes but the trust question.
 
 `orbit.notifications` now counts only in your user settings: a workspace's `.vscode/settings.json` can no longer turn
@@ -3081,7 +3083,7 @@ title (in the tab, the side bar and the history list), the model's text and thin
 line that says what a tool did, the diff a clicked-open tool shows, a workflow's agents, the agent map, the to-do list,
 the chat's notes and setup lines, notifications and dialogs (the trust question and the restore question included),
 the status bar's model name and tooltips, the Runs view's items, notices, input boxes and the line it shows instead of
-runs, review tab titles and the errors that name a review's file, the output
+runs, review tab titles, the errors that name a review's file and the reason a save of a review was refused, the output
 channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
 approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
 chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's
