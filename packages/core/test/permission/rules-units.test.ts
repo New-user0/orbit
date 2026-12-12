@@ -396,25 +396,27 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
     })
   })
 
-  // `/x` rules of one folder are one group, whatever the document: the anchor is the folder, as the reference keys its
-  // patterns by root. A `!` cannot take back a file whose folder an earlier rule matched, as in a `.gitignore` file.
-  // Mutations: key `/x` rules by the anchor alone (the row of another folder is then taken back); test only the subject
-  // itself, not the folders above it (the folder row is then taken back).
-  test("a ! rule of the same folder takes back; one of another folder or under a matched folder does not", () => {
+  // A `/x` rule is anchored at its document's folder, as the reference keys its patterns by root, and a `!` rule takes
+  // back only what the rules of its own document block matched (coordinator decision of 12 Dec, after review round 3 of
+  // permissions-17-p2): two documents of one folder, or a document and the rules no document wrote, are two blocks. A `!`
+  // cannot take back a file whose folder an earlier rule matched, as in a `.gitignore` file. Mutations: group `!` rules
+  // without their document block (`documentOf`; the `shared`, `config` and `spelled` rows are then taken back); test only
+  // the subject itself, not the folders above it (the folder row is then taken back).
+  test("a ! rule of the same document takes back; one of another document, another folder or under a matched folder does not", () => {
     const project = { source: "config", scope: "project", document: at("repo", "pkg", ".orbit", "orbit.json") } as const
-    const rooted = native("Read", "/src/*", "deny", session)
+    const rooted = native("Read", "/src/*", "deny", project)
     expect({
       same: taken([native("Read", "!/src/secret.txt", "deny", project)], rooted),
+      // The session folder, which a `/x` rule no document wrote stands for, is the project document's folder too.
+      shared: taken([native("Read", "!/src/secret.txt", "deny", project)], native("Read", "/src/*", "deny", session)),
       other: taken([native("Read", "!/src/secret.txt", "deny", user)], rooted),
       folder: taken([native("Read", "!src/secret.txt", "deny", user)], native("Read", "src", "deny", user)),
-      // The config folder the person's own document stands for is the folder of a settings file in it. Mutation: give
-      // the Location's config folder a place of its own rather than the one of its path (`locationOf`); the row then
-      // keeps the deny, as the `same` row does for the session folder.
+      // The config folder the person's own document stands for is the folder of a settings file in it, which is another
+      // document.
       config: PathRules.matches(native("Read", "/x", "deny", user), at("config", "x"), folders, [
         native("Read", "!/x", "deny", { source: "config", scope: "flag", document: at("config", "s.json") }),
       ]),
-      // A folder is one place however its name is spelled. Mutation: key a folder by its name as written rather than the
-      // path it resolves to (`folderPlace`); the `..` of the settings file's folder then makes it another group.
+      // A document in the same folder spelled with `..` is another document as well.
       spelled: taken(
         [
           native("Read", "!/src/secret.txt", "deny", {
@@ -423,9 +425,9 @@ describe("PathRules.matches: a ! rule takes back an earlier match of its group",
             document: [folders.directory, "sub", "..", "s.json"].join(path.sep),
           }),
         ],
-        rooted,
+        native("Read", "/src/*", "deny", session),
       ),
-    }).toEqual({ same: false, other: true, folder: true, config: false, spelled: false })
+    }).toEqual({ same: false, shared: true, other: true, folder: true, config: true, spelled: true })
   })
 
   // Without a Location, a rule anchored at one of its folders matches nothing, and a `!` rule anchored at one takes

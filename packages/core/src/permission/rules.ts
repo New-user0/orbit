@@ -15,7 +15,10 @@ import { Gitignore } from "./gitignore.js"
 // in it matches at any depth. On Windows `//c/` is the root of the drive, and what follows it is a pattern from there,
 // as the reference reads it: `//c/.env` names a `.env` at any depth of the drive, and `//c//x` the one `C:\x`. A
 // subject outside the anchor's folder never matches. A `!` rule takes back what the earlier rules of its list with the
-// same action, effect and anchor matched, as a later `!` line of one `.gitignore` file does.
+// same action, effect and anchor matched, as a later `!` line of one `.gitignore` file does, and only those of its own
+// document: the block it was written in (a document's top level, or its rules for one agent), or the rules no document
+// wrote. An agent's list holds every document's rules for the agent, so a later document's `!` deny never takes back a
+// deny that another document wrote (class 8).
 // A rule that starts with `=`, after a leading `!`, is a literal (`exact` writes one): no pattern, but one place in the
 // form the matcher reads a path from the filesystem root, which matches the subject of that place alone, compared code
 // unit by code unit with case folded as the pattern engine folds it. A literal that ends in `/` is a folder and what is in
@@ -65,6 +68,8 @@ interface Compiled {
   /** The rule's action, by its canonical name. */
   readonly action: string
   readonly negative: boolean
+  /** The short name of the document block the rule was written in (`documentOf`), which a `!` rule takes back within. */
+  readonly document: string
   /** The automaton of a pattern, nothing for a literal and for a pattern over the budget (`over`), which is never run. */
   readonly pattern?: Gitignore.Pattern
   /** A literal's place from the root, folded (`Gitignore.fold`), with `/` at its end for a folder. */
@@ -99,14 +104,15 @@ function build(rule: Permission.Rule): Compiled | undefined {
   const action = ToolNames.canonical(rule.action)
   const negative = pattern.startsWith("!")
   const rest = negative ? pattern.slice(1) : pattern
+  const document = documentOf(rule.origin)
   if (rest.startsWith(LITERAL)) {
     const place = rest.slice(LITERAL.length)
     if (!literal(place)) return undefined
     const key = Gitignore.fold(place.slice(1).replaceAll("?", QUESTION))
-    if (process.platform !== "win32") return { place: ROOT, action, negative, literal: key }
+    if (process.platform !== "win32") return { place: ROOT, action, negative, document, literal: key }
     // On Windows the first part is the drive, which a `//c/` rule is anchored at too, so a `!` literal takes back what
     // one of those matched, as it does a `//` rule's elsewhere.
-    return { place: driveOf(place[1]!), action, negative, literal: key.slice(2) }
+    return { place: driveOf(place[1]!), action, negative, document, literal: key.slice(2) }
   }
   const drive = process.platform === "win32" ? /^\/\/([a-z])\//i.exec(rest) : null
   const [anchor, body]: readonly [Kind, string] =
@@ -127,7 +133,7 @@ function build(rule: Permission.Rule): Compiled | undefined {
         : anchor === "origin"
           ? originOf(rule.origin)
           : anchor
-  const placed = { ...(typeof at === "string" ? { base: at } : { place: at }), action, negative }
+  const placed = { ...(typeof at === "string" ? { base: at } : { place: at }), action, negative, document }
   // Over a cap, the pattern is never written as an expression, compiled or run.
   if (pattern.length > LENGTH || wildcards(pattern) > WILDCARDS) return { ...placed, over: "cap" }
   // A folder pattern already covers what is below it, so a trailing `/**` goes, unless nothing is before it.
@@ -343,7 +349,7 @@ export function list(rules: ReadonlyArray<Permission.Rule>, folders?: Folders) {
     Gitignore.spend(hits.length)
     if (!hits.includes(true)) return false
     made.takers ??= takersOf(rules, placeOf)
-    const group = `${rule.effect}\0${own.action}\0${anchor.key}`
+    const group = `${rule.effect}\0${own.action}\0${anchor.key}\0${own.document}`
     const takers = made.takers.get(group) ?? []
     const key = `${group}\0${place}`
     Gitignore.spend(group.length + key.length)
@@ -414,8 +420,9 @@ function takenFrom(
   return state.after[first]
 }
 
-// The native `!` path rules of a list, in its order, by the effect, action and anchor whose matches they take back: the
-// rules one `.gitignore` file would hold together, a `/x` one by the folder it stands for and a `//c/` one by its drive.
+// The native `!` path rules of a list, in its order, by the effect, action, anchor and document whose matches they take
+// back: the rules one `.gitignore` file would hold together, a `/x` one by the folder it stands for, a `//c/` one by its
+// drive, and each by the document block it was written in (`documentOf`).
 function takersOf(rules: ReadonlyArray<Permission.Rule>, placeOf: (own: Compiled) => Place | undefined) {
   Gitignore.spend(rules.length)
   const found = rules.flatMap((rule, index) => {
@@ -427,7 +434,7 @@ function takersOf(rules: ReadonlyArray<Permission.Rule>, placeOf: (own: Compiled
     // A rule anchored at a folder of no Location matches nothing, so there is nothing for it to take back.
     const anchor = placeOf(taker)
     if (anchor === undefined) return []
-    const group = `${rule.effect}\0${taker.action}\0${anchor.key}`
+    const group = `${rule.effect}\0${taker.action}\0${anchor.key}\0${taker.document}`
     Gitignore.spend(group.length)
     return [{ index, own: taker, group }]
   })
@@ -474,10 +481,28 @@ function originOf(origin: Permission.Origin | undefined): Place | "config" | "di
   // A document read from no file is named by its place in the load, which is not a path.
   if (document === undefined || !path.isAbsolute(document)) return "directory"
   if (origin.scope !== "project" && origin.scope !== "local" && origin.scope !== "flag") return "directory"
-  Gitignore.spend(document.length)
+  // The document was read once already, a step a character, when its block was named (`documentOf`).
   if (origin.scope === "flag") return folderPlace(path.dirname(document))
   return folderPlace(ConfigTrust.holder(folderOf(path.resolve(document))))
 }
+
+// The short name of the document block a rule was written in: its source, scope and document, so a document's top level
+// and its rules for an agent are two blocks, as `PermissionMatch` reads them. Of one width however many blocks came
+// before it, so what a check counts for a group does not depend on them, and kept for as long as the process runs, one
+// for each block a rule names; worked out when the rule is compiled, a step a character of its document. Empty for a
+// rule that no document wrote, all of which are one block.
+function documentOf(origin: Permission.Origin | undefined) {
+  if (origin?.document === undefined) return ""
+  Gitignore.spend(origin.document.length)
+  const block = `${origin.source}\0${origin.scope ?? ""}\0${origin.document}`
+  const known = blocks.get(block)
+  if (known !== undefined) return known
+  const made = blocks.size.toString(36).padStart(6, "0")
+  blocks.set(block, made)
+  return made
+}
+
+const blocks = new Map<string, string>()
 
 // The config folder a resolved document was read in: for an agent or mode file (`.orbit/agents/team/x.md`) the one that
 // holds its `agents` folder, as `AgentFile` scans it, and for anything else the document's own folder. One pass over the

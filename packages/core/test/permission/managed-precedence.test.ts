@@ -7,12 +7,17 @@ import { PermissionMatch } from "@orbit/core/permission/match"
 import { Session } from "@orbit/core/session"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
-import { read, token, tokenFiles } from "../lib/path-rules"
+import { read, readAt, rooted, token, tokenFiles, type Call } from "../lib/path-rules"
 import { rule, runner, type Runner, type Setup } from "../lib/permission-runner"
-import { bash, decided, decidedEach } from "../lib/native-rules"
+import { bash, decided, decidedEach, logged, strings, type Line } from "../lib/native-rules"
 import { check, documents, loaded } from "../lib/permission-floor"
 import { seeded } from "../fixture/v1-agent-merge"
 import { agentRules } from "../lib/permission-mode-transform"
+import { ConfigTrust } from "@orbit/core/config/trust"
+import { PathRules } from "@orbit/core/permission/rules"
+import { ProjectTrust } from "@orbit/core/project-trust"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { Info } from "@orbit/schema/config"
 
 // permissions-17 part 2, tests 12 and 13 (§2.6, §2a C, §4.0 M1 to M4, §4.3, FU-M3-060): the managed files are converted
 // each on its own and their rules decide deny, then ask, then allow over every file and either syntax, whatever the file
@@ -784,6 +789,389 @@ describe("permissions-17 p2: generated: any deny a document wrote wins, in eithe
           ).length > 0,
         outcomes: [...new Set(found.map((row) => row.actual))].toSorted(),
       }).toEqual({ topLevelDeny: true, agentDeny: true, ask: true, ordered: true, outcomes: ["allow", "ask", "deny"] })
+    }),
+  )
+})
+
+// Coordinator decision of 12 Dec (after review round 3 of p2), class 8: a native `!` path rule takes back a match only
+// from the earlier rules of the same effect, action and anchor in its own list that its own document block wrote (a
+// document's top level, or its rules for one agent; the rules no document wrote are one block). An agent's list holds
+// every document's rules for the agent, and a `~/`, `//`, literal or session-relative anchor, and the `/x` anchor of two
+// documents in one folder, is one place for every document, so before the fix a later document's `!` rule took back
+// what another document's rule matched. Each cell is one list through `PermissionMatch.last`, for every anchor spelling
+// and effect:
+// - `other`: a document's rule, then another document's `!` rule: the first still speaks;
+// - `same`: a document's rule, then its own `!` rule: taken back, so nothing speaks (the gitignore rule still holds);
+// - `none`: the same with rules no document wrote, which are one block;
+// - `mixed`: a document's rule, then a `!` rule no document wrote: the first still speaks;
+// - `blocks`: a document's rule for the agent, then its own top-level `!` rule: two blocks, so the first still speaks.
+// Mutation: leave the document out of the group of a `!` rule (`Compiled.document` in `PathRules.list` and `takersOf`);
+// every `other`, `mixed` and `blocks` cell then finds nothing. Mutation: leave the source out of a block (`documentOf`);
+// the `blocks` cells then find nothing.
+describe("PathRules: a ! rule takes back only what its own document block matched, for every anchor and effect", () => {
+  const folders = {
+    directory: path.resolve("/orbit-negation/repo"),
+    config: path.resolve("/orbit-negation/config"),
+    home: path.resolve("/orbit-negation/home"),
+  }
+  const user = { scope: "user", document: path.join(folders.config, "orbit.json") }
+  const project = { scope: "project", document: path.join(folders.directory, "orbit.json") }
+  const local = { scope: "local", document: path.join(folders.directory, "orbit.local.json") }
+  const inRepo = path.join(folders.directory, "n", "x")
+  const inHome = path.join(folders.home, "n", "x")
+  // Each anchor's pattern, the subject it names, and the two documents whose rules share its place.
+  const anchors = {
+    home: { pattern: "~/n/x", subject: inHome, first: user, second: project },
+    root: { pattern: rooted(inHome), subject: inHome, first: user, second: project },
+    literal: { pattern: PathRules.exact(inHome), subject: inHome, first: user, second: project },
+    session: { pattern: "n/x", subject: inRepo, first: user, second: project },
+    // The project's and the local document are in one folder, which a `/x` rule of either stands for.
+    folder: { pattern: "/n/x", subject: inRepo, first: project, second: local },
+  }
+  const cells = Object.entries(anchors).flatMap(([anchor, at]) =>
+    (["deny", "ask", "allow"] as const).flatMap((effect) => {
+      const made = (resource: string, source: "agent" | "config" | "session", from?: typeof user) => ({
+        action: "Read",
+        resource,
+        effect,
+        origin: { source, ...from, syntax: "native" as const },
+      })
+      const pairs = {
+        other: [made(at.pattern, "agent", at.first), made(`!${at.pattern}`, "agent", at.second)],
+        same: [made(at.pattern, "agent", at.first), made(`!${at.pattern}`, "agent", at.first)],
+        none: [made(at.pattern, "session"), made(`!${at.pattern}`, "session")],
+        mixed: [made(at.pattern, "agent", at.first), made(`!${at.pattern}`, "session")],
+        blocks: [made(at.pattern, "agent", at.first), made(`!${at.pattern}`, "config", at.first)],
+      }
+      return Object.entries(pairs).map(([pair, rules]) => ({
+        name: `${anchor} ${effect} ${pair}`,
+        rules,
+        subject: at.subject,
+        expected: pair === "same" || pair === "none" ? null : effect,
+      }))
+    }),
+  )
+  test("each cell", () => {
+    expect(
+      Object.fromEntries(
+        cells.map((cell) => [
+          cell.name,
+          PermissionMatch.last("Read", [cell.subject], cell.rules, folders)?.effect ?? null,
+        ]),
+      ),
+    ).toEqual(Object.fromEntries(cells.map((cell) => [cell.name, cell.expected])))
+  })
+})
+
+// The same rule through the runner (the real config loader, `SessionRunner`, the Read tool and `Permission`). The person's
+// document lets the agent read the home folder, so only the rules below decide a Read there.
+describe("permissions-17 p2: a negation narrows only its own document's rules", () => {
+  const projectNegation = (effect: "deny" | "ask") => ({
+    agents: { build: { permissions: { [effect]: ["Read(!~/.ssh/*)"] } } },
+  })
+
+  // The reviewer's case. Control: the person's deny alone. Mutation: group a `!` rule across documents again; the
+  // project's negated deny then takes back the person's deny and the secret is read.
+  it.live("a project's agents.build deny of !~/.ssh/* does not take back the person's agents.build deny of it", () =>
+    Effect.gen(function* () {
+      const alone = yield* runner(userRule("deny"))
+      const both = yield* runner({ ...userRule("deny"), project: projectNegation("deny") })
+      expect({ alone: yield* decided(alone, reads(alone)), both: yield* decided(both, reads(both)) }).toEqual({
+        alone: { secret: "refused", free: "ran" },
+        both: { secret: "refused", free: "ran" },
+      })
+    }),
+  )
+
+  // The `!` ask variant. Mutation: as above; the secret is then read without a question.
+  it.live("a project's agents.build ask of !~/.ssh/* does not take back the person's agents.build ask of it", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({ ...userRule("ask"), project: projectNegation("ask") })
+      expect(yield* decidedEach(s, reads(s))).toEqual({ secret: "asked", free: "ran" })
+    }),
+  )
+
+  // A `/x` rule of the project's document and of its local document stand for one folder. Mutation: as above; the local
+  // document's negated deny then takes back the project document's deny.
+  it.live("the local document's deny of !/secret.txt does not take back the project document's deny of /secret.txt", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        user: shell,
+        project: { agents: { build: { permissions: { deny: ["Read(/secret.txt)"] } } } },
+        files: {
+          ...tokenFiles(["repo/secret.txt", "repo/open.txt"]),
+          "repo/orbit.local.json": JSON.stringify({
+            agents: { build: { permissions: { deny: ["Read(!/secret.txt)"] } } },
+          }),
+        },
+      })
+      expect(
+        yield* decided(s, [readAt("secret", s.root, "repo/secret.txt"), readAt("open", s.root, "repo/open.txt")]),
+      ).toEqual({ secret: "refused", open: "ran" })
+    }),
+  )
+
+  // A negation still narrows its own document's denies, as one `.gitignore` file does. Mutation: let no `!` rule take
+  // anything back (`takersOf` finds none); `ok.txt` is then refused.
+  it.live("a document's deny of !src/ok.txt still takes back its own deny of src/*", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({
+        user: { ...shell, agents: { build: { permissions: { deny: ["Read(src/*)", "Read(!src/ok.txt)"] } } } },
+        files: tokenFiles(["repo/src/ok.txt", "repo/src/no.txt"]),
+      })
+      expect(yield* decided(s, srcReads(s))).toEqual({ ok: "ran", no: "refused" })
+    }),
+  )
+})
+
+/** The person's document: the home folder readable, and an `agents.build` rule of `effect` for `~/.ssh/*`. */
+const userRule = (effect: "deny" | "ask") => ({
+  ...homeReads,
+  user: { ...homeReads.user, agents: { build: { permissions: { [effect]: ["Read(~/.ssh/*)"] } } } },
+})
+
+const srcReads = (s: Runner) => [readAt("ok", s.root, "repo/src/ok.txt"), readAt("no", s.root, "repo/src/no.txt")]
+
+// An untrusted folder cannot supply a negated deny. Its documents are not read at all (`Config`'s `trustedSources`), with
+// one log line for each ("config source skipped"), and `ConfigTrust.denyRules`, the second gate for a document or an agent
+// file stamped untrusted, keeps its plain denies only and lists `permissions` as withheld. No work starts in a folder that
+// is not trusted, so the runner row trusts the project for the session, waits until the agent holds the project's negated
+// deny, starts the step, revokes the trust while the model's answer is held, and waits until the agent no longer holds
+// it: the calls are then decided in a project that is not trusted.
+describe("permissions-17 p2: an untrusted folder's negated deny is withheld", () => {
+  // The reviewer's case with the project untrusted. Control: the trusted project above ("does not take back the person's
+  // agents.build deny of it"). Mutation: read the files of an untrusted folder (`readable` answers true); the project's
+  // negated deny then reaches the agent while it is untrusted, and the wait for it to go never ends.
+  it.live("the person's agents.build deny of ~/.ssh/* holds against an untrusted project's deny of !~/.ssh/*", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const found = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* runner({
+            ...userRule("deny"),
+            project: { agents: { build: { permissions: { deny: ["Read(!~/.ssh/*)"] } } } },
+            replace: [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))],
+          })
+          const negations = s.inLocation(
+            Agent.Service.use((agents) =>
+              agents
+                .resolve("build")
+                .pipe(Effect.map((agent) => (agent?.permissions ?? []).some((item) => item.resource.startsWith("!")))),
+            ),
+          )
+          const until = (wanted: boolean) =>
+            negations.pipe(
+              Effect.repeat({ until: (held) => held === wanted, schedule: Schedule.spaced("10 millis") }),
+              Effect.timeout("30 seconds"),
+              Effect.orDie,
+            )
+          const untrusted = yield* negations
+          const trust = yield* s.inLocation(ProjectTrust.Service.use(Effect.succeed))
+          yield* trust.grant({ persist: false, via: "test" })
+          yield* until(true)
+          return yield* Effect.scoped(
+            Effect.gen(function* () {
+              const gate = yield* s.llm.gate()
+              yield* gate.started.pipe(
+                Effect.andThen(trust.revoke()),
+                Effect.andThen(until(false)),
+                Effect.andThen(gate.release),
+                Effect.forkScoped,
+              )
+              const result = yield* decided(s, reads(s))
+              return { untrusted, result, trusted: yield* trust.trusted(), project: path.join(s.repo, "orbit.json") }
+            }),
+          )
+        }),
+      )
+      expect({
+        untrusted: found.untrusted,
+        result: found.result,
+        trusted: found.trusted,
+        skipped: lines.some(
+          (line) => strings(line).includes("config source skipped") && strings(line).includes(found.project),
+        ),
+      }).toEqual({ untrusted: false, result: { secret: "refused", free: "ran" }, trusted: false, skipped: true })
+    }),
+  )
+
+  // What an untrusted document keeps (`ConfigTrust.sanitize`): its plain denies at the top level and for each agent, with
+  // `permissions` listed as withheld; its negated denies of Read and Edit go. A legacy rule's `!` is part of its pattern,
+  // not a negation, and a native rule of a family that is no path (`Bash`) takes nothing back, so both are kept. Mutations:
+  // keep every deny (`denyRules`); drop the syntax, the `!` or either family from `negated`. Each changes a list.
+  test("ConfigTrust.sanitize keeps an untrusted document's plain denies and withholds its negated ones", () => {
+    const deny = (action: string, resource: string, syntax?: "native") => ({
+      action,
+      resource,
+      effect: "deny" as const,
+      origin: { source: "config" as const, ...(syntax === undefined ? {} : { syntax }) },
+    })
+    const info = new Info({
+      permissions: [deny("Read", "src/*", "native"), deny("Read", "!src/ok.txt", "native"), deny("Read", "!legacy")],
+      agents: {
+        build: {
+          permissions: [
+            deny("Read", "~/.ssh/*", "native"),
+            deny("Read", "!~/.ssh/*", "native"),
+            deny("Edit", "!x", "native"),
+            deny("Bash", "!x", "native"),
+          ],
+        },
+      },
+    })
+    const sanitized = ConfigTrust.sanitize(info, { roots: [process.cwd()], directory: process.cwd() })
+    expect({
+      top: sanitized.info.permissions?.map((item) => `${item.action} ${item.resource}`),
+      build: sanitized.info.agents?.build?.permissions?.map((item) => `${item.action} ${item.resource}`),
+      withheld: sanitized.withheld,
+    }).toEqual({ top: ["Read src/*", "Read !legacy"], build: ["Read ~/.ssh/*", "Bash !x"], withheld: ["permissions"] })
+  })
+})
+
+// Coordinator decision of 12 Dec (after review round 3 of p2), generated row: seeded managed, person's, project and local
+// documents, each writing plain and negated Read denies at its top level and in `agents.<id>`, decided through
+// `Permission.check` and compared with an oracle: in each document block, the last of its rules that covers the path
+// decides whether that block denies it (a negation narrows only its own block), and any block that denies it denies.
+// Otherwise the call gets what the control agent gets for a path no rule names. Each case writes its rules for one
+// anchor: `~/` (the home folder), a session-relative pattern, or `/x`, which the project's and the local document and
+// the managed files all stand for the repository with (the person's document stands for its own folder with it, so it
+// writes none there). Mutation: group a `!` rule across documents again (no `Compiled.document` in the group keys); the
+// cases where a later document's negation covers another document's deny then allow.
+describe("permissions-17 p2: generated: a negation narrows only its own document's denies", () => {
+  const SEED = 1_212_301
+  const CASES = 2_000
+  const BATCH = 250
+  const blocks = ["base", "base agents", "dropIn", "dropIn agents", "user", "user agents"] as const
+  const repoBlocks = ["project", "project agents", "local", "local agents"] as const
+  type Block = (typeof blocks)[number] | (typeof repoBlocks)[number]
+  type Probe = "a" | "b"
+  type Written = { readonly block: Block; readonly negated: boolean; readonly covers: ReadonlyArray<Probe> }
+  const anchors = ["home", "session", "folder"] as const
+  const prefix = { home: "~/", session: "", folder: "/" } as const
+
+  const generate = (random: ReturnType<typeof seeded>, first: number) => {
+    const top = Object.fromEntries([...blocks, ...repoBlocks].map((block) => [block, [] as string[]])) as Record<
+      Block,
+      string[]
+    >
+    const agents = Object.fromEntries(
+      ["base", "dropIn", "user", "project", "local"].map((doc) => [doc, {} as Record<string, Record<string, unknown>>]),
+    )
+    const cases = Array.from({ length: BATCH }, (_, offset) => {
+      const index = first + offset
+      const anchor = random.pick(anchors)
+      const written: Written[] = []
+      const forms = [
+        { pattern: `c${index}/a`, covers: ["a"] as const },
+        { pattern: `c${index}/b`, covers: ["b"] as const },
+        { pattern: `c${index}/*`, covers: ["a", "b"] as const },
+      ]
+      ;[...blocks, ...repoBlocks].forEach((block) => {
+        const doc = block.split(" ")[0]!
+        const rules =
+          anchor === "folder" && doc === "user"
+            ? []
+            : Array.from({ length: random.int(4) }, () => {
+                const form = random.pick(forms)
+                const negated = random.int(5) < 2
+                written.push({ block, negated, covers: form.covers })
+                return `Read(${negated ? "!" : ""}${prefix[anchor]}${form.pattern})`
+              })
+        if (!block.endsWith("agents")) return top[block].push(...rules)
+        agents[doc]![`case${index}`] = {
+          ...(doc === "user" ? { description: "x" } : {}),
+          permissions: { deny: rules },
+        }
+      })
+      return { index, anchor, written }
+    })
+    const lists = (block: Block) => ({ deny: top[block] })
+    const sentinel = { sentinel: { description: "x", permissions: [rule("Read", "sentinel", "deny")] } }
+    return {
+      cases,
+      files: {
+        managed: { permissions: lists("base"), agents: agents.base },
+        user: { permissions: lists("user"), agents: { ...agents.user, control: { description: "x" } } },
+        project: { permissions: lists("project"), agents: agents.project },
+        local: { permissions: lists("local"), agents: { ...agents.local, ...sentinel } },
+        files: { [DROP_IN]: JSON.stringify({ permissions: lists("dropIn"), agents: agents.dropIn }) },
+      },
+    }
+  }
+
+  // Whether `block` denies `probe`: the last of its rules that covers it is a plain deny.
+  const denies = (written: ReadonlyArray<Written>, block: Block, probe: Probe) =>
+    written.filter((item) => item.block === block && item.covers.includes(probe)).at(-1)?.negated === false
+
+  it.live(`${CASES} seeded cases: a document's negation never takes back another document's deny`, () =>
+    Effect.gen(function* () {
+      const random = seeded(SEED)
+      const found = yield* Effect.forEach(
+        Array.from({ length: CASES / BATCH }, (_, batch) => batch * BATCH),
+        (first) =>
+          Effect.gen(function* () {
+            const generated = generate(random, first)
+            const made = yield* documents(generated.files)
+            const subject = (anchor: (typeof anchors)[number], name: string) =>
+              anchor === "home" ? path.join(made.root, "home", name) : path.join(made.repo, name)
+            return yield* Effect.gen(function* () {
+              const sessions = yield* Session.Service
+              const session = yield* sessions.create({ location: made.location })
+              yield* loaded(session.id, ["sentinel"], [rule("Read", "sentinel", "deny")])
+              const effect = (agent: string, resource: string) =>
+                check({
+                  sessionID: session.id,
+                  agent: Agent.ID.make(agent),
+                  action: "Read",
+                  resources: [resource],
+                  traits: { readOnly: true, requiresUserInteraction: false, mcp: false },
+                }).pipe(Effect.map((result) => result.effect))
+              const none = {
+                home: yield* effect("control", subject("home", path.join("control", "a"))),
+                session: yield* effect("control", subject("session", path.join("control", "a"))),
+                folder: yield* effect("control", subject("folder", path.join("control", "a"))),
+              }
+              return yield* Effect.forEach(generated.cases, (item) =>
+                Effect.forEach(["a", "b"] as const, (probe) =>
+                  effect(`case${item.index}`, subject(item.anchor, path.join(`c${item.index}`, probe))).pipe(
+                    Effect.map((actual) => {
+                      const denying = [...blocks, ...repoBlocks].filter((block) => denies(item.written, block, probe))
+                      return {
+                        index: item.index,
+                        anchor: item.anchor,
+                        probe,
+                        actual,
+                        expected: denying.length > 0 ? "deny" : none[item.anchor],
+                        denying,
+                        written: item.written.filter((written) => written.covers.includes(probe)),
+                      }
+                    }),
+                  ),
+                ),
+              ).pipe(Effect.map((rows) => rows.flat()))
+            }).pipe(Effect.provide(made.stack))
+          }),
+      ).pipe(Effect.map((batches) => batches.flat()))
+      const differing = found.filter((row) => row.actual !== row.expected)
+      expect({ differing: differing.length, first: differing.slice(0, 3) }).toEqual({ differing: 0, first: [] })
+      // The generator reaches the reviewer's case, a later document's negation covering another document's deny in the
+      // agent's list, for every anchor; a negation narrowing its own document's deny to nothing; and both outcomes.
+      const order = ["user agents", "project agents", "local agents"]
+      const crossed = (row: (typeof found)[number]) =>
+        row.denying.length === 1 &&
+        order.includes(row.denying[0]!) &&
+        row.written.some(
+          (item) => item.negated && order.indexOf(item.block) > order.indexOf(row.denying[0]!),
+        )
+      expect({
+        crossed: anchors.map((anchor) => found.filter((row) => row.anchor === anchor && crossed(row)).length > 0),
+        narrowed:
+          found.filter(
+            (row) => row.denying.length === 0 && row.written.some((item) => !item.negated) && row.expected !== "deny",
+          ).length > 0,
+        outcomes: [...new Set(found.map((row) => row.actual))].toSorted(),
+      }).toEqual({ crossed: [true, true, true], narrowed: true, outcomes: ["allow", "deny"] })
     }),
   )
 })
