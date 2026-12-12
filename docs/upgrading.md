@@ -6234,6 +6234,9 @@ Which host runs the check in a Worker:
   or `patternProperties` fails before the model is asked, with the error `output.unsupported-host` and the message
   "The structured answer cannot be checked: this host cannot run the schema check in a worker, ...". It spends no
   attempt. A schema without those keywords is still checked there.
+- Any other host is treated as workerd unless it has a web `Worker`, or a `process.getBuiltinModule` that gives a
+  `node:worker_threads` with a `Worker`. A host whose `Worker` is there by name but cannot be started rejects each such
+  hand-in with "could not be checked against the schema", and the rejection counts as an attempt.
 
 **Affects:** callers that pass large recursive schemas or patterns that backtrack, people whose sessions share a
 server with them, and SDK hosts on workerd that pass a schema with those keywords.

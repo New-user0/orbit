@@ -255,7 +255,8 @@ if (
   if (!sdk) throw new Error("Packed SDK archive was not created")
   // `--bun-and-node` checks the packed packages under Bun and Node only, which CI does on every push
   // (.github/workflows/check.yml). The workerd rows after them still fail on the Bun globals that the packed core
-  // reaches, so they run only without it.
+  // reaches (`Bun.Glob`, `Bun.stringWidth`, `Bun.isStandaloneExecutable`: FU-M6-020 in docs/follow-ups.md), so they run
+  // only without it.
   const workerd = !process.argv.includes("--bun-and-node")
   await $`npm install --ignore-scripts --no-audit --no-fund --package-lock=false ${sdk} ${workerd ? ["wrangler@4.110.0"] : []}`.cwd(
     consumer,
