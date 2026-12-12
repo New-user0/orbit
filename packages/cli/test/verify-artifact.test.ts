@@ -71,8 +71,11 @@ test("finds the alias binding of an earlier read", async () => {
 // embedded files, never by a name looked up in the folder it runs in. The release build of this platform (`--single`)
 // must pass its own checks with it (verify-artifact and the build lookup guard run inside the build and fail it), embed
 // the entry, and check a `$ref` schema through it in the compiled `orb -p`: the wrong answer is rejected with the
-// validator's failure and the right one is the structured output. Mutation: drop the entry from build.ts (the binary
-// holds no Worker entry, and its check cannot start one).
+// validator's failure and the right one is the structured output. The embed is checked by the file's name in the
+// binary's own file system (`B:/~BUN/root/` on Windows, `/$bunfs/root/` elsewhere), the folder Bun.main is in: only the
+// second entry writes that name, while the main bundle always holds output.ts's relative "./output-worker.js", so a
+// check for the bare name passes without the entry. Mutation: drop the entry from build.ts (the binary embeds no
+// root/output-worker.js, and its check cannot start the Worker, so both hand-ins are rejected).
 // The row starts two programs in turn, the build (16 s on a Windows desktop at ced4ffed) and the binary (2 s), so each
 // gets half of the row's stall limit; the build unit measures both under CI load and sets them from the numbers.
 const EACH = (CLI_STALL_LIMIT - 10_000) / 2
@@ -94,7 +97,8 @@ test(
     })
     const binary = (await Array.fromAsync(new Bun.Glob("*/bin/orb{,.exe}").scan({ cwd: outdir, absolute: true })))[0]
     expect(binary).toBeDefined()
-    expect(Buffer.from(await Bun.file(binary!).arrayBuffer()).includes("output-worker")).toBe(true)
+    const embedded = `${process.platform === "win32" ? "B:/~BUN" : "/$bunfs"}/root/output-worker.js`
+    expect(Buffer.from(await Bun.file(binary!).arrayBuffer()).includes(embedded)).toBe(true)
 
     const right = { root: { name: "Ada", friends: [{ name: "Grace" }] } }
     const model = scriptedModel([
