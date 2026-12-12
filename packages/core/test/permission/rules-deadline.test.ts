@@ -128,13 +128,14 @@ describe("permissions-3a test 10: a pathological pattern stays bounded (P11)", (
 // machine's load, so it holds on a loaded runner; the deadlines below only stop a check that has lost its budget.
 const K = 256
 
-// What a list of 1,000 rules over the caps counts past the deny of `*` before them: two steps a rule, the one it is asked
+// What a list of 1,000 rules over the caps counts past the deny of `**` before them: two steps a rule, the one it is asked
 // about and the one read for the list's `!` rules once the deny matches (`PathRules.list`); no automaton runs for them.
+// The deny is the path pattern `**`: a native rule of `*` is the whole tool (permissions-17 D1), which no path is read for.
 const OVER_STEPS = 2 * 1_000
 
 // Each list is linted first, as the loader does, which compiles each pattern once and keeps it with its rule; the checks
-// then compile nothing. Each list starts with a deny of `*`, which every subject meets, so each check reads all 1,000
-// rules before it finds `*`. The deadlines are measured limits, each at least twice the worst time measured under load,
+// then compile nothing. Each list starts with a deny of `**`, which every subject meets, so each check reads all 1,000
+// rules before it finds `**`. The deadlines are measured limits, each at least twice the worst time measured under load,
 // rounded up to 5 s: see the PR body for the numbers.
 const COMPILE = 30_000
 const CHECK = 10_000
@@ -175,7 +176,7 @@ describe("Gitignore: writing and compiling are linear in the pattern", () => {
 // of 10 Dec after review round 9): at the caps, runs of `**/`, `**/a/`, `**/*a`, `**/a*`, `*.`, `*a` and `?`, a long
 // name after a `*`, a literal name, mixed parts, the costliest pattern a search found, names outside ASCII and literals;
 // over the caps, the reviewer's `**/*a` and `**/a*` 60 and 200 times, `**/a/` forty times, top-level choices and
-// repeated groups of choices. A list past the caps counts what the deny of `*` alone counts and two steps a rule more
+// repeated groups of choices. A list past the caps counts what the deny of `**` alone counts and two steps a rule more
 // (`OVER_STEPS`). Mutation: no caps in `build`; lint then reports only the 2,000 rules of choices, and the lists past the
 // caps run (the `**/*a` 200 times list took 61 s a check at 1,000 characters in review round 9). That the count covers
 // every step is the exact count rows', below.
@@ -226,7 +227,7 @@ describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (
     console.log(
       `${name}: work at most ${Math.max(...rows.map((row) => row.work)).toFixed(2)} a character and rule; the slowest check ${Math.max(...rows.map((row) => row.ms))} ms`,
     )
-  // Each check found the deny of `*`, counted no more than `K`, and, over the caps, no more than the deny of `*` alone.
+  // Each check found the deny of `**`, counted no more than `K`, and, over the caps, no more than the deny of `**` alone.
   const shape = (row: Row) => ({
     family: row.family,
     subject: row.subject,
@@ -242,7 +243,7 @@ describe("permissions-3a: 1,000 rules of each shape, at the caps and over them (
           family,
           subject,
           length,
-          found: "*",
+          found: "**",
           bounded: true,
           ...(over.includes(family) ? { extra: OVER_STEPS } : {}),
         })),
@@ -397,7 +398,7 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
 })
 
 // Lists of character classes, against names of characters no check met before (class 7; coordinator decisions of 10 Dec
-// after review rounds 7 and 9). `class-deadline.ts` lints a deny of `*` and 1,000 native denies of `*` then the shape's
+// after review rounds 7 and 9). `class-deadline.ts` lints a deny of `**` and 1,000 native denies of `*` then the shape's
 // classes, then checks the list through `PermissionMatch.last` against six names of 197 characters new to each check, in
 // a process of its own, so the first check starts from nothing its patterns kept (`kept`: `Gitignore.cached()` is 0 before
 // anything runs); 300 other rules of the shape's own kind run first, so the runtime has compiled the code the checks run. The shapes: classes
@@ -408,7 +409,7 @@ describe("permissions-3a: 50 generated lists of 1,000 rules (coordinator decisio
 // ranges, against names of Greek and Cyrillic letters of both cases. Each shape runs twice, one child at a time. At the
 // caps each rule holds as many classes as 256 characters and 8 wildcards take, and each check counts no more than `K`.
 // Over them each rule holds the classes the reviews found (160 of a CJK range, 190 ranges, 88 runs, …), so lint reports
-// each and no check runs it: the check counts what the deny of `*` alone counts and two steps a rule more (`extra` is
+// each and no check runs it: the check counts what the deny of `**` alone counts and two steps a rule more (`extra` is
 // `OVER_STEPS`). In both, each check takes no
 // more than `SANE` and the heap grows by no more than 20 MB over the six. Mutation: no caps in `build` (the rows over
 // the caps then run every rule, and `extra` is millions). `CLASS_CHILD` only stops a child that has lost its budget, 10 s
@@ -457,7 +458,7 @@ describe("permissions-3a: 1,000 rules of character classes, the first check from
     return { shape, mode, ...(JSON.parse(out.trim().split("\n").at(-1)!) as Shape) }
   }
 
-  test("each check counts no more than K at the caps and two steps a rule past the deny of * over them, and the heap grows by no more than 20 MB", async () => {
+  test("each check counts no more than K at the caps and two steps a rule past the deny of ** over them, and the heap grows by no more than 20 MB", async () => {
     const results: Array<Shape & { readonly shape: string; readonly mode: "cap" | "over" }> = []
     for (const shape of shapes) for (const mode of ["cap", "over"] as const) results.push(await child(shape, mode))
     // For the PR: each shape's checks, its work, and how far its heap grew.
@@ -494,7 +495,7 @@ describe("permissions-3a: 1,000 rules of character classes, the first check from
           capped: mode === "cap",
           kept: 0,
           checks: Array.from({ length: 6 }, () => ({
-            found: "*",
+            found: "**",
             length: 200,
             work: true,
             ...(mode === "over" ? { extra: OVER_STEPS } : {}),
@@ -845,10 +846,10 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
   })
 
   // Review round 5 (class 7): the reviewer's list, 1,000 rules of 102 top-level choices of 7 characters of `a` and `b`
-  // after a deny of `*`, checked against the session folder and 190 characters of `a` and `b`, through
+  // after a deny of `**`, checked against the session folder and 190 characters of `a` and `b`, through
   // `PermissionMatch.last`. Each pattern is over the budget, so no automaton runs for them and the check reads only what
-  // the deny of `*` alone reads, and two steps for each of them: the one it is asked about, and the one read for the
-  // list's `!` rules once the deny of `*` matches (`PathRules.list`). That deny still decides. Mutation: `bounded` always
+  // the deny of `**` alone reads, and two steps for each of them: the one it is asked about, and the one read for the
+  // list's `!` rules once the deny of `**` matches (`PathRules.list`). That deny still decides. Mutation: `bounded` always
   // true in `Gitignore.compile`; the check then reads about 39 million places more (and takes seconds).
   test("1,000 rules of top-level choices are read with no work of the automaton", () => {
     const folders = {
@@ -864,7 +865,7 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
     })
     const ab = (k: number) => k.toString(2).padStart(7, "0").replace(/0/g, "a").replace(/1/g, "b")
     const rules = [
-      deny("*"),
+      deny("**"),
       ...Array.from({ length: 1_000 }, (_, n) =>
         deny(`${Array.from({ length: 102 }, (_, k) => `${ab((k + n) % 128)}\\\\|`).join("")}x${n}`),
       ),
@@ -876,9 +877,9 @@ describe("Gitignore: the work of a check, per character of the subject", () => {
       return { found: found?.resource, effect: found?.effect, work: Gitignore.work() - before }
     }
     // The first check that meets the Location works out its folders (`PathRules.list`); both counts are of later ones.
-    counted([deny("*")])
-    const alone = counted([deny("*")])
-    expect(counted(rules)).toEqual({ found: "*", effect: "deny", work: alone.work + 2 * 1_000 })
+    counted([deny("**")])
+    const alone = counted([deny("**")])
+    expect(counted(rules)).toEqual({ found: "**", effect: "deny", work: alone.work + 2 * 1_000 })
   })
 })
 
@@ -1411,17 +1412,17 @@ describe("PathRules.list: a check's budget in the subject as given and as resolv
         ready: (folders) => {
           const grow = () => {
             const before = Gitignore.cached()
-            counted("a", linted("*"), folders)
+            counted("a", linted("**"), folders)
             return Gitignore.cached() - before
           }
           // First until the cap is passed, so that only these patterns are kept, then until one more would pass it.
           while (grow() > 0);
           const units = grow()
-          while (Gitignore.cached() + units <= Gitignore.HELD) counted("a", linted("*"), folders)
+          while (Gitignore.cached() + units <= Gitignore.HELD) counted("a", linted("**"), folders)
           const listed = Gitignore.holders()
           // A check lists its pattern when it first keeps a state of it. When a later state of the same check passes the
           // cap, the pattern is among those let go, and what is kept after the check is less than a whole check keeps.
-          return { rules: () => linted("*"), once: () => listed + (Gitignore.cached() < units ? 1 : 0) }
+          return { rules: () => linted("**"), once: () => listed + (Gitignore.cached() < units ? 1 : 0) }
         },
       },
     ]

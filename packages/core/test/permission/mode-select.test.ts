@@ -1115,7 +1115,10 @@ describe("Session.create and the Location's services", () => {
   )
 
   // A creation in a Location whose services run reads their live config and does not load the config again. Each load
-  // logs the folder's invalid `username` once, which counts the loads. Mutation: always load the config alone.
+  // logs the folder's invalid `username` once, which counts the loads. Mutation: always load the config alone. A read of
+  // the config alone logs what it finds even when another read reported it (`Config.Reports`, permissions-17). Mutation:
+  // let it skip what was reported (`!reports.preview` or the map's `preview: true` dropped): the second creation then
+  // logs nothing.
   it.live("reads a running Location's live config instead of loading the folder's config for each session", () =>
     Effect.gen(function* () {
       const setup = yield* server({ config: { permission_mode: "accept-edits", username: 5 } })

@@ -1476,7 +1476,14 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
     }).pipe(
       Effect.provide(
         AppNodeBuilder.build(
-          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          LayerNode.group([
+            FileAccess.node,
+            ProjectTrust.node,
+            FSUtil.node,
+            Location.node,
+            PowerShellParse.node,
+            Permission.node,
+          ]),
           [
             Location.node.replace(
               Layer.succeed(

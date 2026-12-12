@@ -192,7 +192,7 @@ export const executeTool = (
 
 /** `execute` from the runtime with a gate that lets every call through, for suites that test the runtime and not the gate. */
 export const runTool = (tool: Parameters<typeof execute>[0], input: unknown, context: Parameters<typeof execute>[2]) =>
-  execute(tool, input, context, () => Effect.void)
+  execute(tool, input, context, () => Effect.succeed(false))
 
 /** The fields of a tool that a plugin can make unreadable. */
 export const unreadableFields = ["name", "description", "traits", "options", "execute", "validate"] as const

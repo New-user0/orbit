@@ -20,6 +20,7 @@ import { PromptConfigPlugin } from "../plugin/prompt-config.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { MemoryInstructions } from "../memory/instructions.js"
 import { McpTool } from "../tool/mcp.js"
+import { Mcp } from "../mcp/index.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { VcsInstructions } from "../vcs/instructions.js"
@@ -127,6 +128,7 @@ const layer = Layer.effect(
     const location = yield* Location.Service
     const mcpInstructions = yield* McpInstructions.Service
     const mcpTools = yield* McpTool.Service
+    const mcp = yield* Mcp.Service
     const models = yield* SessionRunnerModel.Service
     const request = yield* SessionModelRequest.Service
     const referenceInstructions = yield* ReferenceInstructions.Service
@@ -240,6 +242,27 @@ const layer = Layer.effect(
       // The session's own tool list: a tool that works only while something is connected to a session (a desktop
       // browser) is offered only to the session it is connected to.
       const tools = yield* registry.snapshot(hidden, session.id)
+      // A rule that names a tool Orbit does not know is reported once when no tool has that name, by its id or by the
+      // action it asks under, once every configured MCP server has connected or failed: a server still starting may
+      // register it. A connected server's tools count before the registry has read them.
+      if (config.reportNames !== undefined)
+        yield* config.reportNames(
+          Effect.gen(function* () {
+            const servers = yield* mcp.servers()
+            if (servers.some((server) => server.status.status === "pending")) return undefined
+            const list = yield* registry.list()
+            const connected = yield* mcp.tools()
+            return {
+              names: new Set([
+                ...list.flatMap((tool) => [tool.id, tool.options?.permission ?? tool.id]),
+                ...connected.map((tool) => McpTool.name(tool.server, tool.name)),
+              ]),
+              unstarted: servers
+                .filter((server) => server.status.status === "failed" || server.status.status === "needs_auth")
+                .map((server) => ({ server: server.name, prefix: `${McpTool.namespace(server.name)}_` })),
+            }
+          }),
+        )
       const offered = (name: string) => tools.definitions.some((definition) => definition.name === name)
       const forkSource = session.fork && (yield* store.get(session.fork.sessionID))
       const main = PromptConfigPlugin.mainThread(session, forkSource || undefined)
@@ -365,6 +388,7 @@ export const node = makeLocationNode({
     Location.node,
     McpInstructions.node,
     McpTool.node,
+    Mcp.node,
     Permission.node,
     MemoryInstructions.node,
     ReferenceInstructions.node,

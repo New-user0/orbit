@@ -1,11 +1,11 @@
 // A Worker for `test/permission/rules-deadline.test.ts`: 1,000 native denies of each shape, at the caps of 256
 // characters and 8 wildcards or over them, checked through `PermissionMatch.last`, the matcher every list of rules is
-// decided with. Each list starts with a deny of `*`, which every subject meets, so a check reads all 1,000 rules after it
+// decided with. Each list starts with a deny of `**`, which every subject meets, so a check reads all 1,000 rules after it
 // before it finds `*` (the last match decides, and a deny over the budget asks unless the rules before it deny).
 // On `compile` it lints every rule, as the loader does (lint compiles the pattern and keeps it with the rule), and posts
 // how many problems it found; on `check` it checks each list against subjects of the given length, and posts what each
 // check found, how long it took, its work (`Gitignore.work`) per character of the subject and per rule of the list, and
-// how much more it worked than a check of the deny of `*` alone (`extra`). Loading the module is left out of what the
+// how much more it worked than a check of the deny of `**` alone (`extra`). Loading the module is left out of what the
 // test times.
 import path from "path"
 import type { Permission } from "@orbit/schema/permission"
@@ -78,9 +78,9 @@ const families: ReadonlyArray<readonly [string, (n: number) => string]> = [
 
 const lists = families.map(([name, make]) => ({
   name,
-  rules: [native("*"), ...Array.from({ length: 1_000 }, (_, n) => native(make(n)))],
+  rules: [native("**"), ...Array.from({ length: 1_000 }, (_, n) => native(make(n)))],
 }))
-// The deny of `*` a list starts with, alone.
+// The deny of `**` a list starts with, alone.
 const alone = (list: (typeof lists)[number]) => list.rules.slice(0, 1)
 
 // Subjects of `length` characters below the session folder: a deep path of `a` folders, one long name of `a`, one long
@@ -161,7 +161,7 @@ self.onmessage = (event: MessageEvent<Message>) => {
         .filter(([subject]) => message.pairs?.some((pair) => pair[0] === list.name && pair[1] === subject) ?? true)
         .flatMap(([subject, place]) =>
           Array.from({ length: message.passes }, (_, pass) => {
-            // The deny of `*` alone, first, so it has kept its states for the subject when the list is checked and
+            // The deny of `**` alone, first, so it has kept its states for the subject when the list is checked and
             // again after it.
             counted(place, alone(list))
             const checked = counted(place, list.rules)
