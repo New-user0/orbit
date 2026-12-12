@@ -61,6 +61,10 @@ export const node = makeGlobalNode({
  */
 export class Unsupported extends Data.TaggedError("SessionOutput.Unsupported")<{ readonly message: string }> {}
 
+// The Worker's file, relative to this module's own URL (see `execute`).
+const WORKER =
+  typeof Bun !== "undefined" && Bun.isStandaloneExecutable ? "./output-worker.js" : "../session/output-worker.js"
+
 const Reply = Schema.Struct({
   failures: Schema.Array(Schema.Struct({ pointer: Schema.String, reason: Schema.String })),
 })
@@ -100,12 +104,7 @@ export const execute = (check: Check, validator: Validator, input: unknown, sess
               ? Effect.fail(new Unsupported({ message: "this host cannot run the schema check in a worker" }))
               : check
                   .run(
-                    new URL(
-                      typeof Bun !== "undefined" && Bun.isStandaloneExecutable
-                        ? "./output-worker.js"
-                        : "../session/output-worker.js",
-                      import.meta.url,
-                    ),
+                    new URL(WORKER, import.meta.url),
                     { schema: validator.schema, input },
                     { deadline: check.deadline, decode: decodeReply },
                   )

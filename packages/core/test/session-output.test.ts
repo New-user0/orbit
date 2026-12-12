@@ -933,6 +933,27 @@ describe("SessionOutput.execute", () => {
     expect(given).toEqual([300])
   })
 
+  // The host without a Worker of the child row below, on the test's own thread so coverage sees the refusal; the pattern
+  // here cannot backtrack, so a check that a mutation leaves on this thread still ends. Mutations: start the Worker
+  // anyway, or check the costly schema here (the wrong word gets another rejection, the right one is accepted).
+  test("refuses a costly check on this thread when the host has no Worker", async () => {
+    const words = compiled({ type: "object", properties: { word: { type: "string", pattern: "^[a-z]+$" } } })
+    const worker = globalThis.Worker
+    Reflect.deleteProperty(globalThis, "Worker")
+    try {
+      const refusal = {
+        message: SessionOutput.rejection([
+          { pointer: "", reason: "this host cannot run the schema check in a worker" },
+        ]),
+        code: SessionOutput.REJECTED,
+      }
+      expect(rejected(await run(words, { word: "Not a word" }))).toEqual(refusal)
+      expect(rejected(await run(words, { word: "word" }))).toEqual(refusal)
+    } finally {
+      globalThis.Worker = worker
+    }
+  })
+
   // Limit for the two hosts below after their child has loaded. In 20 runs of each, two at a time beside two busy loops on
   // a Windows desktop with Bun 1.4.5, the whole row took at most 0.90 s (published build, the build included) and 0.25 s
   // (no Worker). Twice that, rounded up to 5 s, is 5 s; the limit is 20 s so that it is never shorter than the Worker's
