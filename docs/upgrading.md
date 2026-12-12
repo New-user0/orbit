@@ -3172,7 +3172,8 @@ line: forgetting an interrupted prompt rewrote the file from a copy read a momen
 in between was gone, and a prompt sent before the file had finished loading could be written over by the load. Each
 change to the file now holds a lock (in `locks` beside the file) from its read to its write and applies to the file as it
 is then, the load comes before any other change, and a write that fails (a reader on Windows holding the file for more
-than a few seconds) is made again with the next prompt instead of being dropped.
+than a few seconds) is made again with the next prompt instead of being dropped. When the terminal UI
+ends, it waits for the history writes still queued, so a prompt sent just before you quit is saved.
 
 **Affects:** people who run several terminal UIs at once. The lock is taken only by this version and later: a terminal UI
 of an older version running beside a new one still writes without it, so its prompt can still be lost from the shared

@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { testRenderTimed } from "../fixture/render"
 import { expect, test } from "bun:test"
-import { constants } from "node:fs"
+import { constants, readFileSync } from "node:fs"
 import { appendFile, link, mkdir, open, readFile, readdir, rm, stat } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
@@ -12,7 +12,8 @@ import { Flock } from "@orbit/util/flock"
 import { which } from "@orbit/util/which"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { ConfigProvider } from "../../src/config"
-import { TuiPathsProvider } from "../../src/context/runtime"
+import { LogProvider } from "../../src/context/log"
+import { TuiLifecycleProvider, TuiPathsProvider } from "../../src/context/runtime"
 import { MAX_HISTORY_BYTES, PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
 import { tmpdir } from "../fixture/fixture"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
@@ -27,7 +28,7 @@ test("down rejects at the newest history item with an empty prompt", async () =>
     expect(setup.history.move(-1, "")?.text).toBe("previous")
     expect(setup.history.move(1, "previous")?.text).toBe("")
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -43,7 +44,7 @@ test("shares prompt history across sessions and the home composer", async () => 
     expect(setup.history.move(-1, "a-two")?.text).toBe("b-one")
     expect(setup.history.move(-1, "b-one")?.text).toBe("a-one")
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -56,7 +57,7 @@ test("keeps legacy unscoped history on the home composer", async () => {
 
     expect(setup.history.move(1, "legacy")?.text).toBe("")
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -78,7 +79,7 @@ test("files a sent prompt under its directory and time, and keeps only history_l
     const lines = (await savedHistory(tmp.path, (text) => texts(text).join() === "two,three")).trim().split("\n")
     expect(lines.map((item) => JSON.parse(item).text)).toEqual(["two", "three"])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -100,7 +101,7 @@ test("keeps an image and a large paste in memory but saves neither", async () =>
     expect(saved).not.toContain("data:")
     expect(saved).not.toContain(big)
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -130,7 +131,7 @@ test("forgets the newest entry only when it was sent as the given message, in me
     const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,sent,ls")
     expect(texts(saved)).toEqual(["first", "sent", "ls"])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -154,7 +155,7 @@ test("a prompt sent before the history file has loaded is kept, in memory and on
     expect(setup.history.entries().map((item) => item.text)).toEqual(["first", "look [Image 1]"])
     expect(setup.history.entries()[1]?.files).toEqual([image])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -170,7 +171,7 @@ test("an entry appended before the saved history is read counts toward history_l
     await savedHistory(tmp.path, (text) => texts(text).at(-1) === "three")
     expect(setup.history.entries().map((item) => item.text)).toEqual(["two", "three"])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -195,7 +196,7 @@ test("an entry appended before the saved history is read counts toward the file'
     expect(Buffer.byteLength(saved)).toBeLessThanOrEqual(MAX_HISTORY_BYTES)
     expect(texts(saved).slice(-2).map((text) => text.split("x")[0])).toEqual(["early ", "late "])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -220,7 +221,7 @@ test("the load's repair of the history file keeps a line another process wrote a
       JSON.stringify({ text: "other process", files: [], agents: [], pasted: [] }),
     ])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -255,8 +256,8 @@ test.skipIf(process.platform !== "win32")(
       const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,other process")
       expect(texts(saved)).toEqual(["first", "other process"])
     } finally {
-      setup.app.renderer.destroy()
-      other.app.renderer.destroy()
+      await setup.close()
+      await other.close()
     }
   },
 )
@@ -292,8 +293,8 @@ test.skipIf(process.platform === "win32")(
       const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,other process")
       expect(texts(saved)).toEqual(["first", "other process"])
     } finally {
-      setup.app.renderer.destroy()
-      other.app.renderer.destroy()
+      await setup.close()
+      await other.close()
     }
   },
   TUI_STALL_LIMIT,
@@ -323,8 +324,9 @@ test.skipIf(process.platform !== "win32")(
       setup.history.append({ text: "later", files: [], agents: [], pasted: [] })
       const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,kept,later")
       expect(texts(saved)).toEqual(["first", "kept", "later"])
+      expect(setup.logged).toEqual(["Failed to save prompt history; the next prompt saves it again"])
     } finally {
-      setup.app.renderer.destroy()
+      await setup.close()
     }
   },
 )
@@ -359,12 +361,29 @@ test.skipIf(process.platform === "win32")(
       setup.history.append({ text: "later", files: [], agents: [], pasted: [] })
       const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,kept,later")
       expect(texts(saved)).toEqual(["first", "kept", "later"])
+      expect(setup.logged).toEqual(["Failed to save prompt history; the next prompt saves it again"])
     } finally {
-      setup.app.renderer.destroy()
+      await setup.close()
     }
   },
   TUI_STALL_LIMIT,
 )
+
+// A row ends by removing its temporary folder. Run 48999796311 logged a history write still queued when a row ended:
+// its lock's mkdir met the removed folder, and a removal that meets a new entry fails (ENOTEMPTY, which the fixture does
+// not wait out). The terminal UI's end now waits for the writes queued before it, so the folder goes only once nothing
+// writes in it, and a prompt sent just before the end is saved.
+test("the end of the terminal UI waits for a history write still queued, so nothing writes after it", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+  const setup = await renderHistory(tmp.path, JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n")
+  setup.history.append({ text: "last", files: [], agents: [], pasted: [] })
+  await setup.close()
+  // Read with no wait after the end: the write it waited for is on disk, and no writer holds the lock any more.
+  expect(texts(readFileSync(file, "utf8"))).toEqual(["first", "last"])
+  expect(await lockDirectoryThere(tmp.path)).toBe(false)
+  expect(setup.logged).toEqual([])
+})
 
 // The history file is shared by every TUI process, so forgetting removes only this process's entry: a line another
 // process appended after this one loaded the file stays.
@@ -389,7 +408,7 @@ test("forgetting an entry keeps the lines another process appended since", async
     const saved = await savedHistory(tmp.path, (text) => !texts(text).includes("interrupted"))
     expect(texts(saved)).toEqual(["first", "other process"])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -417,7 +436,7 @@ test("forgetting an entry replaces the history file whole instead of writing int
     ])
     expect(await readFile(path.join(tmp.path, "state", "held.jsonl"), "utf8")).toBe(before)
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -439,7 +458,7 @@ test("forgetting an entry keeps another process's line of the same text", async 
       { text: "same", files: [], agents: [], pasted: [], time: 1 },
     ])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -458,7 +477,7 @@ test("forgetting a repeated prompt that added no entry keeps the earlier one", a
     await Bun.sleep(100)
     expect(texts(await savedHistory(tmp.path, (text) => texts(text).length > 0))).toEqual(["same"])
   } finally {
-    setup.app.renderer.destroy()
+    await setup.close()
   }
 })
 
@@ -472,6 +491,8 @@ async function renderHistory(
   await mkdir(state, { recursive: true })
   if (persisted) await Bun.write(path.join(state, "prompt-history.jsonl"), persisted)
   let history: ReturnType<typeof usePromptHistory>
+  const finalizers = new Set<() => Promise<void>>()
+  const logged: string[] = []
 
   function Consumer() {
     history = usePromptHistory()
@@ -480,16 +501,36 @@ async function renderHistory(
   }
 
   const app = await testRenderTimed(() => (
-    <TuiPathsProvider value={{ cwd: root, home: root, state, worktree: root }}>
-      <ConfigProvider config={createTuiResolvedConfig({ prompt: { history_limit: historyLimit } })}>
-        <PromptHistoryProvider>
-          <Consumer />
-        </PromptHistoryProvider>
-      </ConfigProvider>
-    </TuiPathsProvider>
+    <LogProvider log={(_, message) => logged.push(message)}>
+      <TuiLifecycleProvider
+        value={{
+          add(finalizer) {
+            finalizers.add(finalizer)
+            return () => finalizers.delete(finalizer)
+          },
+        }}
+      >
+        <TuiPathsProvider value={{ cwd: root, home: root, state, worktree: root }}>
+          <ConfigProvider config={createTuiResolvedConfig({ prompt: { history_limit: historyLimit } })}>
+            <PromptHistoryProvider>
+              <Consumer />
+            </PromptHistoryProvider>
+          </ConfigProvider>
+        </TuiPathsProvider>
+      </TuiLifecycleProvider>
+    </LogProvider>
   ))
   await app.renderOnce()
-  return { app, history: history! }
+  return {
+    app,
+    history: history!,
+    logged,
+    /** Ends the terminal UI as the app does: the renderer goes, then the app waits for what it must finish first. */
+    async close() {
+      app.renderer.destroy()
+      await Promise.allSettled([...finalizers].map((finalizer) => finalizer()))
+    },
+  }
 }
 
 function texts(content: string) {

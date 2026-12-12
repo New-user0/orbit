@@ -6,7 +6,8 @@ import { Option, Schema, type Types } from "effect"
 import { Flock } from "@orbit/util/flock"
 import { createSimpleContext } from "../context/helper"
 import { useConfig } from "../config"
-import { useTuiPaths } from "../context/runtime"
+import { useLog } from "../context/log"
+import { useTuiLifecycle, useTuiPaths } from "../context/runtime"
 import { readText, writeText } from "../util/persistence"
 import { promptOffsetWidth } from "./display"
 
@@ -177,6 +178,7 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
   name: "PromptHistory",
   init: () => {
     const paths = useTuiPaths()
+    const log = useLog({ component: "prompt-history" })
     const historyPath = path.join(paths.state, "prompt-history.jsonl")
     const config = useConfig().data
     const limit = () => config.prompt?.history_limit ?? DEFAULT_HISTORY_LIMIT
@@ -213,10 +215,17 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
           { dir: path.join(paths.state, "locks") },
         ).catch((error) => {
           if (!failing && unsaved.length > 0)
-            console.error("Failed to save prompt history; the next prompt saves it again", error)
+            log.warn("Failed to save prompt history; the next prompt saves it again", { error })
         })
       })
     }
+    // The terminal UI's end waits for the writes queued before it: a prompt sent just before it ends is saved, and nothing
+    // writes in the state folder once it has ended.
+    useTuiLifecycle().add(async function settled(): Promise<void> {
+      const current = writes
+      await current
+      if (writes !== current) return settled()
+    })
 
     // Every writer replaces the file whole, so the load reads it without the lock. Entries sent before the load finished
     // are newer than every saved one and stay after them.
