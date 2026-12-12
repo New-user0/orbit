@@ -1,7 +1,7 @@
 export * as SessionOutput from "./output.js"
 
 import { and, asc, eq, gt, sql } from "drizzle-orm"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Data, Effect, Layer, Schema } from "effect"
 import { OUTPUT_TOOL } from "@orbit/schema/session-turn"
 import { Tool } from "@orbit/schema/tool"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
@@ -55,14 +55,11 @@ export const node = makeGlobalNode({
   deps: [],
 })
 
-// From source the Worker is the file beside this one. The compiled binary embeds it as a second entry of the build
-// (packages/cli/script/build.ts), output-worker.js beside its main one, and starts it from there, never from a path that
-// the folder it runs in could supply.
-const compiled = typeof Bun !== "undefined" && Bun.isStandaloneExecutable
-const WORKER = new URL(
-  compiled ? "./output-worker.js" : "./output-worker.ts",
-  compiled ? Bun.pathToFileURL(Bun.main) : import.meta.url,
-)
+/**
+ * The host has no Worker to check a costly schema in (workerd, or Node, which has none of the web's), so the hand-in is
+ * refused: the check never runs on the host's own thread, where a pattern that backtracks would hold it.
+ */
+export class Unsupported extends Data.TaggedError("SessionOutput.Unsupported")<{ readonly message: string }> {}
 
 const Reply = Schema.Struct({
   failures: Schema.Array(Schema.Struct({ pointer: Schema.String, reason: Schema.String })),
@@ -83,17 +80,36 @@ export function rejection(failures: ReadonlyArray<Failure>) {
  * Runs one hand-in. It fails with `REJECTED` when the input does not follow the schema, and also when the check itself
  * fails or passes its deadline: an answer that could not be checked is never accepted. A schema that can be costly
  * (`Validator.isolated`) is checked in a Worker, which is terminated however the check ends, so a slow check holds only
- * this hand-in and never the server's event loop. Any other schema is checked here.
+ * this hand-in and never the server's event loop. Any other schema is checked here. A host without a Worker refuses a
+ * costly check (`Unsupported`) rather than run it here.
+ *
+ * The Worker is found from this module's own URL, never from a path that the folder the process runs in could supply.
+ * In source this module is session/output.ts, and Bun resolves session/output-worker.js to the .ts beside it. The
+ * published dist (packages/core/script/build.ts) builds session/output-worker.js, and this module is session/output.js
+ * or, as code shared by several entries, a chunk in chunks/, so session/output-worker.js is one folder up from either.
+ * The compiled binary embeds output-worker.js as a second entry of its build (packages/cli/script/build.ts), beside
+ * the main entry and its chunks at the root of its files.
  */
 export const execute = (check: Check, validator: Validator, input: unknown, sessionID: SessionSchema.ID) =>
   Effect.gen(function* () {
     const failures = isObject(input)
       ? yield* (
-          validator.isolated
-            ? check
-                .run(WORKER, { schema: validator.schema, input }, { deadline: check.deadline, decode: decodeReply })
-                .pipe(Effect.map((reply): ReadonlyArray<Failure> => reply.failures))
-            : Effect.try({ try: () => validator.validate(input), catch: (cause): unknown => cause })
+          !validator.isolated
+            ? Effect.try({ try: () => validator.validate(input), catch: (cause): unknown => cause })
+            : typeof Worker === "undefined"
+              ? Effect.fail(new Unsupported({ message: "this host cannot run the schema check in a worker" }))
+              : check
+                  .run(
+                    new URL(
+                      typeof Bun !== "undefined" && Bun.isStandaloneExecutable
+                        ? "./output-worker.js"
+                        : "../session/output-worker.js",
+                      import.meta.url,
+                    ),
+                    { schema: validator.schema, input },
+                    { deadline: check.deadline, decode: decodeReply },
+                  )
+                  .pipe(Effect.map((reply): ReadonlyArray<Failure> => reply.failures))
         ).pipe(
           Effect.catch((cause) =>
             cause instanceof WorkerDeadline.Timeout
@@ -102,12 +118,16 @@ export const execute = (check: Check, validator: Validator, input: unknown, sess
                     { pointer: "", reason: "could not be checked against the schema within 10 seconds" },
                   ] as ReadonlyArray<Failure>),
                 )
-              : Effect.logWarning("The structured output validator failed, so the answer was rejected").pipe(
-                  Effect.annotateLogs({ cause: cause instanceof Error ? cause.message : String(cause) }),
-                  Effect.as([
-                    { pointer: "", reason: "could not be checked against the schema" },
-                  ] as ReadonlyArray<Failure>),
-                ),
+              : cause instanceof Unsupported
+                ? Effect.logWarning(
+                    "This host has no Worker for the structured output check, so the answer was rejected",
+                  ).pipe(Effect.as([{ pointer: "", reason: cause.message }] as ReadonlyArray<Failure>))
+                : Effect.logWarning("The structured output validator failed, so the answer was rejected").pipe(
+                    Effect.annotateLogs({ cause: cause instanceof Error ? cause.message : String(cause) }),
+                    Effect.as([
+                      { pointer: "", reason: "could not be checked against the schema" },
+                    ] as ReadonlyArray<Failure>),
+                  ),
           ),
           Effect.annotateLogs({ sessionID }),
         )

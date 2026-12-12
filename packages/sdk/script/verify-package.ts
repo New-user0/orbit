@@ -204,6 +204,42 @@ for (const module of modules) {
 }
 `,
     ),
+    // A hand-in whose schema has a pattern is checked in the Worker that the packed core builds beside its session
+    // modules. A runtime without a Worker (Node) refuses it with the reason, and never fails or checks it on its thread.
+    Bun.write(
+      join(consumer, "structured-output.mjs"),
+      `import { Effect } from "effect"
+import { SessionOutput } from "@orbit/core/session/output"
+
+const word = { type: "object", properties: { a: { type: "string", pattern: "^[a-z]+$" } }, required: ["a"] }
+const named = { type: "object", $defs: { word: { type: "string" } }, properties: { a: { $ref: "#/$defs/word" } } }
+const handIn = (schema, input) => {
+  const compiled = SessionOutput.compile(schema)
+  if (!compiled.ok) throw new Error(compiled.message)
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const check = yield* SessionOutput.Service
+      return yield* SessionOutput.execute(check, compiled.validator, input, "ses_packed")
+    }).pipe(Effect.match({ onSuccess: () => "accepted", onFailure: (error) => error.code + ": " + error.message })),
+  )
+}
+const results = [
+  await handIn(word, { a: "Not a word" }),
+  await handIn(word, { a: "word" }),
+  await handIn(named, { a: 1 }),
+  await handIn(named, { a: "x" }),
+]
+const refused = (reason) => (result) => result.startsWith("output.rejected: ") && result.includes(reason)
+const accepted = (result) => result === "accepted"
+const expected =
+  typeof Worker === "undefined"
+    ? results.map(() => refused("this host cannot run the schema check in a worker"))
+    : [refused("must match the pattern"), accepted, refused("must be a string"), accepted]
+if (!results.every((result, index) => expected[index](result))) {
+  throw new Error("Packed structured-output check gave " + JSON.stringify(results))
+}
+`,
+    ),
   ])
 
   const sdk = archives.get("@orbit/sdk")
@@ -214,7 +250,9 @@ for (const module of modules) {
     throw new Error(`Packed SDK consumer resolved multiple Effect runtimes:\n${runtimes.join("\n")}`)
   }
   await $`bun imports.mjs`.cwd(consumer)
+  await $`bun structured-output.mjs`.cwd(consumer)
   await $`node imports.mjs`.cwd(consumer)
+  await $`node structured-output.mjs`.cwd(consumer)
   await $`bun --conditions=workerd imports.mjs`.cwd(consumer)
   await $`node_modules/.bin/wrangler deploy --dry-run --config wrangler.jsonc --outdir dist`.cwd(consumer)
 

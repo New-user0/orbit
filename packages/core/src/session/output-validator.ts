@@ -514,11 +514,7 @@ function apply(node: Readonly<Record<string, unknown>>, value: unknown, pointer:
       bad(`must have at least ${node.minItems} items`)
     if (typeof node.maxItems === "number" && value.length > node.maxItems)
       bad(`must have at most ${node.maxItems} items`)
-    if (
-      node.uniqueItems === true &&
-      value.some((item, index) => value.findIndex((other) => equal(item, other)) !== index)
-    )
-      bad("must not repeat an item")
+    if (node.uniqueItems === true && repeats(value)) bad("must not repeat an item")
     const prefix = Array.isArray(node.prefixItems) ? node.prefixItems : []
     const positional = Array.isArray(node.items) ? node.items : []
     const leading = Math.max(prefix.length, positional.length)
@@ -684,6 +680,25 @@ function equal(left: unknown, right: unknown): boolean {
     keys.length === Object.keys(right).length &&
     keys.every((key) => Object.hasOwn(right, key) && equal(left[key], right[key]))
   )
+}
+
+// The check runs on the server's event loop (`uniqueItems` does not make a schema costly), so it takes one pass: two JSON
+// values are equal exactly when their canonical texts are. An item too deep for a canonical text can equal only another
+// such item, so only those are compared pair by pair.
+function repeats(items: ReadonlyArray<unknown>) {
+  const seen = new Set<string>()
+  const deep: unknown[] = []
+  return items.some((item) => {
+    const text = canonical(item, 0)
+    if (text === undefined) {
+      if (deep.some((other) => equal(item, other))) return true
+      deep.push(item)
+      return false
+    }
+    if (seen.has(text)) return true
+    seen.add(text)
+    return false
+  })
 }
 
 /** Canonical JSON: keys sorted, so equal schemas share a cache entry. Undefined when the nesting is too deep. */

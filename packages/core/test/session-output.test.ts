@@ -3,6 +3,7 @@ import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { eq, sql } from "drizzle-orm"
 import { Effect, Exit, Option, Schema } from "effect"
+import { mkdir, mkdtemp, rm } from "fs/promises"
 import path from "path"
 import { SessionOutput } from "@orbit/core/session/output"
 import { serve } from "@orbit/core/session/output-worker"
@@ -18,6 +19,29 @@ const compiled = (schema: unknown) => {
   const result = SessionOutput.compile(schema)
   if (!result.ok) throw new Error(result.message)
   return result.validator
+}
+
+const outputModule = JSON.stringify(path.join(import.meta.dir, "../src/session/output.ts").replaceAll("\\", "/"))
+
+/**
+ * Runs `script` in a child Bun that prints "ready" once its imports have loaded, and kills it `deadline` ms after that.
+ * Its start can wait out a stall of the runner's C: disk (fixture/runner-stall.ts), so until "ready" it has the stall
+ * wait. Yields the exit code and what the child printed after "ready".
+ */
+const afterReady = async (script: string, deadline: number, cwd?: string) => {
+  const child = Bun.spawn(["bun", "-e", script], { cwd, stdout: "pipe", stderr: "pipe" })
+  let timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
+  let output = ""
+  for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+    if (!output.includes("ready\n") && (output + chunk).includes("ready\n")) {
+      clearTimeout(timer)
+      timer = setTimeout(() => child.kill(), deadline)
+    }
+    output += chunk
+  }
+  const code = await child.exited
+  clearTimeout(timer)
+  return { code, out: output.slice(output.indexOf("ready\n") + "ready\n".length) }
 }
 
 const person = {
@@ -360,6 +384,42 @@ describe("SessionOutput.compile", () => {
     expect(SessionOutput.rejection(validator.validate(wrong))).toContain(message)
   })
 
+  // Items are the same when they are equal as JSON, whatever the order of their keys, and an item nested deeper than a
+  // canonical text goes (192 levels) is compared with the other such items. Mutations: compare the items' JSON as
+  // written (the reordered keys pass), or skip the items that are too deep (the deep repeat passes).
+  const deep = (leaf: unknown) => Array.from({ length: 200 }).reduce<unknown>((inner) => [inner], leaf)
+  test.each([
+    [
+      "the same keys in another order",
+      [
+        { x: 1, y: [2, { z: 3 }] },
+        { y: [2, { z: 3 }], x: 1 },
+      ],
+      true,
+    ],
+    ["zero and minus zero", JSON.parse("[0, -0]"), true],
+    ["a number written two ways", JSON.parse("[1, 1.0]"), true],
+    ["a number and its text", [1, "1"], false],
+    [
+      "the same items in another order",
+      [
+        [1, 2],
+        [2, 1],
+      ],
+      false,
+    ],
+    ["null and an empty object", [null, {}], false],
+    ["two items too deep to write out", [deep(1), deep(1)], true],
+    ["two different items too deep to write out", [deep(1), deep(2)], false],
+    ["an item too deep beside one that is not", [deep(1), 1, [1]], false],
+  ])("finds a repeated item by its JSON value: %s", (_name, list, repeated) => {
+    const failures = compiled({ type: "object", properties: { list: { type: "array", uniqueItems: true } } }).validate({
+      list,
+    })
+
+    expect(failures).toEqual(repeated ? [{ pointer: "/list", reason: "must not repeat an item" }] : [])
+  })
+
   test("reports every failure, not the first", () => {
     const failures = compiled(person).validate({ age: -1, extra: true })
 
@@ -429,7 +489,13 @@ describe("SessionOutput.compile", () => {
   // with 4 CPUs (ratio 2.25, 4.6 s). The time is rounded up to 5 s, the ratio to a whole number.
   const CHAIN_DEADLINE = 25_000
   const CHAIN_RATIO = 5
-  const outputModule = JSON.stringify(path.join(import.meta.dir, "../src/session/output.ts").replaceAll("\\", "/"))
+  // Limits for the uniqueItems timing test below, from 40 runs of its child with Bun 1.4.5, two at a time beside two busy
+  // loops on a Windows desktop: the worst ratio was 16.1, the worst list of 40,000 took 7.1 ms, and the worst child
+  // took 0.28 s after its import. The ratio is doubled and rounded up to a whole number, the times doubled and rounded
+  // up to 5 s.
+  const UNIQUE_DEADLINE = 5_000
+  const UNIQUE_RATIO = 33
+  const UNIQUE_LIMIT = 5_000
 
   test(
     "follows a recursive reference down the answer",
@@ -563,14 +629,10 @@ describe("SessionOutput.compile", () => {
   test(
     "checks a long list through the longest reference chains in time that grows with the answer",
     async () => {
-      // The child says when its import has loaded. Its start can wait out a stall of the runner's C: disk
-      // (fixture/runner-stall.ts) and has the stall wait; the checks after it have CHAIN_DEADLINE, which a chain walked
-      // again for every item, at more than 50 s, does not meet.
-      const child = Bun.spawn(
-        [
-          "bun",
-          "-e",
-          `
+      // The checks after the child's import have CHAIN_DEADLINE, which a chain walked again for every item, at more than
+      // 50 s, does not meet.
+      const result = await afterReady(
+        `
         import { SessionOutput } from ${outputModule}
         console.log("ready")
         const chain = (length, link) => ({
@@ -601,20 +663,8 @@ describe("SessionOutput.compile", () => {
           size: plain.size,
         }))
       `,
-        ],
-        { stdout: "pipe", stderr: "pipe" },
+        CHAIN_DEADLINE,
       )
-      let timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
-      let output = ""
-      for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
-        if (!output.includes("ready\n") && (output + chunk).includes("ready\n")) {
-          clearTimeout(timer)
-          timer = setTimeout(() => child.kill(), CHAIN_DEADLINE)
-        }
-        output += chunk
-      }
-      const result = { code: await child.exited, out: output.slice(output.indexOf("ready\n") + "ready\n".length) }
-      clearTimeout(timer)
 
       expect(result.code).toBe(0)
       const measured = JSON.parse(result.out)
@@ -622,6 +672,49 @@ describe("SessionOutput.compile", () => {
       expect(measured.ratio).toBeLessThan(CHAIN_RATIO)
       // The plain chain is as long as the schema cap lets it be.
       expect(measured.size).toBeGreaterThan(SessionOutput.MAX_SCHEMA_BYTES - 1_024)
+    },
+    CORE_STALL_LIMIT,
+  )
+
+  // `uniqueItems` does not make a schema costly, so its check runs on the server's event loop and must take time that
+  // grows with the answer, not with its square. A list of 160,000 distinct numbers is timed against one of 20,000, so the
+  // bound does not depend on the machine's speed: the ratio is about 8 to 12 for one pass over the items, and 64 when
+  // each item is compared with the ones before it (that check takes more than a minute for the long list, past the
+  // deadline). A list of 40,000 also stays under UNIQUE_LIMIT.
+  test(
+    "finds a repeated item in time that grows with the list, on the thread that checks inline",
+    async () => {
+      const result = await afterReady(
+        `
+        import { SessionOutput } from ${outputModule}
+        console.log("ready")
+        const compiled = SessionOutput.compile({ type: "object", properties: { list: { type: "array", uniqueItems: true } } })
+        if (!compiled.ok) throw new Error(compiled.message)
+        const check = (items) => {
+          const answer = { list: Array.from({ length: items }, (_, index) => index) }
+          const start = performance.now()
+          const failures = compiled.validator.validate(answer).length
+          return { failures, time: performance.now() - start }
+        }
+        // Alternated and the fastest of each kept, so a pause of the machine does not land on one side only.
+        const runs = Array.from({ length: 5 }, () => [check(160_000), check(20_000)])
+        const forty = check(40_000)
+        console.log(JSON.stringify({
+          isolated: compiled.validator.isolated,
+          failures: [...runs.flat().map((run) => run.failures), forty.failures],
+          ratio: Math.min(...runs.map(([long]) => long.time)) / Math.min(...runs.map(([, short]) => short.time)),
+          forty: forty.time,
+        }))
+      `,
+        UNIQUE_DEADLINE,
+      )
+
+      expect(result.code).toBe(0)
+      const measured = JSON.parse(result.out)
+      expect(measured.isolated).toBe(false)
+      expect(measured.failures).toEqual(Array.from({ length: 11 }, () => 0))
+      expect(measured.ratio).toBeLessThan(UNIQUE_RATIO)
+      expect(measured.forty).toBeLessThan(UNIQUE_LIMIT)
     },
     CORE_STALL_LIMIT,
   )
@@ -839,6 +932,145 @@ describe("SessionOutput.execute", () => {
     })
     expect(given).toEqual([300])
   })
+
+  // Limit for the two hosts below after their child has loaded. In 20 runs of each, two at a time beside two busy loops on
+  // a Windows desktop with Bun 1.4.5, the whole row took at most 0.90 s (published build, the build included) and 0.25 s
+  // (no Worker). Twice that, rounded up to 5 s, is 5 s; the limit is 20 s so that it is never shorter than the Worker's
+  // own 10 s deadline, which a hand-in that started slowly meets first.
+  const HOST_DEADLINE = 20_000
+  const backtracks = { type: "object", properties: { a: { type: "string", pattern: "^(a+)+$" } } }
+  // Each hand-in below, as the code and message it fails with, or "accepted".
+  const handIns = `
+        const handIn = (schema, input) => {
+          const compiled = SessionOutput.compile(schema)
+          if (!compiled.ok) throw new Error(compiled.message)
+          return Effect.runPromise(
+            Effect.gen(function* () {
+              const check = yield* SessionOutput.Service
+              return yield* SessionOutput.execute(check, compiled.validator, input, "ses_output_host")
+            }).pipe(Effect.match({ onSuccess: () => "accepted", onFailure: (error) => error.code + ": " + error.message })),
+          )
+        }
+  `
+  const answers = (out: string) => JSON.parse(out.trim().split("\n").at(-1) ?? "null")
+  const refusal = (failures: ReadonlyArray<SessionOutput.Failure>) =>
+    `${SessionOutput.REJECTED}: ${SessionOutput.rejection(failures)}`
+  const word = { type: "object", properties: { a: { type: "string", pattern: "^[a-z]+$" } }, required: ["a"] }
+  const named = {
+    type: "object",
+    $defs: { word: { type: "string", minLength: 2 } },
+    properties: { a: { $ref: "#/$defs/word" } },
+    required: ["a"],
+  }
+
+  // Core is published from its dist (packages/core/script/build.ts), where the Worker is session/output-worker.js and
+  // execute's code is in a chunk of chunks/; @orbit/sdk runs that build. A $ref and a pattern hand-in, each wrong then
+  // right, are checked by the built execute in the built Worker. Mutations: name the Worker output-worker.ts, or look
+  // for it beside the module that starts it (the dist has neither, so every hand-in is rejected as one that could not be
+  // checked).
+  test(
+    "checks a costly schema in the Worker of the published build",
+    async () => {
+      const core = path.join(import.meta.dir, "..")
+      await mkdir(path.join(core, "tmp"), { recursive: true })
+      // Inside the package, so the build's imports of other packages resolve as they do for the published one.
+      const out = await mkdtemp(path.join(core, "tmp", "output-dist-"))
+      try {
+        // The build of packages/core/script/build.ts, every file of src an entry, so execute's code lands where the
+        // published dist has it: in a chunk shared by the entries that import it.
+        const built = await Bun.build({
+          entrypoints: (
+            await Array.fromAsync(new Bun.Glob("**/*.ts").scan({ cwd: path.join(core, "src"), absolute: true }))
+          ).filter((file) => !file.endsWith(".d.ts")),
+          root: path.join(core, "src"),
+          outdir: out,
+          target: "node",
+          format: "esm",
+          packages: "external",
+          external: [
+            "#sqlite",
+            "#pty",
+            "#persistent-pty-binary",
+            "#fff",
+            "#photon-wasm",
+            "#shell-parser-wasm",
+            "#v1-migration",
+          ],
+          splitting: true,
+          loader: { ".txt": "text", ".md": "text" },
+          naming: {
+            entry: "[dir]/[name].[ext]",
+            chunk: "chunks/[name]-[hash].[ext]",
+            asset: "assets/[name]-[hash].[ext]",
+          },
+        })
+        expect(built.success).toBe(true)
+        expect(await Bun.file(path.join(out, "session", "output-worker.js")).exists()).toBe(true)
+
+        const result = await afterReady(
+          `
+        import { Effect } from "effect"
+        import { SessionOutput } from ${JSON.stringify(path.join(out, "session", "output.js").replaceAll("\\", "/"))}
+        console.log("ready")
+        ${handIns}
+        console.log(JSON.stringify([
+          await handIn(${JSON.stringify(named)}, { a: "x" }),
+          await handIn(${JSON.stringify(named)}, { a: "xy" }),
+          await handIn(${JSON.stringify(word)}, { a: "Not a word" }),
+          await handIn(${JSON.stringify(word)}, { a: "word" }),
+        ]))
+      `,
+          HOST_DEADLINE,
+          core,
+        )
+
+        expect(result.code).toBe(0)
+        expect(answers(result.out)).toEqual([
+          refusal(compiled(named).validate({ a: "x" })),
+          "accepted",
+          refusal(compiled(word).validate({ a: "Not a word" })),
+          "accepted",
+        ])
+      } finally {
+        await rm(out, { recursive: true, force: true })
+      }
+    },
+    CORE_STALL_LIMIT,
+  )
+
+  // workerd and Node have no Worker of the web's; this child takes Bun's away (the only way to be such a host here)
+  // before any hand-in. A costly hand-in is refused with the reason, and its pattern, which backtracks for 2^40 steps,
+  // never runs on the host's thread; a plain schema is still checked. Mutations: start the Worker anyway (the missing
+  // Worker is a defect, not a result), or check the costly schema here (the child passes its deadline).
+  test(
+    "refuses a costly check on a host without a Worker, and never runs it on the host's thread",
+    async () => {
+      const result = await afterReady(
+        `
+        import { Effect } from "effect"
+        import { SessionOutput } from ${outputModule}
+        Reflect.deleteProperty(globalThis, "Worker")
+        console.log("ready")
+        ${handIns}
+        console.log(JSON.stringify([
+          await handIn(${JSON.stringify(backtracks)}, { a: "${"a".repeat(40)}!" }),
+          await handIn(${JSON.stringify(person)}, { name: "Ada", age: 36 }),
+          await handIn(${JSON.stringify(person)}, { name: 7, age: 36 }),
+        ]))
+      `,
+        HOST_DEADLINE,
+        path.join(import.meta.dir, ".."),
+      )
+
+      expect(result.code).toBe(0)
+      expect(answers(result.out)).toEqual([
+        refusal([{ pointer: "", reason: "this host cannot run the schema check in a worker" }]),
+        "accepted",
+        refusal(compiled(person).validate({ name: 7, age: 36 })),
+      ])
+    },
+    CORE_STALL_LIMIT,
+  )
 
   // The Worker entry, served on a channel of this thread: it says it has started, then answers with the validator's
   // failures, or with why the schema no longer compiles.
