@@ -380,9 +380,12 @@ export const Plugin = {
               const truncated = count < cuts.length || total > end || found.capped || found.incomplete
               return {
                 output: matches.slice(0, shown.length),
+                // A run cut at the bound wrote records, so an empty page of it is never "No matches found" (2a, 10).
                 content:
                   matches.length === 0
-                    ? toModelContent([], [...(found.capped ? [stopped] : []), ...notes])
+                    ? found.capped
+                      ? [stopped, ...notes].join("\n")
+                      : toModelContent([], notes)
                     : render(count),
                 metadata: metadata(shown.filter(isResult).length, truncated, found.incomplete),
               }

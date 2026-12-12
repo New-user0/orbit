@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
-import { Deferred, Effect, Fiber, Layer, PlatformError, type Scope, Sink, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, PlatformError, type Scope, Sink, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { SandboxPlatform } from "@orbit/util/sandbox-platform"
@@ -1631,7 +1631,8 @@ describe("sweep-m6-b-grep", () => {
   )
 
   // T11, row 16 (D10): a record that fails to decode costs only itself, and the page says how many were left out, an
-  // empty page past the last match too. Mutations: drop the count; drop it from an empty page.
+  // empty page past the last match too, and the call logs one line for them. Mutations: drop the count; drop it from an
+  // empty page; log a line per skipped record.
   it.live("T11: records that fail to decode are counted under the page", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -1645,7 +1646,16 @@ describe("sweep-m6-b-grep", () => {
         tmp.path,
         (registry) =>
           Effect.gen(function* () {
-            const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+            const warnings: unknown[] = []
+            const logger = Logger.make((entry) => {
+              const [message, fields] = Array.isArray(entry.message) ? entry.message : [entry.message]
+              if (message === "Skipped ripgrep records that could not be decoded") warnings.push(fields)
+            })
+            const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" })).pipe(
+              Effect.provide(Logger.layer([logger])),
+            )
+            // One log line for the call, however many records it skipped.
+            expect(warnings).toEqual([{ skipped: 2 }])
             expect(result.status).toBe("completed")
             expect(text(result)).toContain("Line 1: needle one")
             expect(text(result)).not.toContain("needle two")
@@ -1859,5 +1869,145 @@ describe("sweep-m6-b-grep", () => {
         [unended],
       )
     }),
+  )
+
+  /** ripgrep's JSON record for one matching line, the match at its start. */
+  const matchRecord = (file: string, line: number, body: string) =>
+    JSON.stringify({
+      type: "match",
+      data: {
+        path: { text: file },
+        lines: { text: `${body}\n` },
+        line_number: line,
+        absolute_offset: 0,
+        submatches: [{ match: { text: "needle" }, start: 0, end: 6 }],
+      },
+    })
+  const endRecord = (file: string) =>
+    JSON.stringify({ type: "end", data: { path: { text: file }, binary_offset: null, stats: {} } })
+  /**
+   * A ripgrep that writes `records`, one a line, then keeps its output open and never exits, as one still writing past
+   * the output bound does.
+   */
+  const writing = (records: ReadonlyArray<string>) =>
+    environmentWith({
+      spawn: (command, host) =>
+        isRipgrep(command)
+          ? Effect.succeed(
+              fakeHandle({
+                // In chunks of a thousand records, as a pipe hands over many lines at a time.
+                stdout: Stream.fromIterable(
+                  Array.from({ length: Math.ceil(records.length / 1_000) }, (_, index) =>
+                    new TextEncoder().encode(records.slice(index * 1_000, (index + 1) * 1_000).join("\n") + "\n"),
+                  ),
+                ).pipe(Stream.concat(Stream.never)),
+                exitCode: Effect.never,
+              }),
+            )
+          : host.spawner.spawn(command),
+    })
+  /** Rows of `big.log` whose JSON passes the output bound, so the file is cut before its `end` record. */
+  const pastTheBound = (first = "needle 1") => {
+    const body = (line: number) => (line === 1 ? first : `needle ${line} ${"x".repeat(200)}`)
+    const count = Math.ceil(Ripgrep.MAX_OUTPUT_BYTES / matchRecord("big.log", 1, body(2)).length) + 100
+    return Array.from({ length: count }, (_, index) => matchRecord("big.log", index + 1, body(index + 1)))
+  }
+
+  // Spec 2a, steps 2 and 10, at the output bound: the file ripgrep was writing when its output passed 20 MB never
+  // reaches its `end` record, but the rows read before the cut are whole, so they are the page, under the truncated
+  // note, and none of them counts as a record that could not be decoded. In a folder run the file ripgrep had ended
+  // keeps its place too. Mutation: count held rows as skipped on a capped halt (the call fails, or the folder page says
+  // results could not be read).
+  for (const folder of [false, true])
+    it.live(
+      `a content search cut at the output bound ${folder ? "mid-file in a folder " : ""}shows the rows it read`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          const records = [
+            ...(folder ? [matchRecord("a.txt", 1, "needle a"), endRecord("a.txt")] : []),
+            ...pastTheBound(),
+          ]
+          yield* withTools(
+            tmp.path,
+            (registry) =>
+              Effect.gen(function* () {
+                const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+                expect({ status: result.status, text: text(result).slice(0, 200) }).toMatchObject({
+                  status: "completed",
+                })
+                expect(text(result)).toStartWith("Found 250 matches")
+                expect(text(result)).toContain(`${path.join(tmp.path, "big.log")}:\n  Line 1: needle 1`)
+                if (folder) expect(text(result)).toContain(`${path.join(tmp.path, "a.txt")}:\n  Line 1: needle a`)
+                expect(text(result)).toContain(
+                  "(Results are truncated: showing matches 1-250. Use `offset: 250` to see more, or narrow the path or pattern.)",
+                )
+                expect(text(result)).not.toContain("could not be read")
+                expect(result.metadata).toMatchObject({ matches: 250, truncated: true })
+              }),
+            undefined,
+            true,
+            [],
+            [writing(records)],
+          )
+        }),
+      CORE_STALL_LIMIT,
+    )
+
+  // A row that holds a NUL byte is one ripgrep writes only for a binary file, so a cut file with such a row stands as
+  // its one binary line, and none of its text is shown. Mutation: release the cut file's rows without the NUL check.
+  it.live(
+    "a file cut at the output bound with a NUL in a row shows only its binary line",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* withTools(
+          tmp.path,
+          (registry) =>
+            Effect.gen(function* () {
+              const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+              expect(result.status).toBe("completed")
+              expect(text(result).split("\n").slice(0, 2)).toEqual([
+                "Found 1 matches",
+                `${path.join(tmp.path, "big.log")}: binary file matches`,
+              ])
+              expect(JSON.stringify(result)).not.toContain("BINROW")
+              expect(text(result)).not.toContain("Line ")
+            }),
+          undefined,
+          true,
+          [],
+          [writing(pastTheBound("needle \u0000 BINROW"))],
+        )
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Spec 2a, step 10: one record longer than the bound is never read, so nothing is kept, yet ripgrep wrote a record:
+  // the page is the stopped note alone and never "No matches found". Mutation: head the empty capped page with "No
+  // matches found".
+  it.live(
+    "a content search whose one record passes the output bound never reads as no matches",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* withTools(
+          tmp.path,
+          (registry) =>
+            Effect.gen(function* () {
+              const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+              expect(result.status).toBe("completed")
+              expect(text(result)).toBe(
+                "(Results are truncated: the search stopped early because ripgrep wrote more than 20 MB. Narrow the path or pattern to see more.)",
+              )
+              expect(result.metadata).toMatchObject({ matches: 0, truncated: true })
+            }),
+          undefined,
+          true,
+          [],
+          [writing([matchRecord("huge.min.js", 1, `needle ${"x".repeat(Ripgrep.MAX_OUTPUT_BYTES)}`)])],
+        )
+      }),
+    CORE_STALL_LIMIT,
   )
 })

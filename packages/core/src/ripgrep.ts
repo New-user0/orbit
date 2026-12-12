@@ -275,9 +275,12 @@ class ThreadError extends Schema.TaggedError<ThreadError>()("Ripgrep.ThreadError
 
 /**
  * Holds each file's rows until its `end` record, then passes them on, or, when ripgrep took the file for binary, passes
- * on only its path. A record that does not decode is passed on as skipped, and so is a row whose file never ended.
+ * on only its path. A record that does not decode is passed on as skipped, and so is a row whose file never ended in a
+ * run that ripgrep finished. When the run was cut at `MAX_OUTPUT_BYTES` (`capped`), the files in progress never reach
+ * their `end`: their rows were read whole and are passed on, unless one holds a NUL byte, which ripgrep writes only for
+ * a binary file, and the file is then passed on as binary.
  */
-const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>) =>
+const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>, capped: () => boolean) =>
   records.pipe(
     Stream.mapAccum(
       () => new Map<string, GrepRow[]>(),
@@ -298,7 +301,16 @@ const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>) =>
         if (end.value.data.binary_offset !== null) return [held, [{ kind: "binary", path: file }]]
         return [held, rows.map((row) => ({ kind: "row", row }))]
       },
-      { onHalt: (held): ReadonlyArray<GrepEvent> => [...held.values()].flat().map(() => ({ kind: "skipped" })) },
+      {
+        onHalt: (held): ReadonlyArray<GrepEvent> =>
+          capped()
+            ? [...held].flatMap(([path, rows]): ReadonlyArray<GrepEvent> =>
+                rows.some((row) => row.text.includes("\u0000"))
+                  ? [{ kind: "binary", path }]
+                  : rows.map((row) => ({ kind: "row", row })),
+              )
+            : [...held.values()].flat().map(() => ({ kind: "skipped" })),
+      },
     ),
   )
 
@@ -332,8 +344,8 @@ const layer = Layer.effect(
       readonly args: string[]
       readonly limit?: number
       readonly signal?: AbortSignal
-      /** Turns ripgrep's lines into results. */
-      readonly parse: <E>(lines: Stream.Stream<string, E>) => Stream.Stream<A, E | Error>
+      /** Turns ripgrep's lines into results. `capped` says, once the lines end, whether the bound cut them short. */
+      readonly parse: <E>(lines: Stream.Stream<string, E>, capped: () => boolean) => Stream.Stream<A, E | Error>
       readonly pattern?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
       readonly onCapped?: () => Effect.Effect<void>
@@ -360,6 +372,7 @@ const layer = Layer.effect(
                 // Whole lines only, so the last line read is never cut short.
                 Stream.takeWhile((line) => (read += Buffer.byteLength(line) + 1) <= MAX_OUTPUT_BYTES),
               ),
+              () => read > MAX_OUTPUT_BYTES,
             ).pipe(
               Stream.tap((row) => {
                 if (!input.onItem || (input.limit !== undefined && observed++ >= input.limit)) return Effect.void
@@ -469,8 +482,9 @@ const layer = Layer.effect(
             lines.pipe(Stream.map((line) => Entry.make({ path: RelativePath.make(normalizePath(line)), type: "file" }))),
           onItem: input.onEntry,
         }).pipe(Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause)))),
-      grep: (input) =>
-        run<GrepEvent>({
+      grep: (input) => {
+        let skipped = 0
+        return run<GrepEvent>({
           ...input,
           // Context rows count toward the row limit too, so leave room for them around every match.
           limit: input.limit === undefined ? undefined : input.limit * (1 + (input.before ?? 0) + (input.after ?? 0)),
@@ -483,24 +497,35 @@ const layer = Layer.effect(
             input.pattern,
             input.file ?? ".",
           ],
-          parse: (lines) =>
+          parse: (lines, capped) =>
             groupFiles(
               lines.pipe(
                 Stream.mapEffect((line) =>
                   decodeJsonRecord(line).pipe(Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause))),
                 ),
               ),
+              capped,
             ),
           onItem: (event) => {
             if (event.kind === "row") return input.onRow ? input.onRow(toMatch(event.row)) : Effect.void
             if (event.kind === "binary")
               return input.onBinary ? input.onBinary(RelativePath.make(event.path)) : Effect.void
             // One record that cannot be decoded costs only itself.
-            return Effect.logWarning("Skipping a ripgrep record that could not be decoded").pipe(
-              Effect.andThen(() => (input.onSkipped ? input.onSkipped() : Effect.void)),
-            )
+            skipped++
+            return input.onSkipped ? input.onSkipped() : Effect.void
           },
-        }).pipe(Effect.map((events) => events.flatMap((event) => (event.kind === "row" ? [toMatch(event.row)] : [])))),
+        }).pipe(
+          Effect.map((events) => events.flatMap((event) => (event.kind === "row" ? [toMatch(event.row)] : []))),
+          // One line for the search, however many records it skipped, and also for a search stopped at its deadline.
+          Effect.ensuring(
+            Effect.suspend(() =>
+              skipped === 0
+                ? Effect.void
+                : Effect.logWarning("Skipped ripgrep records that could not be decoded", { skipped }),
+            ),
+          ),
+        )
+      },
       files: (input) =>
         run<RelativePath>({
           ...input,
