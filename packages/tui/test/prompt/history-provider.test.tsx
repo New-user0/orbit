@@ -6,7 +6,7 @@ import path from "node:path"
 import { Flock } from "@orbit/util/flock"
 import { ConfigProvider } from "../../src/config"
 import { TuiPathsProvider } from "../../src/context/runtime"
-import { PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
+import { MAX_HISTORY_BYTES, PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
 import { tmpdir } from "../fixture/fixture"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
@@ -146,6 +146,47 @@ test("a prompt sent before the history file has loaded is kept, in memory and on
     // The load puts the saved entries before the one sent while it ran, which keeps the image the file does not save.
     expect(setup.history.entries().map((item) => item.text)).toEqual(["first", "look [Image 1]"])
     expect(setup.history.entries()[1]?.files).toEqual([image])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+test("an entry appended before the saved history is read counts toward history_limit in memory", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(
+    tmp.path,
+    ["one", "two"].map((text) => JSON.stringify({ text, files: [], agents: [], pasted: [] }) + "\n").join(""),
+    2,
+    (history) => history.append({ text: "three", files: [], agents: [], pasted: [] }),
+  )
+  try {
+    await savedHistory(tmp.path, (text) => texts(text).at(-1) === "three")
+    expect(setup.history.entries().map((item) => item.text)).toEqual(["two", "three"])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+// Each append caps the file as it is when the append holds the lock, so an entry appended before the load still takes
+// the file over its byte cap only for the oldest saved lines, and the next append keeps it within the cap.
+test("an entry appended before the saved history is read counts toward the file's byte cap", async () => {
+  await using tmp = await tmpdir()
+  const big = (name: string) => ({ text: name + "x".repeat(100_000), files: [], agents: [], pasted: [] })
+  const persisted = Array.from({ length: 90 }, (_, index) =>
+    JSON.stringify({ text: `saved ${index} ` + "p".repeat(10_000), files: [], agents: [], pasted: [] }),
+  )
+    .map((line) => line + "\n")
+    .join("")
+  const setup = await renderHistory(tmp.path, persisted, undefined, (history) => history.append(big("early ")))
+  try {
+    await savedHistory(tmp.path, (text) => texts(text).at(-1)?.startsWith("early ") === true)
+    setup.history.append(big("late "))
+    const saved = await savedHistory(
+      tmp.path,
+      (text) => texts(text).at(-1)?.startsWith("late ") === true && !texts(text)[0]?.startsWith("saved 0 "),
+    )
+    expect(Buffer.byteLength(saved)).toBeLessThanOrEqual(MAX_HISTORY_BYTES)
+    expect(texts(saved).slice(-2).map((text) => text.split("x")[0])).toEqual(["early ", "late "])
   } finally {
     setup.app.renderer.destroy()
   }
