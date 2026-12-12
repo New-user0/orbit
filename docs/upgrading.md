@@ -7625,6 +7625,31 @@ last change that writes the file shows it as written to disk, after the formatte
 
 **What to do:** Nothing. Send one patch per change if a refused patch named a file it had already moved or deleted.
 
+### Grep lists matching files by default, and a slow search returns what it found
+
+A Grep call that names no `outputMode` now lists the files that match, newest first, where it returned the matching
+lines. `"content"` still returns the lines. `"count"` now counts the lines that match in each file, where it counted
+every match, so a line with a pattern on it twice counts once ("2 matching lines in 1 file"). `limit: 0` now returns
+every result from `offset` on (a content page still ends at its token budget and names the next offset), where 0 was
+refused. `context` now wins over `before` and `after`, where the one-sided values overrode it.
+
+Ripgrep now searches in parallel, and Grep sorts what it found itself, so pages stay in the same order: content and
+count by path, files by modification time, newest first, then by path, with a file whose time cannot be read last.
+Ripgrep's output is read up to 20 MB; a search cut there says its results are truncated. A ripgrep that cannot start
+its threads is run once more with one thread. Grep's deadline is 20 seconds, or 60 under WSL, where it was 30. A search
+that reaches it returns the results that had arrived, with a note that the search stopped and may be incomplete and
+`metadata.incomplete: true`; with nothing found by then, the call fails with the timeout message as before. Glob keeps
+its 30 seconds.
+
+A binary file that Grep finds a match in (a file named as `path`, or a file in a searched folder whose first NUL byte
+ripgrep meets only after a match) shows in content mode as one line, `<path>: binary file matches`, and none of its text. A search whose every result ripgrep wrote could
+not be read fails and says so, where it said "No matches found", and a page that left some out says how many.
+
+**Affects:** models, scripts and plugins that call Grep without `outputMode` and read lines from the result, read the
+numbers of `"count"`, rely on Grep's 30 second deadline, or read a binary file's lines through Grep.
+
+**What to do:** Set `outputMode: "content"` where you need the lines. Read a binary file's content another way.
+
 ## System prompt
 
 ### The base system prompt is rewritten, with a fixed list of sections
