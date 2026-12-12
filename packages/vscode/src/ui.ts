@@ -112,7 +112,8 @@ export function document(content: Shown, language: string) {
 
 /**
  * A terminal named by `name`, which runs `shellPath` itself in `cwd`. A `message` is written to the terminal before it
- * starts, where an escape sequence would act, so it is `shown`'s, which writes ESC out.
+ * starts, where an escape sequence would act, so it is `shown`'s, which writes ESC out. Nothing is typed into a terminal
+ * (`sendText`), here or anywhere: a shell would run it, and `cmd.exe` looks for a program in the folder first (class 10).
  */
 export function terminal(options: {
   readonly name: Shown
@@ -132,14 +133,6 @@ export function terminal(options: {
     location: options.location,
     message: options.message,
   })
-}
-
-/**
- * Text typed into a terminal, as if the person typed it and pressed Enter. The shell and the terminal's screen read it,
- * where an escape sequence would act, so it is `shown`'s, which writes ESC out and puts it on one line.
- */
-export function send(terminal: vscode.Terminal, text: Shown) {
-  terminal.sendText(text)
 }
 
 export function outputChannel(name: Shown) {

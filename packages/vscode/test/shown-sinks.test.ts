@@ -86,8 +86,9 @@ const hidden = new Set([
   "TextDocumentContentProvider.provideTextDocumentContent",
   // Types whose text VS Code uses to find or name a thing, not to show it: a resource's URI, and the documents, tabs,
   // icons and colours it made and Orbit hands back. Each of their members that takes text is in `exempt` below, with its
-  // reason, and a row fails when VS Code declares another. A terminal is not one of them: what `sendText` types into it
-  // reaches the shell and the screen, so only ui.ts's `send` calls it (review round 9).
+  // reason, and a row fails when VS Code declares another. A terminal is not one of them (review round 9): what
+  // `sendText` types into it reaches the shell and the screen, so the guard finds it in every file, and ui.ts does not
+  // call it either, since the extension types no command into a shell (class 10, manifest.test.ts).
   "Uri",
   "TextDocument",
   "Tab",
@@ -131,7 +132,7 @@ const uiHidden = new Set([
 // Each row is a file of its own beside the extension's, read with the same types.
 const prelude = `import vscode from "vscode"
 import { noticeText, shown, shownMessage } from "../src/notify.js"
-import { changes, choose, diff, dialog, document, environment, fail, inform, input, keep, line, outputChannel, panel, panelTitle, pick, pickMany, post, run, send, setContext, statusItem, statusText, statusTooltip, terminal, trees, treeText, viewDescription, warn } from "../src/ui.js"
+import { changes, choose, diff, dialog, document, environment, fail, inform, input, keep, line, outputChannel, panel, panelTitle, pick, pickMany, post, run, setContext, statusItem, statusText, statusTooltip, terminal, trees, treeText, viewDescription, warn } from "../src/ui.js"
 declare const text: string, a: string, id: string, program: string
 declare const status: vscode.StatusBarItem
 declare const item: vscode.TreeItem
@@ -167,6 +168,8 @@ const rows: ReadonlyArray<{ name: string; source: string; found: ReadonlyArray<s
     found: ["call:showQuickPick"],
   },
   { name: "an input box", source: "vscode.window.showInputBox({ prompt: shown(text) })", found: ["call:showInputBox"] },
+  // No file types into a terminal, written out or not: ui.ts has no wrapper for it either (class 10, manifest.test.ts).
+  { name: "text typed into a terminal", source: "typing.sendText(shown(text))", found: ["call:sendText"] },
   {
     name: "a terminal",
     source: "vscode.window.createTerminal({ name: shown(text), shellPath: program })",
@@ -398,7 +401,6 @@ const rows: ReadonlyArray<{ name: string; source: string; found: ReadonlyArray<s
       'document(shown(text, "lines"), "markdown")',
       "terminal({ name: shown(text), shellPath: program, cwd: a, env: { PWD: a } }).show()",
       "terminal({ name: shown(text), shellPath: program, cwd: a, env: {}, message: shown(text) })",
-      "send(typing, shown(text))",
       "line(outputChannel(shown(text)), shown(text))",
       'const made = statusItem(100, shown("Orbit"), "orbit.open")',
       "statusText(made, shown(text))",
@@ -463,7 +465,6 @@ const typecheck: ReadonlyArray<{ name: string; source: string; refused: boolean 
     source: 'const said = shownMessage({ type: "title", title: a })\npost(panelled.webview, { ...said, title: text })',
     refused: true,
   },
-  { name: "raw text typed into a terminal", source: "send(typing, text)", refused: true },
   { name: "a diff's raw title", source: "diff(uri, uri, text, 1)", refused: true },
   { name: "a changes view's raw title", source: "changes(text, [])", refused: true },
   { name: "a command named by a value", source: "run(id)", refused: true },
@@ -1354,7 +1355,6 @@ test("the guard finds every sink ui.ts wraps", () => {
       "call:openTextDocument",
       "call:postMessage",
       "call:registerFileSystemProvider",
-      "call:sendText",
       "call:showErrorMessage",
       "call:showInformationMessage",
       "call:showInputBox",
@@ -1512,7 +1512,6 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
     hideFromUser: raw,
   }
   wrappers.terminal(opening)
-  wrappers.send(some(), said("typed"))
   await wrappers.document(shown(`document\n${raw}`, "lines"), "markdown")
   wrappers.line(wrappers.outputChannel(said("channel")), shown(`line\n${raw}`, "lines"))
   const status = wrappers.statusItem(100, said("status"), "orbit.open")

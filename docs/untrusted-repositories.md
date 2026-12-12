@@ -3739,8 +3739,9 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   `packages/vscode/src/ui.ts`, hands text to VS Code, and each of its functions takes only a brand where VS Code shows
   the text: notifications and their buttons, modal dialogs (message, detail and buttons), quick picks (each item's
   label, description, detail and buttons' tooltips, the title and placeholder), input boxes (title, prompt,
-  placeholder, value and a validation's answer), the document beside the chat, terminal names and messages and text
-  typed into a terminal (`send`, the only caller of `Terminal.sendText`), the output
+  placeholder, value and a validation's answer), the document beside the chat, terminal names and messages (nothing is
+  typed into a terminal: the guard finds `Terminal.sendText` in every file, and class 10 keeps it out of `ui.ts`), the
+  output
   channel's name and lines, the status bar items' name, text and tooltip, the chat tab's title and the side bar's
   description, the webview's page (made in `ui.ts` from the extension's own files) and every post to it, editor tab
   titles (`vscode.diff`, `vscode.changes`) and every other command, the Runs views' description and message and their
