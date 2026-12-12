@@ -719,6 +719,14 @@ describe("SessionOutput.compile", () => {
   ])(
     "ends the check of %s",
     async (_name, schema) => {
+      // The same check on this thread, so coverage sees the line that names the cycle (a child's run is not counted).
+      // Following a reference recurses and does not loop, so a regression here fails or overflows the stack; the child
+      // below is what bounds the time. Mutation: no failure for a schema that refers to itself.
+      expect(
+        compiled(schema)
+          .validate({ a: 1 })
+          .map((failure) => failure.reason),
+      ).toEqual(["is checked by a schema that refers to itself without reading any of the answer"])
       const script = `
       import { SessionOutput } from ${JSON.stringify(path.join(import.meta.dir, "../src/session/output.ts").replaceAll("\\", "/"))}
       const result = SessionOutput.compile(${JSON.stringify(schema)})
