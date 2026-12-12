@@ -29,8 +29,8 @@ export const DEFAULT_TIMEOUT_SECONDS = 30
 export const MAX_TIMEOUT_SECONDS = 120
 export const MAX_URL_LENGTH = 2000
 export const MAX_REDIRECTS = 10
-export const CACHE_TTL_MS = 15 * 60 * 1000
-export const CACHE_MAX_BYTES = 50 * 1024 * 1024
+export const CACHE_TTL_MS = WebFetchCache.TTL_MS
+export const CACHE_MAX_BYTES = WebFetchCache.MAX_BYTES
 
 export const description = `Fetch a web page and answer a question about it. Give the complete URL and a prompt that says exactly what to extract; a small model reads the page and returns only its answer, so the page itself does not fill your context. HTML is converted to Markdown before it is read.
 
@@ -103,17 +103,20 @@ export const Plugin = {
     const tools = yield* Tool.Service
     const config = yield* Config.Service
     const sideQuery = yield* SideQuery.Service
-    // Shared by the sessions of this Location. It holds page content only.
-    const cache = WebFetchCache.make({ ttl: CACHE_TTL_MS, maxBytes: CACHE_MAX_BYTES })
+    // One for the server process, shared by every Location's sessions. It holds page content only.
+    const cache = yield* WebFetchCache.Service
 
     // One request of the chain. The host is checked after the permission for it, and the request connects to the
     // addresses that were checked and not to the name, which would be resolved again. Redirects are never followed by
-    // the client: the loop below decides about each one.
+    // the client: the loop below decides about each one. The answer carries `local`, whether the check let loopback and
+    // private addresses through.
     const send = Effect.fnUntraced(function* (url: URL, userAgent: string) {
       // Through a configured proxy the request is for the name, which the proxy resolves (the owner's exception to the
-      // checked-address rule); every other request is checked and pinned.
+      // checked-address rule); every other request is checked and pinned. A proxied request is not checked, so it is not
+      // local: the proxy is the same for every Location, which would all reach the same page through it.
       const proxy = WebPin.proxyFor(url)
-      const places = WebPin.targets(url, proxy ? [] : yield* tools.resolveWeb(url.hostname))
+      const checked = proxy ? { connect: [], local: false } : yield* tools.resolveWeb(url.hostname)
+      const places = WebPin.targets(url, checked.connect)
       const attempt = (index: number): Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError> => {
         const place = places[index]
         const request = HttpClientRequest.get(place.url.href).pipe(
@@ -134,15 +137,17 @@ export const Plugin = {
           ),
         )
       }
-      return yield* attempt(0)
+      return { response: yield* attempt(0), local: checked.local }
     })
 
     // The Cloudflare challenge retry applies to each request of the chain. It is sent again to the name, which is checked
     // and resolved again for it.
     const hop = (url: URL) =>
       send(url, orbitUserAgent).pipe(
-        Effect.flatMap((response) =>
-          isCloudflareChallenge(response) ? send(url, "orbit") : Effect.succeed(response),
+        Effect.flatMap((first) =>
+          isCloudflareChallenge(first.response)
+            ? send(url, "orbit").pipe(Effect.map((retry) => ({ ...retry, local: first.local || retry.local })))
+            : Effect.succeed(first),
         ),
       )
 
@@ -206,30 +211,38 @@ export const Plugin = {
               })
 
               // Only after the permission above: a hit must not skip it. It also asks about each hop the page was reached
-              // through, in order, so a rule written for a hop applies to a cached page as to a live one.
+              // through, in order, so a rule written for a hop applies to a cached page as to a live one. A page whose
+              // chain was checked with local servers allowed is a miss where they are not allowed now, so the address
+              // guard decides about it again.
               const key = web.metadata.url
-              const cached = yield* cache.get(key)
+              const stored = yield* cache.get(key)
+              const cached = stored?.local && !(yield* tools.webAllowsLocal()) ? undefined : stored
               if (cached) for (const item of cached.hops) yield* assertHop(item.from, item.to, item.status)
 
               const follow = (
                 url: URL,
                 hops: ReadonlyArray<WebFetchCache.Hop>,
+                local: boolean,
               ): Effect.Effect<
                 | {
                     readonly response: HttpClientResponse.HttpClientResponse
                     readonly url: URL
                     readonly hops: ReadonlyArray<WebFetchCache.Hop>
+                    readonly local: boolean
                   }
                 | { readonly redirect: { readonly from: URL; readonly to: URL; readonly status: number } },
                 unknown
               > =>
                 Effect.gen(function* () {
-                  const response = yield* timed(hop(url))
+                  const sent = yield* timed(hop(url))
+                  const response = sent.response
+                  // Local when any request of the chain so far was checked with local servers allowed.
+                  const chainLocal = local || sent.local
                   if (!REDIRECT_STATUSES.has(response.status)) {
                     // Named by the URL that was asked for: the request itself went to an address.
                     if (response.status < 200 || response.status >= 300)
                       return yield* Effect.fail(new Error(`Request failed with status ${response.status} (GET ${url.href})`))
-                    return { response, url, hops }
+                    return { response, url, hops, local: chainLocal }
                   }
                   // Only the headers of a redirect matter: its body is released without being read.
                   yield* timed(Stream.runDrain(Stream.take(response.stream, 0))).pipe(Effect.ignore)
@@ -248,13 +261,17 @@ export const Plugin = {
                       }),
                     )
                   yield* assertHop(url.href, next.href, response.status)
-                  return yield* follow(next, [...hops, { from: url.href, to: next.href, status: response.status }])
+                  return yield* follow(
+                    next,
+                    [...hops, { from: url.href, to: next.href, status: response.status }],
+                    chainLocal,
+                  )
                 })
 
               const fetched = cached
                 ? { contentType: cached.contentType, output: cached.content, finalUrl: cached.finalUrl }
                 : yield* Effect.gen(function* () {
-                    const chain = yield* follow(start, [])
+                    const chain = yield* follow(start, [], false)
                     if ("redirect" in chain) return chain
                     const contentType = chain.response.headers["content-type"] || ""
                     const mime = mimeFrom(contentType)
@@ -280,6 +297,7 @@ export const Plugin = {
                       content: output,
                       bytes: body.byteLength,
                       hops: chain.hops,
+                      local: chain.local,
                     })
                     return { contentType, output, finalUrl: chain.url.href }
                   })

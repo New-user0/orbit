@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Schema } from "effect"
+import { Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { MAX_MARKDOWN_BYTES } from "../src/tool/html-markdown"
@@ -14,6 +14,7 @@ import { SideQuery } from "@orbit/core/side-query"
 import { Document, Info } from "@orbit/schema/config"
 import { Tool } from "@orbit/core/tool"
 import { WebFetchTool } from "@orbit/core/tool/plugin/webfetch"
+import { WebFetchCache } from "../src/tool/webfetch-cache"
 import { proxyFor } from "../src/tool/web-pin"
 import { makeLocationNode, Node } from "@orbit/util/effect/app-node"
 import { Image } from "@orbit/core/image"
@@ -40,7 +41,7 @@ const withLookup = Effect.gen(function* () {
 const webFetchToolNode = makeLocationNode({
   name: "test/webfetch-tool-plugin",
   layer: Layer.effectDiscard(withLookup.pipe(Effect.andThen(registerToolPlugin(WebFetchTool.Plugin)))),
-  deps: [Tool.node, Permission.node, LayerNodePlatform.httpClient, Config.node, SideQuery.node],
+  deps: [Tool.node, Permission.node, LayerNodePlatform.httpClient, Config.node, SideQuery.node, WebFetchCache.node],
 })
 
 // The side query is the model boundary: it records what the tool sent and answers with the page itself unless a test
@@ -1852,9 +1853,102 @@ describe("WebFetchTool cache", () => {
       expect(requests).toHaveLength(3)
     }),
   )
+
+  // Forced: local servers are turned off while the check's lookup is held. The check began with them allowed, so it lets
+  // the loopback answer through, and the entry must say so even though the setting is off by the time the check ends.
+  it.effect("tags the entry with the setting the check began with, when local servers are turned off during its lookup", () =>
+    Effect.gen(function* () {
+      reset()
+      addresses = { "example.com": ["127.0.0.1"] }
+      route({ "example.com/l": () => text("local page") })
+      const looking = yield* Deferred.make<void>()
+      const held = yield* Deferred.make<void>()
+      let hold = true
+      const registry = yield* Tool.Service
+      yield* registry.transform((editor) =>
+        editor.web({
+          lookup: async (name) => {
+            if (hold) {
+              hold = false
+              Deferred.doneUnsafe(looking, Effect.void)
+              await Effect.runPromise(Deferred.await(held))
+            }
+            return lookup(name)
+          },
+        }),
+      )
+      const input = { url: "https://example.com/l", prompt: "q" } as const
+
+      yield* setLocal(registry, true)
+      const fiber = yield* run(registry, input).pipe(Effect.forkChild)
+      yield* Deferred.await(looking)
+      yield* setLocal(registry, false)
+      yield* Deferred.succeed(held, undefined)
+      expect(yield* Fiber.join(fiber)).toMatchObject({ status: "completed", content: [{ type: "text", text: "local page" }] })
+      expect(requests).toHaveLength(1)
+
+      expect(yield* run(registry, input)).toMatchObject({ status: "error", error: { type: "webfetch.refused" } })
+      expect(requests).toHaveLength(1)
+    }),
+  )
+
+  // Forced: the site answers the first request with a challenge and turns local servers off before it answers, so the
+  // retry of that hop is checked with them refused while the first request was checked with them allowed. The page counts
+  // as local because one request of its chain was.
+  it.effect("tags the entry local when only the first request of a challenge retry was checked with local servers allowed", () =>
+    Effect.gen(function* () {
+      reset()
+      const registry = yield* Tool.Service
+      const scope = yield* Effect.scope
+      let count = 0
+      respond = () =>
+        ++count === 1
+          ? setLocal(registry, false).pipe(
+              Effect.provideService(Scope.Scope, scope),
+              Effect.as(new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } })),
+            )
+          : Effect.succeed(text("retried page"))
+      const input = { url: "https://example.com/c", prompt: "q" } as const
+
+      yield* setLocal(registry, true)
+      expect(yield* run(registry, input)).toMatchObject({ status: "completed", content: [{ type: "text", text: "retried page" }] })
+      expect(requests).toHaveLength(2)
+
+      // Local servers are still refused, so the page is fetched again instead of served from the cache.
+      expect((yield* run(registry, input)).status).toBe("completed")
+      expect(requests).toHaveLength(3)
+    }),
+  )
+
+  // Forced: the first hop goes to a loopback address while local servers are allowed, and they are turned off before it
+  // answers with a redirect to a public host. The last hop is not local, but the chain is, so the page is not served once
+  // local servers are refused: the next call fetches again and the guard refuses its first hop.
+  it.effect("tags the entry local when an earlier hop of the chain was checked with local servers allowed", () =>
+    Effect.gen(function* () {
+      reset()
+      addresses = { "example.com": ["127.0.0.1"] }
+      const registry = yield* Tool.Service
+      const scope = yield* Effect.scope
+      respond = (request) =>
+        (request.headers.host ?? new URL(request.url).host) === "example.com"
+          ? setLocal(registry, false).pipe(
+              Effect.provideService(Scope.Scope, scope),
+              Effect.as(redirect(301, "https://www.example.com/a")),
+            )
+          : Effect.succeed(text("public page"))
+      const input = { url: "https://example.com/a", prompt: "q" } as const
+
+      yield* setLocal(registry, true)
+      expect(yield* run(registry, input)).toMatchObject({ status: "completed", content: [{ type: "text", text: "public page" }] })
+      expect(requests).toHaveLength(2)
+
+      expect(yield* run(registry, input)).toMatchObject({ status: "error", error: { type: "webfetch.refused" } })
+      expect(requests).toHaveLength(2)
+    }),
+  )
 })
 
-const markdown = (body: string, type = "text/markdown; charset=utf-8") =>
+const markdown =(body: string, type = "text/markdown; charset=utf-8") =>
   new Response(body, { headers: { "content-type": type } })
 const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } })
 const textOf = (settled: { readonly content?: ReadonlyArray<unknown> }) =>
