@@ -463,12 +463,16 @@ In a run from source, `ORBIT_MANAGED_DIR` points the server at another folder (O
 The released `orb` binary ignores that variable: its build replaces the one place that reads it, so no environment
 can move an organization's policy folder (pinned by `packages/cli/test/managed-define.test.ts`); an application that
 embeds the server picks the folder with `ServerOptions.managed.directory`. `orb debug paths managed` prints the one in
-use. Objects merge by key, lists of independent entries (permissions,
-policies, instructions, plugins, restriction lists) concatenate and lose their repeats, and any other value takes the
-later file's: a `command` argument list, a tiered `cost`, a model, and a whole entry of `mcp.servers`, `lsp`,
-`formatter`, `references` and `commands` (each entry is one definition, so a later `url` never keeps an earlier
-`headers` or `oauth`, an LSP `env` never reaches another server, and a `disabled` entry is replaced, not kept). `providers`
-and `agents` merge by key, as across documents, except that a later agent entry that leaves out `disabled` is enabled again. A relative `plugins` path in a drop-in
+use. A drop-in is a file whose name ends in `.json`, in that case, and does not start with a dot, on every platform; a
+`.JSON`, `.jsonc` or dot-file there is skipped and reported. Objects merge by key, lists of independent entries
+(permission rules, policies, instructions, plugins, restriction lists) concatenate, and a list whose entries are all
+strings (instructions, a plugin list of names, the restriction lists) also loses its repeats; permission rules and
+policies keep every entry, since each file's rules are its own (see "Managed rules: deny, then ask, then allow"). Any
+other value takes the later file's: a `command` argument list, a tiered `cost`, a model, and a whole entry of
+`mcp.servers`, `lsp`, `formatter`, `references` and `commands` (each entry is one definition, so a later `url` never
+keeps an earlier `headers` or `oauth`, an LSP `env` never reaches another server, and a `disabled` entry is replaced,
+not kept). `providers` and `agents` merge by key, as across documents, except that a later agent entry that leaves out
+`disabled` replaces a disabled one whole. A relative `plugins` path in a drop-in
 resolves against the managed folder, not `managed-settings.d`; a `{file:}` variable resolves against the file that
 holds it. The merged settings load as a `managed` scope document that outranks every other scope, and the file watcher reloads them
 while the server runs. A `managed` block in these files holds restrictions (`organization`, `mcp`, `plugins`,
@@ -477,8 +481,10 @@ never creates the folder, and a folder created after the server starts is read o
 
 A file or an entry that does not decode is skipped on its own and never drops what its siblings say, and a key that
 Orbit does not know, at any depth of the native settings (`sandbox.enabeld`, a server's `disable`, an agent's `permisions`), is
-reported instead of ignored. The legacy top-level spellings (`agent`, `provider`, `permission` and the rest) are not
-checked, and neither is a key that another variant of the same value knows (`headers` on a local server). `orb doctor` lists
+reported instead of ignored. The legacy top-level spellings (`agent`, `attachment`, `provider`, `permission` and the
+rest) and the legacy servers under `mcp.<name>` are checked through the legacy shapes they are read with, and a value
+whose `type` names one variant is checked against that variant alone, so `headers` on a local server is reported
+(`managed-settings.test.ts`, "unknown keys at every depth"). `orb doctor` lists
 the managed files by name and each problem it found. The permission rules and restrictions go to the policy service,
 which enforces them (see "Managed permission rules, hook limits and the bypass switch are enforced").
 
@@ -491,7 +497,7 @@ which enforces them (see "Managed permission rules, hook limits and the bypass s
 
 Managed settings now take effect. Permission checks end in a managed layer that runs in core after the plugin hooks, so
 no plugin can override it. In order of precedence: a configured deny (from the agent's rules, any non-managed config
-document or the session's rules) first, then the last managed rule that matches each resource, then plugin hooks, then
+document or the session's rules) first, then the managed rules (see "Managed rules: deny, then ask, then allow"), then plugin hooks, then
 an ask that a configured rule wrote, then grants and config allows, then the default ask (see "Deny and ask rules hold
 across documents, sessions and saved approvals" under Permissions). A managed deny blocks with "Blocked by <organization>'s managed settings" (without the name when
 `managed.organization` is unset); a managed `ask` downgrades a config allow, a grant or a hook allow; a managed `allow`
@@ -4677,6 +4683,47 @@ call is decided as it was (the generated differential and round 3's rows in test
 **Affects:** documents that kept a v1 `permission` object inside the v2 `agents` map.
 
 **What to do:** Nothing; consider moving the rules to `permissions`.
+
+### Managed rules: deny, then ask, then allow
+
+Each managed settings file's `permissions`, and its `agents.<name>.permissions`, are now read on their own, in the
+array or the `{ allow, ask, deny }` form, before the files merge, and each keeps the syntax it is written in: a native
+`Read(~/.ssh/*)` or `Bash(git push:*)` in a managed file is matched as the same rule in your own document is. Before, a
+managed file's native rule was matched as a legacy pattern, so `Bash(echo held:*)` denied nothing
+(`permission/managed-precedence.test.ts`, "the base file's native deny of ~/.ssh/* alone refuses it" and "a managed
+native deny is the person's native deny"; `config/permission-lists.test.ts`, "managed drop-in (E36 to E42)").
+
+The managed files then decide together: a deny from any file wins, then an ask, then an allow, whatever order the files
+are read in. Before, the last managed rule that matched decided, so a drop-in's `Read *` allow undid the base file's
+`Read ~/.ssh/*` deny, and a drop-in's `Bash git *` allow undid a `Bash *` ask (M1 to M4 and M6 in the same test file,
+for agents too). Inside one file written as an array, the last rule that matches still speaks, as in any array ("inside
+one legacy managed file the last rule that matches speaks"). A managed deny of a whole tool now also hides that tool when
+a later file allows it ("a base deny of every Bash call hides the tool against a drop-in's allow"). A drop-in added
+while the server runs applies from the next check (test 13 in the same file).
+
+Other managed settings changes:
+- A drop-in is a name that ends in `.json`, in that case, and does not start with a dot, on every platform. A
+  `.JSON`, `.jsonc` or dot-file drop-in is skipped and reported; before, a dot-file was merged everywhere and a `.JSON`
+  file was merged on Windows and macOS (`managed-settings.test.ts`, "skips and reports a dot-file, a .JSON and a .jsonc
+  drop-in, on every platform").
+- `managed-settings.json` is opened by that exact name. When it is not found and that name is a link to a missing file,
+  it is reported; a link in another case is that file only where the file system opens it by the exact name ("a broken
+  link in another case is the base file only where the exact name opens it").
+- A later agent entry that leaves out `disabled` replaces a disabled entry whole: none of the disabled entry's keys,
+  rules or system text survive ("an agent that leaves out disabled comes back, and keeps nothing of the disabled entry"
+  and "M7: a re-enabled managed agent keeps nothing of its disabled entry").
+- The unknown-key report covers the legacy top-level keys and the legacy `mcp.<name>` servers, and a key that only
+  another variant knows, such as `headers` on a local server ("unknown keys at every depth").
+- `managed.organization` is stored with its control and format characters written out, so "Blocked by <organization>'s
+  managed settings" cannot move the cursor, set the window title or reorder text ("M8: the organization name reaches
+  the block message written out").
+
+**Affects:** organizations whose managed files allow in a later file what an earlier file denies or asks about, use the
+`{ allow, ask, deny }` form, ship drop-ins named `.JSON` or starting with a dot, or bring back a disabled agent in a
+later file.
+
+**What to do:** Check that no managed file relies on a later allow undoing an earlier deny or ask; remove the deny or
+ask instead. Rename a drop-in to end in `.json`. Give a re-enabled agent every key it needs in the file that enables it.
 
 ### A config document's problems are logged once
 
