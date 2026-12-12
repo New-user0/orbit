@@ -780,6 +780,19 @@ describe("SessionOutput.execute", () => {
       : undefined
   }
 
+  // Unless a test gives another, the product checks a costly schema in a Worker started by WorkerDeadline.run with 10
+  // seconds (D2), the time its "within 10 seconds" rejection names. Mutation: another deadline.
+  test("gives a costly check 10 seconds in a Worker by default", () => {
+    const check = Effect.runSync(
+      Effect.gen(function* () {
+        return yield* SessionOutput.Service
+      }),
+    )
+
+    expect(check.deadline).toBe(10_000)
+    expect(check.run).toBe(WorkerDeadline.run)
+  })
+
   // A costly schema is checked in the Worker of output-worker.ts, which gives the inline validator's answer. Mutation:
   // post an empty failure list from the Worker (the wrong word is accepted).
   test("checks a costly schema in a Worker and gets the inline answer", async () => {

@@ -8,7 +8,7 @@
 //
 // Mutations: map Exited and Malformed to success (the exit, throw and malformed rows succeed); drop terminate() from the
 // release (the malformed, control and endless Workers never close, and their `terminated` never resolves).
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import path from "node:path"
 import { Effect, Exit, Option, Schema } from "effect"
 
@@ -115,4 +115,38 @@ test("fails as Timeout when the Worker never says it has started", async () => {
     started: 0,
     stopped: "terminated",
   })
+}, 60_000)
+
+// The deadline starts again at "started", so a slow start is not charged to the work: a start that takes 60% of the
+// deadline and a check that takes 60% more both pass, though together they take longer than one deadline. The clock is
+// moved by hand and the Worker waits on a shared gate for each step, so no wait depends on real time. Mutation: keep the
+// first clock running after "started" (the run fails as Timeout).
+test("starts the deadline again once the Worker says it has started", async () => {
+  expect(typeof helper.run).toBe("function")
+  const run = helper.run as Run
+  const deadline = 1_000
+  const gate = new Int32Array(new SharedArrayBuffer(8))
+  const started = Promise.withResolvers<void>()
+  const open = (slot: number) => {
+    Atomics.store(gate, slot, 1)
+    Atomics.notify(gate, slot)
+  }
+  jest.useFakeTimers()
+  const exit = await (async () => {
+    const result = Effect.runPromiseExit(
+      run(
+        fixture("gated"),
+        { gate },
+        { deadline, decode: Schema.decodeUnknownOption(Reply), onStarted: started.resolve },
+      ),
+    )
+    jest.advanceTimersByTime(deadline * 0.6)
+    open(0)
+    await started.promise
+    jest.advanceTimersByTime(deadline * 0.6)
+    open(1)
+    return result
+  })().finally(() => jest.useRealTimers())
+
+  expect(Exit.getSuccess(exit)).toEqual(Option.some({ failures: [] }))
 }, 60_000)
