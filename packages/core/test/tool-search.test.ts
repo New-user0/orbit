@@ -1737,4 +1737,44 @@ describe("sweep-m6-b-grep", () => {
         )
       }),
     )
+
+  // D9 and D10 together: a file's rows wait for its `end` record, which says whether the file was binary, so rows whose
+  // file never ends are not shown. ripgrep's run ends without one here (its `end` records are dropped), so the rows it
+  // wrote could not be read, and the call says so rather than "No matches found". Mutation: drop held rows silently at
+  // the end of the run.
+  it.live("T10: rows whose file never ends are not shown, and count as unreadable", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "a.txt": "needle a\n", "b.txt": "needle b\n" })
+      const unended = environmentWith({
+        spawn: (command, host) =>
+          Effect.gen(function* () {
+            const handle = yield* host.spawner.spawn(command)
+            if (!isRipgrep(command)) return handle
+            const stdout = handle.stdout.pipe(
+              Stream.decodeText,
+              Stream.splitLines,
+              Stream.filter((line) => !line.startsWith('{"type":"end"')),
+              Stream.map((line) => `${line}\n`),
+              Stream.encodeText,
+            )
+            return ChildProcessSpawner.makeHandle({ ...handle, stdout, all: stdout })
+          }),
+      })
+      yield* withTools(
+        tmp.path,
+        (registry) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+            expect(result.status).toBe("error")
+            expect(text(result)).toMatch(/could not be read/)
+            expect(JSON.stringify(result)).not.toContain("needle a")
+          }),
+        undefined,
+        true,
+        [],
+        [unended],
+      )
+    }),
+  )
 })

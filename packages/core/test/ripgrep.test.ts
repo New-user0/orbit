@@ -474,3 +474,103 @@ describe("Ripgrep: a thread failure", () => {
       }),
     )
 })
+
+// sweep-m6-b-grep (D5, D6), adapter rows with a wrapped spawner, as above. Only a ripgrep that wrote nothing is run again
+// with one thread: rows already handed to the caller are never handed over twice. And ripgrep's output is read up to
+// `Ripgrep.MAX_OUTPUT_BYTES` and no further, in whole lines: the caller is told, and the search answers without waiting
+// for a ripgrep that would go on writing. Mutations: retry a thread failure after rows were read (two starts); read past
+// the bound (the search waits for an exit that never comes); leave the caller untold.
+describe("Ripgrep: what a search reads", () => {
+  const live = testEffect(Layer.empty)
+  const handle = (input: {
+    readonly stdout: Stream.Stream<Uint8Array>
+    readonly stderr?: string
+    readonly exitCode: Effect.Effect<ChildProcessSpawner.ExitCode>
+  }) =>
+    ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(1),
+      exitCode: input.exitCode,
+      isRunning: Effect.succeed(false),
+      kill: () => Effect.void,
+      stdin: Sink.drain,
+      stdout: input.stdout,
+      stderr: input.stderr === undefined ? Stream.empty : Stream.make(new TextEncoder().encode(input.stderr)),
+      all: input.stdout,
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+      unref: Effect.succeed(Effect.void),
+    })
+  /** Runs `search` on a ripgrep whose every start answers `answer`, and records the arguments of each start. */
+  const withSpawner = <A, E>(
+    answer: () => ChildProcessSpawner.ChildProcessHandle,
+    search: (ripgrep: Ripgrep.Interface) => Effect.Effect<A, E>,
+  ) =>
+    Effect.gen(function* () {
+      const starts: string[][] = []
+      const environment = Layer.effect(
+        Environment.Service,
+        Effect.gen(function* () {
+          const host = yield* Environment.Service
+          return Environment.Service.of({
+            ...host,
+            spawner: ChildProcessSpawner.make((command) =>
+              Effect.sync(() => {
+                if (command._tag === "StandardCommand") starts.push([...command.args])
+                return answer()
+              }),
+            ),
+          })
+        }),
+      ).pipe(Layer.provide(hostEnvironmentLayer))
+      const result = yield* Ripgrep.Service.use(search).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(Ripgrep.node, [
+            Location.node.replace(tempLocationLayer),
+            Environment.node.replace(environment),
+          ]),
+        ),
+      )
+      return { starts, result }
+    })
+
+  live.live("a thread failure after rows were read is not run again", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const run = yield* withSpawner(
+        () =>
+          handle({
+            stdout: Stream.make(new TextEncoder().encode("a.txt\n")),
+            stderr: "rg: failed to spawn thread: Resource temporarily unavailable (os error 11) EAGAIN\n",
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(2)),
+          }),
+        (ripgrep) => ripgrep.files({ cwd: tmp.path, pattern: "needle" }),
+      )
+      expect(run.starts).toHaveLength(1)
+      expect(run.result).toEqual([RelativePath.make("a.txt")])
+    }),
+  )
+
+  live.live("output past the bound is not read, and the caller is told", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      // Lines of 1,000 bytes in chunks of 1 MiB, one chunk more than the bound, from a ripgrep that never exits.
+      const line = `${"x".repeat(995)}.txt\n`
+      const perChunk = Math.floor((1024 * 1024) / line.length)
+      const chunks = Ripgrep.MAX_OUTPUT_BYTES / (1024 * 1024) + 1
+      const chunk = new TextEncoder().encode(line.repeat(perChunk))
+      let capped = 0
+      const run = yield* withSpawner(
+        () =>
+          handle({
+            stdout: Stream.fromIterable(Array.from({ length: chunks }, () => chunk)),
+            exitCode: Effect.never,
+          }),
+        (ripgrep) =>
+          ripgrep.files({ cwd: tmp.path, pattern: "needle", onCapped: () => Effect.sync(() => void capped++) }),
+      ).pipe(Effect.timeout("20 seconds"))
+      expect(capped).toBe(1)
+      expect(run.result.length).toBe(Math.floor(Ripgrep.MAX_OUTPUT_BYTES / line.length))
+      expect(run.result.every((file) => file === line.trimEnd())).toBe(true)
+    }),
+  )
+})
