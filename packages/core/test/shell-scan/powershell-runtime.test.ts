@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { ShellScan } from "../../src/shell/scan.js"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const pwsh = process.env.SHELL_SCAN_PWSH ?? Bun.which("pwsh")
 
@@ -345,7 +346,7 @@ test.skipIf(!pwsh)(
       stdin: new Blob([JSON.stringify(fixtures)]),
       stdout: "pipe",
       stderr: "pipe",
-      timeout: 45_000,
+      timeout: CORE_STALL_LIMIT - 10_000,
     })
     const [output, error, code] = await Promise.all([
       new Response(process.stdout).text(),
@@ -399,5 +400,5 @@ test.skipIf(!pwsh)(
     expect(executed).toBeGreaterThan(100)
     expect(failures).toEqual([])
   },
-  60_000,
+  CORE_STALL_LIMIT,
 )

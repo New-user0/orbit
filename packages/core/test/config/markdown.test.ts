@@ -12,6 +12,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { scriptedMarkdown } from "../fixture/front-matter"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
 
@@ -96,7 +97,7 @@ describe("ConfigMarkdown", () => {
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 60_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(timer)
     expect(code).toBe(0)
@@ -108,7 +109,7 @@ describe("ConfigMarkdown", () => {
     const rows = report.filter((item) => item.name.startsWith("parseOption"))
     expect(rows).toHaveLength(17)
     expect(rows.filter((item) => item.hostile >= item.control * 4 + 250)).toEqual([])
-  }, 90_000)
+  }, CORE_STALL_LIMIT)
 
   // `read` finds and reads the block as gray-matter 4 did with the JavaScript engine refused, so every reader keeps the
   // data and the text it had. Each generated file is read both ways, with and without the indicator retry.

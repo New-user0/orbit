@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // trust-first: every door that starts work stops in a folder that is not trusted, whatever the folder holds, before it
 // reads anything the folder supplies or asks a model anything. The reference's headless door that skips its dialog
@@ -62,6 +63,8 @@ const ollama = Bun.serve({
 })
 // Real, because the server names a folder by its real path and the refusals print it.
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-trust-first-")))
+// The exported session's ID, in the shape an import accepts: the prefix, twelve hex digits, then fourteen base62.
+const exported = "ses_0123456789abTrustFirstDoor"
 
 beforeAll(async () => {
   await Bun.write(
@@ -93,7 +96,7 @@ async function clone(name: string) {
     path.join(directory, "session.json"),
     JSON.stringify({
       info: {
-        id: `ses_trust_first_${name.replace(/\W+/g, "_")}`,
+        id: exported,
         projectID: "global",
         cost: 0,
         tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
@@ -112,7 +115,7 @@ async function orb(directory: string, args: string[]) {
     cwd: path.join(import.meta.dir, ".."),
     env: isolatedEnv(root, {
       USERPROFILE: root,
-      PWD: directory,
+      ORBIT_DEV_DIRECTORY: directory,
       ORBIT_TRUST_PROJECT: undefined,
       ORBIT_CONFIG: undefined,
       ORBIT_CONFIG_CONTENT: undefined,
@@ -157,7 +160,7 @@ const doors = [
     "orb session import",
     (folder: string) => ["session", "import", path.join(folder, "session.json")],
     () => ["--standalone"],
-    "Imported session: ses_trust_first_",
+    `Imported session: ${exported}`,
   ],
 ] as const
 
@@ -187,12 +190,11 @@ test.each(doors)(
     expect(trusted.stdout + trusted.stderr).not.toContain("is not trusted")
     expect(trusted.stdout).toContain(done)
   },
-  180_000,
+  CLI_STALL_LIMIT,
 )
 
-// A probe lists the models of the folder it asked about and starts its session in, which the shell names in PWD, not of
-// the folder the process happens to run in (class 3). Here the process runs in the package folder, which names no
-// provider, and only the probed folder's own config names `clone`.
+// A probe lists the models of the folder it asked about and starts its session in (class 3). The source run is started
+// in the package folder, which names no provider, and works in the probed folder, whose own config alone names `clone`.
 test("orb doctor --probe lists the models of the folder it asked about, not of the process's folder", async () => {
   const folder = await clone("doctor-folder")
   await Bun.write(
@@ -217,7 +219,7 @@ test("orb doctor --probe lists the models of the folder it asked about, not of t
   )
   const probed = await orb(folder, ["doctor", "--probe", "--trust", "--standalone"])
   expect(probed.stdout).toContain("clone/clone-model")
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // The flow commands that read the run store open a file the clone can ship with any run in it, so they wait for the
 // folder to be trusted too, and do not touch the folder's .git before then (FU-M4-202).
@@ -244,11 +246,11 @@ test.each(readers)(
     expect(refused.stderr).not.toContain("CLONE-STORE")
     expect(refused.stderr).not.toMatch(/not a database|SQLITE/i)
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 test("orb flow ls lists the runs of a trusted folder: the control for the readers above", async () => {
   const folder = await clone("reader-control")
   const listed = await orb(folder, ["flow", "ls", "--standalone", "--trust"])
   expect({ code: listed.code, stderr: listed.stderr }).toEqual({ code: 0, stderr: "" })
-}, 120_000)
+}, CLI_STALL_LIMIT)

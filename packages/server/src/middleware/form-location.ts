@@ -2,6 +2,7 @@ import { Instance } from "@orbit/core/instance/service"
 import { LocationServiceMap } from "@orbit/core/location-services"
 import { Session } from "@orbit/core/session"
 import { InvalidRequestError, SessionNotFoundError } from "@orbit/protocol/errors"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Effect, Layer } from "effect"
 import { HttpRouter, HttpServerRequest } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
@@ -20,6 +21,7 @@ export const formLocationLayer = Layer.effect(
     const sessions = yield* Session.Service
     const instances = yield* Instance.Service
     const locations = yield* LocationServiceMap.Service
+    const fs = yield* FSUtil.Service
 
     return FormLocationMiddleware.of((effect) =>
       Effect.gen(function* () {
@@ -29,7 +31,7 @@ export const formLocationLayer = Layer.effect(
           // the session row lookup because some MCP elicitations cannot currently be attributed to
           // a real session. Keep this undocumented and remove once elicitations carry session ownership.
           const request = yield* HttpServerRequest.HttpServerRequest
-          return yield* effect.pipe(Effect.provide(locations.get(requestRef(request))))
+          return yield* effect.pipe(Effect.provide(locations.get(yield* requestRef(fs, request))))
         }
 
         const session = yield* sessionInfo(sessions, route.params.sessionID)

@@ -149,7 +149,12 @@ const layer = Layer.effect(
           Effect.forkIn(scope),
           Effect.tap((fiber) => Effect.sync(() => memo.set(session.id, fiber))),
         ))
-      return yield* Fiber.join(running)
+      const snapshot = yield* Fiber.join(running)
+      // Trust can be taken away while the capture runs. Its git has run by now, but what it found goes to no model
+      // request unless the folder is still trusted, and it is not kept for the next read (class 1).
+      if ((yield* trust.trusted()) && (yield* trust.git(directory))) return snapshot
+      memo.delete(session.id)
+      return Instructions.removed
     })
 
     return Service.of({

@@ -1300,7 +1300,7 @@ function App() {
       {
         name: "location.reload",
         title: "Reload configuration",
-        slash: { name: "reload" },
+        slash: { name: "reload", aliases: ["reload-plugins"] },
         run: async () => {
           dialog.clear()
           toast.show({ variant: "info", message: "Reloading configuration…", duration: 30000 })

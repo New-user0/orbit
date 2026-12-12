@@ -10,6 +10,7 @@ import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { Effect, Layer } from "effect"
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { SDK_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
@@ -105,5 +106,5 @@ it.live(
         }),
       ),
     ),
-  30_000,
+  SDK_STALL_LIMIT,
 )

@@ -1,3 +1,4 @@
+import { json } from "@orbit/flow/plain"
 import { EOL } from "os"
 import { Effect } from "effect"
 import { Orbit } from "@orbit/client"
@@ -17,6 +18,6 @@ export default Runtime.handler(
     yield* Effect.promise(() => ConfigOverlay.release())
     const client = Orbit.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
     const entries = yield* Effect.promise(() => client.config.get({ location: { directory: process.cwd() } }))
-    process.stdout.write(JSON.stringify(redactConfig(entries), null, 2) + EOL)
+    process.stdout.write(json(redactConfig(entries)) + EOL)
   }),
 )

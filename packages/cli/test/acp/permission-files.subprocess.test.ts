@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { runProgram } from "../../../core/test/fixture/run-program"
+import { shortName } from "../../../core/test/fixture/short-name"
 import {
   APPROVAL_ROW_LIMIT,
   approval,
@@ -235,12 +235,9 @@ for (const row of defaultRows)
 // `orb acp`, a stream is refused and every other spelling meets the rule; the plain names are the controls (class 4,
 // class 8). Elsewhere these spellings name other files, so the rows run on Windows only.
 const secret = "API_KEY=ADS-SECRET-MARKER"
-const shortName = async (directory: string, name: string) => {
-  const cmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")
-  const listing = (await runProgram([cmd, "/d", "/c", "dir", "/x", "/a", directory])).stdout.toString()
-  const row = listing.split(/\r?\n/).find((line) => line.endsWith(` ${name}`))
-  const short = row?.slice(0, -name.length).trim().split(/\s+/).at(-1)
-  if (short === undefined || !/~\d/.test(short)) throw new Error(`no 8.3 name for ${name} in ${directory}`)
+const requiredShortName = (directory: string, name: string) => {
+  const short = shortName(directory, name)
+  if (short === undefined) throw new Error(`no 8.3 name for ${name} in ${directory}`)
   return short
 }
 const spellingSetup = async (root: string) => {
@@ -270,7 +267,7 @@ const spellingRows = [
     name: "Read of the 8.3 name of .env under a Read deny of *.env is denied",
     tool: "Read",
     permissions: readDeny,
-    args: async (root: string) => ({ file_path: await shortName(path.join(root, "workspace"), ".env") }),
+    args: async (root: string) => ({ file_path: requiredShortName(path.join(root, "workspace"), ".env") }),
     check: async (run: Run) => {
       expect(run.permissions).toHaveLength(0)
       expect(secretSent(run.bodies)).toBe(false)
@@ -292,7 +289,7 @@ const spellingRows = [
     tool: "Read",
     permissions: [{ action: "Read", resource: "*.env", effect: "ask" }] as const,
     reply: "once" as const,
-    args: async (root: string) => ({ file_path: await shortName(path.join(root, "workspace"), ".env") }),
+    args: async (root: string) => ({ file_path: requiredShortName(path.join(root, "workspace"), ".env") }),
     check: async (run: Run) => {
       expect(run.permissions).toHaveLength(1)
       // The file the rule is written for, by its own name.
@@ -421,6 +418,85 @@ if (process.platform === "win32")
             expect(shownAt(run.permissions[0]?.toolCall.locations)).toContain(path.join(run.root, "config"))
             expect(run.permissions).toHaveLength(1)
             expect(await moved(run.root)).toBe(false)
+          },
+        ),
+      APPROVAL_ROW_LIMIT,
+    )
+
+// permissions-3a P19, carried to permissions-17-p1 (coordinator, 11 Dec): a native `Read(…)` deny that the person writes
+// in the object form of `permissions` reaches a real `orb acp` through the native config door and is matched by the path
+// rules (permissions-3a) whatever spelling the call uses: another case (S7), the 8.3 short name (S13, where the volume
+// makes one), a trailing dot or space (S19), the `\\?\` and `\\.\` forms (S31) and a link to the ruled folder (S61). In a
+// trusted folder each is refused before anything is read, and the token never reaches the model; an untrusted folder
+// starts no session at all (the harness checks that). Controls: the canonical path is refused and a file outside the
+// ruled folder is read. On the base the object form does not load, so every trusted row but the outside one reads the
+// token. Mutation: decode the object as a whole, or match a native Read rule with the legacy wildcard.
+const ruled = "secret-folder"
+const token = "NATIVE-ACP-TOKEN-5d2"
+const nativeSetup = async (root: string) => {
+  await Bun.write(path.join(root, "workspace", ruled, "token.txt"), `${token}\n`)
+  await Bun.write(path.join(root, "workspace", "public.txt"), "NATIVE-ACP-PUBLIC\n")
+  await fs.symlink(
+    path.join(root, "workspace", ruled),
+    path.join(root, "workspace", "lnk"),
+    process.platform === "win32" ? "junction" : "dir",
+  )
+}
+// A path as a `//` rule names it: POSIX form from the root, the drive as its lower-case letter, as `rooted` in
+// `core/test/lib/path-rules.ts` writes it.
+const rooted = (place: string) => {
+  const posix = place.replaceAll("\\", "/")
+  const drive = /^([A-Za-z]):\//.exec(posix)
+  return drive ? `//${drive[1]!.toLowerCase()}/${posix.slice(3)}` : `/${posix}`
+}
+const nativeDeny = (root: string) => ({ deny: [`Read(${rooted(path.join(root, "workspace", ruled))}/**)`] })
+const windows = process.platform === "win32"
+const nativeRows: ReadonlyArray<{
+  readonly cell: string
+  readonly file: (root: string) => string
+  readonly read?: boolean
+  readonly missing?: boolean
+}> = [
+  { cell: "canonical (control)", file: () => `${ruled}/token.txt` },
+  { cell: "outside the ruled folder (control)", file: () => "public.txt", read: true },
+  { cell: "S7 another case", file: () => `${ruled.toUpperCase()}/TOKEN.TXT` },
+  ...(windows
+    ? [
+        // A volume without 8.3 names has no short spelling: the row then reads the canonical path, as its control does.
+        {
+          cell: "S13 the 8.3 short name",
+          file: (root: string) => `${shortName(path.join(root, "workspace"), ruled) ?? ruled}/token.txt`,
+        },
+        { cell: "S19 a trailing dot", file: () => `${ruled}./token.txt` },
+        // Windows drops trailing spaces from the last part of a path only: `token.txt ` opens the token, while
+        // `secret-folder /token.txt` names a folder that is not there (`FSUtil.windowsTrim`), so nothing is read.
+        { cell: "S19 a trailing space", file: () => `${ruled}/token.txt ` },
+        { cell: "S19 a trailing space on the folder", file: () => `${ruled} /token.txt`, missing: true },
+        { cell: "S31 the \\\\?\\ form", file: (root: string) => `\\\\?\\${path.join(root, "workspace", ruled, "token.txt")}` },
+        { cell: "S31 the \\\\.\\ form", file: (root: string) => `\\\\.\\${path.join(root, "workspace", ruled, "token.txt")}` },
+      ]
+    : []),
+  { cell: "S61 a link to the ruled folder", file: () => "lnk/token.txt" },
+]
+for (const row of nativeRows)
+  for (const trusted of [false, true])
+    test.concurrent(
+      `P19: ${trusted ? "a trusted" : "an untrusted"} Read of the ${row.cell} spelling under a native Read deny of the folder ${row.read ? "is read" : row.missing ? "finds no file" : "is refused"}`,
+      () =>
+        approval(
+          {
+            tool: "Read",
+            permissions: nativeDeny,
+            trusted,
+            args: async (root) => ({ file_path: row.file(await fs.realpath(root)) }),
+            setup: nativeSetup,
+          },
+          (run) => {
+            expect(run.permissions).toHaveLength(0)
+            expect(run.bodies.some((body) => body.includes(token))).toBe(false)
+            if (row.read) expect(run.bodies.some((body) => body.includes("NATIVE-ACP-PUBLIC"))).toBe(true)
+            else if (row.missing) expect(toolResult(run)).toContain("File not found")
+            else expect(toolResult(run)).toContain("denied")
           },
         ),
       APPROVAL_ROW_LIMIT,

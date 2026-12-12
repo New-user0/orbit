@@ -30,12 +30,21 @@ export const key = (session: Lineage): string | undefined => {
   return SessionFolder.KEY.test(affinity) ? affinity : undefined
 }
 
+/** The first folder on the way to the scratchpads that is not this user's own (`Agent.foreignFolder`). */
+export const foreignFolder = Agent.foreignFolder
+
+const missing = (error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT") return undefined
+  throw error
+}
+
 export interface Interface {
   /** The folder of the session's scratchpad, or undefined when the session has none. It only works the path out. */
   readonly path: (session: Lineage) => string | undefined
   /**
-   * The baseline section that names the folder. Reading it only works the path out, so a preview and a generation read
-   * it without creating anything.
+   * The baseline section that names the folder. Reading it works the path out and looks at the folders on the way
+   * (`foreignFolder`), so a preview and a generation read it without creating anything. It names no folder when one on
+   * the way is not this user's own.
    */
   readonly source: (session: Lineage) => Instructions.List
   /**
@@ -69,21 +78,32 @@ const layer = Layer.effect(
           id: plain(SessionAffinity.get(session)).slice(0, 100),
         })
       yield* Effect.tryPromise(async () => {
+        // Nothing is made below a temporary folder or a folder of sessions that is not this user's own, the same check
+        // a remove makes (`foreignFolder`): a link there would put the folder wherever it leads, and another user's
+        // folder would hold it where they can reach it (class 4).
+        const above = await foreignFolder(global.tmp)
+        if (above !== undefined) return above
         await fs.mkdir(directory, { recursive: true, mode: 0o700 })
         // `lstat` does not follow a link, so a link that stands where the folder should be is not taken for it: what
         // the model writes there would land wherever the link leads.
-        return (await fs.lstat(directory)).isDirectory()
+        return (await fs.lstat(directory)).isDirectory() ? undefined : directory
       }).pipe(
-        Effect.flatMap((made) =>
-          made ? Effect.void : Effect.logWarning("session scratchpad not used: the folder is a link", { directory }),
+        Effect.flatMap((refused) =>
+          refused === undefined
+            ? Effect.void
+            : Effect.logWarning(
+                "session scratchpad not used: a link or not this user's folder stands on its path",
+                { folder: refused },
+              ),
         ),
         Effect.catch((error) => Effect.logWarning("session scratchpad not created", { directory, error })),
       )
     })
 
-    // A session's folder goes with it. Nothing is read from the folder and nothing is followed: a link is removed as a
-    // link, never what it points to. A fork that is still there keeps using the folder of the session it came from, so
-    // the folder stays until no session is left that uses it.
+    // A session's folder goes with it. Nothing is read from the folder and nothing is followed: a link at the temporary
+    // folder, at the folder of sessions or at the session's own folder is left where it stands, with one warning, and
+    // what it points to stays. A fork that is still there keeps using the folder of the session it came from, so the
+    // folder stays until no session is left that uses it.
     const remove = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       if (!SessionFolder.KEY.test(sessionID)) return
       const used = yield* db
@@ -98,7 +118,23 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (used) return
-      yield* Effect.tryPromise(() => fs.rm(path.join(root, sessionID), { recursive: true, force: true }))
+      const directory = path.join(root, sessionID)
+      const refused = yield* Effect.tryPromise(async () => {
+        const above = await foreignFolder(global.tmp)
+        if (above !== undefined) return above
+        const found = await fs.lstat(directory).catch(missing)
+        if (found === undefined) return undefined
+        if (!found.isDirectory()) return directory
+        await fs.rm(directory, { recursive: true, force: true })
+        return undefined
+      })
+      if (refused !== undefined)
+        yield* Effect.logWarning(
+          "session scratchpad not removed: a link or not this user's folder stands on its path",
+          {
+            folder: refused,
+          },
+        )
     })
     yield* bus.subscribe(SessionEvent.Deleted).pipe(
       Stream.runForEach((event) =>
@@ -119,7 +155,11 @@ const layer = Layer.effect(
         Instructions.make({
           key: Instructions.Key.make("core/scratchpad"),
           codec: Schema.toCodecJson(Schema.String),
-          read: Effect.sync(() => folder(session) ?? Instructions.removed),
+          // The model is pointed only at a folder below this user's own folders, by the check `ensure` makes, so it is
+          // never told to keep its files where `ensure` made nothing and another user may read them (class 4).
+          read: Effect.promise(() => foreignFolder(global.tmp).catch(() => global.tmp)).pipe(
+            Effect.map((refused) => (refused === undefined ? folder(session) : undefined) ?? Instructions.removed),
+          ),
           render: {
             initial: section,
             changed: (_previous, directory) =>

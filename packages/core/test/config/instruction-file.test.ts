@@ -14,6 +14,7 @@ import { scriptedMarkdown } from "../fixture/front-matter"
 import { canLinkFile } from "../fixture/symlink"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([FSUtil.node])))
 
@@ -559,7 +560,7 @@ function stress() {
       stderr: "pipe",
     })
     // Only a guard against a loop that never ends: the linearity claim is the growth check below, not this limit.
-    const timer = setTimeout(() => child.kill(), 150_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
     clearTimeout(timer)
     expect(code).toBe(0)
@@ -582,7 +583,7 @@ describe("ConfigInstructionFile.parse on hostile input", () => {
     // dropping the `s` flag of `fenceOpening` or of `listItem` takes the U+2028 and U+2029 rows of its lines from a few
     // milliseconds to seconds for each reader, and the child's deadline kills the run.
     expect(slowerThanControl(report, ["parse", "sections", "imports"])).toEqual([])
-  }, 180_000)
+  }, CORE_STALL_LIMIT)
 })
 
 type Report = {
@@ -1294,5 +1295,5 @@ describe("ConfigInstructionFile.sections on hostile input", () => {
     expect(rows.filter((item) => item?.superlinear === true).map((item) => item?.name)).toEqual([])
     // The line separator rows, read by `sections`. Mutation: as for `parse` above.
     expect(slowerThanControl(report, ["sections"])).toEqual([])
-  }, 180_000)
+  }, CORE_STALL_LIMIT)
 })

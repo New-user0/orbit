@@ -8,8 +8,9 @@ import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
 import { Orbit } from "@orbit/client"
 import { initRepo } from "../../core/test/fixture/git"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 it.live("list reads saved inventory even when its checkout is missing, without booting a location", () =>
   Effect.gen(function* () {
@@ -173,7 +174,7 @@ it.live(
       )
       expect(removed.status).toBe(204)
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -209,7 +210,7 @@ it.live(
         expect(await api.worktree.list({ projectID })).toEqual([{ directory: project }])
       })
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -287,7 +288,7 @@ it.live(
         expect((await api.worktree.list({ projectID })).filter((row) => row.strategy)).toEqual([])
       })
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -325,5 +326,5 @@ it.live(
         })
       })
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )

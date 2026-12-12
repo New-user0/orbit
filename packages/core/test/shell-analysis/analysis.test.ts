@@ -2,6 +2,7 @@ import path from "node:path"
 import { describe, expect, test } from "bun:test"
 import { ShellAnalysis } from "../../src/shell/analysis"
 import { argv, bash, linux, powershell, pwsh, pwshLinux, windows } from "./helper"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 describe("dialects", () => {
   const posix = [
@@ -84,11 +85,11 @@ describe("limits and empty input", () => {
       stderr: "pipe",
       cwd: path.join(import.meta.dir, "..", ".."),
     })
-    const timer = setTimeout(() => child.kill(), 20_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const output = await new Response(child.stdout).text()
     clearTimeout(timer)
     expect(JSON.parse(output)).toEqual({ class: "limit", reason: "parse:aborted" })
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   // A nested script is read under the same deadline, and the shared parser is reset before the next script: tree-sitter
   // resumes a cancelled parse on the next call otherwise, and the second script would be read from the first one's text.
@@ -98,14 +99,14 @@ describe("limits and empty input", () => {
       stderr: "pipe",
       cwd: path.join(import.meta.dir, "..", ".."),
     })
-    const timer = setTimeout(() => child.kill(), 20_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const output = await new Response(child.stdout).text()
     clearTimeout(timer)
     expect(JSON.parse(output)).toEqual([
       { opaque: { class: "limit", reason: "parse:aborted" }, commands: [] },
       { opaque: null, commands: ["git push origin main", "echo done"] },
     ])
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 })
 
 describe("pre-checks", () => {

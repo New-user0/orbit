@@ -266,7 +266,7 @@ test("location.memory and the memory toggle use the public HTTP contract and dec
       location: { directory: "/repo" },
       target: { type: "agent", agent: "review" },
     })
-    // The Effect client puts every key of the patch in the body, and one left undefined does not encode, so each is named.
+    // A key named null is sent as null, which removes that setting.
     yield* client.config.update({ shell: null, output_style: null, language: null, memory: { enabled: false } })
     return { listed, made }
   }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
@@ -280,6 +280,32 @@ test("location.memory and the memory toggle use the public HTTP contract and dec
   ])
   expect(requests[1]!.body).toEqual({ target: { type: "agent", agent: "review" } })
   expect(requests[2]!.body).toEqual({ shell: null, output_style: null, language: null, memory: { enabled: false } })
+})
+
+// clients-ux-18: the generated Effect client builds the body from every key of the patch, so a key the caller left out
+// arrives as undefined. It must be sent as absent, never refused and never as null, which would remove the setting.
+test.each([
+  [{ language: "Japanese" }, { language: "Japanese" }],
+  [{ permission_mode: "plan" as const }, { permission_mode: "plan" }],
+  [{ permission_mode: null }, { permission_mode: null }],
+  [{ shell: "bash", output_style: "terse" }, { shell: "bash", output_style: "terse" }],
+  [{ memory: { enabled: true } }, { memory: { enabled: true } }],
+  [{ memory: {} }, { memory: {} }],
+  [{ memory: { enabled: undefined } }, { memory: {} }],
+  [{}, {}],
+  [undefined, {}],
+])("config.update sends only the keys it was given (row %#)", async (patch, body) => {
+  const bodies: unknown[] = []
+  const httpClient = HttpClient.make((request) => {
+    bodies.push(request.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(request.body.body)) : undefined)
+    return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 204 })))
+  })
+  await Effect.gen(function* () {
+    const client = yield* Orbit.make({ baseUrl: "http://localhost:3000" })
+    yield* client.config.update(patch)
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+  expect(bodies).toEqual([body])
 })
 
 // clients-ux-23: `/context` reads the session's context usage from `GET /api/session/:sessionID/context/usage`.
@@ -346,6 +372,37 @@ test("session.cost uses the public HTTP contract and decodes the payload", async
   expect(result).toEqual(cost as unknown as typeof result)
   expect(requests.map((request) => [request.method, request.url.pathname])).toEqual([
     ["GET", "/api/session/ses_cost/cost"],
+  ])
+})
+
+// clients-ux-26 part 3: a run's result figures are read from `GET /api/session/:sessionID/turn/usage?message=…`.
+test("session.turnUsage uses the public HTTP contract and decodes the payload", async () => {
+  const usage = {
+    steps: 2,
+    cost: 0.25,
+    counted: 60,
+    breakdown: { input: 30, output: 20, reasoning: 5, cache: { read: 7, write: 5 } },
+  }
+  const requests: Array<{ method: string; path: string; query: Record<string, string> }> = []
+  const httpClient = HttpClient.make((request) => {
+    requests.push({
+      method: request.method,
+      path: new URL(request.url).pathname,
+      query: Object.fromEntries(request.urlParams.params),
+    })
+    return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data: usage })))
+  })
+  const result = await Effect.gen(function* () {
+    const client = yield* Orbit.make({ baseUrl: "http://localhost:3000" })
+    return yield* client.session.turnUsage({
+      sessionID: Session.ID.make("ses_turn"),
+      message: SessionMessage.ID.make("msg_prompt"),
+    })
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+  expect(result).toEqual(usage as unknown as typeof result)
+  expect(requests).toEqual([
+    { method: "GET", path: "/api/session/ses_turn/turn/usage", query: { message: "msg_prompt" } },
   ])
 })
 

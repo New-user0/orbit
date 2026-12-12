@@ -24,7 +24,9 @@ import { untrustedProjectNodes } from "./fixture/project-trust"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { calls, done, rule, runner, slashed } from "./lib/permission-runner"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const globToolNode = makeLocationNode({
   name: "test/glob-tool-plugin",
@@ -70,9 +72,11 @@ const withTools = <A, E, R>(
         Permission.node.replace(
           permissionLayer({
             // A deny of the person's rules, decided without a question.
-            denied: (input) =>
+            check: (input) =>
               Effect.succeed(
-                input.resources.some((resource) => Permission.evaluate(input.action, resource, rules).effect === "deny"),
+                input.resources.some((resource) => Permission.evaluate(input.action, resource, rules).effect === "deny")
+                  ? { effect: "deny" as const, stage: "floor" as const }
+                  : { effect: "allow" as const, stage: "allow" as const },
               ),
             assert: (input) =>
               Effect.sync(() => {
@@ -189,7 +193,7 @@ describe("search tools", () => {
           )
         }),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("pages context-heavy grep results by token budget with no gaps or repeats", () =>
@@ -222,7 +226,7 @@ describe("search tools", () => {
           expect(seen).toEqual(Array.from({ length: 60 }, (_, index) => index * 60 + 1))
         }),
       )
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   for (const outputMode of ["content", "count"] as const) {
@@ -260,7 +264,7 @@ describe("search tools", () => {
             expect(seen).toEqual(names.toSorted())
           }),
         )
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
   }
 
@@ -299,7 +303,7 @@ describe("search tools", () => {
             expect(names1(yield* page(limit))).toEqual(seen.slice(limit, limit * 2))
           }),
         )
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
   }
 
@@ -485,7 +489,7 @@ describe("search tools", () => {
           ),
         ),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("reports no grep matches", () =>
@@ -575,7 +579,7 @@ describe("search tools", () => {
         Effect.promise(() =>
           Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
         ),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   for (const name of ["Glob", "Grep"] as const) {
@@ -640,7 +644,7 @@ describe("search tools", () => {
           ),
         ),
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-    ), 10_000,
+    ), CORE_STALL_LIMIT,
   )
 
   it.live("requires external_directory approval for an explicit external glob path", () =>
@@ -719,7 +723,7 @@ describe("search tools", () => {
           Effect.promise(() =>
             Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
           ),
-      ), 20_000,
+      ), CORE_STALL_LIMIT,
     )
 
   // A repository that is not trusted ships its links: a search through one asks about the real folder, marked as one a
@@ -834,7 +838,7 @@ describe("search tools", () => {
             )
           },
           (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
-        ), 10_000,
+        ), CORE_STALL_LIMIT,
     )
 
   it.live("globs through an in-location external symlink after asking about the folder it leads to", () =>
@@ -938,7 +942,7 @@ describe("search tools", () => {
           expect(multiline.metadata).toEqual({ matches: 1, truncated: false })
         }),
       )
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   it.live("glob lists the oldest files first", () =>
@@ -1064,3 +1068,31 @@ function readRuleForGlob(resource: string, effect: "deny" | "ask"): Permission.R
     { action: "Read", resource, effect },
   ]
 }
+
+// permissions-3-p2 test 16, §4.0 G10 (FU-M2-129, class 8 approval display): the question Glob puts to the person names
+// the folder it searches as resolved, in `metadata.root` as in `metadata.path`, never the call's spelling. Driven
+// through the runner: a prompt admitted through `Session.prompt`, the real `SessionRunner`, registry and `Permission`, and
+// a scripted model that calls Glob with a spelling that climbs out and back in. The person's `Glob * ask` makes the call
+// ask. Mutation: restore `root: searchPath ?? "."` (the question then names `./src/../src`).
+describe("permissions-3-p2: Glob's question names the resolved folder", () => {
+  it.live(
+    "Glob metadata root is the resolved place",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          files: { "repo/src/a.ts": "a\n" },
+          user: { permissions: [rule("Glob", "*", "ask")] },
+        })
+        yield* s.push(calls({ id: "glob", name: "Glob", input: { path: "./src/../src", pattern: "*.ts" } }), done())
+        yield* s.sessions.prompt({ sessionID: s.sessionID, text: "list" })
+        const request = yield* s.asked
+        expect(request.action).toBe("Glob")
+        expect(request.metadata?.root).not.toBe("./src/../src")
+        expect(request.metadata?.root).toBe(request.metadata?.path)
+        expect(slashed(String(request.metadata?.path))).toEndWith("src")
+        yield* s.permission.reply({ requestID: request.id, reply: "reject" })
+        yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("60 seconds"))
+      }),
+    CORE_STALL_LIMIT,
+  )
+})

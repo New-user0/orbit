@@ -28,6 +28,17 @@ test("progress leaves the lines that a run prints as they are", () => {
     expect(progress(line)).toBe(line)
 })
 
+// A reader that splits text at JavaScript line terminators breaks a line at U+2028 and U+2029, so `plain` and `progress`,
+// which promise one line, write both out; `body` keeps line breaks, so it keeps them too.
+test("plain and progress write out U+2028 and U+2029, and body keeps them", () => {
+  expect(plain("a\u2028b")).toBe("a\\u{2028}b")
+  expect(plain("a\u2029b")).toBe("a\\u{2029}b")
+  expect(progress("  a\u2028b\u2029c")).toBe("  a\\u{2028}b\\u{2029}c")
+  expect(body("a\u2028b\u2029c")).toBe("a\u2028b\u2029c")
+  // The control: a plain line is left as it is.
+  expect(plain("a b")).toBe("a b")
+})
+
 test("progress takes what a workflow passes to ctx.log, which is not always text", () => {
   expect([progress(42), progress(undefined), progress({})]).toEqual(["42", "undefined", "[object Object]"])
 })

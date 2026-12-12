@@ -12,6 +12,7 @@ import { keys, live, planted } from "./fixture/git-keys"
 import { traced } from "./fixture/git-trace"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 1 (register FU-M1-022, M4 verification round 7): a session in a folder that nobody has decided about takes no undo
 // snapshot, because every git command a snapshot runs applies the folder's config, which can name a program. The oracle is
@@ -19,7 +20,7 @@ import { testEffect } from "./lib/effect"
 // it is live, and git's trace, which must show no process at all.
 // Mutation: letting `Snapshot.capture` go on while the folder is not trusted fails every row.
 const it = testEffect(Layer.empty)
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 
 describe("Snapshot in a folder that is not trusted", () => {
   for (const key of keys)

@@ -1,7 +1,7 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
-import { Effect, Layer, Schema, Context, Stream } from "effect"
+import { DateTime, Effect, Layer, Schema, Context, Stream } from "effect"
 import { LLMClient } from "@orbit/ai"
 import { ListAnchor } from "@orbit/schema/session"
 import { and, desc, eq, gt, gte, sql } from "drizzle-orm"
@@ -19,7 +19,7 @@ import { SessionMessageTable } from "./session/sql.js"
 import { SessionSchema } from "./session/schema.js"
 import { RelativePath } from "./schema.js"
 import { Agent } from "@orbit/schema/agent"
-import type { Permission } from "@orbit/schema/permission"
+import { Permission } from "@orbit/schema/permission"
 import { App } from "./app.js"
 import { Slug } from "./util/slug.js"
 import path from "path"
@@ -47,6 +47,7 @@ import { Node } from "@orbit/util/effect/app-node"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { SessionEvent } from "./session/event.js"
 import { SessionInbox } from "./session/inbox.js"
+import { SessionTurn } from "./session/turn.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
 import { SessionInstructionPreview } from "./session/instruction-preview.js"
@@ -73,6 +74,12 @@ import { Job } from "./job.js"
 import type { Command } from "./command.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
+import { ManagedPolicy } from "./managed-policy.js"
+import { ManagedSettings } from "./managed-settings.js"
+import { PermissionMode } from "./permission/mode.js"
+import { PlanMode } from "./plan-mode.js"
+import { StoredTitle } from "./session/stored-title.js"
+import { WorkingDirectories } from "./working-directories.js"
 
 // get project -> project.locations
 //
@@ -97,7 +104,26 @@ type CreateBaseInput = {
   permissions?: Permission.Ruleset
 }
 type CreateInput = CreateBaseInput &
-  ({ location: Location.Ref; parentID?: never } | { parentID: SessionSchema.ID; location?: never })
+  (
+    | {
+        location: Location.Ref
+        parentID?: never
+        /** The mode the session starts in. Without one, the Location's configured `permission_mode`, else default. */
+        permissionMode?: Permission.Mode
+        /** True gives the session bypass and false withholds it, as `PermissionMode.Inputs.allowBypass` lists. */
+        allowBypass?: boolean
+        /** The session's own working directories, checked and written as `WorkingDirectories.set` writes them. */
+        directories?: readonly string[]
+      }
+    // A subagent session follows its top-level session's mode and reads its working directories.
+    | {
+        parentID: SessionSchema.ID
+        location?: never
+        permissionMode?: never
+        allowBypass?: never
+        directories?: never
+      }
+  )
 
 type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: SessionSchema.ID }
 
@@ -136,11 +162,20 @@ export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<{
     readonly data: SessionSchema.Info[]
   }>
-  readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly create: (
+    input: CreateInput,
+  ) => Effect.Effect<
+    SessionSchema.Info,
+    NotFoundError | PermissionMode.UnavailableError | PermissionMode.BypassInUseError | WorkingDirectories.InvalidError
+  >
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError>
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  /** The fallback model this Session's running turn moved to after repeated overloads, if it has moved. */
+  readonly turnFallback: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<Model.Ref | undefined, NotFoundError | MessageDecodeError>
   readonly environment: (input: {
     readonly sessionID: SessionSchema.ID
     readonly variables?: SessionEnvironment.Variables
@@ -198,6 +233,7 @@ export interface Interface {
     permissions: Permission.Ruleset
   }) => Effect.Effect<void, NotFoundError>
   readonly move: SessionMove.Interface["move"]
+  readonly destination: SessionMove.Interface["destination"]
   readonly prompt: (
     input: Parameters<Session.Handle["prompt"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["prompt"]>
@@ -214,6 +250,15 @@ export interface Interface {
   readonly contextUsage: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<SessionContextUsage.Info, Effect.Error<ReturnType<typeof SessionContextUsage.analyze>>>
+  /**
+   * What the turn a user prompt of the Session began has spent, as its limits count it: counted from the prompt that set
+   * the turn's limits, or from the prompt itself when the turn has none (`SessionTurn.usage`), up to the prompt that
+   * began the person's next turn (`SessionTurn.next`). A wake-up after the turn continues it, so its spend is the turn's.
+   */
+  readonly turnUsage: (input: {
+    sessionID: SessionSchema.ID
+    messageID: SessionMessage.ID
+  }) => Effect.Effect<SessionTurn.Spent, NotFoundError | MessageNotFoundError | MessageDecodeError>
   /** What the session and its subagents have cost, by model, from the stored rows alone. */
   readonly cost: (
     sessionID: SessionSchema.ID,
@@ -289,6 +334,8 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
+    const policy = yield* ManagedPolicy.Service
+    const host = yield* PermissionMode.Probe
     const sessions = yield* Session.make()
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
 
@@ -302,34 +349,71 @@ const layer = Layer.effect(
         const location = parent?.location ?? input.location
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
+        // Decided before anything is written, so a requested mode that policy turns off leaves no session behind. Bypass
+        // with bypass taken away is refused as a selection refuses it, before availability, for every door (class 12).
+        if (input.permissionMode === "bypass" && input.allowBypass === false)
+          return yield* new PermissionMode.BypassInUseError({ sessionID })
+        const start =
+          input.parentID === undefined
+            ? yield* PermissionMode.starting(locations, policy, host, location, {
+                sessionID,
+                requested: input.permissionMode,
+                allowBypass: input.allowBypass,
+              })
+            : undefined
+        const selected = start === undefined ? undefined : PermissionMode.startSelection(sessionID, start)
+        const selection: Bus.PublishInput[] =
+          selected === undefined ? [] : [[SessionEvent.PermissionModeSelected, selected, { location }]]
+        // Checked by the Location's own rules after the mode, and written with the session in one publish, so a bad
+        // entry leaves no session behind and the first prompt already works in them.
+        const requested = input.directories ?? []
+        const directories =
+          requested.length === 0
+            ? []
+            : yield* Effect.scoped(
+                locations.contextEffect(location).pipe(
+                  Effect.orDie,
+                  Effect.flatMap((context) => Context.get(context, WorkingDirectories.Service).check(requested)),
+                ),
+              )
+        const listed: Bus.PublishInput[] =
+          directories.length === 0
+            ? []
+            : [[SessionEvent.DirectoriesUpdated, { sessionID, directories: [...directories] }, { location }]]
         const project = yield* projects.resolve(location.directory)
         const projected = yield* bus
-          .publish(
-            SessionEvent.Created,
-            {
-              sessionID,
-              slug: Slug.create(),
-              version: app.version,
-              projectID: project.id,
-              parentID: input.parentID,
-              location,
-              subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
-              title: input.title,
-              agent: input.agent,
-              // Children inherit metadata and permissions the way they inherit
-              // location, so host policies that read them treat the family uniformly.
-              metadata: input.metadata ?? parent?.metadata,
-              permissions: input.permissions ?? parent?.permissions,
-              model: input.model
-                ? {
-                    id: Model.ID.make(input.model.id),
-                    providerID: input.model.providerID,
-                    variant: input.model.variant,
-                  }
-                : undefined,
-            },
-            { location },
-          )
+          .publishAll([
+            [
+              SessionEvent.Created,
+              {
+                sessionID,
+                slug: Slug.create(),
+                version: app.version,
+                projectID: project.id,
+                parentID: input.parentID,
+                location,
+                subpath: RelativePath.make(path.relative(project.directory, location.directory).replaceAll("\\", "/")),
+                title: StoredTitle.of(input.title),
+                agent: start?.mode === "plan" ? PlanMode.agent : input.agent,
+                // Children inherit metadata and permissions the way they inherit
+                // location, so host policies that read them treat the family uniformly.
+                metadata: input.metadata ?? parent?.metadata,
+                // A rule the creator gives keeps no origin: the session's rules are its own whatever they claim (class 8).
+                permissions:
+                  input.permissions === undefined ? parent?.permissions : Permission.written(input.permissions),
+                model: input.model
+                  ? {
+                      id: Model.ID.make(input.model.id),
+                      providerID: input.model.providerID,
+                      variant: input.model.variant,
+                    }
+                  : undefined,
+              },
+              { location },
+            ],
+            ...listed,
+            ...selection,
+          ])
           .pipe(
             Effect.as({ type: "created" } as const),
             Effect.catchDefect((defect) => {
@@ -422,6 +506,10 @@ const layer = Layer.effect(
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
       get: (sessionID) => sessions.forSession(sessionID).get(),
+      turnFallback: Effect.fn("Session.turnFallback")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return (yield* SessionTurn.current(db, sessionID)).fallback
+      }),
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
         if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
@@ -501,6 +589,31 @@ const layer = Layer.effect(
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
         ),
+      turnUsage: Effect.fn("Session.turnUsage")(function* (input) {
+        yield* result.get(input.sessionID)
+        const prompt = yield* db
+          .select({ seq: SessionMessageTable.seq, time: SessionMessageTable.time_created })
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.id, input.messageID),
+              eq(SessionMessageTable.type, "user"),
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        if (!prompt) return yield* new MessageNotFoundError({ sessionID: input.sessionID, messageID: input.messageID })
+        // The turn as it stood just after the prompt: a limit counts from the prompt that set it.
+        const turn = yield* SessionTurn.current(db, input.sessionID, { seq: prompt.seq + 1 })
+        // A later turn's spend is not this one's, however late the figure is read.
+        const until = yield* SessionTurn.next(db, input.sessionID, prompt.seq)
+        const spent = yield* SessionTurn.usage(db, input.sessionID, {
+          ...(turn.options ?? { seq: prompt.seq, time: DateTime.makeUnsafe(prompt.time) }),
+          until,
+        })
+        return { steps: spent.steps, cost: spent.cost, counted: spent.tokens, breakdown: spent.breakdown }
+      }),
       cost: (sessionID) => SessionCost.summary(sessionID).pipe(Effect.provideService(Database.Service, database)),
       command: Effect.fn("Session.command")(function* (input) {
         const session = yield* result.get(input.sessionID)
@@ -516,6 +629,7 @@ const layer = Layer.effect(
       setMetadata: (input) => sessions.forSession(input.sessionID).setMetadata(input),
       setPermissions: (input) => sessions.forSession(input.sessionID).setPermissions(input),
       move: moves.move,
+      destination: moves.destination,
       compact: (input) => sessions.forSession(input.sessionID).compact(input),
       wait: (sessionID) => sessions.forSession(sessionID).wait(),
       active: execution.active,
@@ -588,6 +702,11 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionMove.node,
     SessionProjector.node,
     LocationServiceMap.node,
+    ManagedPolicy.node,
+    // Built with this service, so the first session's starting mode already sees the managed settings. Otherwise only a
+    // Location's config reads them, and a Location starts later or, when it is broken, not at all.
+    ManagedSettings.node,
+    PermissionMode.probeNode,
     FSUtil.node,
     App.node,
   ],

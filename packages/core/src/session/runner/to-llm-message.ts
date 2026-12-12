@@ -680,12 +680,16 @@ function toLLMMessage(
 }
 
 /**
- * History without the `output-escalation` notices and the attempts they replace: the retry at the larger output
- * limit is the same request, so neither is sent, estimated or summarized.
+ * History without the runner's `output-escalation` notices and the attempts they replace: the retry at the larger
+ * output limit is the same request, so neither is sent, estimated or summarized. A client's synthetic message carries a
+ * delivery and is sent as written, whatever its metadata names, so it cannot take a response out of the history.
  */
 export const withoutReplaced = (messages: readonly SessionMessage.Info[]) => {
   const notices = messages.filter(
-    (message) => message.type === "synthetic" && message.metadata?.notice === "output-escalation",
+    (message) =>
+      message.type === "synthetic" &&
+      message.delivery === undefined &&
+      message.metadata?.notice === "output-escalation",
   )
   if (notices.length === 0) return messages
   const replaced = new Set(notices.map((message) => message.metadata?.replaces))

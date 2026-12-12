@@ -344,7 +344,12 @@ export const layer = Layer.effect(
       // The runner opened the manual compaction's message when it delivered the `/compact` item. A summary that
       // replaces one just made (see `crowded`) belongs to the same message.
       if (announce && trigger.reason !== "manual") {
-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto", recent: "" })
+        yield* bus.publish(SessionEvent.Compaction.Started, {
+          sessionID: context.session.id,
+          reason: "auto",
+          recent: "",
+          model: context.model.ref,
+        })
       }
       if (prepared.event.result) return yield* fromHook(context, prepared.event.result)
 
@@ -451,9 +456,16 @@ export const layer = Layer.effect(
         )
       }
 
-      // A call that completed without reporting usage records zeros, which a turn limit reads as unknown, never as free.
-      const toResult = (window: ReadonlyArray<Message>, usage: Usage | undefined) =>
-        spend(context.session.id, context.model.ref, SessionUsage.record(usage, context.model.cost)).pipe(
+      // A call that completed without reporting usage records the estimate for its request, so it never reads as free.
+      const toResult = (window: ReadonlyArray<Message>, usage: Usage | undefined, request: LLMRequest) =>
+        spend(
+          context.session.id,
+          context.model.ref,
+          SessionUsage.reported(SessionUsage.tokens(usage), context.model.cost, () => ({
+            input: estimateRequest(request),
+            output: 0,
+          })),
+        ).pipe(
           Effect.as<Result>({
             text: "",
             recent: "",
@@ -489,7 +501,7 @@ export const layer = Layer.effect(
             const response = yield* llm
               .compact(request, { ...prepared.options, mechanism: "trigger", onResponse })
               .pipe(estimated)
-            return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage)
+            return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage, request)
           })
         }
         if (LLMClient.canCompact(request)) {
@@ -497,7 +509,7 @@ export const layer = Layer.effect(
             .compact(request, { mechanism: "endpoint", http: prepared.options.http, onResponse })
             .pipe(
               estimated,
-              Effect.flatMap((response) => toResult(response.replacement, response.usage)),
+              Effect.flatMap((response) => toResult(response.replacement, response.usage, request)),
             )
         }
         return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.route.id}`)
@@ -525,7 +537,12 @@ export const layer = Layer.effect(
       const context = trigger.context
       // The runner opened the manual compaction's message when it delivered the `/compact` item.
       if (trigger.reason !== "manual") {
-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto", recent: "" })
+        yield* bus.publish(SessionEvent.Compaction.Started, {
+          sessionID: context.session.id,
+          reason: "auto",
+          recent: "",
+          model: context.model.ref,
+        })
       }
       if (prepared.event.result) return yield* fromHook(context, prepared.event.result)
 
@@ -673,7 +690,12 @@ export const layer = Layer.effect(
             }
 
             if (LLMEvent.is.stepFinish(event)) {
-              return spend(sessionID, context.model.ref, SessionUsage.record(event.usage, context.model.cost)).pipe(
+              // A step that reported no tokens records the estimate for the request and what it streamed.
+              const usage = SessionUsage.reported(SessionUsage.tokens(event.usage), context.model.cost, () => ({
+                input: estimateRequest(request),
+                output: Token.estimateLength(streamedLength),
+              }))
+              return spend(sessionID, context.model.ref, usage).pipe(
                 Effect.as({ ...streamed, providerState: event.providerMetadata?.[metadataKey] }),
               )
             }

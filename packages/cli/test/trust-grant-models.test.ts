@@ -7,6 +7,7 @@ import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { startServer } from "../../server/test/fixture/server"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Class 3, the `orb trust` cell: a folder's providers and plugins start again after a grant, and the server's grant
 // answers once they have (server/test/trust-grant-models.test.ts). `orb trust` prints "Trusted" when that answer
@@ -68,7 +69,7 @@ test("when orb trust says Trusted, the folder's plugin runs and its models are l
           env: isolatedEnv(tmp.path, { ORBIT_PASSWORD: "secret", ORBIT_TRUST_PROJECT: undefined }),
           stdout: "pipe",
           stderr: "pipe",
-          timeout: 60_000,
+          timeout: CLI_STALL_LIMIT - 10_000,
         },
       )
       const stderr = new Response(child.stderr).text()
@@ -86,4 +87,4 @@ test("when orb trust says Trusted, the folder's plugin runs and its models are l
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void))
   }
-}, 120_000)
+}, CLI_STALL_LIMIT)

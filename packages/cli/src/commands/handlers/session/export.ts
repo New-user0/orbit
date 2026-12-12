@@ -1,4 +1,5 @@
-import { autocomplete, cancel, intro, isCancel, log, outro } from "@clack/prompts"
+import { json } from "@orbit/flow/plain"
+import { autocomplete, cancel, intro, isCancel, log, outro } from "../../../ui/clack"
 import { Orbit } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
 import { Effect, Option } from "effect"
@@ -6,7 +7,7 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
-import { errorMessage } from "../../../util/error"
+import { printError } from "../../../util/error"
 
 export default Runtime.handler(
   Commands.commands.session.commands.export,
@@ -74,14 +75,9 @@ export default Runtime.handler(
         try: () => client.session.export({ sessionID, sanitize: input.sanitize }),
         catch: (cause) => cause,
       })
-      process.stdout.write(JSON.stringify(data, null, 2) + EOL)
+      process.stdout.write(json(data) + EOL)
     }).pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
-          process.stderr.write(errorMessage(error) + EOL)
-          process.exitCode = 1
-        }),
-      ),
+      Effect.catch((error) => Effect.sync(() => printError(error))),
     ),
   ),
 )

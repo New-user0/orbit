@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Pins the preload in test/fixture/state-home.ts: the temporary state folder is gone once a run ends.
 const probe = path.join(import.meta.dir, "fixture", "state-home-probe.test.ts")
@@ -23,5 +24,5 @@ test.each([
     expect(folder).toBeTruthy()
     expect(fs.existsSync(folder!)).toBe(false)
   },
-  60_000,
+  CLI_STALL_LIMIT,
 )

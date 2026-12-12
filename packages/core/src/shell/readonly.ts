@@ -1060,14 +1060,30 @@ function sed(args: string[], ctx: ShellAnalysis.Context): Verdict {
     if (!script.ok || !script.commands.every((item) => item.name === "p" && item.addresses.every((address) => address.kind === "line"))) return refuse("sed:script")
     return { ok: true, reads: operands.slice(1).map((path) => expandHome(path, ctx)) }
   }
-  if (substituting && operands.length === 1) {
-    const script = SedScript.parse(operands[0])
-    if (!script.ok || script.commands.length !== 1) return refuse("sed:script")
-    const item = script.commands[0]
-    if (item.name !== "s" || item.addresses.length > 0 || item.delimiter !== "/" || !SUBSTITUTE_FLAGS.test(item.flags)) return refuse("sed:script")
-    return { ok: true, reads: [] }
-  }
+  if (substituting && operands.length === 1) return plainSubstitution(operands[0]) ? { ok: true, reads: [] } : refuse("sed:script")
   return refuse("sed:shape")
+}
+
+// One `s` command with no address, `/` as its delimiter and only flags that neither write a file nor run a command.
+function plainSubstitution(text: string) {
+  const script = SedScript.parse(text)
+  if (!script.ok || script.commands.length !== 1) return false
+  const item = script.commands[0]
+  return item.name === "s" && item.addresses.length === 0 && item.delimiter === "/" && SUBSTITUTE_FLAGS.test(item.flags)
+}
+
+/**
+ * Whether `sed` with these arguments only rewrites its files in place by one plain substitution: `-i` with no backup
+ * suffix (a suffix can name another folder), at most `-E`, `-r` or `--posix` beside it, the script that `sed s/a/b/`
+ * reads as read-only, and at least one file. Accept-edits allows it, as it allows `mkdir` or `rm`, when every file is in
+ * the working directories.
+ */
+export function inPlaceSubstitution(args: string[]) {
+  const flags = args.filter(isFlag)
+  const operands = args.filter((arg) => !isFlag(arg))
+  if (!flags.includes("-i") && !flags.includes("--in-place")) return false
+  if (!flags.every((flag) => ["-i", "--in-place", "-E", "-r", "--regexp-extended", "--posix"].includes(flag))) return false
+  return operands.length > 1 && plainSubstitution(operands[0])
 }
 
 const XARGS_TARGETS = new Set(["echo", "wc", "grep", "head", "tail"])

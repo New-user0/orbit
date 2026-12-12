@@ -87,7 +87,7 @@ describe("CI test shards", () => {
     test(`${platform}: every test job writes the timings it measured and uploads them`, () => {
       const run = job.steps.find((step) => step.name === "Test")?.run ?? ""
       expect(run).toContain("--update-timings")
-      const upload = job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact") && step.with?.name?.startsWith("timings-"))
+      const upload = job.steps.find((step) => step.uses === "./.github/actions/upload-artifact-retry" && step.with?.name?.startsWith("timings-"))
       expect(upload?.with?.name).toContain("${{ matrix.package }}${{ matrix.part }}")
     })
   }

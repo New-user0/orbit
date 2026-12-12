@@ -1,4 +1,5 @@
 import { RequestError } from "@agentclientprotocol/sdk"
+import { plain } from "@orbit/util/plain"
 import { Schema } from "effect"
 
 export class SessionNotFoundError extends Schema.TaggedError<SessionNotFoundError>()("ACPSessionNotFoundError", {
@@ -28,9 +29,13 @@ export class InvalidModeError extends Schema.TaggedError<InvalidModeError>()("AC
   mode: Schema.String,
 }) {}
 
+/**
+ * An additional directory whose name cannot be a working folder: not absolute; holding `*`, `?` or, outside Windows,
+ * `\`; or a share or device path, or a name whose links lead to one. It is refused before anything opens it (class 13).
+ */
 export class InvalidAdditionalDirectoryError extends Schema.TaggedError<InvalidAdditionalDirectoryError>()(
   "ACPInvalidAdditionalDirectoryError",
-  { directory: Schema.String },
+  { directory: Schema.String, reason: Schema.Literals(["relative", "wildcard", "share"]) },
 ) {}
 
 export class AuthRequiredError extends Schema.TaggedError<AuthRequiredError>()("ACPAuthRequiredError", {}) {}
@@ -60,6 +65,15 @@ export class UntrustedFolderError extends Schema.TaggedError<UntrustedFolderErro
   message: Schema.String,
 }) {}
 
+/**
+ * The server refused a permission mode: policy turns it off, the session was not given it, or it cannot run where the
+ * server runs. The editor gets the server's own reason (class 13).
+ */
+export class PermissionModeRefusedError extends Schema.TaggedError<PermissionModeRefusedError>()(
+  "ACPPermissionModeRefusedError",
+  { mode: Schema.String, reason: Schema.String, message: Schema.String },
+) {}
+
 export class ServerUnavailableError extends Schema.TaggedError<ServerUnavailableError>()(
   "ACPServerUnavailableError",
   {},
@@ -79,6 +93,7 @@ const Errors = Schema.Union([
   ServiceFailureError,
   ServerUnavailableError,
   UntrustedFolderError,
+  PermissionModeRefusedError,
 ])
 
 export type Error = typeof Errors.Type
@@ -107,8 +122,8 @@ export function toRequestError(error: Error): RequestError {
       return RequestError.invalidParams({ mode: error.mode }, `mode not found: ${error.mode}`)
     case "ACPInvalidAdditionalDirectoryError":
       return RequestError.invalidParams(
-        { additionalDirectory: error.directory },
-        `additional directory must be an absolute path without glob characters: ${error.directory}`,
+        { additionalDirectory: error.directory, reason: error.reason },
+        `additional directory ${directoryReasons[error.reason]}: ${plain(error.directory)}`,
       )
     case "ACPAuthRequiredError":
       return RequestError.authRequired({}, "provider authentication required")
@@ -126,6 +141,11 @@ export function toRequestError(error: Error): RequestError {
       )
     case "ACPServerUnavailableError":
       return RequestError.internalError({ errorName: "ServerUnavailable" }, "Orbit server is unavailable")
+    case "ACPPermissionModeRefusedError":
+      return RequestError.invalidRequest(
+        { type: "permission_mode", mode: error.mode, reason: error.reason },
+        plain(error.message),
+      )
     case "ACPUntrustedFolderError":
       return RequestError.invalidRequest(
         { type: "untrusted_folder", directory: error.directory, persistent: error.persistent },
@@ -134,6 +154,12 @@ export function toRequestError(error: Error): RequestError {
   }
   const exhaustive: never = error
   return exhaustive
+}
+
+const directoryReasons = {
+  relative: "must be an absolute path",
+  wildcard: 'cannot hold "*", "?" or, outside Windows, "\\"',
+  share: "cannot be a network share or device path, or lead to one",
 }
 
 export function fromUnknown(error: unknown, service?: string) {

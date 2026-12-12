@@ -5,6 +5,7 @@ import { Global } from "@orbit/util/global"
 import type { SessionMessageInfo } from "@orbit/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Regression: a thought group mounted by tail-first backfill (older rows revealed
 // after scrolling to the top) must still toggle when its disclosure is clicked.
@@ -82,4 +83,4 @@ test("clicking a backfilled thought group toggles it", async () => {
     await task
     await server.stop()
   }
-}, 20000)
+}, TUI_STALL_LIMIT)

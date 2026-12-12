@@ -21,6 +21,7 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { ConfigMigrateV1 } from "@orbit/core/v1/config/migrate"
 import { ConfigAgentV1 } from "@orbit/core/v1/config/agent"
 import { advance, drain } from "../lib/clock"
+import { logged, strings, type Line } from "../lib/native-rules"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { trustedProject, untrustedProject } from "../fixture/project-trust"
 import { testEffect } from "../lib/effect"
@@ -41,6 +42,8 @@ const defaultPermissions = (global: Global.Interface): Permission.Ruleset => [
   { action: "external_directory", resource: path.join(global.config, "*"), effect: "allow" },
   // The allow for the folder that holds every project's memory, written for every Location until `Permission` places it.
   { action: "external_directory", resource: path.join(global.data, "memory", "*"), effect: "allow" },
+  // The allow for the working directories, written for every Location until `Permission` places it.
+  { action: "external_directory", resource: path.join(global.data, "working", "*"), effect: "allow" },
   // The allow for editing in the scratchpad of the session that asks, written for every session until `Permission` cuts it.
   { action: "Edit", resource: path.join(global.tmp, "sessions", "*"), effect: "allow" },
 ]
@@ -124,7 +127,11 @@ permissions:
             body: native ? { effort: "high" } : {},
           })
           if (native) {
-            expect(agent.permissions).toContainEqual({ action: "edit", resource: "*", effect: "deny" })
+            expect(Permission.written(agent.permissions)).toContainEqual({
+              action: "edit",
+              resource: "*",
+              effect: "deny",
+            })
             expect(Permission.evaluate("edit", "example.txt", agent.permissions).effect).toBe("deny")
           }
         }),
@@ -151,8 +158,16 @@ permissions:
       expect(Permission.evaluate("external_directory", "/home/test/cache/files/*", permissions).effect).toBe("deny")
       expect(Permission.evaluate("external_directory", "/some/~/path", permissions).effect).toBe("deny")
       expect(Permission.evaluate("external_directory", "$HOMELESS/private/*", permissions).effect).toBe("deny")
-      expect(permissions).toContainEqual({ action: "shell", resource: "$HOME/private/**", effect: "deny" })
-      expect(permissions).not.toContainEqual({ action: "shell", resource: "/home/test/private/**", effect: "deny" })
+      expect(Permission.written(permissions)).toContainEqual({
+        action: "shell",
+        resource: "$HOME/private/**",
+        effect: "deny",
+      })
+      expect(Permission.written(permissions)).not.toContainEqual({
+        action: "shell",
+        resource: "/home/test/private/**",
+        effect: "deny",
+      })
       expect(Permission.evaluate("shell", "$HOME/private/key", permissions).effect).toBe("deny")
     }),
   )
@@ -160,7 +175,7 @@ permissions:
   it.effect("matches Windows paths against home-relative permissions", () =>
     Effect.gen(function* () {
       const permissions = yield* loadHomePermissions("C:\\Users\\test")
-      expect(permissions).toContainEqual({
+      expect(Permission.written(permissions)).toContainEqual({
         action: "external_directory",
         resource: "C:\\Users\\test\\p\\**",
         effect: "allow",
@@ -235,7 +250,7 @@ permissions:
       if (!build) throw new Error("expected configured build agent")
       const orbitData = path.join(global.home, ".local", "share", "orbit", "*")
       const mcpAuth = path.join(global.home, ".local", "share", "orbit", "mcp-auth.json")
-      expect(build.permissions).toEqual([
+      expect(Permission.written(build.permissions)).toEqual([
         ...defaultPermissions(global),
         { action: "AskUserQuestion", resource: "*", effect: "allow" },
         { action: "shell", resource: "*", effect: "ask" },
@@ -297,13 +312,25 @@ permissions:
       const build = yield* agents.get(Agent.defaultID)
       const fresh = yield* agents.get(Agent.ID.make("fresh"))
       if (!build || !fresh) throw new Error("expected the configured agents")
-      expect(build.permissions).toContainEqual({ action: "read", resource: "*", effect: "allow" })
+      expect(Permission.written(build.permissions)).toContainEqual({ action: "read", resource: "*", effect: "allow" })
       // The managed document still defines the agent, but its rules are enforced from ManagedPolicy, not copied in.
       expect(fresh.description).toBe("Managed agent")
       for (const agent of [build, fresh]) {
-        expect(agent.permissions).not.toContainEqual({ action: "edit", resource: "*", effect: "deny" })
-        expect(agent.permissions).not.toContainEqual({ action: "shell", resource: "rm *", effect: "deny" })
-        expect(agent.permissions).not.toContainEqual({ action: "webfetch", resource: "*", effect: "deny" })
+        expect(Permission.written(agent.permissions)).not.toContainEqual({
+          action: "edit",
+          resource: "*",
+          effect: "deny",
+        })
+        expect(Permission.written(agent.permissions)).not.toContainEqual({
+          action: "shell",
+          resource: "rm *",
+          effect: "deny",
+        })
+        expect(Permission.written(agent.permissions)).not.toContainEqual({
+          action: "webfetch",
+          resource: "*",
+          effect: "deny",
+        })
       }
     }),
   )
@@ -339,7 +366,7 @@ permissions:
         const build = yield* agents.get(Agent.defaultID)
         const fresh = yield* agents.get(Agent.ID.make("fresh"))
         if (!build || !fresh) throw new Error("expected the configured agents")
-        expect(build.permissions).toContainEqual(builtin)
+        expect(Permission.written(build.permissions)).toContainEqual(builtin)
         for (const agent of [build, fresh])
           expect(agent.permissions.filter((rule) => rule.resource.endsWith(" *"))).toEqual([])
       }),
@@ -400,7 +427,7 @@ permissions:
 
       const buildAgent = yield* agents.get(build)
       if (!buildAgent) throw new Error("expected configured build agent")
-      expect(buildAgent.permissions).toEqual([
+      expect(Permission.written(buildAgent.permissions)).toEqual([
         ...defaultPermissions(global),
         { action: "bash", resource: "*", effect: "allow" },
         { action: "bash", resource: "*", effect: "ask" },
@@ -418,7 +445,7 @@ permissions:
         hidden: true,
         model: { providerID: "openrouter", id: "openai/gpt-5", variant: "high" },
       })
-      expect(reviewer.permissions).toEqual([
+      expect(Permission.written(reviewer.permissions)).toEqual([
         ...defaultPermissions(global),
         { action: "bash", resource: "*", effect: "ask" },
         { action: "read", resource: "*", effect: "allow" },
@@ -426,7 +453,7 @@ permissions:
         { action: "read", resource: "*", effect: "deny" },
       ])
       expect(Permission.evaluate("read", "README.md", reviewer.permissions).effect).toBe("deny")
-      expect((yield* agents.get(Agent.ID.make("late")))?.permissions).toEqual([
+      expect(Permission.written((yield* agents.get(Agent.ID.make("late")))?.permissions ?? [])).toEqual([
         ...defaultPermissions(global),
         { action: "bash", resource: "*", effect: "ask" },
         { action: "read", resource: "*", effect: "allow" },
@@ -666,6 +693,50 @@ Use native v2 fields.`,
     ),
   )
 
+  // permissions-17 (test gate): what an agent file reports is logged once per plugin, so a reload that reads the file
+  // again unchanged logs nothing new, while a note that is new is logged. The second file sorts after the first, so once
+  // its note is logged the reload has logged whatever it would of the first. Mutation: give each read of the files a
+  // record of its own (the reload logs the first file's note again).
+  it.effect("a reload of an unchanged agent file reports its notes once", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const directory = path.join(tmp.path, "agents")
+          yield* Effect.promise(() => fs.mkdir(directory, { recursive: true }))
+          yield* Effect.promise(() =>
+            fs.writeFile(path.join(directory, "a.md"), "---\ndescription: x\ntemperature: maybe\n---\nBody."),
+          )
+          const agents = yield* Agent.Service
+          const configTest = yield* Config.Test
+          const lines: Line[] = []
+          const count = (file: string) =>
+            lines.filter((line) => strings(line).some((text) => text.includes(path.join(directory, file)))).length
+          yield* logged(
+            lines,
+            Effect.gen(function* () {
+              let reloads = 0
+              yield* ConfigAgentPlugin.Plugin.effect(
+                host({
+                  agent: {
+                    ...agentHost(agents),
+                    reload: () => agents.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+                  },
+                }),
+              )
+              expect(count("a.md")).toBe(1)
+              yield* Effect.promise(() =>
+                fs.writeFile(path.join(directory, "b.md"), "---\ndescription: x\ntemperature: maybe\n---\nBody."),
+              )
+              yield* configTest.emitChange({ type: "create", path: path.join(directory, "b.md") })
+              yield* advance(() => reloads >= 1)
+            }),
+          )
+          expect({ a: count("a.md"), b: count("b.md") }).toEqual({ a: 1, b: 1 })
+        }).pipe(Effect.provide(Config.testLayer([directoryEntry(tmp.path)]))),
+      ),
+    ),
+  )
+
   it.effect("rebuilds on a config update published immediately after startup", () =>
     Effect.gen(function* () {
       const agents = yield* Agent.Service
@@ -752,7 +823,7 @@ permissions:
         // The mode stays what a new agent gets: a repository does not decide which agents the model may spawn.
         expect(agent).toMatchObject({ system: "Review carefully.", description: "Reviews changes", mode: "primary" })
         expect(agent.request).toEqual({ settings: {}, headers: {}, body: {} })
-        expect(agent.permissions).toEqual([
+        expect(Permission.written(agent.permissions)).toEqual([
           ...defaultPermissions(global),
           { action: "edit", resource: "*", effect: "deny" },
         ])
@@ -764,7 +835,7 @@ permissions:
       const global = yield* Global.Service
       const agent = yield* loadMarkdownAgent(native)
       expect(agent.request).toEqual({ settings: {}, headers: { "x-agent": "native" }, body: { effort: "high" } })
-      expect(agent.permissions).toEqual([
+      expect(Permission.written(agent.permissions)).toEqual([
         ...defaultPermissions(global),
         { action: "shell", resource: "*", effect: "allow" },
         { action: "edit", resource: "*", effect: "deny" },
@@ -788,7 +859,7 @@ permissions:
       const global = yield* Global.Service
       const agent = yield* loadMarkdownAgent(legacy, untrustedDirectoryEntry)
       expect(agent.request).toEqual({ settings: {}, headers: {}, body: {} })
-      expect(agent.permissions).toEqual([
+      expect(Permission.written(agent.permissions)).toEqual([
         ...defaultPermissions(global),
         { action: "edit", resource: "*", effect: "deny" },
       ])
@@ -800,7 +871,7 @@ permissions:
       const global = yield* Global.Service
       const agent = yield* loadMarkdownAgent(legacy)
       expect(agent.request).toEqual({ settings: {}, headers: {}, body: { temperature: 0.5 } })
-      expect(agent.permissions).toEqual([
+      expect(Permission.written(agent.permissions)).toEqual([
         ...defaultPermissions(global),
         { action: "shell", resource: "*", effect: "allow" },
         { action: "edit", resource: "*", effect: "deny" },

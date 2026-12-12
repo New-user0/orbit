@@ -103,7 +103,8 @@ test("defensively syncs advertised Copilot models", async () => {
     expect(models.get(Model.ID.make("claude-sonnet"))?.knowledge).toBeUndefined()
     expect(model?.package).toBe(Provider.aisdk("@ai-sdk/github-copilot"))
     expect(model?.settings).toMatchObject({ baseURL: server.url.origin, endpoint: "responses" })
-    expect(model?.cost[0]).toMatchObject({ input: 0, output: 0, cache: { read: 0, write: 0 } })
+    // Copilot reports no token prices for it: no entry, so it is not mistaken for a free model.
+    expect(model?.cost).toEqual([])
     expect(model?.variants.map((variant) => variant.id)).toEqual([
       Model.VariantID.make("low"),
       Model.VariantID.make("high"),

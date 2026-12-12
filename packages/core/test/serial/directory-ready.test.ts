@@ -1,7 +1,11 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import path from "path"
+import { stallLimit } from "../fixture/runner-stall"
 
-setDefaultTimeout(300_000)
+// The row starts a busy process and a probe, which a stall of the runner's C: disk holds, and the file took 63.33 s at
+// most in the Windows core jobs of the ten green runs 48769052246 to 48803840195 (the serial run writes no JUnit; this
+// is the time bun printed for it), so it has the stall limit of that time (fixture/runner-stall.ts).
+setDefaultTimeout(stallLimit(63.33))
 
 // With four busy loops for each CPU, Parcel's Windows backend lost 21 of 300 files written in the turn its subscribe answered
 // in (7%; 1 or 2 of 50 with two loops for each CPU, on the same machine, and more with other work running beside it). A try
