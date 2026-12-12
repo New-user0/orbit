@@ -44,7 +44,6 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
       { signal },
     ),
   )
-  const cost = !input.json && (input.cost || input.full)
   const output = input.json
     ? json(stats)
     : renderStats(stats, {
@@ -52,8 +51,8 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
         scope: project === undefined ? "all projects" : project === "." ? "current project" : "selected project",
         models: input.models || input.full,
         tools: input.tools || input.full,
-        cost,
-        estimate: cost ? yield* estimateOf(client, stats) : "none",
+        cost: input.cost || input.full,
+        estimate: input.cost || input.full ? yield* estimateOf(client, stats) : "none",
         limit: input.limit,
         color: process.stdout.isTTY && process.env.NO_COLOR === undefined,
         width: process.stdout.columns ?? 80,

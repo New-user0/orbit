@@ -117,13 +117,23 @@ test("a wake-up's result reports what it added to the turn before it", async () 
   h.send({ type: "user", text: "one" })
   while (h.state.admitted.length === 0) await Bun.sleep(10)
   const id = h.state.admitted[0]
-  h.state.usage.set(id, { steps: 1, cost: 0.3, tokens: 10 })
+  h.state.usage.set(id, {
+    steps: 1,
+    cost: 0.3,
+    tokens: 10,
+    breakdown: { input: 4, output: 3, reasoning: 2, cache: { read: 50, write: 1 } },
+  })
   h.state.messages = finished(id, "answer 0")
   h.emit(delivered(id))
   h.emit(succeeded)
   await h.until((line) => line.type === "result" && line.result === "answer 0")
 
-  h.state.usage.set(id, { steps: 2, cost: 0.5, tokens: 16 })
+  h.state.usage.set(id, {
+    steps: 2,
+    cost: 0.5,
+    tokens: 16,
+    breakdown: { input: 6, output: 5, reasoning: 3, cache: { read: 80, write: 2 } },
+  })
   h.emit(delivered("msg_wakeup"))
   h.emit(succeeded)
   await h.until((line) => line.type === "result" && line.cost !== 0.3)
@@ -144,7 +154,14 @@ test("a wake-up's result reports what it added to the turn before it", async () 
   ])
   const results = h.lines.filter((line) => line.type === "result")
   expect(results[0]).toMatchObject({ steps: 1, cost: 0.3 })
-  expect(results[1]).toMatchObject({ steps: 1 })
+  expect(results[0]).toMatchObject({
+    tokens: { input: 4, output: 3, reasoning: 2, cache: { read: 50, write: 1 } },
+  })
+  // Every kind of token the wake-up added, and only that.
+  expect(results[1]).toMatchObject({
+    steps: 1,
+    tokens: { input: 2, output: 2, reasoning: 1, cache: { read: 30, write: 1 } },
+  })
   expect(results[1]!.cost).toBeCloseTo(0.2, 10)
   // The second message gets what the first turn and its wake-up left of the budget.
   expect(h.state.prompts[1]!.turn?.maxCost).toBeCloseTo(0.5, 10)
@@ -172,4 +189,37 @@ test("a turn usage read that fails ends the run", async () => {
   expect(h.lines.filter((line) => line.type === "result")).toEqual([
     expect.objectContaining({ is_error: true, outcome: "failed" }),
   ])
+}, 30_000)
+
+// A message that the server failed before delivering it never began a turn, so its failed result has no figures to read
+// and reports none. Control: the delivered message of the same run reads its turn. Mutation: read the turn of a period
+// that never ran.
+test("a message that failed before its delivery reads no turn usage", async () => {
+  const h = harness({ turn: { maxCost: 1 } })
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  h.emit({
+    id: "evt_failed",
+    created: 3,
+    type: "session.execution.failed",
+    data: { sessionID, error: { type: "provider.transport", message: "down" } },
+  })
+  await h.until((line) => line.type === "result")
+  expect(h.state.usageReads).toEqual([])
+
+  h.send({ type: "user", text: "two" })
+  while (h.state.admitted.length < 2) await Bun.sleep(10)
+  h.close()
+  h.idle()
+  const second = h.state.admitted[1]!
+  h.state.usage.set(second, { steps: 1, cost: 0.25, tokens: 2 })
+  h.state.messages = finished(second, "answer 1")
+  h.emit(delivered(second))
+  h.emit(succeeded)
+  await h.settle()
+
+  expect(h.state.usageReads).toEqual([{ sessionID, message: second }])
+  const results = h.lines.filter((line) => line.type === "result")
+  expect(results[0]).toMatchObject({ is_error: true, steps: 0, cost: 0 })
+  expect(results[1]).toMatchObject({ is_error: false, steps: 1, cost: 0.25 })
 }, 30_000)

@@ -375,6 +375,37 @@ test("session.cost uses the public HTTP contract and decodes the payload", async
   ])
 })
 
+// clients-ux-26 part 3: a run's result figures are read from `GET /api/session/:sessionID/turn/usage?message=…`.
+test("session.turnUsage uses the public HTTP contract and decodes the payload", async () => {
+  const usage = {
+    steps: 2,
+    cost: 0.25,
+    tokens: 60,
+    breakdown: { input: 30, output: 20, reasoning: 5, cache: { read: 7, write: 5 } },
+  }
+  const requests: Array<{ method: string; path: string; query: Record<string, string> }> = []
+  const httpClient = HttpClient.make((request) => {
+    requests.push({
+      method: request.method,
+      path: new URL(request.url).pathname,
+      query: Object.fromEntries(request.urlParams.params),
+    })
+    return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ data: usage })))
+  })
+  const result = await Effect.gen(function* () {
+    const client = yield* Orbit.make({ baseUrl: "http://localhost:3000" })
+    return yield* client.session.turnUsage({
+      sessionID: Session.ID.make("ses_turn"),
+      message: SessionMessage.ID.make("msg_prompt"),
+    })
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+
+  expect(result).toEqual(usage as unknown as typeof result)
+  expect(requests).toEqual([
+    { method: "GET", path: "/api/session/ses_turn/turn/usage", query: { message: "msg_prompt" } },
+  ])
+})
+
 test("event.subscribe exposes and decodes the native Effect event stream", async () => {
   const httpClient = HttpClient.make((request) =>
     Effect.succeed(

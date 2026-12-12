@@ -988,7 +988,12 @@ for (const { persist, it } of modes) {
           tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 100, write: 8 } },
         })
         yield* Effect.gen(function* () {
-          expect(yield* SessionTurn.usage(s.db, sessionID, since(turn))).toMatchObject({ cost: 7, tokens: 24 })
+          // The open step's tokens reach the breakdown by kind too. Mutation: leave a kind of the open step out.
+          expect(yield* SessionTurn.usage(s.db, sessionID, since(turn))).toMatchObject({
+            cost: 7,
+            tokens: 24,
+            breakdown: { input: 10, output: 4, reasoning: 2, cache: { read: 100, write: 8 } },
+          })
 
           yield* bus.publish(SessionEvent.Step.Ended, {
             sessionID,

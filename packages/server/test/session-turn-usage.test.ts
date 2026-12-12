@@ -563,6 +563,17 @@ it.live("turn usage counts from the prompt that set the turn's limits, and refus
     expect(own.status).toBe(200)
     expect(own.body.data).toMatchObject({ steps: 1, cost: 0.125 })
 
+    // A prompt steered into a limited turn with limits of its own sets the turn's limits again, so the count starts at
+    // it. Mutation: read the turn as it stood before the prompt, which still names the earlier prompt's limits.
+    yield* s.idle(session.id)
+    yield* s.promptDelivered(session.id, "Limited", { maxCost: 5 })
+    yield* s.respond(session.id, "tool-calls", 0.25)
+    const relimited = yield* s.promptDelivered(session.id, "Limited again", { maxCost: 4 })
+    yield* s.respond(session.id, "stop", 0.0625)
+    const restarted = yield* s.usage(session.id, relimited)
+    expect(restarted.status).toBe(200)
+    expect(restarted.body.data).toMatchObject({ steps: 1, cost: 0.0625 })
+
     const response = yield* s.usage(session.id, first)
     expect(response.status).toBe(404)
     expect(response.body).toMatchObject({ _tag: "MessageNotFoundError" })

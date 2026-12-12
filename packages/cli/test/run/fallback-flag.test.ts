@@ -44,6 +44,18 @@ test.each([
   expect(asked).toEqual([])
 })
 
+// Control: another model of the same provider, or a model of the same name at another provider, is a fallback, so the
+// run gets past the check and goes on to the server (which this stub refuses). Mutation: compare the provider alone, or
+// the model alone.
+test.each([
+  ["another model of the same provider", "ollama/other"],
+  ["the same model name at another provider", "lmstudio/llama3"],
+])("a fallback that is %s is not refused", async (_name, fallback) => {
+  const run = await capture({ format: "result", model: "ollama/llama3", fallbackModel: fallback })
+  expect(`${run.stdout}${run.stderr}`).not.toContain("--fallback-model names the same model")
+  expect(asked.length).toBeGreaterThan(0)
+})
+
 // `default` is resolved through the server's default model, and then checked like any other fallback. Mutation: pass
 // `default` through as a model name, which parses as no model at all.
 test("--fallback-model default is the configured default model", async () => {

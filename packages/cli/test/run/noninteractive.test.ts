@@ -426,6 +426,7 @@ async function run(input: {
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
   messages?: (inboxID: string) => SessionMessageInfo[]
   wait?: () => Promise<void>
+  verbose?: boolean
   terminalDelay?: number
   // How the event stream ends once the events of the turn have been delivered: it finishes, or the connection drops.
   streamEnd?: "done" | "disconnect"
@@ -540,6 +541,7 @@ async function run(input: {
     message: "hello",
     files: [],
     thinking: input.thinking ?? false,
+    verbose: input.verbose,
     format: input.format ?? "default",
     jsonSchema: input.jsonSchema,
     envelope: input.envelope,
@@ -601,6 +603,22 @@ afterEach(() => {
 })
 
 describe("runNonInteractivePrompt", () => {
+  // --verbose prints what each step of the run spent, from its step event, in the text format only: the JSON formats
+  // carry the turn's figures in their result instead. Mutations: drop the --verbose check, or drop the text-format check.
+  test("--verbose prints each step's usage in the text format only", async () => {
+    const turn = (inboxID: string) => [prompted(inboxID), stepStarted("msg_a"), stepEnded("msg_a", "stop", 0.25), settled()]
+    const line = "usage: 1 in, 1 out, 0 reasoning, 0 cache read, 0 cache write, cost 0.25"
+    const printed = async (input: { verbose: boolean; format?: "json" }) => {
+      const output = await capture({ turn, ...input })
+      return `${output.stdout}${output.stderr}`.includes(line)
+    }
+    expect({
+      verbose: await printed({ verbose: true }),
+      quiet: await printed({ verbose: false }),
+      json: await printed({ verbose: true, format: "json" }),
+    }).toEqual({ verbose: true, quiet: false, json: false })
+  })
+
   test("result format prints one JSON object with the final answer", async () => {
     const output = await capture({ format: "result", turn: answered("All tests pass.") })
     expect(output.stdout.trim().split("\n")).toHaveLength(1)

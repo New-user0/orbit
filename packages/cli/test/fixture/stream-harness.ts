@@ -66,7 +66,15 @@ export function harness(
     labels: [] as Array<Pending<{ label: string | null; reason?: string }>>,
     suggestions: [] as Array<Pending<{ suggestion: string | null; reason?: string }>>,
     // What the server's turn usage route answers for each prompt (by its message ID), and the reads the driver made.
-    usage: new Map<string, { steps: number; cost: number; tokens: number }>(),
+    usage: new Map<
+      string,
+      {
+        steps: number
+        cost: number
+        tokens: number
+        breakdown?: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
+      }
+    >(),
     usageReads: [] as Array<{ sessionID: string; message: string }>,
     // What the turn usage route fails with instead of answering, as a server from before it does.
     usageError: undefined as Error | undefined,

@@ -398,8 +398,9 @@ test("cost is marked estimated for an unpriced model", async () => {
     models: [model("local")],
   })
   await using _unpriced = unpriced.setup
-  expect(flat(unpriced.frame)).toMatch(/Spent \$0\.0005/)
-  expect(flat(unpriced.frame)).toMatch(/estimated/i)
+  // The total and the model's own row both say so. Mutations: leave the note off the total, or off the row.
+  expect(unpriced.frame.split("\n").find((line) => line.includes("Spent"))).toMatch(/\$0\.0005 \(estimated\)/)
+  expect(unpriced.frame.split("\n").find((line) => line.includes("local ·"))).toMatch(/\$0\.0005 \(estimated\)/)
 
   // A priced model next to it: the total is still partly an estimate, and the priced model's row is not marked.
   const mixed = await open({
