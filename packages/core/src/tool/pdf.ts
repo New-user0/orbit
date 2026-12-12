@@ -147,10 +147,14 @@ const refuse = (resource: string, reason: "encrypted" | "corrupt" | "unavailable
  *
  * Bun reads the bunfig.toml of the folder a process starts in, and runs the preload it names. The child starts in the
  * temporary folder, which on Linux every user of the machine can write to, so under Bun it is given an empty config.
+ *
+ * `runtime` is this process's: whether it is a compiled binary, and whether Bun runs it.
  */
-const childCommand = () => {
-  if (globalThis.Bun?.isStandaloneExecutable) return [process.execPath]
+export const childCommand = (
+  runtime = { compiled: globalThis.Bun?.isStandaloneExecutable, bun: process.versions.bun !== undefined },
+) => {
+  if (runtime.compiled) return [process.execPath]
   const entry = fileURLToPath(new URL("../tool/pdf-child.js", import.meta.url))
-  if (process.versions.bun !== undefined) return [process.execPath, `--config=${os.devNull}`, entry]
+  if (runtime.bun) return [process.execPath, `--config=${os.devNull}`, entry]
   return [process.execPath, entry]
 }

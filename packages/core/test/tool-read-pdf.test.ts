@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import path from "path"
 import { Environment } from "@orbit/core/environment/index"
 import { AbsolutePath, PositiveInt } from "@orbit/core/schema"
@@ -11,7 +11,7 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, Sink, Stream, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
-import { PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib"
+import { PDFContext, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib"
 import { Config } from "@orbit/core/config"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
@@ -1171,4 +1171,123 @@ describe("a hostile PDF costs the reading process no memory", () => {
     expect(load.outcomes).toEqual(["loaded", "loaded", "loaded", "loaded", "loaded"])
     expect(load.growth).toBeGreaterThan(50)
   }, CORE_STALL_LIMIT)
+})
+
+// Supporting rows that the CI coverage of this process can see: the child's program for each runtime, the child's
+// answers to a file the library refuses, a refusal the library's absence gives, and a request whose header line is
+// missing or is not one.
+describe("the PDF child's start, its refusals and its request", () => {
+  test("the child's program: the binary itself when compiled, the entry under Bun with an empty config, the entry under Node", () => {
+    const entry = path.join(import.meta.dir, "..", "src", "tool", "pdf-child.js")
+    expect(Pdf.childCommand({ compiled: true, bun: true })).toEqual([process.execPath])
+    expect(Pdf.childCommand({ compiled: false, bun: true })).toEqual([process.execPath, `--config=${os.devNull}`, entry])
+    expect(Pdf.childCommand({ compiled: false, bun: false })).toEqual([process.execPath, entry])
+    // This test runs from source under Bun.
+    expect(Pdf.childCommand()).toEqual([process.execPath, `--config=${os.devNull}`, entry])
+  })
+
+  test("the child answers a corrupt and an encrypted PDF with the refusal alone, whole and by range", async () => {
+    const answer = (bytes: Uint8Array, range?: { first: number; last?: number }) =>
+      Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, range, PdfChild.load)))
+    for (const range of [undefined, { first: 1, last: 1 }]) {
+      // The library refuses to load this one, so the refusal is the load's, not the page walk's.
+      expect(await answer(strayInvalidObjectPdf(), range)).toEqual([{ refused: "corrupt" }])
+      expect(await answer(encryptedPdf(), range)).toEqual([{ refused: "encrypted" }])
+    }
+  })
+
+  // The parent walk follows each node once, however many pages share it: a chain of `depth` page-tree nodes with
+  // `width` pages under the last one costs it a step per node and page, where a walk from every page to the root would
+  // take depth × width steps (90,000 here). Each step is one lookup in the library, so the row counts those.
+  test("the parent walk follows each node once, however many pages share it", async () => {
+    const depth = 300
+    const width = 300
+    const node = (level: number) => 2 + level
+    const bytes = rawPdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      ...Array.from({ length: depth }, (_, level) => {
+        const kids =
+          level + 1 === depth
+            ? Array.from({ length: width }, (_, index) => `${2 + depth + index} 0 R`)
+            : [`${node(level + 1)} 0 R`]
+        const parent = level === 0 ? "" : `/Parent ${node(level - 1)} 0 R`
+        return `<< /Type /Pages ${parent} /Kids [${kids.join(" ")}] /Count ${width} >>`
+      }),
+      ...Array.from({ length: width }, () => `<< /Type /Page /Parent ${node(depth - 1)} 0 R /MediaBox [0 0 100 100] >>`),
+    ])
+    const lookups = spyOn(PDFContext.prototype, "lookup")
+    try {
+      expect((await Effect.runPromise(PdfChild.load(bytes, "deep.pdf"))).pages).toBe(width)
+      // The library makes some lookups of its own while it loads; the bound is linear in the nodes and pages.
+      expect(lookups.mock.calls.length).toBeLessThan(10 * (depth + width))
+    } finally {
+      lookups.mockRestore()
+    }
+  })
+
+  // Class 7: the child answers that the library is missing from the build; the reader refuses with that reason and
+  // writes one error line.
+  it.effect("refuses with unavailable and one error line when the child says the library is missing", () =>
+    Effect.gen(function* () {
+      for (const pages of [undefined, "1"]) {
+        const spawned = yield* Deferred.make<void>()
+        const ended: Ended = { kills: 0, closed: false }
+        const child = fakeChild(spawned, ended, {
+          stdout: Stream.make(line({ refused: "unavailable" })),
+          exitCode: Effect.succeed(0),
+        })
+        yield* withReadTool(child, (tool) =>
+          Effect.gen(function* () {
+            yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+            const result = yield* tool.read("three.pdf", pages)
+
+            expect(result).toMatchObject({
+              status: "error",
+              error: { message: expect.stringContaining("PDF support is missing from this build") },
+            })
+            expect(tool.pdfLogs()).toEqual([expect.stringContaining("PDF library failed to load")])
+          }),
+        )
+      }
+    }),
+  )
+
+  // Class 7: the real child is given a request whose header line is missing, or is not one. It writes nothing and
+  // exits 1, and the read fails as a reader that stopped.
+  it.effect("the real child answers nothing to a request without its header line, and the read fails as stopped", () =>
+    Effect.gen(function* () {
+      const bytes = yield* Effect.promise(() => makePdf(3))
+      const requests = [new TextEncoder().encode("no header line"), Buffer.concat([Buffer.from("not json\n"), bytes])]
+      for (const request of requests) {
+        const written: Uint8Array[] = []
+        const replace: Wrap = (host) => (command) => {
+          if (!isPdfChild(command)) return host(command)
+          return host(
+            ChildProcess.make(command.command, command.args, { ...command.options, stdin: Stream.make(request) }),
+          ).pipe(
+            Effect.map((handle) =>
+              ChildProcessSpawner.makeHandle({
+                ...handle,
+                stdout: handle.stdout.pipe(Stream.tap((chunk) => Effect.sync(() => written.push(chunk)))),
+              }),
+            ),
+          )
+        }
+        yield* withReadTool(replace, (tool) =>
+          Effect.gen(function* () {
+            yield* tool.put("three.pdf", bytes)
+            const result = yield* tool.read("three.pdf")
+
+            expect(result).toMatchObject({
+              status: "error",
+              error: { message: expect.stringContaining("the PDF reader stopped before it finished") },
+            })
+            expect(answerLines(written)).toEqual([])
+            expect(tool.pdfLogs()).toHaveLength(1)
+          }),
+        )
+      }
+    }),
+    CORE_STALL_LIMIT,
+  )
 })
