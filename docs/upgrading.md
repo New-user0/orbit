@@ -3145,6 +3145,12 @@ without a catalog"; `cli/test/stats-estimate.test.ts`). `/cost` for a session th
 it adds "(may be estimated)" to a cost above $0, as `orb stats` does when it cannot read its catalog (the same dialog
 test). The JSON of each gains no field.
 
+`/cost` and `orb run "/cost"` also gain a `Counted tokens` row: the session's tokens as `--max-tokens` counts them, the
+input, output, reasoning and cache-write tokens of every model, without the tokens read from the cache, which the
+per-model lines still show (`tui/test/component/dialog-cost.test.tsx`, "the dialog shows the counted tokens beside the
+breakdown, labelled as what the token limit counts"; `cli/test/run/cost-run.test.ts`, "costText prints every part of a
+full summary, and drops the parts a bare one lacks").
+
 **Affects:** people who read `/cost` or `orb stats --cost`, and scripts that match those lines.
 
 **What to do:** Nothing. Give the model a price in its provider config to have its own rate used.
@@ -4873,9 +4879,9 @@ A new route, `session.turnUsage` in the generated client (`client.session.turnUs
 what the turn a user prompt began has spent, as the turn's limits count it: `steps` (the main session's logical steps,
 what `maxSteps` counts: a retry or an output-limit continuation stays in the step it continues, and a subagent's steps
 are its own), `cost` (the session's responses, its subagents' at any depth, and its title, compaction, side-query and
-generation records), `tokens` (the counted tokens, what `maxTokens` and `--max-tokens` count, as limits always have:
+generation records), `counted` (the counted tokens, what `maxTokens` and `--max-tokens` count, as limits always have:
 the same spend's input, output, reasoning and cache-write tokens) and `breakdown` (the same spend's tokens by kind,
-including the tokens read from the cache, which `tokens` does not count). Spend counts from the prompt that set the
+including the tokens read from the cache, which `counted` does not count). Spend counts from the prompt that set the
 turn's limits, or from the prompt itself when the turn has none, and ends at the person's next turn: the first later
 prompt that was queued, or the first later prompt delivered after an idle marker, including a prompt steered into a
 wake-up. A wake-up does not end the turn, so what it spends counts in the earlier prompt's figure, and so does a prompt
@@ -5958,7 +5964,17 @@ A server that cannot report the figure (one from before the route, a refusal, an
 answer in time) fails a run that prints a result line with one error and exit 1, and ends a stream-json input run,
 instead of printing figures of the client's own (`cli/test/limits.test.ts`, "an older server's 404 on turn usage prints a
 JSON error, exit 1"; `cli/test/run/noninteractive.test.ts`, "a turn usage read that meets ... fails the run";
-`cli/test/run/stream-limits.test.ts`, "a turn usage read that fails ends the run"). A run that prints no figure reads
+`cli/test/run/stream-limits.test.ts`, "a turn usage read that fails ends the run"). In a stream-json input run, an
+earlier turn that a revert changed since its result costs only itself: a turn whose prompt was reverted adds nothing,
+is no longer read and does not stop the run (a refusal of the period's own prompt still does), and a turn whose
+responses were reverted adds nothing instead of taking spend off the next result and the shared budget
+(`cli/test/run/stream-limits.test.ts`, "a reverted prompt costs only itself: ..." and "a turn a revert changed after its
+result costs only itself: ..."). A server shutdown no longer ends a stream-json input run's period: the server keeps
+the turn and continues it when it starts again, and once the run's event stream reconnects, the run writes the period's
+one result after that continued turn ends, with what the whole turn spent (`cli/test/run/stream-limits.test.ts`, "a
+server restart in a period reports once, after the continued turn: the driver saw the shutdown" and "... two real
+server processes"). A runner's notice (an output-limit, fallback or restart notice) that a reconnect finds in the gap
+opens no period of its own, as on the live stream ("a runner's notice in a reconnect gap opens no period"). A run that prints no figure reads
 nothing, so such a server does not fail it: `orb run --format json` and `stream-json`, the text format, and `orb -p
 --json-schema` with text output (`cli/test/limits.test.ts`, "a run that prints no figure does not read turn usage, and an
 older server does not fail it"). The `--max-steps` help now says what it
@@ -5995,8 +6011,13 @@ answer and the result, and print no `notice` line that names it as replaced; a d
 of any other synthetic message with a `notice` (`cli/test/limits.test.ts`, "a client's output-escalation message does not
 drop the response it names"). The terminal UI no longer labels the response's step "retried", and a client's
 `output-limit` message no longer holds back the step's "truncated" label (`tui/test/cli/tui/assistant-footer-delivery.test.tsx`).
+An editor that reopens the session over ACP (`session/load`) and the VS Code history keep the reply that a client's
+message names, and VS Code no longer carries a cut-off reply's text across a client's message into the reply after it
+(`cli/test/acp/replay.test.ts`, "only a notice names a replaced attempt: a synthetic with ...";
+`vscode/test/recovery.test.ts`, "opening a session after ... draws what the model reads").
 
-**Affects:** SDK and HTTP callers that admit synthetic messages with `notice` metadata.
+**Affects:** SDK and HTTP callers that admit synthetic messages with `notice` metadata, and people who open such a
+session in an ACP editor or VS Code.
 
 **What to do:** Nothing.
 
