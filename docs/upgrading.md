@@ -3165,6 +3165,21 @@ them (`cli/test/limits.test.ts`, "a fallback model ID with ESC ] 0 BEL is printe
 
 **What to do:** Nothing.
 
+### Prompt history is shared safely between terminal UIs, and a prompt sent at startup is kept
+
+Every terminal UI keeps the prompts you send in one shared history file. Two terminal UIs running at once could lose a
+line: forgetting an interrupted prompt rewrote the file from a copy read a moment earlier, so a prompt the other one sent
+in between was gone, and a prompt sent before the file had finished loading could be written over by the load. Each
+change to the file now holds a lock (in `locks` beside the file) from its read to its write and applies to the file as it
+is then, the load comes before any other change, and a write that fails (a reader on Windows holding the file for more
+than a few seconds) is made again with the next prompt instead of being dropped.
+
+**Affects:** people who run several terminal UIs at once. The lock is taken only by this version and later: a terminal UI
+of an older version running beside a new one still writes without it, so its prompt can still be lost from the shared
+history as before.
+
+**What to do:** Nothing. Restart older terminal UIs to have every one of them take the lock.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

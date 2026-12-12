@@ -1,13 +1,13 @@
 import path from "path"
 import fuzzysort from "fuzzysort"
-import { onMount } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { PromptInput, PromptMention } from "@orbit/schema"
 import { Option, Schema, type Types } from "effect"
+import { Flock } from "@orbit/util/flock"
 import { createSimpleContext } from "../context/helper"
 import { useConfig } from "../config"
 import { useTuiPaths } from "../context/runtime"
-import { appendText, readText, writeText } from "../util/persistence"
+import { readText, writeText } from "../util/persistence"
 import { promptOffsetWidth } from "./display"
 
 export type PastedText = {
@@ -87,10 +87,17 @@ export function savedEntry(entry: PromptInfo): PromptInfo {
 
 /** The newest entries that fit the count limit and the byte cap, as the lines of the history file. */
 export function savedLines(entries: PromptInfo[], limit = DEFAULT_HISTORY_LIMIT) {
-  const kept = entries.slice(-limit).map((entry) => JSON.stringify(savedEntry(entry)))
+  return cappedLines(
+    entries.slice(-limit).map((entry) => JSON.stringify(savedEntry(entry))),
+    limit,
+  )
+}
+
+/** The newest of the history file's lines that fit the count limit and the byte cap. */
+function cappedLines(saved: string[], limit: number) {
   let bytes = 0
   const lines: string[] = []
-  for (const line of kept.toReversed()) {
+  for (const line of saved.slice(-limit).toReversed()) {
     const size = Buffer.byteLength(line) + 1
     // An entry that is over the cap by itself is dropped, so that it cannot take every older entry with it.
     if (size > MAX_HISTORY_BYTES) continue
@@ -173,31 +180,53 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     const historyPath = path.join(paths.state, "prompt-history.jsonl")
     const config = useConfig().data
     const limit = () => config.prompt?.history_limit ?? DEFAULT_HISTORY_LIMIT
-    // The size of the history file, so that an append knows when the file has outgrown its cap.
-    let fileBytes = 0
-    // Appends and rewrites run one after another: an append that lands after a rewrite started would restore a trimmed entry.
-    let writes: Promise<unknown> = Promise.resolve()
     // The entry this process's newest append added, with the ID of the message its prompt was sent as; a skipped repeat
     // added none. Only this entry can be forgotten, and only by that message's ID.
     let added: { entry: PromptInfo; messageID?: string } | undefined
-    const enqueue = (write: () => Promise<unknown>) => {
-      writes = writes.then(write).catch(() => {})
-    }
-    onMount(async () => {
-      const lines = parsePromptHistory(await readText(historyPath).catch(() => ""), limit())
-      setStore("history", lines)
-
-      // Rewrite valid retained entries to self-heal corruption and enforce the limits.
-      if (lines.length > 0) rewrite(lines)
-    })
-
     const [store, setStore] = createStore({ index: 0, history: [] as PromptInfo[] })
+    const read = () =>
+      readText(historyPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return ""
+        throw error
+      })
+    // The load and every change to the file run one after another in this queue, the load first, so a change never
+    // lands before the load has read the file and the load never writes over a change. The file is shared with other
+    // TUI processes, so each change holds the history lock from its read of the file to its replace of it, and applies to
+    // the file as it is then: a line another process wrote since this process read the file stays (FU-M6-017).
+    let writes = load().catch(() => {})
+    // The changes whose write has not landed yet, oldest first. A write fails when a reader on Windows holds the file
+    // past the replace's retries; its changes stay here and the next change applies them first, so a sent prompt is
+    // never lost from the file. The first failure of a run of them is logged.
+    let unsaved: ((lines: string[]) => string[])[] = []
+    const update = (change: (lines: string[]) => string[]) => {
+      writes = writes.then(async () => {
+        const failing = unsaved.length > 0
+        const changes = [...unsaved, change]
+        unsaved = changes
+        await Flock.withLock(
+          historyPath,
+          async () => {
+            const lines = changes.reduce((current, apply) => apply(current), (await read()).split("\n").filter(Boolean))
+            await writeText(historyPath, lines.map((line) => line + "\n").join(""))
+            unsaved = []
+          },
+          { dir: path.join(paths.state, "locks") },
+        ).catch((error) => {
+          if (!failing && unsaved.length > 0)
+            console.error("Failed to save prompt history; the next prompt saves it again", error)
+        })
+      })
+    }
 
-    function rewrite(entries: PromptInfo[]) {
-      const lines = savedLines(entries, limit())
-      const content = lines.map((line) => line + "\n").join("")
-      fileBytes = Buffer.byteLength(content)
-      enqueue(() => writeText(historyPath, content))
+    // Every writer replaces the file whole, so the load reads it without the lock. Entries sent before the load finished
+    // are newer than every saved one and stay after them.
+    async function load() {
+      const text = await read()
+      const lines = parsePromptHistory(text, limit())
+      setStore("history", (sent) => [...lines, ...sent].slice(-limit()))
+      // Drop the lines that do not parse and enforce the limits, when the file has any of either.
+      if (lines.length < text.split("\n").filter(Boolean).length)
+        update((current) => savedLines(parsePromptHistory(current.join("\n"), limit()), limit()))
     }
 
     return {
@@ -224,25 +253,16 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
           return
         }
         added = { entry, messageID }
-        let trimmed = false
         setStore(
           produce((draft) => {
             draft.history.push(entry)
-            if (draft.history.length > limit()) {
-              draft.history = draft.history.slice(-limit())
-              trimmed = true
-            }
+            if (draft.history.length > limit()) draft.history = draft.history.slice(-limit())
             draft.index = 0
           }),
         )
 
-        const line = JSON.stringify(savedEntry(entry)) + "\n"
-        fileBytes += Buffer.byteLength(line)
-        if (trimmed || fileBytes > MAX_HISTORY_BYTES) {
-          rewrite(store.history)
-          return
-        }
-        enqueue(() => appendText(historyPath, line))
+        const line = JSON.stringify(savedEntry(entry))
+        update((lines) => cappedLines([...lines, line], limit()))
       },
       /**
        * Drops the entry the newest append added when its prompt was sent as message `messageID`: an interrupted prompt
@@ -260,18 +280,11 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
             draft.index = 0
           }),
         )
-        // The file is shared with other TUI processes, so it is read again and only this entry's line is removed;
-        // lines they appended since this process loaded the file stay.
+        // Only this entry's line is removed; lines other TUI processes wrote since this process loaded the file stay.
         const line = JSON.stringify(savedEntry(entry))
-        enqueue(async () => {
-          const lines = (await readText(historyPath)).split("\n").filter(Boolean)
+        update((lines) => {
           const index = lines.lastIndexOf(line)
-          const content = lines
-            .filter((_, at) => at !== index)
-            .map((kept) => kept + "\n")
-            .join("")
-          fileBytes = Buffer.byteLength(content)
-          await writeText(historyPath, content)
+          return lines.filter((_, at) => at !== index)
         })
       },
     }
