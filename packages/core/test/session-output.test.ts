@@ -2,12 +2,15 @@ import { describe, expect, test } from "bun:test"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { eq, sql } from "drizzle-orm"
-import { Effect, Exit, Schema } from "effect"
+import { Effect, Exit, Option, Schema } from "effect"
 import path from "path"
 import { SessionOutput } from "@orbit/core/session/output"
+import { serve } from "@orbit/core/session/output-worker"
 import { SessionMessageTable } from "@orbit/core/session/sql"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
+import { Tool } from "@orbit/schema/tool"
+import { WorkerDeadline } from "@orbit/util/worker-deadline"
 import { scenario, sessionID } from "./lib/runner"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
@@ -206,7 +209,149 @@ describe("SessionOutput.compile", () => {
       { a: 1 },
       "/a: must be a string or a null, not a number",
     ],
+    ["maximum", { type: "object", properties: { a: { maximum: 3 } } }, { a: 3 }, { a: 4 }, "/a: must be at most 3"],
+    [
+      "exclusiveMaximum",
+      { type: "object", properties: { a: { exclusiveMaximum: 3 } } },
+      { a: 2 },
+      { a: 3 },
+      "/a: must be less than 3",
+    ],
+    [
+      "maxLength",
+      { type: "object", properties: { a: { type: "string", maxLength: 1 } } },
+      { a: "x" },
+      { a: "xy" },
+      "/a: must be at most 1 characters long",
+    ],
+    [
+      "minItems",
+      { type: "object", properties: { a: { minItems: 1 } } },
+      { a: [1] },
+      { a: [] },
+      "/a: must have at least 1 items",
+    ],
+    [
+      "maxItems",
+      { type: "object", properties: { a: { maxItems: 1 } } },
+      { a: [1] },
+      { a: [1, 2] },
+      "/a: must have at most 1 items",
+    ],
+    [
+      "contains without minContains",
+      { type: "object", properties: { a: { contains: { const: 1 } } } },
+      { a: [2, 1] },
+      { a: [2] },
+      '/a: must have an item that follows the "contains" schema',
+    ],
+    [
+      "maxContains",
+      { type: "object", properties: { a: { contains: { const: 1 }, maxContains: 1 } } },
+      { a: [1, 2] },
+      { a: [1, 1] },
+      '/a: must have at most 1 items that follow the "contains" schema',
+    ],
+    [
+      "maxProperties",
+      { type: "object", maxProperties: 1 },
+      { a: 1 },
+      { a: 1, b: 2 },
+      "the answer: must have at most 1 properties",
+    ],
+    [
+      "dependencies as a list (draft-07)",
+      { type: "object", dependencies: { a: ["b"] } },
+      { a: 1, b: 2 },
+      { a: 1 },
+      '/b: is required when "a" is present',
+    ],
+    [
+      "dependencies as a schema (draft-07)",
+      { type: "object", dependencies: { a: { required: ["c"] } } },
+      { a: 1, c: 2 },
+      { a: 1 },
+      "/c: is required but missing",
+    ],
+    [
+      "$ref by a position in an array",
+      {
+        type: "object",
+        properties: { a: { $ref: "#/$defs/pick/anyOf/1" } },
+        $defs: { pick: { anyOf: [{ type: "string" }, { type: "integer" }] } },
+      },
+      { a: 1 },
+      { a: "x" },
+      "/a: must be an integer",
+    ],
   ]
+
+  // Every way a schema is refused at admission, each with where the message says the problem is.
+  test.each([
+    ["an unknown type", { type: "object", properties: { a: { type: "text" } } }, 'keyword "type" must be one of'],
+    ["a bound that is not a number", { type: "object", maximum: "3" }, 'keyword "maximum" must be a number.'],
+    [
+      "a negative length",
+      { type: "object", properties: { a: { maxLength: -1 } } },
+      "must be a whole number, 0 or more.",
+    ],
+    ["repeated required names", { type: "object", required: ["a", "a"] }, "must be an array of distinct strings."],
+    [
+      "a patternProperties key that is not a regular expression",
+      { type: "object", patternProperties: { "(": {} } },
+      'has the key "(", which is not a valid regular expression.',
+    ],
+    [
+      "a pattern that is not a regular expression",
+      { type: "object", pattern: "(" },
+      "must be a valid regular expression.",
+    ],
+    [
+      "dependencies that are not an object",
+      { type: "object", dependencies: [] },
+      'keyword "dependencies" must be an object.',
+    ],
+    [
+      "dependencies with a schema that is refused",
+      { type: "object", dependencies: { a: { type: "text" } } },
+      '/dependencies/a keyword "type" must be one of',
+    ],
+    [
+      "dependentRequired with a list of numbers",
+      { type: "object", dependentRequired: { a: [1] } },
+      "must map each property to an array of strings.",
+    ],
+    ["a reference outside the schema", { type: "object", $ref: "other.json#/a" }, "which points outside the schema."],
+    ["a reference to nothing", { type: "object", $ref: "#/$defs/missing" }, "which does not point at anything"],
+    ["a reference past a value", { type: "object", $ref: "#/type/0" }, "which does not point at anything"],
+    [
+      "a reference to a position that is not a number",
+      { type: "object", $ref: "#/allOf/x", allOf: [{}] },
+      "which does not point at anything",
+    ],
+    ["a root that is not an object schema", { type: "string" }, 'The root of the schema must declare "type": "object"'],
+    ["an unknown draft", { type: "object", $schema: "https://example.com/schema" }, '"$schema" must name draft-07'],
+    [
+      "subschemas nested deeper than the limit",
+      { type: "object", not: Array.from({ length: 70 }).reduce<unknown>((inner) => ({ not: inner }), {}) },
+      "The schema nests subschemas more than 64 levels deep",
+    ],
+    [
+      "a schema larger than the size limit",
+      { type: "object", description: "x".repeat(300 * 1024) },
+      "The schema is larger than 256 KiB.",
+    ],
+    ["a reference with a malformed escape", { type: "object", $ref: "#/%E0%A4%A" }, "which does not point at anything"],
+    [
+      "a constant nested deeper than the JSON limit",
+      { type: "object", const: Array.from({ length: 200 }).reduce<unknown>((inner) => [inner], 1) },
+      "The schema is nested more than 192 levels deep.",
+    ],
+  ])("refuses %s", (_name, schema, message) => {
+    const result = SessionOutput.compile(schema)
+
+    expect(result.ok === false && result.message).toContain(message)
+  })
 
   test.each(enforced)("enforces %s", (_name, schema, ok, wrong, message) => {
     const validator = compiled(schema)
@@ -263,9 +408,11 @@ describe("SessionOutput.compile", () => {
   })
 
   test("never builds code from a schema", async () => {
-    const source = await Bun.file(path.join(import.meta.dir, "../src/session/output.ts")).text()
+    for (const file of ["output.ts", "output-validator.ts", "output-worker.ts"]) {
+      const source = await Bun.file(path.join(import.meta.dir, "../src/session", file)).text()
 
-    expect(source).not.toMatch(/new\s+Function|\beval\s*\(|\bFunction\s*\(|import\s*\(/)
+      expect(source).not.toMatch(/new\s+Function|\beval\s*\(|\bFunction\s*\(|import\s*\(/)
+    }
   })
 
   // A reference that never reads the answer would loop forever in a naive validator; the answer is checked in a child
@@ -504,7 +651,11 @@ describe("SessionOutput.compile", () => {
       })
 
     expect(chain(2_048).validate({})).toEqual([])
-    expect(chain(2_049).validate({}).map((failure) => failure.reason)).toEqual(["is checked through too many references"])
+    expect(
+      chain(2_049)
+        .validate({})
+        .map((failure) => failure.reason),
+    ).toEqual(["is checked through too many references"])
   })
 
   test("lets true accept any value and false refuse every one, also as a branch of a combinator", () => {
@@ -529,7 +680,10 @@ describe("SessionOutput.compile", () => {
 
   test("counts nesting, not chained references, against the depth limit", () => {
     const defs = Object.fromEntries(
-      Array.from({ length: 70 }, (_, index) => [`d${index}`, index === 69 ? { type: "string" } : { $ref: `#/$defs/d${index + 1}` }]),
+      Array.from({ length: 70 }, (_, index) => [
+        `d${index}`,
+        index === 69 ? { type: "string" } : { $ref: `#/$defs/d${index + 1}` },
+      ]),
     )
 
     const result = compiled({ type: "object", properties: { a: { $ref: "#/$defs/d0" } }, $defs: defs })
@@ -585,9 +739,111 @@ describe("SessionOutput.compile", () => {
   )
 })
 
+// Which schemas are checked in a Worker (sweep-m6-b-runner-3): a keyword that can make a check costly marks the schema
+// wherever it is, and a property that only carries such a name does not. Mutation: drop a keyword from the costly ones
+// (its row is checked inline).
+test.each([
+  ["$ref", { type: "object", $defs: { a: { type: "string" } }, properties: { a: { $ref: "#/$defs/a" } } }, true],
+  ["pattern", { type: "object", properties: { a: { type: "string", pattern: "^a$" } } }, true],
+  ["patternProperties", { type: "object", patternProperties: { "^a": { type: "string" } } }, true],
+  ["a pattern only in $defs", { type: "object", $defs: { a: { type: "string", pattern: "^a$" } } }, true],
+  ["a property named pattern", { type: "object", properties: { pattern: { type: "string" } } }, false],
+  ["no such keyword", person, false],
+])("marks a schema as costly by its keywords: %s", (_, schema, isolated) => {
+  expect(compiled(schema).isolated).toBe(isolated)
+})
+
 describe("SessionOutput.execute", () => {
-  const run = (validator: SessionOutput.Validator, input: unknown) =>
-    Effect.runPromiseExit(SessionOutput.execute(validator, input))
+  // The deadline each Worker was started with.
+  const given: number[] = []
+  const run = (validator: SessionOutput.Validator, input: unknown, deadline = SessionOutput.CHECK_DEADLINE_MS) =>
+    Effect.runPromiseExit(
+      SessionOutput.execute(
+        {
+          deadline,
+          run: <A>(entry: string | URL, message: unknown, options: WorkerDeadline.Options<A>) => {
+            given.push(options.deadline)
+            return WorkerDeadline.run(entry, message, options)
+          },
+        },
+        validator,
+        input,
+        sessionID,
+      ),
+    )
+
+  /** The message and code a rejected hand-in fails with. */
+  const rejected = (exit: Exit.Exit<unknown, unknown>) => {
+    const error = Exit.findErrorOption(exit)
+    return Option.isSome(error) && error.value instanceof Tool.Error
+      ? { message: error.value.message, code: error.value.code }
+      : undefined
+  }
+
+  // A costly schema is checked in the Worker of output-worker.ts, which gives the inline validator's answer. Mutation:
+  // post an empty failure list from the Worker (the wrong word is accepted).
+  test("checks a costly schema in a Worker and gets the inline answer", async () => {
+    const words = compiled({ type: "object", properties: { word: { type: "string", pattern: "^[a-z]+$" } } })
+
+    expect(rejected(await run(words, { word: "Not a word" }))).toEqual({
+      message: SessionOutput.rejection(words.validate({ word: "Not a word" })),
+      code: SessionOutput.REJECTED,
+    })
+    expect(Exit.isSuccess(await run(words, { word: "word" }))).toBe(true)
+  })
+
+  // A 40-level `anyOf` chain that `{}` fails takes 2^40 walks to check: the Worker is stopped at the deadline and the
+  // hand-in is rejected for it. Mutations: treat a timeout as any other failure (the reason names no deadline); start
+  // the Worker with the default deadline instead of the one given.
+  test("rejects a hand-in whose check in a Worker passes its deadline", async () => {
+    given.length = 0
+    const chain = compiled({
+      type: "object",
+      $ref: "#/$defs/level0",
+      $defs: Object.fromEntries([
+        ...Array.from({ length: 40 }, (_, index) => [
+          `level${index}`,
+          { anyOf: [{ $ref: `#/$defs/level${index + 1}` }, { $ref: `#/$defs/level${index + 1}` }] },
+        ]),
+        ["level40", { required: ["done"] }],
+      ]),
+    })
+
+    expect(rejected(await run(chain, {}, 300))).toEqual({
+      message: SessionOutput.rejection([
+        { pointer: "", reason: "could not be checked against the schema within 10 seconds" },
+      ]),
+      code: SessionOutput.REJECTED,
+    })
+    expect(given).toEqual([300])
+  })
+
+  // The Worker entry, served on a channel of this thread: it says it has started, then answers with the validator's
+  // failures, or with why the schema no longer compiles.
+  test("the Worker entry says it has started, then answers with the failures", async () => {
+    const channel = new MessageChannel()
+    serve(channel.port1)
+    const replies: unknown[] = []
+    const answered = Promise.withResolvers<void>()
+    channel.port2.addEventListener("message", (event) => {
+      replies.push((event as MessageEvent).data)
+      if (replies.length === 4) answered.resolve()
+    })
+    channel.port1.start()
+    channel.port2.start()
+    channel.port2.postMessage({ schema: person, input: { name: 7, age: 1 } })
+    channel.port2.postMessage({ schema: { type: "string" }, input: {} })
+    await answered.promise
+    channel.port1.close()
+
+    const refused = SessionOutput.compile({ type: "string" })
+    expect(replies).toEqual([
+      "started",
+      { failures: compiled(person).validate({ name: 7, age: 1 }) },
+      "started",
+      { failures: [{ pointer: "", reason: refused.ok ? "" : refused.message }] },
+    ])
+  })
 
   test("accepts an answer that follows the schema without echoing it", async () => {
     const exit = await run(compiled(person), { name: "Ada", age: 36 })
@@ -608,6 +864,7 @@ describe("SessionOutput.execute", () => {
   test("rejects the one call, never accepts it, when the validator throws", async () => {
     const validator: SessionOutput.Validator = {
       schema: person,
+      isolated: false,
       validate: () => {
         throw new Error("boom")
       },
@@ -698,7 +955,9 @@ describe("SessionOutput.progress", () => {
       .values({ ...last, id: `${last.id}user` as never, type: "user", seq: last.seq + 2_000 })
       .run()
       .pipe(Effect.orDie)
-    expect((yield* SessionOutput.handInRows(s.db, sessionID, -1)).map((row) => row.id)).toEqual(rows.map((row) => row.id))
+    expect((yield* SessionOutput.handInRows(s.db, sessionID, -1)).map((row) => row.id)).toEqual(
+      rows.map((row) => row.id),
+    )
   })
 
   // Class 7: an edited or imported row that is not a hand-in and whose data the filter cannot read costs only itself.

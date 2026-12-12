@@ -69,7 +69,7 @@ for (const item of targets) {
   const executablePath = await brandRuntime(item, await compileExecutable(item))
   console.log(`building ${name}`)
   const result = await Bun.build({
-    entrypoints: ["./src/index.ts"],
+    entrypoints: ["./src/index.ts", "./src/session-output-worker.ts"],
     tsconfig: "./tsconfig.json",
     plugins: graph.plugins,
     external: buildExternal,

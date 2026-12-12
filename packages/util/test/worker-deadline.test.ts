@@ -95,3 +95,14 @@ test("fails as Timeout when no reply comes within the deadline, and stops the Wo
     stopped: endless.stopped,
   }).toEqual({ timeout: true, started: 1, stopped: "terminated" })
 }, 60_000)
+
+// The deadline also bounds the start: a Worker that never says it has started is stopped all the same. Mutation: start
+// the clock only on "started" (the wait never ends).
+test("fails as Timeout when the Worker never says it has started", async () => {
+  const silent = await check("silent", 300)
+  expect({ timeout: failedWith(silent.exit, "Timeout"), started: silent.started, stopped: silent.stopped }).toEqual({
+    timeout: true,
+    started: 0,
+    stopped: "terminated",
+  })
+}, 60_000)
