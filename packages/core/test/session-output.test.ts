@@ -385,9 +385,10 @@ describe("SessionOutput.compile", () => {
     expect(SessionOutput.rejection(validator.validate(wrong))).toContain(message)
   })
 
-  // Items are the same when they are equal as JSON, whatever the order of their keys, and an item nested deeper than a
-  // canonical text goes (192 levels) is compared with the other such items. Mutations: compare the items' JSON as
-  // written (the reordered keys pass), or skip the items that are too deep (the deep repeat passes).
+  // Items are the same when they are equal as JSON, whatever the order of their keys, and an item nested deeper than
+  // 192 levels is keyed like any other. Mutations: compare the items' JSON as written (the reordered keys pass), skip
+  // the items that are too deep (the deep repeat passes), drop the property names from the key (the values under other
+  // names repeat), or write an object as a list (the empty list and object repeat).
   const deep = (leaf: unknown) => Array.from({ length: 200 }).reduce<unknown>((inner) => [inner], leaf)
   test.each([
     [
@@ -410,7 +411,16 @@ describe("SessionOutput.compile", () => {
       false,
     ],
     ["null and an empty object", [null, {}], false],
-    ["the same numbers nested another way", [[1, [2]], [[1], 2]], false],
+    ["an empty list and an empty object", [[], {}], false],
+    ["the same value under other names", [{ a: 1 }, { b: 1 }], false],
+    [
+      "the same numbers nested another way",
+      [
+        [1, [2]],
+        [[1], 2],
+      ],
+      false,
+    ],
     ["numbers that would join to the same digits", [[12], [1, 2]], false],
     ["two items too deep to write out", [deep(1), deep(1)], true],
     ["two different items too deep to write out", [deep(1), deep(2)], false],
