@@ -1095,6 +1095,22 @@ describe("ShellGuard.authorize", () => {
         expect(Exit.isFailure(yield* run(command, deny, { shell }))).toBe(refused)
       }),
     )
+  // Test gate on db619fec: the same for a word PowerShell reads, and for a folder a program is started in, each matched
+  // as written with only the probe that names it: a word whose folder cannot be told is met as a trailing path in
+  // PowerShell's spelling (mutation: the words not given `/` off Windows, the trailing word keeps its backslash), and a
+  // word is placed from a `chroot` folder in that spelling (mutation: the option folders not given `/` off Windows, `sub`
+  // is not reached). Both rows decide only on Linux and macOS, where CI runs them.
+  const spelled = (resource: string) => (win ? slash(resource) : resource)
+  for (const [command, denied] of [
+    ["Pop-Location; Get-Content deep\\s", (input: Permission.AssertInput) => input.trailing === true && input.resources.some((resource) => spelled(resource) === "deep/s")],
+    ["Get-Content s; sl other; chroot .\\sub x", (input: Permission.AssertInput) => input.trailing !== true && input.resources.some((resource) => spelled(resource) === "sub/s")],
+  ] as const)
+    it.live(`meets a deny of a word or folder in PowerShell's spelling: ${command}`, () =>
+      Effect.gen(function* () {
+        const exit = yield* run(command, (input) => input.action === "Read" && denied(input), { shell: "pwsh" })
+        expect(Exit.isFailure(exit)).toBe(true)
+      }),
+    )
   // Test gate on db619fec: a word that names no file is not probed in input Orbit cannot place: the empty word a bare
   // redirect leaves, one built as it runs, `cmd`'s own switch, the null device, and a file written under a name built as
   // it runs. Each row records every Read and Edit check, refuses none, and finds none of them (the working folder itself,
