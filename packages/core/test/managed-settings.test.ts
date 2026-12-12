@@ -3,6 +3,7 @@ import fs from "fs/promises"
 import { describe, expect } from "bun:test"
 import { dlopen, FFIType } from "bun:ffi"
 import { Effect, Fiber, Layer, Ref, Stream } from "effect"
+import type { LLMRequest } from "@orbit/ai"
 import { Event, type Document, type Info } from "@orbit/schema/config"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
@@ -19,12 +20,15 @@ import { WellKnown } from "@orbit/core/wellknown"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { plain } from "@orbit/util/plain"
 import { emptyCredentialNode, emptyWellknownNode } from "./fixture/config-nodes"
 import { location } from "./fixture/location"
 import { lateNative } from "./fixture/native-watcher"
 import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { bash, decided } from "./lib/native-rules"
+import { requestText, runner } from "./lib/permission-runner"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
@@ -90,8 +94,12 @@ const write = (directory: string, files: Record<string, unknown>) =>
 const read = (directory: string) => ManagedSettings.read(directory).pipe(Effect.provide(reader))
 
 const rule = (effect: "allow" | "deny" | "ask", resource: string) => ({ action: "Bash", resource, effect })
-// A rule as the managed layer holds it: every rule a managed file gives carries the managed origin.
-const managedRule = <A extends object>(written: A) => ({ ...written, origin: { source: "managed" as const } })
+// A rule as the managed layer holds it: every rule a managed file gives carries the managed origin, with that file as its
+// document (permissions-17 §2.6 "Per file").
+const managedRule = <A extends object>(written: A, document: string) => ({
+  ...written,
+  origin: { source: "managed" as const, document },
+})
 
 // Follows keys through a decoded value without asserting its shape.
 const field = (value: unknown, ...keys: string[]) =>
@@ -144,7 +152,10 @@ describe("ManagedSettings.read", () => {
 
       const snapshot = yield* read(tmp.path)
 
-      expect(snapshot.info.permissions).toEqual([rule("deny", "rm *"), rule("deny", "sudo *")])
+      expect(snapshot.info.permissions).toEqual([
+        managedRule(rule("deny", "rm *"), path.join(tmp.path, "managed-settings.json")),
+        managedRule(rule("deny", "sudo *"), path.join(tmp.path, "managed-settings.d", "10.json")),
+      ])
       expect(snapshot.info.shell).toBe("two")
       expect(snapshot.restrictions).toEqual({
         organization: "Second",
@@ -747,26 +758,58 @@ describe("ManagedSettings.read merge and names", () => {
     }),
   )
 
-  it.live("handles drop-in extensions that differ in case by what the file system does", () =>
+  // permissions-17 test 14 (§2.6, §2a C step 3, §4.0 M5, FU-M3-340, FU-M3-024): a drop-in is a name that ends in `.json`,
+  // case included, on every platform, and that does not start with a dot. Each other `.json`-like name is skipped and
+  // reported once, and its broad allow never applies. Control: `10-ok.json` beside them is read. Mutations: remove the
+  // dot filter (`.20-x.json` is then merged and its allow applies); restore the platform guess that Windows and macOS
+  // ignore case (`20-x.JSON` is then merged there).
+  it.live("skips and reports a dot-file, a .JSON and a .jsonc drop-in, on every platform", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
+      const broad = (shell: string) => ({ shell, permissions: [rule("allow", "*")] })
       yield* write(tmp.path, {
-        "managed-settings.d/10-a.JSON": { shell: "upper" },
-        "managed-settings.d/20-b.jsonc": { shell: "jsonc" },
+        "managed-settings.d/10-ok.json": { permissions: [rule("deny", "rm *")] },
+        "managed-settings.d/.20-x.json": broad("dot"),
+        "managed-settings.d/20-x.JSON": broad("upper"),
+        "managed-settings.d/20-x.jsonc": broad("jsonc"),
       })
 
       const snapshot = yield* read(tmp.path)
-      const insensitive = process.platform === "win32" || process.platform === "darwin"
 
-      expect(snapshot.info.shell).toBe(insensitive ? "upper" : undefined)
-      expect(snapshot.diagnostics.map((item) => [path.basename(item.source), item.kind]).toSorted()).toEqual(
-        insensitive
-          ? [["20-b.jsonc", "unsupported"]]
-          : [
-              ["10-a.JSON", "unsupported"],
-              ["20-b.jsonc", "unsupported"],
-            ],
-      )
+      expect({
+        sources: snapshot.sources.map((source) => path.basename(source)),
+        shell: snapshot.info.shell,
+        permissions: snapshot.info.permissions?.map((item) => rule(item.effect, item.resource)),
+        diagnostics: snapshot.diagnostics.map((item) => [path.basename(item.source), item.kind]).toSorted(),
+      }).toEqual({
+        sources: ["10-ok.json"],
+        shell: undefined,
+        permissions: [rule("deny", "rm *")],
+        diagnostics: [
+          [".20-x.json", "unsupported"],
+          ["20-x.JSON", "unsupported"],
+          ["20-x.jsonc", "unsupported"],
+        ],
+      })
+    }),
+  )
+
+  // The report says why each name was skipped, so a person can tell a hidden copy from a misnamed file. Mutation: give
+  // the dot-file the message of a misnamed file.
+  it.live("says why a drop-in name was skipped", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, {
+        "managed-settings.d/.10-x.json": { shell: "dot" },
+        "managed-settings.d/20-x.JSON": { shell: "upper" },
+      })
+
+      const snapshot = yield* read(tmp.path)
+
+      expect(snapshot.diagnostics.map((item) => [path.basename(item.source), item.message]).toSorted()).toEqual([
+        [".10-x.json", "skipped a file whose name starts with a dot"],
+        ["20-x.JSON", "skipped a file that is not named *.json"],
+      ])
     }),
   )
 })
@@ -824,7 +867,7 @@ describe("managed settings folder override", () => {
           yield* Effect.gen(function* () {
             yield* Config.Service
             expect((yield* ManagedPolicy.Service).current().rules).toEqual(
-              loads ? [managedRule(rule("allow", "*"))] : [],
+              loads ? [managedRule(rule("allow", "*"), path.join(directory, "managed-settings.json"))] : [],
             )
           }).pipe(Effect.provide(layers(tmp.path, directory)))
         }),
@@ -882,8 +925,9 @@ describe("ManagedSettings service", () => {
         const policy = (yield* ManagedPolicy.Service).current()
 
         expect(policy.statements).toEqual([{ action: "provider.use", resource: "openai", effect: "deny" }])
-        expect(policy.rules).toEqual([managedRule(rule("deny", "rm *"))])
-        expect(policy.agentRules).toEqual({ reviewer: [managedRule(rule("deny", "curl *"))] })
+        const file = path.join(managed, "managed-settings.json")
+        expect(policy.rules).toEqual([managedRule(rule("deny", "rm *"), file)])
+        expect(policy.agentRules).toEqual({ reviewer: [managedRule(rule("deny", "curl *"), file)] })
         expect(policy.restrictions).toEqual({ organization: "Acme", network: { denied_domains: ["bad.example"] } })
         expect(policy.organization).toBe("Acme")
       }).pipe(Effect.provide(layers(tmp.path)))
@@ -918,7 +962,12 @@ describe("ManagedSettings service", () => {
           yield* Effect.gen(function* () {
             yield* Config.Service
             const policy = (yield* ManagedPolicy.Service).current()
-            const expected = [managedRule({ action, resource: row.expected(tmp.path), effect: "deny" as const })]
+            const expected = [
+              managedRule(
+                { action, resource: row.expected(tmp.path), effect: "deny" as const },
+                path.join(managed, "managed-settings.json"),
+              ),
+            ]
             expect(policy.rules).toEqual(expected)
             expect(policy.agentRules).toEqual({ reviewer: expected })
           }).pipe(Effect.provide(layers(tmp.path)))
@@ -935,7 +984,9 @@ describe("ManagedSettings service", () => {
       })
       yield* Effect.gen(function* () {
         yield* Config.Service
-        expect((yield* ManagedPolicy.Service).current().rules).toEqual([managedRule(rule("deny", "cat ~/.ssh/*"))])
+        expect((yield* ManagedPolicy.Service).current().rules).toEqual([
+          managedRule(rule("deny", "cat ~/.ssh/*"), path.join(tmp.path, "managed", "managed-settings.json")),
+        ])
       }).pipe(Effect.provide(layers(tmp.path)))
     }),
   )
@@ -1318,19 +1369,29 @@ describe("ManagedSettings.read records of whole definitions", () => {
     ),
   )
 
-  it.live("an agent that leaves out disabled comes back, and keeps the keys it did not change", () =>
+  // permissions-17 test 14 (§2.6, §4.0 M7, FU-M3-027): an entry that follows a disabled one and leaves out `disabled`
+  // replaces it whole, so nothing of the disabled definition survives. This row was pinned the other way before. Control:
+  // an entry that follows one that is not disabled still overlays it key by key. Mutation: keep the disabled entry's
+  // other keys (drop only `disabled`); `steps` and `permissions` then survive.
+  it.live("an agent that leaves out disabled comes back, and keeps nothing of the disabled entry", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       yield* write(tmp.path, {
-        "managed-settings.json": { agents: { build: { disabled: true, steps: 2 } } },
-        "managed-settings.d/10.json": { agents: { build: { description: "back" } } },
+        "managed-settings.json": {
+          agents: {
+            build: { disabled: true, steps: 2, permissions: [rule("allow", "*")] },
+            plan: { steps: 2 },
+          },
+        },
+        "managed-settings.d/10.json": { agents: { build: { description: "back" }, plan: { description: "kept" } } },
       })
 
       const snapshot = yield* read(tmp.path)
 
-      expect(field(snapshot.info, "agents", "build", "disabled")).toBeUndefined()
-      expect(field(snapshot.info, "agents", "build", "steps")).toBe(2)
-      expect(field(snapshot.info, "agents", "build", "description")).toBe("back")
+      expect({
+        build: JSON.parse(JSON.stringify(field(snapshot.info, "agents", "build"))),
+        plan: JSON.parse(JSON.stringify(field(snapshot.info, "agents", "plan"))),
+      }).toEqual({ build: { description: "back" }, plan: { steps: 2, description: "kept" } })
     }),
   )
 
@@ -1380,6 +1441,26 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
       file: { mcp: { servers: { s: { type: "remote", url: "https://a.example", oauth: { client_secrett: "x" } } } } },
       at: "$.mcp.servers.s.oauth.client_secrett",
     },
+    // permissions-17 test 14 (§2.6 "Unknown keys", §4.0 M6, FU-M3-022, FU-M3-023): the walk covers the legacy top-level
+    // keys through their V1 shapes and a legacy `mcp.<name>` server through the V1 server shape, and a union is walked
+    // by the member its `type` names. Mutations: skip the legacy keys in the walk (the first two rows then report
+    // nothing); walk every member of a union (`headers`, which only a remote server knows, is then not reported on a
+    // local one).
+    {
+      name: "a misspelled key under a legacy block",
+      file: { attachment: { image: { max_widht: 100 } } },
+      at: "$.attachment.image.max_widht",
+    },
+    {
+      name: "a misspelled key of a legacy mcp.<name> server",
+      file: { mcp: { legacy: { type: "local", command: ["x"], disable: true } } },
+      at: "$.mcp.legacy.disable",
+    },
+    {
+      name: "a key that only a sibling member of the server union knows",
+      file: { mcp: { servers: { s: { type: "local", command: ["x"], headers: { A: "b" } } } } },
+      at: "$.mcp.servers.s.headers",
+    },
   ]
 
   rows.forEach((row) =>
@@ -1393,8 +1474,11 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
         expect(snapshot.diagnostics).toContainEqual(
           expect.objectContaining({ path: row.at, kind: "unsupported", message: "ignored an unknown key" }),
         )
-        // Only the row that the normalizer also skips has a second diagnostic; the others have exactly one.
-        expect(snapshot.diagnostics).toHaveLength("also" in row ? 2 : 1)
+        // Only the row that the normalizer also skips has a second diagnostic, at the server it skipped; the others have
+        // exactly one (FU-M3-029: the second path is asserted, not only the count).
+        expect(snapshot.diagnostics.map((item) => item.path).toSorted()).toEqual(
+          [row.at, ...("also" in row && row.also !== undefined ? [row.also] : [])].toSorted(),
+        )
       }),
     ),
   )
@@ -1438,7 +1522,9 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
       const snapshot = yield* read(tmp.path)
 
       expect(snapshot.info.shell).toBe("kept")
-      expect(snapshot.info.permissions).toEqual([rule("deny", "rm *")])
+      expect(snapshot.info.permissions).toEqual([
+        managedRule(rule("deny", "rm *"), path.join(tmp.path, "managed-settings.json")),
+      ])
       expect(snapshot.diagnostics).toContainEqual(
         expect.objectContaining({ path: "$.agents.good.permisions", kind: "unsupported" }),
       )
@@ -1464,8 +1550,11 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
         const snapshot = yield* read(tmp.path)
 
         const agent = snapshot.info.agents?.reviewer
+        const file = path.join(tmp.path, "managed-settings.json")
         expect(agent?.permissions).toEqual(
-          row.name === "a bad rule" ? [rule("deny", "curl *"), rule("deny", "rm *")] : [rule("deny", "curl *")],
+          (row.name === "a bad rule" ? [rule("deny", "curl *"), rule("deny", "rm *")] : [rule("deny", "curl *")]).map(
+            (item) => managedRule(item, file),
+          ),
         )
         expect(agent?.disabled).toBe(true)
         expect(agent?.description).toBe("kept")
@@ -1549,7 +1638,9 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
 
       const snapshot = yield* read(tmp.path)
 
-      expect(snapshot.info.agents?.reviewer?.permissions).toEqual([rule("deny", "curl *")])
+      expect(snapshot.info.agents?.reviewer?.permissions).toEqual([
+        managedRule(rule("deny", "curl *"), path.join(tmp.path, "managed-settings.json")),
+      ])
     }),
   )
 
@@ -1630,16 +1721,6 @@ describe("ManagedSettings.read broken links", () => {
       link: "managed-settings.json",
       sibling: { "managed-settings.d/20-ok.json": { shell: "ok" } },
     },
-    // Only where file names ignore case does a differently cased link name the base file.
-    ...(process.platform === "win32" || process.platform === "darwin"
-      ? [
-          {
-            name: "the base file in another case",
-            link: "Managed-Settings.json",
-            sibling: { "managed-settings.d/20-ok.json": { shell: "ok" } },
-          },
-        ]
-      : []),
   ]
 
   rows.forEach((row) =>
@@ -1659,11 +1740,46 @@ describe("ManagedSettings.read broken links", () => {
         const snapshot = yield* read(tmp.path)
 
         expect(snapshot.diagnostics).toContainEqual(
-          expect.objectContaining({ source: path.join(tmp.path, row.link.toLowerCase()), path: "$", kind: "invalid" }),
+          expect.objectContaining({ source: path.join(tmp.path, row.link), path: "$", kind: "invalid" }),
         )
         expect(snapshot.info.shell).toBe("ok")
       }),
     ),
+  )
+
+  // permissions-17 test 14 (§2.6 "Drop-in names", §2a C step 2, FU-M3-024): the base file is opened by its exact name, and
+  // no platform is guessed to ignore case. A broken link in another case is the base file only where the file system
+  // opens it by the exact name (a folder that ignores case); there it is reported, and on a folder that keeps case (Linux,
+  // a case-sensitive macOS volume) it is another file, neither read nor reported. What the file system does is asked of
+  // the file system here, never of the platform's name. Mutation: restore the guess that macOS ignores case (on a
+  // case-sensitive volume the link is then reported as an unreadable base file).
+  it.live("a broken link in another case is the base file only where the exact name opens it", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "managed-settings.d/20-ok.json": { shell: "ok" } })
+      const link = path.join(tmp.path, "Managed-Settings.json")
+      const created = yield* Effect.promise(() =>
+        fs
+          .symlink(path.join(tmp.path, "missing.json"), link)
+          .then(() => true)
+          // Windows without Developer Mode cannot make links; the row runs on Linux and with Developer Mode.
+          .catch(() => false),
+      )
+      if (!created) return
+      const opensByExactName = yield* Effect.promise(() =>
+        fs.lstat(path.join(tmp.path, "managed-settings.json")).then(
+          () => true,
+          () => false,
+        ),
+      )
+
+      const snapshot = yield* read(tmp.path)
+
+      expect({
+        reported: snapshot.diagnostics.some((item) => item.path === "$" && item.kind === "invalid"),
+        shell: snapshot.info.shell,
+      }).toEqual({ reported: opensByExactName, shell: "ok" })
+    }),
   )
 })
 
@@ -1717,5 +1833,75 @@ describe("ManagedSettings paths in a drop-in", () => {
     }),
   )
 })
+
+// permissions-17 test 14 through the runner (§4.0 M7, M8): the managed files are written before the server starts, a
+// prompt is admitted through `Session.prompt`, the scripted model makes the call, and the real `SessionRunner`, tools and
+// `Permission` decide it.
+describe("ManagedSettings through the runner", () => {
+  // M7 (FU-M3-027): the build agent that a drop-in brings back after the base file disabled it runs with nothing of the
+  // disabled entry: its system text never reaches the model. Control: the same entry not disabled overlays as before, so
+  // its system text does reach the model. Mutation: keep the disabled entry's other keys.
+  it.live(
+    "M7: a re-enabled managed agent keeps nothing of its disabled entry",
+    () =>
+      Effect.gen(function* () {
+        const marker = "SYSTEM-OF-THE-EARLIER-ENTRY"
+        const seen = (disabled: boolean) =>
+          Effect.gen(function* () {
+            const s = yield* runner({
+              user: { shell: "bash" },
+              managed: { agents: { build: { ...(disabled ? { disabled: true } : {}), system: marker } } },
+              files: {
+                "managed/managed-settings.d/10-back.json": JSON.stringify({ agents: { build: { description: "back" } } }),
+              },
+            })
+            yield* decided(s, [bash("free", "echo free")])
+            return requestText((yield* s.requests)[0]).includes(marker)
+          })
+        expect({ disabled: yield* seen(true), enabled: yield* seen(false) }).toEqual({ disabled: false, enabled: true })
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // M8 (§2.6, §4.4, FU-M3-061): the organization's name is stored through `plain` when the file is read, so the message
+  // of a managed block shows it written out, with no character that acts on a terminal. Mutation: drop `plain` on the
+  // organization; the raw ESC ] 0 BEL, CSI 2 K, U+009B and U+202E then reach the message.
+  it.live(
+    "M8: the organization name reaches the block message written out",
+    () =>
+      Effect.gen(function* () {
+        const organization = "Acme\u001b]0;pwned\u0007\u001b[2K\u009b2K‮evil"
+        const s = yield* runner({
+          user: { shell: "bash" },
+          managed: { managed: { organization }, permissions: [rule("deny", "echo held")] },
+        })
+        const outcome = yield* decided(s, [bash("held", "echo held")])
+        const texts = toolResultTexts((yield* s.requests).at(-1), "held")
+        expect({
+          outcome,
+          written: texts.some((text) => text.includes(`Blocked by ${plain(organization)}'s managed settings`)),
+          raw: texts.filter((text) => CONTROL.test(text)),
+        }).toEqual({ outcome: { held: "refused" }, written: true, raw: [] })
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/
+
+/** Every string the result of the tool call `id` carried in a model request, at any depth of its value. */
+function toolResultTexts(request: LLMRequest | undefined, id: string): ReadonlyArray<string> {
+  const part = (request?.messages ?? [])
+    .flatMap((message) => message.content)
+    .find((item) => item.type === "tool-result" && item.id === id)
+  if (part === undefined || part.type !== "tool-result") return []
+  const leaves = (value: unknown): ReadonlyArray<string> => {
+    if (typeof value === "string") return [value]
+    if (Array.isArray(value)) return value.flatMap(leaves)
+    if (typeof value === "object" && value !== null) return Object.values(value).flatMap(leaves)
+    return []
+  }
+  return leaves(part.result.value)
+}
 
 const fs_rm = (target: string) => Effect.promise(() => fs.rm(target, { recursive: true, force: true }))
