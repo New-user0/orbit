@@ -1,0 +1,97 @@
+// sweep-m6-b-runner-3 T4 (rows R14 and R15, class 7): `WorkerDeadline.run(entry, message, options)` runs one Worker and
+// yields its reply once `options.decode` accepts it, or fails with a typed error: `Exited` when the Worker ends or fails
+// before it replies, `Malformed` when its reply does not decode, `Timeout` when no reply comes within
+// `options.deadline` milliseconds. A message equal to the string "started" is not the reply: it calls
+// `options.onStarted`. Its release always terminates the Worker, and `options.onTerminated` is called once the Worker
+// has stopped (its `close` event). Each fixture Worker under fixture/worker-deadline reads nothing it is sent, and the
+// ones that answer stay alive, so only the release can stop them; answer.ts is the control.
+//
+// Mutations: map Exited and Malformed to success (the exit, throw and malformed rows succeed); drop terminate() from the
+// release (the malformed, control and endless Workers never close, and their `terminated` never resolves).
+import { expect, test } from "bun:test"
+import path from "node:path"
+import { Effect, Exit, Option, Schema } from "effect"
+
+// The helper is this unit's to add, so it is read by name until it exists, and the tree type-checks before it does.
+const specifier = "@orbit/util/worker-deadline"
+const helper: Record<string, unknown> = await import(specifier).then(
+  (module: Record<string, unknown>) => ({ ...module }),
+  () => ({}),
+)
+
+interface Options {
+  readonly deadline: number
+  readonly decode: (reply: unknown) => Option.Option<unknown>
+  readonly onStarted?: () => void
+  readonly onTerminated?: () => void
+}
+type Run = (entry: string | URL, message: unknown, options: Options) => Effect.Effect<unknown, unknown>
+
+const Reply = Schema.Struct({ failures: Schema.Array(Schema.Unknown) })
+const fixture = (name: string) => path.join(import.meta.dir, "fixture", "worker-deadline", `${name}.ts`)
+
+/** Runs one fixture Worker through the helper, with what its hooks heard. */
+async function check(name: string, deadline = 10_000) {
+  expect(typeof helper.run).toBe("function")
+  const run = helper.run as Run
+  const heard = { started: 0 }
+  const terminated = Promise.withResolvers<"terminated">()
+  const exit = await Effect.runPromiseExit(
+    run(
+      fixture(name),
+      { schema: { type: "object" }, input: {} },
+      {
+        deadline,
+        decode: Schema.decodeUnknownOption(Reply),
+        onStarted: () => heard.started++,
+        onTerminated: () => terminated.resolve("terminated"),
+      },
+    ),
+  )
+  // The release has run once the Effect has ended; a Worker it stopped closes soon after.
+  const stopped = await Promise.race([terminated.promise, Bun.sleep(5_000).then(() => "still running" as const)])
+  return { exit, started: heard.started, stopped }
+}
+
+/** Whether the run failed with the helper's error class `name`. */
+const failedWith = (exit: Exit.Exit<unknown, unknown>, name: "Exited" | "Malformed" | "Timeout") => {
+  const error = Exit.findErrorOption(exit)
+  const type = helper[name]
+  return Option.isSome(error) && typeof type === "function" && error.value instanceof type
+}
+
+test("fails as Exited or Malformed when the Worker exits or answers wrongly", async () => {
+  // The control: a reply that decodes is the result, after the start notice, and the Worker is stopped all the same.
+  const answer = await check("answer")
+  expect({ reply: Exit.getSuccess(answer.exit), started: answer.started, stopped: answer.stopped }).toEqual({
+    reply: Option.some({ failures: [] }),
+    started: 1,
+    stopped: "terminated",
+  })
+
+  // R14: a Worker that ends before it replies, and one that fails, are Exited.
+  for (const name of ["exit", "throw"]) {
+    const ended = await check(name)
+    expect({ name, exited: failedWith(ended.exit, "Exited"), stopped: ended.stopped }).toEqual({
+      name,
+      exited: true,
+      stopped: "terminated",
+    })
+  }
+
+  // R15: a reply that does not decode is Malformed, and the Worker that sent it, still alive, is stopped.
+  const malformed = await check("malformed")
+  expect({ malformed: failedWith(malformed.exit, "Malformed"), stopped: malformed.stopped }).toEqual({
+    malformed: true,
+    stopped: "terminated",
+  })
+}, 60_000)
+
+test("fails as Timeout when no reply comes within the deadline, and stops the Worker that is still running", async () => {
+  const endless = await check("endless", 300)
+  expect({
+    timeout: failedWith(endless.exit, "Timeout"),
+    started: endless.started,
+    stopped: endless.stopped,
+  }).toEqual({ timeout: true, started: 1, stopped: "terminated" })
+}, 60_000)
