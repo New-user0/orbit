@@ -5969,11 +5969,7 @@ earlier turn that a revert changed since its result costs only itself: a turn wh
 is no longer read and does not stop the run (a refusal of the period's own prompt still does), and a turn whose
 responses were reverted adds nothing instead of taking spend off the next result and the shared budget
 (`cli/test/run/stream-limits.test.ts`, "a reverted prompt costs only itself: ..." and "a turn a revert changed after its
-result costs only itself: ..."). A server shutdown no longer ends a stream-json input run's period: the server keeps
-the turn and continues it when it starts again, and once the run's event stream reconnects, the run writes the period's
-one result after that continued turn ends, with what the whole turn spent (`cli/test/run/stream-limits.test.ts`, "a
-server restart in a period reports once, after the continued turn: the driver saw the shutdown" and "... two real
-server processes"). A runner's notice (an output-limit, fallback or restart notice) that a reconnect finds in the gap
+result costs only itself: ..."). A runner's notice (an output-limit, fallback or restart notice) that a reconnect finds in the gap
 opens no period of its own, as on the live stream ("a runner's notice in a reconnect gap opens no period"). A run that prints no figure reads
 nothing, so such a server does not fail it: `orb run --format json` and `stream-json`, the text format, and `orb -p
 --json-schema` with text output (`cli/test/limits.test.ts`, "a run that prints no figure does not read turn usage, and an

@@ -578,10 +578,10 @@ export async function runStream(input: StreamInput) {
     }
     if (event.type === "session.execution.succeeded") return closePeriod({ kind: "succeeded" }, time)
     if (event.type === "session.execution.failed") return closePeriod({ kind: "failed", error: event.data.error }, time)
-    // A shutdown does not end the busy period: the server keeps its claim, and the next start continues the turn and
-    // publishes its terminal (§2a), so the period's one result follows that terminal. The projector records no idle
-    // marker for it either.
-    if (event.type === "session.execution.interrupted" && event.data.reason !== "shutdown")
+    // Every interruption that reaches the driver ends the period, whatever its reason: a declined tool call ends the
+    // turn with an interruption that core reports with reason `shutdown`, the same as a stopping server's. When a server
+    // stops, its event stream ends; the period stays open across the reconnect until the continued turn ends.
+    if (event.type === "session.execution.interrupted")
       return closePeriod({ kind: "interrupted", reason: event.data.reason }, time)
     if (!period) return
 

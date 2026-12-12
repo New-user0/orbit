@@ -755,62 +755,12 @@ it.live(
 
 // Coordinator decision of 12 Dec after the gate on 904ad3f6, and spec §2a ("A run that a restart interrupts reports
 // after the recovered busy period's terminal"): a server that stops while a stream-json period runs keeps the turn's
-// claim and records no terminal for it, and the next start continues the turn with its restart notice (no delivery)
-// and ends it. The driver's period spans the stop: it writes the period's one result after the continued turn ended,
-// with the whole turn's figures. Spellings:
-// - the driver saw the shutdown: `session.execution.interrupted` with reason shutdown reaches the driver before its
-//   stream ends. A real server's stop need not send that event before its stream ends, so this spelling drives the
-//   events through the stream harness;
-// - two real server processes over one database, the second starting from what the first left: the driver sees the
-//   first stream end at the stop, reconnects to the second and reads the continued turn there.
-// Mutation: close the period at a shutdown interruption (the first spelling writes an interrupted result before the
-// server is back, and the continued turn's result never comes).
-test("a server restart in a period reports once, after the continued turn: the driver saw the shutdown", async () => {
-  const h = harness({ turn: { maxCost: 1 } })
-  h.send({ type: "user", text: "one" })
-  while (h.state.admitted.length === 0) await Bun.sleep(10)
-  const id = h.state.admitted[0]!
-  h.emit(delivered(id))
-  h.emit(stepStarted)
-  h.emit({
-    id: "evt_shutdown",
-    created: 3,
-    type: "session.execution.interrupted",
-    data: { sessionID, reason: "shutdown" },
-  })
-  // The server is gone: its stream ends and the next subscriptions are refused until it is back.
-  h.state.refuse = new Error("connect ECONNREFUSED")
-  h.drop()
-  while (h.state.subscriptions < 3) await Bun.sleep(10)
-  expect(h.lines.filter((line) => line.type === "result")).toEqual([])
-
-  // The second start continued the turn: the restart notice, with no delivery, and the reply, then the idle marker.
-  h.state.messages = [
-    { id: "msg_idle", type: "idle", outcome: "succeeded", time: { created: 8 } },
-    { id: "msg_recovered", type: "assistant", finish: "stop", content: [{ type: "text", text: "recovered answer" }], time: { created: 7 } },
-    {
-      id: "msg_restart",
-      type: "synthetic",
-      text: "The server restarted while you were working.",
-      metadata: { notice: "restart", attempt: 1 },
-      time: { created: 6 },
-    },
-    { id: "msg_cut", type: "assistant", content: [{ type: "text", text: "Half of" }], time: { created: 5 } },
-    { id, type: "user", text: "one", time: { created: 4 } },
-  ]
-  h.state.usage.set(id, { steps: 1, cost: 0.4, counted: 3 })
-  h.state.refuse = undefined
-  await h.until((line) => line.type === "result")
-  h.close()
-  h.idle()
-  expect(await h.settle()).toBe(0)
-
-  const results = h.lines.filter((line) => line.type === "result")
-  expect(results).toEqual([expect.objectContaining({ is_error: false, subtype: "success", steps: 1, cost: 0.4 })])
-  expect(results[0]!.result).toContain("recovered answer")
-  expect(h.state.usageReads).toEqual([{ sessionID, message: id }])
-}, CLI_STALL_LIMIT)
-
+// claim, and the next start continues the turn with its restart notice (no delivery) and ends it. Two real server
+// processes over one database; a proxy stands between the driver and whichever is up, and holds the driver's reconnect
+// until the second is. The first server's event stream ends at its stop, and the driver's period stays open across the
+// reconnect: it writes the period's one result after the continued turn ended, with the whole turn's figures from the
+// second server's route. (A live `session.execution.interrupted` with reason shutdown still ends the period, since a
+// declined tool call's interruption carries that reason: `run/stream.test.ts`, "a permission_reply of reject …".)
 it.live(
   "a server restart in a period reports once, after the continued turn: two real server processes",
   () =>
