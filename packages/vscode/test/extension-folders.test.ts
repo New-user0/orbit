@@ -25,6 +25,8 @@ const flowLog = path.join(temporary, "flow.log")
 const callLog = path.join(temporary, "calls.log")
 // While this file is there, the stand-in `orb` holds `orb service start` until it is taken away, and then fails.
 const stall = path.join(temporary, "stall")
+// While this file is there, every `orb flow` command the stand-in `orb` runs fails, as a locked run store makes it.
+const flowBroken = path.join(temporary, "flow-broken")
 
 type Uri = { scheme: string; fsPath: string; toString(): string }
 type Folder = { uri: Uri; name: string; index: number }
@@ -224,6 +226,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await fs.rm(stall, { force: true })
+  await fs.rm(flowBroken, { force: true })
   service.broken = false
   service.old = false
   service.delay = 0
@@ -450,7 +453,8 @@ test("the chat's untrusted folder is asked about once, and a refusal names it in
 // Mutation: any of them back to the editor's root, and its row names B.
 test("every Runs view action acts in the chat's folder in a multi-root workspace", async () => {
   service.trusted = true
-  workspace([chatRoot, editorRoot])
+  // B comes first, so an action that took the first root instead of the chat's would act in B.
+  workspace([editorRoot, chatRoot])
   edit(path.join(chatRoot, "a.ts"))
   await connect()
   edit(path.join(editorRoot, "b.ts"))
@@ -596,6 +600,8 @@ test("a refresh of the Runs view reads trust once, and its expanded runs list th
   service.broken = true
   await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })
   await runs("orbit.runs").getChildren({ kind: "run", run: "run_other" })
+  // A node has no children, so it starts no `orb flow`.
+  expect(await runs("orbit.runs").getChildren({ kind: "node", run: "run_folders", node: "gate_one" })).toEqual([])
 
   expect(reads.length - before.reads).toBe(1)
   for (const id of ["orbit.runs", "orbit.runs.explorer"])
@@ -617,6 +623,30 @@ test("a refresh of the Runs view reads trust once, and its expanded runs list th
   expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
   expect(await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })).toEqual([])
   expect(await flows()).toHaveLength(refused)
+}, 60_000)
+
+// A root listing that fails is an error of that listing alone: the views list nothing and show the error, and they still
+// name the folder whose trust the refresh read, which the listing ran in (class 3).
+// Mutation: drop the catch on the root listing in `RunsView.getChildren`, and the refresh rejects with no error shown.
+test("a root listing that fails shows its error, lists nothing, and still names the chat's folder", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  const before = { messages: messages.length, flows: (await flows()).length }
+  await Bun.write(flowBroken, "")
+
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(messages.slice(before.messages)).toEqual(["Could not list runs: the run store is locked"])
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(chatRoot)],
+  ])
+  for (const id of ["orbit.runs", "orbit.runs.explorer"])
+    expect({ id, description: shown(id).description, message: shown(id).message }).toEqual({
+      id,
+      description: path.basename(chatRoot),
+      message: undefined,
+    })
 }, 60_000)
 
 // Class 7, an old server: a service older than workspace trust never answers the read, so trying again does not help.
@@ -1305,6 +1335,10 @@ async function standInOrb() {
         `if (process.argv.includes("--version")) console.log("orb v0.0.0-folders")`,
         `else if (process.argv.includes("flow")) {`,
         `  fs.appendFileSync(${JSON.stringify(flowLog)}, JSON.stringify({ args, cwd: process.cwd(), pwd: process.env.PWD }) + "\\n")`,
+        `  if (fs.existsSync(${JSON.stringify(flowBroken)})) {`,
+        `    console.error("the run store is locked")`,
+        `    process.exit(1)`,
+        `  }`,
         `  console.log(args[1] === "ls" ? "[]" : JSON.stringify({ nodes: [] }))`,
         `} else if (fs.existsSync(${JSON.stringify(stall)})) {`,
         `  while (fs.existsSync(${JSON.stringify(stall)})) Bun.sleepSync(20)`,
