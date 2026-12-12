@@ -8,7 +8,7 @@ import type { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSp
 import path from "path"
 import { PassThrough } from "stream"
 import { fileURLToPath, pathToFileURL } from "url"
-import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from "vscode-jsonrpc/node"
+import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from "vscode-jsonrpc/node.js"
 
 /**
  * A small Language Server Protocol client: one server process, its open documents, and the diagnostics it publishes.
