@@ -963,6 +963,45 @@ test("the Runs view writes out the characters in the folder's name that act on t
   }
 }, 60_000)
 
+// Class 9 and class 7: when the service cannot say whether the chat's folder is trusted, because a read failed or the
+// service is older than workspace trust, the refusal names the folder. The views and the terminal's message write its
+// characters out as `plain` does, so a folder named with a right-to-left override cannot reorder the advice.
+// Mutation: drop `plain` from either refusal in `Controller.workFolder`, and the override reaches the view and the message.
+test("a refusal for a folder the service cannot answer for writes out the folder's characters", async () => {
+  service.trusted = true
+  const override = String.fromCharCode(0x202e)
+  const ours = path.join(temporary, "rtl-refusal", `app${override}txt.exe`)
+  await fs.mkdir(ours, { recursive: true })
+  await Bun.write(path.join(ours, "a.ts"), "export const a = 1\n")
+  const rows: Array<[keyof typeof service, string]> = [
+    ["broken", `could not say whether ${plain(ours)} is trusted`],
+    ["old", `older than workspace trust and cannot say whether ${plain(ours)} is trusted`],
+  ]
+  for (const [failure, refusal] of rows) {
+    service.broken = false
+    service.old = false
+    workspace([ours, editorRoot])
+    edit(path.join(ours, "a.ts"))
+    await connect()
+    service[failure] = true
+    const before = { messages: messages.length, terminals: terminals.length }
+
+    expect(await runs("orbit.runs").getChildren()).toEqual([])
+    expect({ failure, message: shown("orbit.runs").message }).toEqual({
+      failure,
+      message: expect.stringContaining(refusal),
+    })
+    expect(shown("orbit.runs").message).not.toContain(override)
+    await command("orbit.openTerminal")
+    expect({ failure, messages: messages.slice(before.messages) }).toEqual({
+      failure,
+      messages: [expect.stringContaining(refusal)],
+    })
+    expect(messages.slice(before.messages).join("")).not.toContain(override)
+    expect(terminals).toHaveLength(before.terminals)
+  }
+}, 60_000)
+
 // A compiled `orb`, so Windows can start it too: it prints a version, the endpoint of the stand-in service as
 // `orb service start --json` does, and for an `orb flow` command an empty answer, after writing down the folder it ran in.
 async function standInOrb() {
