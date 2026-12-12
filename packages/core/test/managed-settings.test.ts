@@ -94,8 +94,12 @@ const write = (directory: string, files: Record<string, unknown>) =>
 const read = (directory: string) => ManagedSettings.read(directory).pipe(Effect.provide(reader))
 
 const rule = (effect: "allow" | "deny" | "ask", resource: string) => ({ action: "Bash", resource, effect })
-// A rule as the managed layer holds it: every rule a managed file gives carries the managed origin.
-const managedRule = <A extends object>(written: A) => ({ ...written, origin: { source: "managed" as const } })
+// A rule as the managed layer holds it: every rule a managed file gives carries the managed origin, with that file as its
+// document (permissions-17 §2.6 "Per file").
+const managedRule = <A extends object>(written: A, document: string) => ({
+  ...written,
+  origin: { source: "managed" as const, document },
+})
 
 // Follows keys through a decoded value without asserting its shape.
 const field = (value: unknown, ...keys: string[]) =>
@@ -148,7 +152,10 @@ describe("ManagedSettings.read", () => {
 
       const snapshot = yield* read(tmp.path)
 
-      expect(snapshot.info.permissions).toEqual([rule("deny", "rm *"), rule("deny", "sudo *")])
+      expect(snapshot.info.permissions).toEqual([
+        managedRule(rule("deny", "rm *"), path.join(tmp.path, "managed-settings.json")),
+        managedRule(rule("deny", "sudo *"), path.join(tmp.path, "managed-settings.d", "10.json")),
+      ])
       expect(snapshot.info.shell).toBe("two")
       expect(snapshot.restrictions).toEqual({
         organization: "Second",
@@ -786,6 +793,25 @@ describe("ManagedSettings.read merge and names", () => {
       })
     }),
   )
+
+  // The report says why each name was skipped, so a person can tell a hidden copy from a misnamed file. Mutation: give
+  // the dot-file the message of a misnamed file.
+  it.live("says why a drop-in name was skipped", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, {
+        "managed-settings.d/.10-x.json": { shell: "dot" },
+        "managed-settings.d/20-x.JSON": { shell: "upper" },
+      })
+
+      const snapshot = yield* read(tmp.path)
+
+      expect(snapshot.diagnostics.map((item) => [path.basename(item.source), item.message]).toSorted()).toEqual([
+        [".10-x.json", "skipped a file whose name starts with a dot"],
+        ["20-x.JSON", "skipped a file that is not named *.json"],
+      ])
+    }),
+  )
 })
 
 describe("managed settings folder override", () => {
@@ -841,7 +867,7 @@ describe("managed settings folder override", () => {
           yield* Effect.gen(function* () {
             yield* Config.Service
             expect((yield* ManagedPolicy.Service).current().rules).toEqual(
-              loads ? [managedRule(rule("allow", "*"))] : [],
+              loads ? [managedRule(rule("allow", "*"), path.join(directory, "managed-settings.json"))] : [],
             )
           }).pipe(Effect.provide(layers(tmp.path, directory)))
         }),
@@ -899,8 +925,9 @@ describe("ManagedSettings service", () => {
         const policy = (yield* ManagedPolicy.Service).current()
 
         expect(policy.statements).toEqual([{ action: "provider.use", resource: "openai", effect: "deny" }])
-        expect(policy.rules).toEqual([managedRule(rule("deny", "rm *"))])
-        expect(policy.agentRules).toEqual({ reviewer: [managedRule(rule("deny", "curl *"))] })
+        const file = path.join(managed, "managed-settings.json")
+        expect(policy.rules).toEqual([managedRule(rule("deny", "rm *"), file)])
+        expect(policy.agentRules).toEqual({ reviewer: [managedRule(rule("deny", "curl *"), file)] })
         expect(policy.restrictions).toEqual({ organization: "Acme", network: { denied_domains: ["bad.example"] } })
         expect(policy.organization).toBe("Acme")
       }).pipe(Effect.provide(layers(tmp.path)))
@@ -935,7 +962,12 @@ describe("ManagedSettings service", () => {
           yield* Effect.gen(function* () {
             yield* Config.Service
             const policy = (yield* ManagedPolicy.Service).current()
-            const expected = [managedRule({ action, resource: row.expected(tmp.path), effect: "deny" as const })]
+            const expected = [
+              managedRule(
+                { action, resource: row.expected(tmp.path), effect: "deny" as const },
+                path.join(managed, "managed-settings.json"),
+              ),
+            ]
             expect(policy.rules).toEqual(expected)
             expect(policy.agentRules).toEqual({ reviewer: expected })
           }).pipe(Effect.provide(layers(tmp.path)))
@@ -952,7 +984,9 @@ describe("ManagedSettings service", () => {
       })
       yield* Effect.gen(function* () {
         yield* Config.Service
-        expect((yield* ManagedPolicy.Service).current().rules).toEqual([managedRule(rule("deny", "cat ~/.ssh/*"))])
+        expect((yield* ManagedPolicy.Service).current().rules).toEqual([
+          managedRule(rule("deny", "cat ~/.ssh/*"), path.join(tmp.path, "managed", "managed-settings.json")),
+        ])
       }).pipe(Effect.provide(layers(tmp.path)))
     }),
   )
@@ -1488,7 +1522,9 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
       const snapshot = yield* read(tmp.path)
 
       expect(snapshot.info.shell).toBe("kept")
-      expect(snapshot.info.permissions).toEqual([rule("deny", "rm *")])
+      expect(snapshot.info.permissions).toEqual([
+        managedRule(rule("deny", "rm *"), path.join(tmp.path, "managed-settings.json")),
+      ])
       expect(snapshot.diagnostics).toContainEqual(
         expect.objectContaining({ path: "$.agents.good.permisions", kind: "unsupported" }),
       )
@@ -1514,8 +1550,11 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
         const snapshot = yield* read(tmp.path)
 
         const agent = snapshot.info.agents?.reviewer
+        const file = path.join(tmp.path, "managed-settings.json")
         expect(agent?.permissions).toEqual(
-          row.name === "a bad rule" ? [rule("deny", "curl *"), rule("deny", "rm *")] : [rule("deny", "curl *")],
+          (row.name === "a bad rule" ? [rule("deny", "curl *"), rule("deny", "rm *")] : [rule("deny", "curl *")]).map(
+            (item) => managedRule(item, file),
+          ),
         )
         expect(agent?.disabled).toBe(true)
         expect(agent?.description).toBe("kept")
@@ -1599,7 +1638,9 @@ describe("ManagedSettings.read unknown keys at every depth", () => {
 
       const snapshot = yield* read(tmp.path)
 
-      expect(snapshot.info.agents?.reviewer?.permissions).toEqual([rule("deny", "curl *")])
+      expect(snapshot.info.agents?.reviewer?.permissions).toEqual([
+        managedRule(rule("deny", "curl *"), path.join(tmp.path, "managed-settings.json")),
+      ])
     }),
   )
 

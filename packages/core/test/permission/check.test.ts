@@ -301,7 +301,7 @@ describe("permissions-3-p1: the stage of an answer that a lift or a mode gave", 
           refused: { effect: refused.effect, stage: refused.stage },
           denied,
         }).toEqual({
-          managed: { effect: "allow", stage: "managed", origin: { source: "managed" } },
+          managed: { effect: "allow", stage: "managed", origin: { source: "managed", document: made.written.managed } },
           lifted: { effect: "allow", stage: "mode" },
           refused: { effect: "deny", stage: "mode" },
           denied: false,

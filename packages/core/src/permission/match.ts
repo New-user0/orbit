@@ -217,7 +217,10 @@ export function verdict(
   return liftable(decided) && !liftable(led) ? led : decided
 }
 
-/** The managed layer's verdict, which is last-match over the managed rules, one list. */
+/**
+ * The managed layer's verdict: each managed file speaks for itself, in either syntax, and a deny from any of them wins,
+ * then an ask, then an allow, whatever order the files were read in (`managedLists`).
+ */
 export function managedVerdict(
   action: string,
   subjects: ReadonlyArray<string>,
@@ -226,7 +229,18 @@ export function managedVerdict(
   folders: Folders | undefined,
   facts?: Facts,
 ) {
-  return verdict(action, subjects, leads, [rules], folders, facts)
+  return verdict(action, subjects, leads, managedLists(rules), folders, facts)
+}
+
+/**
+ * The managed rules as the lists they are decided in: one for each managed file, its own rules and then its rules for the
+ * agent, as `groups` gives one for each config document. Inside a file the last rule that matches speaks, as in any
+ * list (a native file's lists come out allows, then asks, then denies, so a deny of it wins there too); the files'
+ * answers together (`pick`) give deny, then ask, then allow, so a later file's allow never undoes an earlier file's deny
+ * or ask. Rules of no file (set by no managed file) are one list.
+ */
+export function managedLists(rules: Permission.Ruleset): ReadonlyArray<Permission.Ruleset> {
+  return [...Map.groupBy(rules, (rule) => rule.origin?.document ?? "").values()]
 }
 
 // An Edit allow also allows a Read (D5): a Read that no list denies and no written ask holds is allowed when the lists

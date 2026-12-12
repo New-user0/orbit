@@ -2,11 +2,15 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Fiber, Layer, Schedule, Stream } from "effect"
+import { Agent } from "@orbit/core/agent"
+import { Session } from "@orbit/core/session"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
 import { read, token, tokenFiles } from "../lib/path-rules"
 import { rule, runner, type Runner, type Setup } from "../lib/permission-runner"
 import { bash, decided, decidedEach } from "../lib/native-rules"
+import { check, documents } from "../lib/permission-floor"
+import { agentRules } from "../lib/permission-mode-transform"
 
 // permissions-17 part 2, tests 12 and 13 (§2.6, §2a C, §4.0 M1 to M4, §4.3, FU-M3-060): the managed files are converted
 // each on its own and their rules decide deny, then ask, then allow over every file and either syntax, whatever the file
@@ -137,6 +141,98 @@ describe("permissions-17 test 12: managed rules: deny, then ask, then allow", ()
     )
 })
 
+// Coordinator decision of 12 Dec (after the p2 spec check): a managed native rule keeps its `Tool(specifier)` form through
+// stamping, so it decides a call as the same rule written in the person's document does, and it still wins as managed.
+// The rule is `Bash(mkdir held:*)`, whose `:*` takes `mkdir held now` only as a native prefix. For a deny and an ask the
+// person's document allows every Bash call, so only the managed rule can refuse or ask; these rows run the call through
+// the runner. A managed allow lifts only the question nobody wrote, which the runner's agents never put to a command in
+// the project, so the allow row asks `Permission.check` for an agent with no rules of its own, whose every command is that
+// question: the managed allow lifts it for the command its prefix takes and not for one it does not take (`mkdir heldx`).
+// Control: no managed file. Mutation: stamp managed rules in the legacy form (drop `syntax: "native"` in `stamped`); the
+// managed column then runs the denied and the asked command and leaves the allowed one asking.
+describe("permissions-17 p2: a managed native rule decides as the same rule of the person's document", () => {
+  const lists = (effect: string) => ({ permissions: { [effect]: ["Bash(mkdir held:*)"] } })
+  const call = [bash("held", "mkdir held now")]
+  for (const [effect, outcome] of [
+    ["deny", "refused"],
+    ["ask", "asked"],
+  ] as const)
+    it.live(`a managed native ${effect} is the person's native ${effect}, and wins as managed`, () =>
+      Effect.gen(function* () {
+        const person = { ...shell, permissions: { allow: ["Bash"] } }
+        const user = yield* managed({}, undefined, { user: { ...shell, ...lists(effect) } })
+        const won = yield* managed(lists(effect), undefined, { user: person })
+        const alone = yield* managed({}, undefined, { user: person })
+        expect({
+          user: yield* decidedEach(user, call),
+          managed: yield* decidedEach(won, call),
+          without: yield* decidedEach(alone, call),
+        }).toEqual({ user: { held: outcome }, managed: { held: outcome }, without: { held: "ran" } })
+      }),
+    )
+
+  it.live("a managed native allow lifts the question nobody wrote for what its prefix takes", () =>
+    Effect.gen(function* () {
+      const decide = (files: Parameters<typeof documents>[0], command: string) =>
+        Effect.gen(function* () {
+          const made = yield* documents(files)
+          return yield* Effect.gen(function* () {
+            const sessions = yield* Session.Service
+            const session = yield* sessions.create({ location: made.location })
+            yield* agentRules(session.id, { "t-plain": [] })
+            const result = yield* check({
+              sessionID: session.id,
+              agent: Agent.ID.make("t-plain"),
+              action: "Bash",
+              resources: [command],
+              traits: { readOnly: false, requiresUserInteraction: false, mcp: false },
+            })
+            return { effect: result.effect, stage: result.stage }
+          }).pipe(Effect.provide(made.stack))
+        })
+      expect({
+        taken: yield* decide({ managed: lists("allow") }, "mkdir held now"),
+        other: yield* decide({ managed: lists("allow") }, "mkdir heldx"),
+        without: yield* decide({}, "mkdir held now"),
+      }).toEqual({
+        taken: { effect: "allow", stage: "managed" },
+        other: { effect: "ask", stage: "default" },
+        without: { effect: "ask", stage: "default" },
+      })
+    }),
+  )
+
+  // Inside one managed file, written in the legacy ordered form, the last rule that matches still speaks, as it does in
+  // any document of that form (§3: Orbit's legacy lists are not pooled by effect); only the files' answers together give
+  // deny, then ask, then allow. Mutation: list the managed rules by file and effect; the file's later allow of
+  // `echo held` then loses to its earlier deny of every call.
+  it.live("inside one legacy managed file the last rule that matches speaks", () =>
+    Effect.gen(function* () {
+      const s = yield* managed({ permissions: [rule("Bash", "*", "deny"), rule("Bash", "echo held", "allow")] })
+      expect(yield* decided(s, [bash("held", "echo held"), bash("free", "echo free")])).toEqual({
+        held: "ran",
+        free: "refused",
+      })
+    }),
+  )
+
+  // A managed deny of the whole tool hides it at the next step even when a later drop-in allows it, as it refuses its
+  // calls (§2a C step 6): the managed rules are listed for `Permission.hidden` as the managed layer decides them. Control:
+  // the drop-in's allow alone hides nothing. Mutation: list the managed rules as one list for `hidden` again; the deny is
+  // then followed by the allow, nothing is hidden, and the call is refused instead.
+  it.live("a base deny of every Bash call hides the tool against a drop-in's allow", () =>
+    Effect.gen(function* () {
+      const allow = { permissions: [rule("Bash", "*", "allow")] }
+      const both = yield* managed({ permissions: [rule("Bash", "*", "deny")] }, allow)
+      const alone = yield* managed({}, allow)
+      expect({
+        both: yield* decided(both, [bash("held", "echo held")]),
+        alone: yield* decided(alone, [bash("held", "echo held")]),
+      }).toEqual({ both: { held: "hidden" }, alone: { held: "ran" } })
+    }),
+  )
+})
+
 // Test 13 (§2a C, §4.0 M4, forced timing): a drop-in written while the server runs applies from the next check. The
 // drop-in sorts before the team's file, and its deny is native, so it denies only when the files are converted each on
 // its own and decided deny first. Two orders are forced: a subscriber to `ManagedSettings.changes()` that is in place
@@ -166,7 +262,8 @@ describe("permissions-17 test 13: a drop-in added while running applies at once"
   it.live("a subscriber in place before the write hears the change, and the next check denies", () =>
     Effect.gen(function* () {
       const s = yield* managed({}, undefined, { watch: true, files: { [DROP_IN]: JSON.stringify(team) } })
-      const before = yield* decided(s, [bash("held", "echo held")])
+      // The call before the write has an id of its own: a result is found by its call's id in the session's history.
+      const before = yield* decided(s, [bash("before", "echo held")])
       const heard = yield* s.managedSettings
         .changes()
         .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
@@ -176,7 +273,7 @@ describe("permissions-17 test 13: a drop-in added while running applies at once"
         before,
         heard: snapshots.map((snapshot) => snapshot.sources.includes(file)),
         after: yield* decided(s, [bash("held", "echo held"), bash("free", "echo free")]),
-      }).toEqual({ before: { held: "ran" }, heard: [true], after: { held: "refused", free: "ran" } })
+      }).toEqual({ before: { before: "ran" }, heard: [true], after: { held: "refused", free: "ran" } })
     }),
   )
 

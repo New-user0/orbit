@@ -591,8 +591,8 @@ const layer = Layer.effect(
       }
     })
 
-    // What the managed rules say about a resource: the last one that matches it, or nothing, which leaves the resource to
-    // the hooks and the rest.
+    // What the managed rules say about a resource: a deny of any managed file, else an ask, else an allow
+    // (`PermissionMatch.managedVerdict`), or nothing, which leaves the resource to the hooks and the rest.
     function managedRule(
       folders: readonly MemoryTeam.Folder[],
       input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "tool">,
@@ -946,7 +946,7 @@ const layer = Layer.effect(
       return (yield* check(input)).effect === "allow"
     })
 
-    // The lists `check` decides with and the managed rules it ends in, one list here since only their denies count. The
+    // The lists `check` decides with and the managed rules it ends in, in the lists it decides them in. The
     // shell tool runs in the session shell, so in PowerShell a native `PowerShell` deny names it, as it names its calls.
     const hidden = Effect.fn("Permission.hidden")(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
       const powershell = yield* sessionPowerShell
@@ -965,16 +965,17 @@ const layer = Layer.effect(
       ["powershell", "pwsh"].includes(ShellSelect.name(shell)),
     )
 
-    // Every list of rules for the session and agent, and the managed rules with the managed rules for the agent as one.
+    // Every list of rules for the session and agent, and the managed rules with the managed rules for the agent, in the
+    // lists the managed layer decides them in (`PermissionMatch.managedLists`).
     const everyList = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
       const current = managed.current()
       const configuredRules = yield* configured(sessionID, agentID)
       return [
         ...configuredRules.lists,
-        [
+        ...PermissionMatch.managedLists([
           ...current.rules,
           ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
-        ],
+        ]),
       ]
     })
 
