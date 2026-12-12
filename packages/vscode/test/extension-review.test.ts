@@ -86,12 +86,31 @@ const statusItems: StatusItem[] = []
 const logged: string[] = []
 const terminals: unknown[] = []
 class TreeItem {
+  id?: string
   description?: string
   tooltip?: string
-  constructor(readonly label: string) {}
+  contextValue?: string
+  iconPath?: ThemeIcon
+  constructor(
+    readonly label: string,
+    readonly collapsibleState?: number,
+  ) {}
+}
+class ThemeIcon {
+  constructor(readonly id: string) {}
 }
 type Tree = { getChildren(entry?: unknown): Promise<unknown[]>; getTreeItem(entry: unknown): TreeItem }
 const trees = new Map<string, Tree>()
+// The Runs views the extension made, what it hands VS Code to dispose with it, and the terminals' environment it
+// describes.
+const treeViews: unknown[] = []
+const subscriptions: unknown[] = []
+const variables = {
+  replace: (key: string, value: string) => void environment.set(key, value),
+  delete: (key: string) => void environment.delete(key),
+  persistent: true,
+  description: undefined as unknown,
+}
 // A webview keeps the page and the options the extension gives it.
 const page = () => ({
   options: undefined as unknown,
@@ -115,6 +134,8 @@ const vscode = stub({
   Uri: stub({ from: uri }),
   TabInputTextDiff,
   TreeItem,
+  ThemeIcon,
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   TextDocumentSaveReason: reasons,
   FileType: { File: 1, Directory: 2 },
   // VS Code makes a file system error's message of what it is given, a URI's text or the string itself.
@@ -150,7 +171,9 @@ const vscode = stub({
     // The Runs view registers its provider through the tree view it names its folder on.
     createTreeView: (id: string, options: { treeDataProvider: Tree }) => {
       trees.set(id, options.treeDataProvider)
-      return stub()
+      const view = stub()
+      treeViews.push(view)
+      return view
     },
     registerWebviewViewProvider: (id: string, provider: unknown) => {
       providers.set(id, provider)
@@ -295,13 +318,7 @@ beforeAll(async () => {
   mock.module("vscode", () => ({ default: vscode }))
   extension = await import("../src/extension")
   extension.activate(
-    stub({
-      subscriptions: [],
-      environmentVariableCollection: {
-        replace: (key: string, value: string) => void environment.set(key, value),
-        delete: (key: string) => void environment.delete(key),
-      },
-    }) as Parameters<Extension["activate"]>[0],
+    stub({ subscriptions, environmentVariableCollection: variables }) as Parameters<Extension["activate"]>[0],
   )
   // The chat tab is open already, and its controller is the stand-in.
   chat().panel = { reveal() {}, webview: { postMessage: async () => true } }
@@ -918,6 +935,12 @@ test("the bridge gets the review service, and a bridge review's tab opens with t
   for (const listener of configured) listener({ affectsConfiguration: (key) => key === "orbit.ideBridge.enabled" })
   const deadline = Date.now() + 5_000
   while (!environment.has("ORBIT_EDITOR_SSE_PORT") && Date.now() < deadline) await Bun.sleep(10)
+  // VS Code says beside the terminals' environment what changed it, and a reloaded window's terminals get the new port.
+  // Mutation: drop the description, and the row fails.
+  expect(variables).toMatchObject({
+    persistent: false,
+    description: "Lets the Orbit terminal UI find this window's Orbit bridge.",
+  })
   const port = Number(environment.get("ORBIT_EDITOR_SSE_PORT"))
   const lock = JSON.parse(await fs.readFile(IdeLock.file(IdeLock.directory(), port), "utf8")) as IdeLock.Lock
   const frames: Array<Record<string, unknown>> = []
@@ -1353,6 +1376,8 @@ test("the Runs view's notices never render a link", async () => {
     `Approved gate-${escapedLink}. Resume run-${escapedLink} now?`,
     "Rejected gate-plain. Resume run-plain now?",
   ])
+  // Each decision's notice offers to resume the run. Mutation: drop the button, and the row fails.
+  expect(informations.slice(before.informations).map((notice) => notice.slice(1))).toEqual([["Resume"], ["Resume"]])
   expect(errors.slice(before.errors).map((notice) => notice[0])).toEqual([
     `Could not decide refused: orb says ${escapedLink}`,
   ])
@@ -1495,11 +1520,13 @@ test.each<[string, () => Promise<void>]>([
       answer.title = "Not now"
       await window().askTrust({ directory: hostile, opened: hostile, persistent: true, summary: "", held: [] })
       answer.title = undefined
-      const [message, options] = warnings.at(-1)! as [string, { detail: string }]
+      const [message, options, , later] = warnings.at(-1)! as [string, { detail: string }, unknown, unknown]
       writtenOut(message, "line")
       writtenOut(options.detail, "lines")
       // The question's paragraphs keep their line breaks.
       expect(options.detail).toContain("\n")
+      // Esc and the dialog's close button answer "Not now". Mutation: make it no close affordance, and the row fails.
+      expect(later).toEqual({ title: "Not now", isCloseAffordance: true })
     },
   ],
   [
@@ -1566,12 +1593,17 @@ test.each<[string, () => Promise<void>]>([
           writtenOut(item.description, "line")
         }
       }
-      const boxes = inputs.slice(before.inputs) as Array<[{ title: string; prompt: string }]>
+      const boxes = inputs.slice(before.inputs) as Array<
+        [{ title: string; prompt: string; validateInput?: (text: string) => string | undefined }]
+      >
       expect(boxes).toHaveLength(2)
       for (const [options] of boxes) {
         writtenOut(options.title, "line")
         writtenOut(options.prompt, "line")
       }
+      // The number field's box takes only a number. Mutation: accept any text, and the row fails.
+      const number = boxes[0][0].validateInput!
+      expect([number("12.5"), number("twelve")]).toEqual([undefined, "Enter a number"])
       writtenOut((beside.slice(before.beside)[0] as { content: string }).content, "lines")
     },
   ],
@@ -1661,6 +1693,21 @@ test("the Runs view's sinks write their text out", async () => {
       }
       // The tooltip keeps the line breaks between the node's name and its message.
       expect(tree.getTreeItem(gate).tooltip).toContain("\n\n")
+      // A run expands to its nodes; each keeps its ID, the actions its state offers (a waiting run resumes, a waiting
+      // gate is approved or rejected) and its state's icon. Mutation: drop any of them in `ui.trees` or `RunsView.item`,
+      // or make every entry expandable, and the row fails.
+      expect(tree.getTreeItem(run)).toMatchObject({
+        id: `run-${hostile}`,
+        collapsibleState: 1,
+        contextValue: "run-waiting",
+        iconPath: { id: "question" },
+      })
+      expect(tree.getTreeItem(gate)).toMatchObject({
+        id: `run-${hostile}\u0000gate-${hostile}`,
+        collapsibleState: 0,
+        contextValue: "gate",
+        iconPath: { id: "question" },
+      })
       await commands.get("orbit.runs.clean")!()
       await commands.get("orbit.runs.approve")!(gate)
       await commands.get("orbit.runs.watch")!(run)
@@ -1732,6 +1779,10 @@ test("the failed start's log line and the Runs view's failure to read a run writ
   expect(failure.label).toStartWith("Could not read run-a\\x1b]0;x\\x07")
   writtenOut(failure.tooltip, "lines")
   expect(failure.tooltip!.endsWith("\nnext")).toBe(true)
+  // The failure shows the error icon and neither expands nor offers a run's or a node's actions. Mutation: drop its icon,
+  // and the row fails.
+  expect(failure).toMatchObject({ collapsibleState: 0, iconPath: { id: "error" } })
+  expect(failure.contextValue).toBeUndefined()
   // The log keeps the whole error, and no notification speaks for one run.
   const line = logged.slice(read.logged)
   expect(line).toHaveLength(1)
@@ -1805,6 +1856,8 @@ test("the chat's tab and side bar view get the page made of the extension's own 
   }
   const made = panels.at(-1)!
   expect(made.made.slice(0, 2)).toEqual(["orbit.chat", "Orbit"])
+  // The tab keeps its conversation while another tab is in front. Mutation: let it go, and the row fails.
+  expect(made.made[3]).toMatchObject({ enableScripts: true, retainContextWhenHidden: true })
   expect(made.title).toStartWith("Orbit · ")
   for (const webview of [made.webview, view.webview]) {
     expect(webview.options).toMatchObject({ enableScripts: true })
@@ -1847,4 +1900,20 @@ test("mentioning the selection says when there is no file or no terminal UI", as
     ["Orbit: open a file to mention first"],
     ["Orbit: no Orbit terminal UI is connected to this window"],
   ])
+})
+
+// The two status bar items open the chat and the trust question, each named in the status bar's menu, and the
+// indicator says the folder is untrusted. The extension hands VS Code the output channel, both items and both Runs views
+// to dispose with it. Mutation: drop an item's command or the indicator's text, or keep none of them, and the row fails.
+test("the status bar items open the chat and the trust question, and the extension disposes what it shows", () => {
+  const [status, untrusted] = statusItems as Array<StatusItem & { name?: string; command?: string }>
+  expect(status).toMatchObject({ name: "Orbit", command: "orbit.open" })
+  expect(untrusted).toMatchObject({
+    name: "Orbit trust",
+    command: "orbit.trust",
+    text: "$(workspace-untrusted) Orbit · untrusted",
+  })
+  expect(treeViews).toHaveLength(2)
+  for (const kept of [status, untrusted, (chat() as unknown as { log: unknown }).log, ...treeViews])
+    expect(subscriptions).toContain(kept)
 })
