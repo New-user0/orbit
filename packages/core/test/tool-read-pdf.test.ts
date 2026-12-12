@@ -637,7 +637,18 @@ const settleUntilDone = <A, E>(fiber: Fiber.Fiber<A, E>) =>
     for (let turn = 0; turn < 10_000 && fiber.pollUnsafe() === undefined; turn++) yield* Effect.yieldNow
   })
 
-const MAX_CUT_LINE = Math.ceil((ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES * 4) / 3) + 1024
+/** The child entry's pure step, as P2 b reads it: today's load, and the answer lines it writes for one request. */
+type Load = (bytes: Uint8Array, resource: string) => Effect.Effect<unknown, unknown>
+interface ChildEntry {
+  readonly load: Load
+  readonly answer: (
+    bytes: Uint8Array,
+    range: { readonly first: number; readonly last: number } | undefined,
+    load: Load,
+  ) => Stream.Stream<Record<string, unknown>, unknown>
+}
+
+const MAX_CUT_LINE =Math.ceil((ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES * 4) / 3) + 1024
 const killed = (ended: Ended) => ended.kills > 0 || ended.closed
 // Before its deadline a Read is still waiting: not done, its child not ended, and nothing logged. A deadline that fires
 // ends the child and logs at once, while the Read itself may still be waiting for a real child to close.
@@ -669,14 +680,21 @@ describe("Read parses a PDF in a child that exits after each read", () => {
   )
 
   // P2 b, supporting: the child's answer for a range comes from one load, the count line first and then the cut.
+  // The child entry is this unit's to add, so it is read by name until it exists, and the tree type-checks before it does.
   test("the child's answer loads the document once for the count and the cut", async () => {
-    const { answer, load } = await import("@orbit/core/tool/pdf-child")
+    const specifier = "@orbit/core/tool/pdf-child"
+    const child: Partial<ChildEntry> = await import(specifier).then(
+      (module: Partial<ChildEntry>) => ({ ...module }),
+      () => ({}),
+    )
+    expect({ answer: typeof child.answer, load: typeof child.load }).toEqual({ answer: "function", load: "function" })
+    const load = child.load!
     let loads = 0
-    const counting: typeof load = (...args) => {
+    const counting: Load = (bytes, resource) => {
       loads++
-      return load(...args)
+      return load(bytes, resource)
     }
-    const lines = await Effect.runPromise(Stream.runCollect(answer(await makePdf(4), { first: 2, last: 3 }, counting)))
+    const lines = await Effect.runPromise(Stream.runCollect(child.answer!(await makePdf(4), { first: 2, last: 3 }, counting)))
 
     expect(loads).toBe(1)
     expect(lines.map((item) => Object.keys(item))).toEqual([["total"], ["cut"]])
