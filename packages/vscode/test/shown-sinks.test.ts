@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test"
 import path from "node:path"
 import ts from "typescript"
-import { noticeText, shown, shownMessage } from "../src/notify"
+import { noticeText, Posted, shown, shownMessage } from "../src/notify"
 import type { ToView } from "../src/protocol"
 
 // Class 9, by construction (clients-ux-21 part 5, coordinator decision of 12 December after review round 6). Every
@@ -27,8 +27,15 @@ import type { ToView } from "../src/protocol"
 //   detached   a function of ui.ts that is not called where it is named
 //   directive  a comment that turns the typecheck off
 //   untyped    a call of a value typed `any`, which no type says is not VS Code's
+//   sent       a `Posted`'s `sent` named at all, read, changed through or replaced (review round 10)
 // Only the text VS Code does not show is left out, in `hidden`, each with its reason. The webview's own code
 // (src/webview) runs in the page and draws only what the posts give it, through `textContent`.
+//
+// Types stop a mistake, not code that casts, patches a prototype or changes an object after it was made (coordinator
+// decision of 12 December, after review round 10). So the guarantee is the run-time check at the sink: each function of
+// ui.ts hands VS Code a string only once the escape leaves it as it is, writing out any other and naming its field in
+// the log, and `post` does the same for every string of a message, whatever the `Posted` answered. The run-time rows
+// at the end of this file pin it, with the shapes of review round 10 run as they compile.
 //
 // In `src/ui.ts` itself (coordinator addendum of 12 December, after review round 8) the `whole` rule fails on a value
 // whose type is not one ui.ts built (a caller's object, a generic value, `any`) that is handed to a function ui.ts does
@@ -384,6 +391,18 @@ const rows: ReadonlyArray<{ name: string; source: string; found: ReadonlyArray<s
     source: 'const loaded = require("vscode")\nloaded.window.showWarningMessage(text)',
     found: ["untyped:loaded.window.showWarningMessage"],
   },
+  // sent (review round 10): a Posted's message read outside ui.ts, however it is named.
+  {
+    name: "a Posted's message read by its key",
+    source: 'const posted = shownMessage({ type: "title", title: "x" })\nvoid posted["sent"]()',
+    found: ['sent:posted["sent"]'],
+  },
+  {
+    name: "a Posted's message read through a destructuring",
+    source:
+      'const posted = shownMessage({ type: "title", title: "x" })\nconst { sent: answer } = posted\nvoid answer.call(posted)',
+    found: ["sent:sent: answer"],
+  },
   // Every wrapper of ui.ts, used as it is meant to be.
   {
     name: "every wrapper with written-out text (control)",
@@ -541,6 +560,19 @@ const fixtures: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = 
   {
     file: "probe-9-terminal.ts",
     found: ["call:sendText", "call:sendText", "call:sendText", "reference:sendText"],
+  },
+  // Round 10: a message changed through what `sent()` answers, and `sent` replaced on the prototype (each function
+  // also names the type, for its parameter). The run-time rows below run the same file.
+  {
+    file: "probe-10-sent.ts",
+    found: [
+      "brand:Posted",
+      "sent:posted.sent",
+      "brand:Posted",
+      "sent:posted.sent",
+      "brand:Posted",
+      "sent:Posted.prototype.sent",
+    ],
   },
 ]
 
@@ -951,6 +983,22 @@ function guard(file: ts.SourceFile): string[] {
       found.push(`write:${shortName(declaration)}`)
   }
 
+  // sent: a `Posted`'s `sent` named outside notify.ts and ui.ts, where only `post` hands its answer on (review round
+  // 10): read, changed after it was made, or replaced on the prototype.
+  const sent = (node: ts.Node, symbol: ts.Symbol | undefined) => {
+    const declaration = resolved(symbol)?.declarations?.[0]
+    if (
+      !escapes &&
+      declaration &&
+      fileOf(declaration) === notify &&
+      ts.isMethodDeclaration(declaration) &&
+      ts.isClassDeclaration(declaration.parent) &&
+      declaration.parent.name?.text === "Posted" &&
+      declaration.name.getText() === "sent"
+    )
+      found.push(`sent:${text(node)}`)
+  }
+
   // provider: a member VS Code calls whose answer can carry text, in an object or a class that implements VS Code's.
   // The member's type is read as VS Code declares it, so a tree's own entries (`getChildren`, of Orbit's type) are not.
   const provider = (name: string, contextual: ts.Type | undefined) => {
@@ -1030,17 +1078,28 @@ function guard(file: ts.SourceFile): string[] {
       }
     }
     if (!inTypePosition(node)) {
-      if (ts.isPropertyAccessExpression(node)) named(node, checker.getSymbolAtLocation(node.name))
+      if (ts.isPropertyAccessExpression(node)) {
+        named(node, checker.getSymbolAtLocation(node.name))
+        sent(node, checker.getSymbolAtLocation(node.name))
+      }
       // A key the checker knows, as a literal or a union of them, names each member it can be. A VS Code object has no
       // index signature, so any other key does not compile, or reaches it only through `any` (widen).
       if (ts.isElementAccessExpression(node)) {
         const key = checker.getTypeAtLocation(node.argumentExpression)
-        for (const literal of (key.isUnion() ? key.types : [key]).filter((part) => part.isStringLiteral()))
-          named(node, checker.getTypeAtLocation(node.expression).getProperty((literal as ts.StringLiteralType).value))
+        for (const literal of (key.isUnion() ? key.types : [key]).filter((part) => part.isStringLiteral())) {
+          const property = checker
+            .getTypeAtLocation(node.expression)
+            .getProperty((literal as ts.StringLiteralType).value)
+          named(node, property)
+          sent(node, property)
+        }
       }
       if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
-        const name = (node.propertyName ?? node.name).getText(file)
-        named(node, checker.getTypeAtLocation(node.parent).getProperty(name))
+        const property = checker
+          .getTypeAtLocation(node.parent)
+          .getProperty((node.propertyName ?? node.name).getText(file))
+        named(node, property)
+        sent(node, property)
       }
       // detached: a function of ui.ts named where it is not called.
       if (ts.isIdentifier(node) && !escapes && !ts.isImportSpecifier(node.parent)) {
@@ -1113,10 +1172,16 @@ function isDeclarationName(node: ts.Node) {
 
 // What a function of ui.ts takes that VS Code would show, by the path to it, when it is not a brand: a parameter, a
 // property of an object it takes, what a callback it takes answers. VS Code's own objects and the library's are taken
-// as targets, not text.
-function raw(type: ts.Type | undefined, at: string, seen = new Set<ts.Type>()): string[] {
-  if (type === undefined || brandedHere(type)) return []
-  if (type.isUnion()) return type.types.flatMap((part) => raw(part, at, seen))
+// as targets, not text. With `want` "shown", the paths where it takes a brand instead.
+function raw(
+  type: ts.Type | undefined,
+  at: string,
+  seen = new Set<ts.Type>(),
+  want: "raw" | "shown" = "raw",
+): string[] {
+  if (type === undefined) return []
+  if (brandedHere(type)) return want === "shown" ? [at] : []
+  if (type.isUnion()) return type.types.flatMap((part) => raw(part, at, seen, want))
   if (
     type.isStringLiteral() ||
     type.flags &
@@ -1129,21 +1194,21 @@ function raw(type: ts.Type | undefined, at: string, seen = new Set<ts.Type>()): 
   )
     return []
   if (type.flags & (ts.TypeFlags.String | ts.TypeFlags.TemplateLiteral | ts.TypeFlags.Any | ts.TypeFlags.Unknown))
-    return [at]
+    return want === "raw" ? [at] : []
   // An object is read once on each path, so a type that holds itself ends.
   if (seen.has(type)) return []
   seen = new Set([...seen, type])
-  if (type.flags & ts.TypeFlags.TypeParameter) return raw(type.getConstraint(), at, seen)
+  if (type.flags & ts.TypeFlags.TypeParameter) return raw(type.getConstraint(), at, seen, want)
   if (checker.isArrayType(type) || checker.isTupleType(type))
-    return checker.getTypeArguments(type as ts.TypeReference).flatMap((part) => raw(part, `${at}[]`, seen))
+    return checker.getTypeArguments(type as ts.TypeReference).flatMap((part) => raw(part, `${at}[]`, seen, want))
   const calls = type.getCallSignatures()
-  if (calls.length > 0) return calls.flatMap((signature) => raw(signature.getReturnType(), `${at}()`, seen))
+  if (calls.length > 0) return calls.flatMap((signature) => raw(signature.getReturnType(), `${at}()`, seen, want))
   const symbol = type.getSymbol()
   if (symbol?.name === "Promise" || symbol?.name === "Thenable")
-    return checker.getTypeArguments(type as ts.TypeReference).flatMap((part) => raw(part, at, seen))
+    return checker.getTypeArguments(type as ts.TypeReference).flatMap((part) => raw(part, at, seen, want))
   // A record of text, such as a terminal's environment.
   const index = type.getStringIndexType()
-  if (index) return raw(index, at, seen).length > 0 ? [at] : []
+  if (index) return raw(index, at, seen, want).length > 0 ? [at] : []
   if ((symbol?.declarations ?? []).some(fromLibrary)) return []
   return [
     ...type.getProperties().flatMap((property) => {
@@ -1152,13 +1217,13 @@ function raw(type: ts.Type | undefined, at: string, seen = new Set<ts.Type>()): 
       if (declaration && (ts.isMethodSignature(declaration) || ts.isMethodDeclaration(declaration)))
         return value
           .getCallSignatures()
-          .flatMap((signature) => raw(signature.getReturnType(), `${at}.${property.name}()`, seen))
-      return raw(value, `${at}.${property.name}`, seen)
+          .flatMap((signature) => raw(signature.getReturnType(), `${at}.${property.name}()`, seen, want))
+      return raw(value, `${at}.${property.name}`, seen, want)
     }),
   ]
 }
 
-function surface() {
+function surface(want: "raw" | "shown" = "raw") {
   const module = checker.getSymbolAtLocation(program.getSourceFile(ui)!)!
   return checker.getExportsOfModule(module).flatMap((exported) => {
     const type = checker.getTypeOfSymbol(exported)
@@ -1169,7 +1234,9 @@ function surface() {
           parameter.valueDeclaration &&
           ts.isParameter(parameter.valueDeclaration) &&
           parameter.valueDeclaration.dotDotDotToken
-        return raw(declared, `${exported.name}(${parameter.name})`).map((at) => (rest ? at.replace(/\[\]$/, "") : at))
+        return raw(declared, `${exported.name}(${parameter.name})`, undefined, want).map((at) =>
+          rest ? at.replace(/\[\]$/, "") : at,
+        )
       }),
     )
   })
@@ -1389,7 +1456,9 @@ test("each type the guard leaves out whole takes text only where it names a thin
   expect(new Set(declared.map((declaration) => declaration.name!.text))).toEqual(entire)
   const found = declared.flatMap((declaration) =>
     declaration.members
-      .filter((entry) => !(ts.getCombinedModifierFlags(entry) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)))
+      .filter(
+        (entry) => !(ts.getCombinedModifierFlags(entry) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)),
+      )
       .flatMap((entry) => {
         const name = `${declaration.name!.text}.${ts.isConstructorDeclaration(entry) ? "constructor" : entry.name?.getText()}`
         if (isCallable(entry))
@@ -1574,7 +1643,7 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
       placeHolder: said("placeholder"),
       value: said("value"),
       ignoreFocusOut: true,
-      validateInput: box.validateInput,
+      validateInput: expect.any(Function),
     },
     {
       name: said("name"),
@@ -1586,17 +1655,159 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
       message: said("terminal message"),
     },
   ])
+  // The input box's validation answers what the caller's does, through the check.
+  expect((made[6] as { validateInput(text: string): unknown }).validateInput("typed")).toBe(said("invalid"))
+})
+
+// The run-time half of every function of ui.ts (coordinator decision of 12 December, after review round 10). The types
+// stop a mistake, but not code that casts, patches or changes an object after it was made, so each function checks the
+// text it hands VS Code itself. The same calls run twice against a stand-in VS Code: once with text the escapes wrote
+// out, and once with the same text raw, past the types (`as never`), as such code would hand it over. VS Code must get
+// the same strings both times, and the log must name, in the raw run only, every field the types of ui.ts brand (read
+// from ui.ts by the surface walker, so a function added without the check fails here). Mutations: hand VS Code one
+// field without `out` (`title: options.title` in `picking`), and the raw run sends raw text and the log misses that
+// field; check a field with the wrong shape (`"lines"` for a quick pick's label), and the two runs differ; make
+// `outNotice` the identity, and a notification's raw link reaches VS Code; compare `noticeText(text)` with the text
+// itself, which is not idempotent, and the written-out run logs every notification; send what the check made of a
+// raw notification with its backslashes taken out, and a backslash the text held before a bracket is lost.
+test("each function of ui.ts writes out raw text that gets past its types, and names the field in the log", async () => {
+  const raw = (text: string) => `${text} \\[x](command:y) [y](command:z)\u001b]0;x\u0007\u009b‮\nsecond`
+  const run = async (say: (text: string, shape?: "lines" | "notice") => never) => {
+    const handed: unknown[] = []
+    const logged: string[] = []
+    const providers: Array<{ getTreeItem(entry: string): unknown }> = []
+    const stand = (named: Record<string, unknown> = {}): unknown =>
+      new Proxy(function () {}, {
+        get: (_, key) => {
+          if (typeof key === "symbol" || key === "then") return undefined
+          return Object.hasOwn(named, key) ? named[key] : stand()
+        },
+        set: (_, __, value) => (handed.push(value), true),
+        apply: (_, __, args) => (handed.push(args), stand()),
+        construct: (_, args) => (handed.push(args), stand() as object),
+      })
+    const window = stand({
+      showQuickPick: async (items: unknown[], options: { canPickMany?: boolean }) => {
+        handed.push(items, options)
+        return options.canPickMany ? [items[1]] : items[1]
+      },
+      showInputBox: async (options: { validateInput(text: string): unknown }) => {
+        handed.push(options, options.validateInput("typed"))
+        return undefined
+      },
+      showWarningMessage: async (...args: unknown[]) => (handed.push(args), args.at(-1)),
+      createOutputChannel: (name: unknown) => {
+        handed.push(name)
+        return { appendLine: (text: string) => logged.push(text) }
+      },
+      createTreeView: (_: string, options: { treeDataProvider: (typeof providers)[number] }) => {
+        providers.push(options.treeDataProvider)
+        return stand()
+      },
+    })
+    class Icon {
+      constructor(readonly id: string) {}
+    }
+    mock.module("vscode", () => ({ default: stand({ window, ThemeIcon: Icon }) }))
+    const ui = await import("../src/ui")
+    const some = () => stand() as never
+    // The log the check reports to, made first.
+    ui.outputChannel(shown("Orbit"))
+    const item = (label: string) => ({
+      label: say(label),
+      description: say("description"),
+      detail: say("detail"),
+      buttons: [{ icon: "gear", tooltip: say("button tooltip") }],
+    })
+    const picking = { title: say("title"), placeHolder: say("placeholder") }
+    await ui.pick([item("one"), item("two")], picking)
+    await ui.pickMany([item("one"), item("two")], picking)
+    await ui.choose([say("Yes"), say("No")], picking)
+    await ui.dialog(say("question"), say("detail", "lines"), { title: say("Restore") }, { title: say("Not now") })
+    await ui.inform(say("inform", "notice"), say("Open"))
+    await ui.warn(say("warn", "notice"), say("Open"))
+    await ui.fail(say("fail", "notice"), say("Open"))
+    await ui.input({
+      title: say("title"),
+      prompt: say("prompt"),
+      placeHolder: say("placeholder"),
+      value: say("value"),
+      validateInput: () => say("invalid"),
+    })
+    await ui.document(say("document", "lines"), "markdown")
+    ui.terminal({ name: say("name"), shellPath: "/bin/orb", cwd: "/folder", env: {}, message: say("message") })
+    ui.line(some(), say("line", "lines"))
+    const status = ui.statusItem(100, say("status"), "orbit.open")
+    ui.statusText(status, say("text"))
+    ui.statusTooltip(status, say("tooltip"))
+    ui.panelTitle(ui.panel(say("panel"), some()), say("retitled"))
+    ui.viewDescription(some(), say("view"))
+    await ui.diff(some(), some(), say("diff"), 1)
+    await ui.changes(say("changes"), [])
+    ui.environment(some(), say("environment"))
+    const entry = { label: say("entry"), expandable: true, description: say("about"), tooltip: say("tip", "lines") }
+    ui.trees(some(), ["orbit.runs"], { onDidChange: some(), item: () => entry, children: async () => [] })
+    providers[0].getTreeItem("run")
+    ui.treeText(some(), say("description"), say("message"))
+    // Made last, so the check of its own name reports to the log made first.
+    ui.outputChannel(say("channel"))
+    const strings: string[] = []
+    const walk = (value: unknown): void => {
+      if (typeof value === "string") return void strings.push(value)
+      if (Array.isArray(value)) return value.forEach(walk)
+      if (typeof value === "object" && value !== null) Object.values(value).forEach(walk)
+    }
+    handed.forEach(walk)
+    return { strings, logged }
+  }
+
+  const clean = await run((text, shape) =>
+    shape === "notice" ? (noticeText(raw(text)) as never) : (shown(raw(text), shape) as never),
+  )
+  const forged = await run((text) => raw(text) as never)
+  expect(clean.strings.length).toBeGreaterThan(30)
+  expect(forged.strings).toEqual(clean.strings)
+  // Text the escapes wrote out passes untouched, so nothing is logged.
+  expect(clean.logged).toEqual([])
+  const named = forged.logged.map((text) => /^wrote out text in (.+) that was handed over unescaped$/.exec(text)?.[1])
+  expect([...new Set(named)].sort()).toEqual(
+    surface("shown")
+      .filter((at) => at !== "post(message)")
+      .sort(),
+  )
+})
+
+// A value that is not a string at all past the types, such as a tree item's label object (`{ label, highlights }`, which
+// VS Code would draw from its own `label`), reaches VS Code as the string it reads as, written out. Mutation: hand the
+// escape the value itself (`shown(text, shape)` in `out`), and it throws on an object.
+test("ui.ts hands VS Code a string even for a value past the types that is not one", async () => {
+  const logged: string[] = []
+  const set: unknown[] = []
+  mock.module("vscode", () => ({
+    default: { window: { createOutputChannel: () => ({ appendLine: (text: string) => logged.push(text) }) } },
+  }))
+  const ui = await import("../src/ui")
+  ui.outputChannel(shown("Orbit"))
+  const item = new Proxy({}, { set: (_, __, value) => (set.push(value), true) })
+  ui.statusText(item as never, { label: "raw\u001b]0;x\u0007‮", highlights: [] } as never)
+  expect(set).toEqual(["[object Object]"])
+  expect(logged).toEqual(["wrote out text in statusText(text) that was handed over unescaped"])
 })
 
 // Every kind of message the chat webview gets, at run time (coordinator addendum of 12 December, after review round 9).
-// `post` hands VS Code what the `Posted`'s own `sent()` answers: the message `shownMessage` wrote out, which nothing
-// outside the instance can change. The table has one message of each kind, with raw text in every string it holds, and
-// the typecheck fails when a kind is added without one. Mutations: post the instance itself (`postMessage(message)`),
-// and VS Code gets an object without the message; let `shownMessage` keep a string as it is, and raw text reaches it;
-// keep the message in a public field, and the assignment onto it reaches VS Code.
+// `post` hands VS Code what `checkedMessage` makes of the `Posted`'s own `sent()`: for a message `shownMessage` wrote,
+// that message as it is, with nothing logged. The table has one message of each kind, with raw text in every string it
+// holds, and the typecheck fails when a kind is added without one. Mutations: post the instance itself
+// (`postMessage(message)`), and VS Code gets an object without the message; let `shownMessage` keep a string as it is,
+// and raw text reaches it; drop `Object.freeze(this)` from the constructor, and an assignment onto a `Posted` passes;
+// let `sent()` answer the message it holds, and one made past the private constructor sends raw text.
 test("post hands the webview every kind of message as Posted wrote it out", async () => {
-  mock.module("vscode", () => ({ default: {} }))
+  const logged: string[] = []
+  mock.module("vscode", () => ({
+    default: { window: { createOutputChannel: () => ({ appendLine: (text: string) => logged.push(text) }) } },
+  }))
   const wrappers = await import("../src/ui")
+  wrappers.outputChannel(shown("Orbit"))
   const raw = "raw\u001b]0;x\u0007\u009b‮"
   const messages: { [K in ToView["type"]]: Extract<ToView, { type: K }> } = {
     item: {
@@ -1635,12 +1846,97 @@ test("post hands the webview every kind of message as Posted wrote it out", asyn
   sent.forEach(walk)
   expect(strings.filter((text) => text.includes("raw"))).toHaveLength(22)
   expect(strings.filter((text) => shown(text, "lines") !== text || /[\u001b\u009b‮]/.test(text))).toEqual([])
+  // The check is the identity on what shownMessage wrote: it changes nothing and logs nothing.
+  expect(logged).toEqual([])
 
-  // Past the typecheck, a raw field assigned onto a Posted is not what it sends, and a spread of one sends nothing.
+  // Past the typecheck: a field or a `sent` assigned onto a Posted throws, as the instance is frozen, and a spread of
+  // one has no `sent` to call.
   const title = posted[Object.keys(messages).indexOf("title")]
-  Object.assign(title, { title: raw })
-  await wrappers.post(webview, title)
-  expect(sent.at(-1)).toStrictEqual({ type: "title", title: shown(raw, "lines") })
+  expect(() => Object.assign(title, { title: raw })).toThrow(TypeError)
+  expect(() => Object.assign(title, { sent: () => ({ type: "title", title: raw }) })).toThrow(TypeError)
   expect(() => wrappers.post(webview, { ...title } as never)).toThrow(TypeError)
-  expect(sent).toHaveLength(Object.keys(messages).length + 1)
+  // Nor can the class take a member of its own, such as a static that would stand in for shownMessage.
+  expect(() => Object.defineProperty(Posted, "made", { value: () => title })).toThrow(TypeError)
+  // A Posted made past its private constructor, with raw text: `sent()` answers a frozen copy, written out.
+  const made = new (Posted as unknown as new (message: ToView) => Posted)({ type: "title", title: raw })
+  expect<unknown>(made.sent()).toStrictEqual({ type: "title", title: shown(raw, "lines") })
+  expect(Object.isFrozen(made.sent())).toBe(true)
+  await wrappers.post(webview, made)
+  expect(sent.at(-1)).toStrictEqual({ type: "title", title: shown(raw, "lines") })
+  expect(logged).toEqual([])
+  // What a Posted answers past the types that JSON would not carry as read is left out: VS Code serialises a post, and a
+  // `toJSON` would answer raw text there. Mutation: keep a function in the copy, and the `toJSON` reaches VS Code.
+  const answered = { type: "title", title: "fine", toJSON: () => ({ type: "title", title: raw }) }
+  await wrappers.post(webview, { sent: () => answered } as never)
+  expect(sent.at(-1)).toStrictEqual({ type: "title", title: "fine", toJSON: undefined })
+  expect(JSON.stringify(sent.at(-1))).toBe(JSON.stringify({ type: "title", title: "fine" }))
+  expect(sent).toHaveLength(Object.keys(messages).length + 2)
+})
+
+// Review round 10's three shapes (fixture/shown-sinks/probe-10-sent.ts), which compile clean and which the round-9 guard
+// read as clean (its `sent` rule finds them now), at run time (coordinator decision of 12 December, after review round
+// 10). Each throws, since `sent()` answers a frozen copy and its prototype is frozen, and the post after it sends what
+// shownMessage wrote.
+// Then what the shape would have made, had it got past the freeze, reaches `post` as what a `Posted` answers (any code
+// that gets past the types can hand it one): VS Code gets it written out, and the log names each field written out.
+// Mutations: hand VS Code `message.sent()` without `checkedMessage`, and the raw text reaches it in every row; drop
+// `Object.freeze` from `deep` or `Object.freeze(this.prototype)` from the static block, and the matching shape no
+// longer throws (and `Object.freeze(this)` there, and the class takes a member, in the row above).
+const tricks = [
+  {
+    name: "Object.assign onto the item sent() answers",
+    trick: "assignItem",
+    message: { type: "item", item: { type: "note", id: "n", text: "fine", tone: "muted" } },
+    made: { type: "item", item: { type: "note", id: "n", text: "raw\u001b]0;x\u0007‮", tone: "muted" } },
+    fields: [".item.text"],
+  },
+  {
+    name: "a push onto the models sent() answers",
+    trick: "pushModel",
+    message: { type: "models", models: [{ providerID: "p", id: "m", name: "Model" }] },
+    made: {
+      type: "models",
+      models: [
+        { providerID: "p", id: "m", name: "Model" },
+        { providerID: "raw\u001b]0;x\u0007‮", id: "raw\u001b]0;x\u0007‮", name: "raw\u001b]0;x\u0007‮" },
+      ],
+    },
+    fields: [".models[1].providerID", ".models[1].id", ".models[1].name"],
+  },
+  {
+    name: "a patch of Posted.prototype.sent",
+    trick: "patchSent",
+    message: { type: "title", title: "fine" },
+    made: { type: "title", title: "raw\u001b]0;x\u0007‮" },
+    fields: [".title"],
+  },
+] satisfies ReadonlyArray<{
+  name: string
+  trick: "assignItem" | "pushModel" | "patchSent"
+  message: ToView
+  made: ToView
+  fields: string[]
+}>
+
+test.each(tricks)("post writes out what $name would send, and the shape throws", async (row) => {
+  const logged: string[] = []
+  mock.module("vscode", () => ({
+    default: { window: { createOutputChannel: () => ({ appendLine: (text: string) => logged.push(text) }) } },
+  }))
+  const ui = await import("../src/ui")
+  const probe = await import("./fixture/shown-sinks/probe-10-sent")
+  ui.outputChannel(shown("Orbit"))
+  const sent: unknown[] = []
+  const webview = { postMessage: async (message: unknown) => (sent.push(message), true) } as never
+  const posted = shownMessage(row.message)
+  expect(() => probe[row.trick](posted, "raw\u001b]0;x\u0007‮")).toThrow(TypeError)
+  await ui.post(webview, posted)
+  expect(sent).toStrictEqual([shownMessage(row.message).sent()])
+  expect(logged).toEqual([])
+  await ui.post(webview, { sent: () => row.made } as never)
+  expect(sent.at(-1)).toStrictEqual(shownMessage(row.made).sent())
+  expect(sent.at(-1)).not.toStrictEqual(row.made)
+  expect(logged).toEqual(
+    row.fields.map((field) => `wrote out text in post(message)${field} that was handed over unescaped`),
+  )
 })

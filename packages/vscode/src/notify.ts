@@ -19,21 +19,27 @@ let written: (message: ToView) => Posted
 
 /**
  * A message for the chat webview whose every string `shownMessage` wrote out. It is an instance, not a marked object:
- * its constructor is private, so only `shownMessage` makes one, and the message is a `#` field, which a spread, a
- * literal or `Object.assign` neither copies nor changes. So `{ ...posted, title }` is a plain object the typecheck
- * refuses where a `Posted` is taken, and `post` in ui.ts hands VS Code only what `sent()` answers.
+ * its constructor is private, so only `shownMessage` makes one, and the message is a `#` field, which a spread or a
+ * literal does not copy. So `{ ...posted, title }` is a plain object the typecheck refuses where a `Posted` is taken.
+ * Types stop a mistake, not code that casts, patches or changes an object after it was made (review round 10 of
+ * clients-ux-21 part 5), so the guarantee is the check at the sink: `post` in ui.ts hands VS Code what
+ * `checkedMessage` makes of whatever `sent()` answers. Besides, the instance, the class and its prototype are frozen,
+ * and `sent()` answers a frozen copy, so a write onto any of them throws.
  */
 export class Posted {
   readonly #message: ToView
   private constructor(message: ToView) {
     this.#message = message
+    Object.freeze(this)
   }
   static {
     written = (message) => new Posted(deep(message) as ToView)
+    Object.freeze(this.prototype)
+    Object.freeze(this)
   }
-  /** The message as the webview gets it. It is marked, so ui.ts may hand it on whole; no function takes it. */
+  /** A frozen copy of the message, written out. It is marked, so ui.ts may hand it on whole; no function takes it. */
   sent() {
-    return this.#message as ToView & { readonly [post]: true }
+    return deep(this.#message) as ToView & { readonly [post]: true }
   }
 }
 
@@ -61,12 +67,29 @@ export function shownMessage(message: ToView) {
   return written(message)
 }
 
-function deep(value: unknown): unknown {
-  if (typeof value === "string") return shown(value, "lines")
-  if (Array.isArray(value)) return value.map(deep)
-  if (typeof value === "object" && value !== null)
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, deep(entry)]))
-  return value
+/**
+ * The check `post` in ui.ts makes of what it hands the webview, whatever it was handed: a copy of `message` with every
+ * string the escape would change written out, and `report` told the path to each such string (`.item.text`,
+ * `.models[0].id`). A message `shownMessage` wrote comes back equal to itself, and nothing is reported. A value JSON
+ * does not carry (a function such as `toJSON`, a symbol) is left out, so what VS Code serialises is what was checked.
+ */
+export function checkedMessage(message: ToView, report: (field: string) => void) {
+  return deep(message, report) as ToView & { readonly [post]: true }
+}
+
+// A frozen copy made of strings written out, numbers, booleans, null, lists and plain objects, each read once.
+function deep(value: unknown, report?: (field: string) => void, field = ""): unknown {
+  if (typeof value === "string") {
+    const text = shown(value, "lines")
+    if (text !== value) report?.(field)
+    return text
+  }
+  if (typeof value === "number" || typeof value === "boolean" || value === null) return value
+  if (Array.isArray(value)) return Object.freeze(value.map((entry, index) => deep(entry, report, `${field}[${index}]`)))
+  if (typeof value !== "object") return undefined
+  return Object.freeze(
+    Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, deep(entry, report, `${field}.${key}`)])),
+  )
 }
 
 /**

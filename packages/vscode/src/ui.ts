@@ -1,5 +1,5 @@
 import vscode from "vscode"
-import { shown, type Notice, type Posted, type Shown } from "./notify.js"
+import { checkedMessage, noticeText, shown, type Notice, type Posted, type Shown } from "./notify.js"
 
 // The only file of the extension that hands text to VS Code (class 9). Every function here that VS Code shows text from
 // takes it as `Shown`, `Notice` or `Posted`, which only the escapes in `notify.ts` make, so the typecheck refuses a raw
@@ -9,18 +9,59 @@ import { shown, type Notice, type Posted, type Shown } from "./notify.js"
 // (a quick pick item's `detail`, a terminal's `message`). `packages/vscode/test/shown-sinks.test.ts` fails when any
 // other file of the extension calls, sets, implements or widens a VS Code member that can carry text, when a function
 // here takes text some other way, and when one hands VS Code an object it did not build here.
+//
+// The types stop a mistake; they do not stop code that casts, patches a prototype or changes an object after it was
+// made (review round 10 of clients-ux-21 part 5). So the guarantee is checked here, at run time, where the text is
+// handed over: each function passes every text VS Code shows through `out` (`outNotice` for a notification, and
+// `checkedMessage` for a post), which hands on text the escape leaves as it is, and writes out any other, naming the
+// field in one line of the log.
+
+// Where the check names a field it wrote out: the output channel the extension made last.
+let report: vscode.OutputChannel | undefined
+
+function wrote(field: string) {
+  report?.appendLine(shown(`wrote out text in ${field} that was handed over unescaped`))
+}
+
+function out(text: Shown, field: string, shape?: "line" | "lines"): Shown
+function out(text: Shown | undefined, field: string, shape?: "line" | "lines"): Shown | undefined
+function out(text: Shown | undefined, field: string, shape: "line" | "lines" = "line") {
+  if (text === undefined) return undefined
+  // A value that is not a string past its type (a label object, a number) is shown as the string it reads as.
+  const written = shown(`${text}`, shape)
+  if (written !== text) wrote(field)
+  return written
+}
+
+// A notification's text is `noticeText`'s exactly when it is `noticeText` of itself with that escape's backslashes
+// taken back out; `noticeText` is not idempotent, as it puts a backslash before every bracket each time.
+// Text that is not is written out as it was given.
+function outNotice(text: Notice, field: string) {
+  if (noticeText(`${text}`.replace(/\\([[\]()`])/g, "$1")) === text) return text
+  wrote(field)
+  return noticeText(`${text}`)
+}
 
 /** A notification. It draws links, so its message is `noticeText`'s; its buttons are drawn as buttons. */
 export function inform(message: Notice, ...buttons: Shown[]): Thenable<string | undefined> {
-  return vscode.window.showInformationMessage(message, ...buttons)
+  return vscode.window.showInformationMessage(
+    outNotice(message, "inform(message)"),
+    ...buttons.map((button) => out(button, "inform(buttons)")),
+  )
 }
 
 export function warn(message: Notice, ...buttons: Shown[]): Thenable<string | undefined> {
-  return vscode.window.showWarningMessage(message, ...buttons)
+  return vscode.window.showWarningMessage(
+    outNotice(message, "warn(message)"),
+    ...buttons.map((button) => out(button, "warn(buttons)")),
+  )
 }
 
 export function fail(message: Notice, ...buttons: Shown[]): Thenable<string | undefined> {
-  return vscode.window.showErrorMessage(message, ...buttons)
+  return vscode.window.showErrorMessage(
+    outNotice(message, "fail(message)"),
+    ...buttons.map((button) => out(button, "fail(buttons)")),
+  )
 }
 
 /**
@@ -28,8 +69,15 @@ export function fail(message: Notice, ...buttons: Shown[]): Thenable<string | un
  * buttons made of each one's title and close affordance, and the answer is the caller's button.
  */
 export async function dialog<T extends Button>(message: Shown, detail: Shown, ...buttons: T[]) {
-  const made = buttons.map((button) => ({ title: button.title, isCloseAffordance: button.isCloseAffordance }))
-  const picked = await vscode.window.showWarningMessage(message, { modal: true, detail }, ...made)
+  const made = buttons.map((button) => ({
+    title: out(button.title, "dialog(buttons)[].title"),
+    isCloseAffordance: button.isCloseAffordance,
+  }))
+  const picked = await vscode.window.showWarningMessage(
+    out(message, "dialog(message)"),
+    { modal: true, detail: out(detail, "dialog(detail)", "lines") },
+    ...made,
+  )
   return picked && buttons[made.indexOf(picked)]
 }
 
@@ -49,42 +97,43 @@ type Picking = { readonly title?: Shown; readonly placeHolder?: Shown; readonly 
  * the caller's own item, with the values beside its label.
  */
 export async function pick<T extends Choice>(items: readonly T[], options: Picking) {
-  const made = items.map(choice)
-  const picked = await vscode.window.showQuickPick(made, {
-    title: options.title,
-    placeHolder: options.placeHolder,
-    ignoreFocusOut: options.ignoreFocusOut,
-  })
+  const made = items.map((item) => choice(item, "pick"))
+  const picked = await vscode.window.showQuickPick(made, picking(options, "pick"))
   return picked && items[made.indexOf(picked)]
 }
 
 export async function pickMany<T extends Choice>(items: readonly T[], options: Picking) {
-  const made = items.map(choice)
-  const picked = await vscode.window.showQuickPick(made, {
-    title: options.title,
-    placeHolder: options.placeHolder,
-    ignoreFocusOut: options.ignoreFocusOut,
-    canPickMany: true,
-  })
+  const made = items.map((item) => choice(item, "pickMany"))
+  const picked = await vscode.window.showQuickPick(made, { ...picking(options, "pickMany"), canPickMany: true })
   return picked?.map((item) => items[made.indexOf(item)])
 }
 
-function choice(item: Choice) {
+function choice(item: Choice, at: string) {
   return {
-    label: item.label,
-    description: item.description,
-    detail: item.detail,
-    buttons: item.buttons?.map((button) => ({ iconPath: new vscode.ThemeIcon(button.icon), tooltip: button.tooltip })),
+    label: out(item.label, `${at}(items)[].label`),
+    description: out(item.description, `${at}(items)[].description`),
+    detail: out(item.detail, `${at}(items)[].detail`),
+    buttons: item.buttons?.map((button) => ({
+      iconPath: new vscode.ThemeIcon(button.icon),
+      tooltip: out(button.tooltip, `${at}(items)[].buttons[].tooltip`),
+    })),
+  }
+}
+
+function picking(options: Picking, at: string) {
+  return {
+    title: out(options.title, `${at}(options).title`),
+    placeHolder: out(options.placeHolder, `${at}(options).placeHolder`),
+    ignoreFocusOut: options.ignoreFocusOut,
   }
 }
 
 /** A quick pick of words, answered with the word picked. */
 export function choose(items: readonly Shown[], options: Picking): Thenable<string | undefined> {
-  return vscode.window.showQuickPick(items, {
-    title: options.title,
-    placeHolder: options.placeHolder,
-    ignoreFocusOut: options.ignoreFocusOut,
-  })
+  return vscode.window.showQuickPick(
+    items.map((item) => out(item, "choose(items)[]")),
+    picking(options, "choose"),
+  )
 }
 
 export function input(options: {
@@ -95,19 +144,20 @@ export function input(options: {
   readonly ignoreFocusOut?: boolean
   readonly validateInput?: (text: string) => Shown | undefined
 }) {
+  const validate = options.validateInput
   return vscode.window.showInputBox({
-    title: options.title,
-    prompt: options.prompt,
-    placeHolder: options.placeHolder,
-    value: options.value,
+    title: out(options.title, "input(options).title"),
+    prompt: out(options.prompt, "input(options).prompt"),
+    placeHolder: out(options.placeHolder, "input(options).placeHolder"),
+    value: out(options.value, "input(options).value"),
     ignoreFocusOut: options.ignoreFocusOut,
-    validateInput: options.validateInput,
+    validateInput: validate && ((text: string) => out(validate(text), "input(options).validateInput()")),
   })
 }
 
 /** An untitled document VS Code opens to show text, such as a form's long description. */
 export function document(content: Shown, language: string) {
-  return vscode.workspace.openTextDocument({ content, language })
+  return vscode.workspace.openTextDocument({ content: out(content, "document(content)", "lines"), language })
 }
 
 /**
@@ -125,38 +175,41 @@ export function terminal(options: {
   readonly message?: Shown
 }) {
   return vscode.window.createTerminal({
-    name: options.name,
+    name: out(options.name, "terminal(options).name"),
     shellPath: options.shellPath,
     shellArgs: options.shellArgs,
     cwd: options.cwd,
     env: options.env,
     location: options.location,
-    message: options.message,
+    message: out(options.message, "terminal(options).message"),
   })
 }
 
+/** An output channel, which also becomes the log where the check above names a field it wrote out. */
 export function outputChannel(name: Shown) {
-  return vscode.window.createOutputChannel(name)
+  const channel = vscode.window.createOutputChannel(out(name, "outputChannel(name)"))
+  report = channel
+  return channel
 }
 
 export function line(log: vscode.OutputChannel, text: Shown) {
-  log.appendLine(text)
+  log.appendLine(out(text, "line(text)", "lines"))
 }
 
 /** A status bar item on the right, named in the status bar's menu, that runs `command` when clicked. */
 export function statusItem(priority: number, name: Shown, command: string) {
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, priority)
-  item.name = name
+  item.name = out(name, "statusItem(name)")
   item.command = command
   return item
 }
 
 export function statusText(item: vscode.StatusBarItem, text: Shown) {
-  item.text = text
+  item.text = out(text, "statusText(text)")
 }
 
 export function statusTooltip(item: vscode.StatusBarItem, tooltip: Shown) {
-  item.tooltip = tooltip
+  item.tooltip = out(tooltip, "statusTooltip(tooltip)")
 }
 
 /** Disposes what VS Code shows with the extension. */
@@ -169,7 +222,7 @@ export function keep(
 
 /** The chat's editor tab. */
 export function panel(title: Shown, media: vscode.Uri) {
-  return vscode.window.createWebviewPanel("orbit.chat", title, vscode.ViewColumn.Active, {
+  return vscode.window.createWebviewPanel("orbit.chat", out(title, "panel(title)"), vscode.ViewColumn.Active, {
     enableScripts: true,
     retainContextWhenHidden: true,
     localResourceRoots: [media],
@@ -177,11 +230,11 @@ export function panel(title: Shown, media: vscode.Uri) {
 }
 
 export function panelTitle(panel: vscode.WebviewPanel, title: Shown) {
-  panel.title = title
+  panel.title = out(title, "panelTitle(title)")
 }
 
 export function viewDescription(view: vscode.WebviewView, description: Shown) {
-  view.description = description
+  view.description = out(description, "viewDescription(description)")
 }
 
 /** The chat's page, made of the extension's own files; every text it shows arrives by a post. */
@@ -211,19 +264,26 @@ export function blank(webview: vscode.Webview) {
   webview.html = "<!doctype html><html><body></body></html>"
 }
 
-/** A message for the chat webview: the one `Posted` holds, which `shownMessage` wrote out and nothing else can change. */
+/**
+ * A message for the chat webview, as `checkedMessage` copies what the `Posted`'s `sent()` answers: a message
+ * `shownMessage` wrote goes as it is, and a string anything changed or forged past the types is written out and named
+ * in the log.
+ */
 export function post(webview: vscode.Webview | undefined, message: Posted) {
-  return webview?.postMessage(message.sent())
+  return webview?.postMessage(checkedMessage(message.sent(), (field) => wrote(`post(message)${field}`)))
 }
 
 /** A diff in an editor tab named `title`. Opening the same two sides again brings that tab forward. */
 export function diff(left: vscode.Uri, right: vscode.Uri, title: Shown, column: vscode.ViewColumn) {
-  return vscode.commands.executeCommand("vscode.diff", left, right, title, { viewColumn: column, preview: false })
+  return vscode.commands.executeCommand("vscode.diff", left, right, out(title, "diff(title)"), {
+    viewColumn: column,
+    preview: false,
+  })
 }
 
 /** The changes view named `title`, with a file, its left and its right side per entry. */
 export function changes(title: Shown, entries: ReadonlyArray<[vscode.Uri, vscode.Uri, vscode.Uri]>) {
-  return vscode.commands.executeCommand("vscode.changes", title, entries)
+  return vscode.commands.executeCommand("vscode.changes", out(title, "changes(title)"), entries)
 }
 
 /** A command that takes no text. */
@@ -239,7 +299,7 @@ export function setContext(key: "orbit.untrusted", value: boolean) {
 
 /** What VS Code says, beside the terminal's environment, that the extension changed in it. */
 export function environment(collection: vscode.EnvironmentVariableCollection, description: Shown) {
-  collection.description = description
+  collection.description = out(description, "environment(description)")
 }
 
 /**
@@ -314,12 +374,12 @@ export function trees<T>(context: vscode.ExtensionContext, ids: readonly string[
     getTreeItem: (entry) => {
       const item = source.item(entry)
       const tree = new vscode.TreeItem(
-        item.label,
+        out(item.label, "trees(source).item().label"),
         item.expandable ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
       )
       tree.id = item.id
-      tree.description = item.description
-      tree.tooltip = item.tooltip
+      tree.description = out(item.description, "trees(source).item().description")
+      tree.tooltip = out(item.tooltip, "trees(source).item().tooltip", "lines")
       tree.contextValue = item.context
       if (item.icon) tree.iconPath = new vscode.ThemeIcon(item.icon)
       return tree
@@ -333,6 +393,6 @@ export function trees<T>(context: vscode.ExtensionContext, ids: readonly string[
 
 /** What a tree view says beside its title, and the message it shows instead of entries. */
 export function treeText<T>(view: vscode.TreeView<T>, description: Shown | undefined, message: Shown | undefined) {
-  view.description = description
-  view.message = message
+  view.description = out(description, "treeText(description)")
+  view.message = out(message, "treeText(message)")
 }

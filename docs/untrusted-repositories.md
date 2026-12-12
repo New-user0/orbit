@@ -1667,8 +1667,8 @@ export`) go through `json`, and so do `orb debug agents` and `orb auth list --fo
   folder before anything runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder
   link to … is a usage error before any server starts, and nothing is opened", with a local link as the control, "a
   folder on a mapped network drive is a usage error before any server starts" and "a link to a folder whose name holds
-  * is a usage error before any server starts"), `packages/cli/test/config-overlay.test.ts` ("--add-dir … is refused in
-  one line") and `packages/cli/test/append-system-prompt.test.ts`.
+  - is a usage error before any server starts"), `packages/cli/test/config-overlay.test.ts` ("--add-dir … is refused in
+    one line") and `packages/cli/test/append-system-prompt.test.ts`.
 - A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
   `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
   first (403), and `WorkingDirectories.set` and `WorkingDirectories.check` refuse the whole list, writing nothing, for an
@@ -1692,7 +1692,7 @@ export`) go through `json`, and so do `orb debug agents` and `orb auth list --fo
   every share, device, link and missing spelling, and look none of them up", "an imported or stored list of share,
   device and link spellings is never looked up"), `packages/cli/test/acp/additional-directories.test.ts` ("… refuses …
   before anything looks it up" for `session/new`, `load`, `resume` and `fork`, "every door refuses a folder on a mapped
-  network drive before the server is asked", "… refuses a link to a folder whose name holds * before the server is
+  network drive before the server is asked", "… refuses a link to a folder whose name holds \* before the server is
   asked", "a fork whose PUT the server refuses the list is removed, and the editor gets the answer", the same row for a
   `PUT` that fails, and "a fork whose removal fails after its PUT is refused logs one line and answers the refusal"),
   `packages/cli/test/acp/additional-directories.subprocess.test.ts` ("a fork of a folder on a mapped network drive is
@@ -3732,10 +3732,18 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   (class 3). A post to the webview is `shownMessage`'s, which writes out its strings one by one. This holds by
   construction (clients-ux-21 part 5, coordinator decision of 12 December). The escapes alone make the branded types
   `Shown` and `Notice`, whose keys are symbols only `notify.ts` declares, and a `Posted`: an instance of a class whose
-  constructor is private and whose message is a `#` field, so only `shownMessage` makes one, and a spread, a literal
-  or `Object.assign` gives a plain object that is not a `Posted` and changes nothing in one. `post` in `ui.ts` takes
-  only a `Posted` and hands VS Code what its own `sent()` answers (review round 9 of part 5 found that a spread of the
-  earlier branded object, with raw text over one of its fields, kept the brand). One file,
+  constructor is private and whose message is a `#` field, so only `shownMessage` makes one, and a spread or a literal
+  gives a plain object that is not a `Posted`. `post` in `ui.ts` takes only a `Posted` (review round 9 of part 5 found
+  that a spread of the earlier branded object, with raw text over one of its fields, kept the brand). Types stop a
+  mistake, not code that casts, patches a prototype or changes an object after it was made (review round 10 changed
+  the item and the model list `sent()` answered, and replaced `Posted.prototype.sent`, and each compiled), so the
+  guarantee is a run-time check at the sink, backed by the types (coordinator decision of 12 December, after review
+  round 10). Each function of `ui.ts` hands VS Code a string only when the escape for its field (`shown` as a line or
+  as lines, or `noticeText`) leaves it as it is; any other value it writes out there, as the string it reads as, and
+  names its field in one line of the extension's log. `post` hands VS Code what `checkedMessage` makes of whatever the
+  `Posted` answers: a copy with every string checked the same way, each one written out named in the log, and nothing
+  JSON would not carry as read (a `toJSON`). Besides, a `Posted`, its class and its prototype are frozen, and `sent()`
+  answers a frozen copy written out again, so the round-10 shapes throw. One file,
   `packages/vscode/src/ui.ts`, hands text to VS Code, and each of its functions takes only a brand where VS Code shows
   the text: notifications and their buttons, modal dialogs (message, detail and buttons), quick picks (each item's
   label, description, detail and buttons' tooltips, the title and placeholder), input boxes (title, prompt,
@@ -3762,8 +3770,13 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   `ui.ts` objects that also carry raw text in properties VS Code reads but the type does not name, and check that every
   string a stand-in VS Code is handed is one the escape leaves as it is; and they post one message of every kind the
   webview takes (the typecheck fails when a kind has none) and check that the webview gets exactly what each
-  `Posted`'s `sent()` answers, that a field assigned onto a `Posted` is not sent, and that a spread of one sends
-  nothing. Its
+  `Posted`'s `sent()` answers with nothing logged, that a field or a `sent` assigned onto a `Posted` throws, that a
+  spread of one sends nothing, and that one made past the private constructor sends its text written out. The run-time
+  check has rows of its own: every function of `ui.ts` called once with written-out text and once with the same text
+  raw past the types must hand VS Code the same strings, and the raw run must log every field the surface walker reads
+  as branded and the written-out run none; a label object reaches VS Code as a string; and each shape of
+  `fixture/shown-sinks/probe-10-sent.ts`, run as it compiles, throws, and what it would have made, answered by a
+  `Posted`, reaches VS Code written out with each field logged. Its
   `whole` rule reads `ui.ts` and fails on a value whose type is not one `ui.ts` built (a type of the extension's own, a
   generic one, `any`) that is handed to a function `ui.ts` does not declare, spread, asserted to a type `ui.ts` would
   build, or assigned or answered where its type becomes one, with a row per shape in `fixture/shown-sinks/whole.ts`.
@@ -3779,14 +3792,15 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   generically or without it, as `Reflect.set`, `Object.defineProperty`, `Object.assign` and a setter of Orbit's own
   do, an assertion, or a slot typed without it); a type that names a brand outside `notify.ts` and `ui.ts`; an `any`
   or `never` value where a brand is expected; a call that answers a brand none of its values carried in; a `ui.ts`
-  function named where it is not called; a comment that turns the typecheck off; and a call of a value typed `any`.
+  function named where it is not called; a comment that turns the typecheck off; a call of a value typed `any`; and a
+  `Posted`'s `sent` named at all, by a property, a key or a destructuring.
   Only text VS Code does not show (IDs, schemes, a terminal's program, folder and environment, icons and colours, URIs,
   what a disposal answers, and a document's own text that a content provider answers, which the editor draws with its
   control characters made visible) is left out, each named with its reason. A type left out whole (`Uri`,
   `TextDocument`, `Tab`, `ThemeIcon`, `ThemeColor`) has each member that takes text, read from VS Code's own
   declarations, listed with its reason (a resource, an icon or a colour VS Code looks up), and a row fails when VS
   Code declares another; a terminal is not left out, since `sendText` types into the shell. Each rule is a row, the
-  reviewers' probe shapes of rounds 6 to 9 are compiled files in `packages/vscode/test/fixture/shown-sinks`, the
+  reviewers' probe shapes of rounds 6 to 10 are compiled files in `packages/vscode/test/fixture/shown-sinks`, the
   extension's own
   files but `ui.ts` give no finding, and the guard finds every sink `ui.ts` wraps. A row per sink in
   `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out', 'a
