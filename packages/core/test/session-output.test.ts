@@ -410,6 +410,8 @@ describe("SessionOutput.compile", () => {
       false,
     ],
     ["null and an empty object", [null, {}], false],
+    ["the same numbers nested another way", [[1, [2]], [[1], 2]], false],
+    ["numbers that would join to the same digits", [[12], [1, 2]], false],
     ["two items too deep to write out", [deep(1), deep(1)], true],
     ["two different items too deep to write out", [deep(1), deep(2)], false],
     ["an item too deep beside one that is not", [deep(1), 1, [1]], false],
