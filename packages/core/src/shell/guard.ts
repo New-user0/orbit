@@ -450,19 +450,25 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
         place.status !== "unresolved" &&
         place.real.every((real) => working.some((folder) => FSUtil.contains(folder, real))),
     )
-  const shell: Permission.AssertInput | undefined = requested && {
+  const command = (asked: Request): Permission.AssertInput => ({
     action: "Bash",
-    resources: requested.resources,
+    resources: asked.resources,
     // A command that runs in PowerShell is named by `PowerShell` rules, and every rule for it ignores case.
     ...(ps ? { powershell: true } : {}),
-    ...(requested.save.length > 0 ? { save: requested.save } : {}),
-    ...(requested.aliases ? { aliases: requested.aliases } : {}),
+    ...(asked.save.length > 0 ? { save: asked.save } : {}),
+    ...(asked.aliases ? { aliases: asked.aliases } : {}),
     ...(fileEdit ? { fileEdit } : {}),
     // The folder the command runs in, as resolved here, so a client shows it rather than the input's spelling, and the
     // real folder when a link in an untrusted project leads there. The findings only describe, for now.
     metadata: { workdir: input.cwd.place, findings: gathered.findings, ...input.metadata },
     ...input.base,
-  }
+  })
+  // A command that asks nothing (an assignment, a comment, a change of folder) is asked about as a whole when a native
+  // rule names the shell, so a whole-tool ask asks every call and a rule for that command decides it, and the question
+  // shows the command.
+  const whole = command({ resources: [input.command.trim()], save: [] })
+  const permission = yield* Permission.Service
+  const shell = requested !== undefined ? command(requested) : (yield* permission.nativelyNamed(whole)) ? whole : undefined
   const requests = [
     ...(shell ? [shell] : []),
     ...(external ? [external] : []),

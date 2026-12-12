@@ -527,8 +527,6 @@ const permissions = Layer.mock(Permission.Service, {
       yield* Deferred.succeed(assertion, input)
       yield* decision
     }),
-  // No rule names an MCP tool as a whole here, so the only question is the one the tool asks.
-  assertTool: () => Effect.succeed(false),
 })
 const events = Layer.mock(Bus.Service, { subscribe: () => Stream.never })
 const it = testEffect(
@@ -2843,12 +2841,7 @@ testEffect(Layer.empty).live("isolates invalid MCP tools and preserves plugin tr
                   } satisfies Mcp.ToolResult),
               }),
             ),
-            Permission.node.replace(
-              Layer.mock(Permission.Service, {
-                assert: () => Effect.void,
-                assertTool: () => Effect.succeed(false),
-              }),
-            ),
+            Permission.node.replace(Layer.mock(Permission.Service, { assert: () => Effect.void })),
             Image.node.replace(imagePassthrough),
             Watcher.nativeNode.replace(processNativeLayer),
           ]),
@@ -2892,12 +2885,7 @@ testEffect(Layer.empty).effect("coalesces queued MCP tool notifications after in
               ]),
           }),
         ),
-        Permission.node.replace(
-          Layer.mock(Permission.Service, {
-            assert: () => Effect.void,
-            assertTool: () => Effect.succeed(false),
-          }),
-        ),
+        Permission.node.replace(Layer.mock(Permission.Service, { assert: () => Effect.void })),
         Image.node.replace(imagePassthrough),
       ]),
     ),
@@ -3455,12 +3443,7 @@ describe("MCP tool traits", () => {
     Layer.fresh(
       AppNodeBuilder.build(LayerNode.group([Tool.node, McpTool.node, Bus.node]), [
         Mcp.node.replace(service),
-        Permission.node.replace(
-          Layer.mock(Permission.Service, {
-            assert: () => Effect.void,
-            assertTool: () => Effect.succeed(false),
-          }),
-        ),
+        Permission.node.replace(Layer.mock(Permission.Service, { assert: () => Effect.void })),
         Image.node.replace(imagePassthrough),
         Watcher.nativeNode.replace(processNativeLayer),
       ]),

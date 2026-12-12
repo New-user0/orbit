@@ -50,6 +50,14 @@ interface BaseOptions {
    */
   readonly authorizes?: Predicate
   /**
+   * For a tool that asks about its calls itself (`authorizes`), the action its own question about a call is put under when
+   * that is neither `permission` nor its name (LSP asks as Read), or `false` when it puts no question of its own (Code
+   * Mode's Execute, whose program's calls are each asked about on their own). A native rule that names the tool decides
+   * its own question, which shows what the call does; a tool that puts none is asked about once before it runs, as the
+   * registry asks for a tool that does not ask for itself, when a native deny or ask names it as a whole.
+   */
+  readonly asks?: string | false
+  /**
    * Whether the tool is offered to a session, for a tool that works only while something outside Orbit is connected to
    * that session (a desktop browser). It is asked each time a session's tool list is built, once per step, and only an
    * answer of exactly `true` offers the tool: a tool list built for no session, a predicate that throws or answers with

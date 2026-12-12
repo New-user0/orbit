@@ -19,7 +19,8 @@ import { PathRules } from "./rules.js"
 // - `Read` and `Edit` are path rules (`PathRules`), matched by `PermissionMatch`;
 // - every other tool, `WebSearch` and `Agent` among them, takes its resource text exactly.
 // A rule with no content names the whole tool. A rule names a tool that asks under another tool's action (Write, Patch and
-// NotebookEdit under Edit, Workflow under Agent) by the tool's own name too (`Facts.tool`), beside every rule of the action.
+// NotebookEdit under Edit, Workflow under Agent, LSP under Read) by the tool's own name too (`Facts.tool`), beside every
+// rule of the action, so a whole-tool rule of such a tool decides the question that shows what the call does.
 
 /** What a request says beyond its action and resources that a native rule may name. */
 export interface Facts {
@@ -29,8 +30,6 @@ export interface Facts {
   readonly powershell?: boolean
   /** The tool whose own question this is, by its registry name, when it asks under another action (Write as Edit). */
   readonly tool?: string
-  /** The call of `tool` was asked about as a whole before it ran (`Permission.assertTool`). */
-  readonly asked?: boolean
 }
 
 /** The families whose rules are path rules, by tool name. */

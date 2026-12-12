@@ -1,24 +1,39 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
+import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Schedule } from "effect"
 import { Form } from "@orbit/core/form"
+import { Permission } from "@orbit/core/permission"
 import { Tool } from "@orbit/core/tool"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
-import { calls, done, resultOf, rule, runner, toolNames, type Runner } from "../lib/permission-runner"
+import {
+  calls,
+  done,
+  resultOf,
+  rule,
+  runner,
+  slashed,
+  toolNames,
+  type Runner,
+  type Setup,
+} from "../lib/permission-runner"
 
-// permissions-17, the coordinator's decision of 12 December and its addendum after review round 5: a native rule that
-// names a tool as a whole decides every call of that tool, whatever the tool asks itself. A whole-tool deny refuses the
-// call (or leaves the tool out of the step), and a whole-tool ask asks for it, as the reference matches a rule to its
-// tool. The table is built from the live tool registry of a runner, so every registered tool is a row (LSP, Execute,
-// Glob, the MCP fixture server's tools, the Code Mode tools of Orbit's plugins, and any tool added later), and each row is
-// driven through the runner: the rule is in the person's document, a prompt is admitted, the scripted model makes the
-// call, and the real registry and `Permission` decide it. Each row also has a control with no rule, in which the same call
-// is neither asked about nor refused, so a row cannot pass by a question the tool asks anyway.
+// permissions-17, the coordinator's decisions of 12 December: a native rule that names a tool as a whole decides every
+// call of that tool, whatever the tool asks itself. A whole-tool deny refuses the call (or leaves the tool out of the
+// step), and a whole-tool ask asks for it, as the reference matches a rule to its tool. The ask is the tool's own question,
+// with what the call does on it (the file, the diff, the URL, the pattern, the command), and no allow rule, grant or mode
+// answers it; a tool that puts no question of its own (Execute) is asked about once before it runs, as the registry asks
+// for a tool that does not ask for itself (class 8). The table is built from the live tool registry of a runner, so every
+// registered tool is a row (LSP, Execute, Glob, the MCP fixture server's tools, the Code Mode tools of Orbit's plugins,
+// and any tool added later), and each row is driven through the runner: the rule is in the person's document, a prompt
+// is admitted, the scripted model makes the call, and the real registry and `Permission` decide it. Each row also has a
+// control with no rule, in which the same call is neither asked about nor refused, so a row cannot pass by a question the
+// tool asks anyway.
 
 const it = testEffect(Layer.empty)
 
-// Each row starts three servers over new git repositories and runs one call in each.
+// Each row starts four servers over new git repositories and runs one call in each.
 setDefaultTimeout(CORE_STALL_LIMIT)
 
 const named = path.join(import.meta.dir, "..", "fixture", "mcp-named.ts")
@@ -26,13 +41,16 @@ const servers = { docs: { type: "local", command: [process.execPath, named, "doc
 const files = {
   "repo/note.txt": "note\n",
   "repo/book.ipynb": JSON.stringify({ cells: [], metadata: {}, nbformat: 4, nbformat_minor: 5 }),
+  "outside/far.txt": "far\n",
+  "config/skills/whole-skill/SKILL.md": "---\nname: whole-skill\ndescription: a skill\n---\nwhole skill body\n",
 }
 
 /** A server whose person's document holds `permissions`, with the MCP fixture server's tools registered. */
-const serve = (permissions?: unknown) =>
+const serve = (permissions?: unknown, more: Partial<Setup> = {}) =>
   Effect.gen(function* () {
     const s = yield* runner({
-      user: { shell: "bash", mcp: { servers }, ...(permissions === undefined ? {} : { permissions }) },
+      ...more,
+      user: { shell: "bash", mcp: { servers }, ...(permissions === undefined ? {} : { permissions }), ...more.user },
       files,
     })
     yield* s.registered("search", "fetch")
@@ -40,7 +58,9 @@ const serve = (permissions?: unknown) =>
   })
 
 // The input each tool is called with, where `{}` does not decode or would wait on something the row cannot give. A tool
-// added later without an entry is called with `{}`; if that does not decode, its row fails until it gets one here.
+// added later without an entry is called with `{}`; if that does not decode, its row fails until it gets one here. Each
+// call does something, so a tool that asks only for what does something is asked: the workflow starts an agent and the
+// skill is one the session has.
 const inputs = (repo: string): Readonly<Record<string, unknown>> => ({
   Agent: { agent: "explore", description: "look", prompt: "Look around." },
   AskUserQuestion: {
@@ -65,7 +85,7 @@ const inputs = (repo: string): Readonly<Record<string, unknown>> => ({
   LSP: { action: "symbols", path: path.join(repo, "note.txt") },
   NotebookEdit: { notebook_path: path.join(repo, "book.ipynb"), mode: "insert", source: "1", cellType: "code" },
   Read: { file_path: path.join(repo, "note.txt") },
-  Skill: { id: "nothing" },
+  Skill: { id: "whole-skill" },
   TaskCreate: { subject: "a task" },
   TaskOutput: { shellID: "none" },
   TaskStop: { shellID: "none" },
@@ -74,7 +94,10 @@ const inputs = (repo: string): Readonly<Record<string, unknown>> => ({
   TodoWrite: { todos: [] },
   WebFetch: { url: "http://127.0.0.1:9/", prompt: "read it" },
   WebSearch: { query: "orbit" },
-  Workflow: { description: "nothing", script: "return 1" },
+  Workflow: {
+    description: "look",
+    script: 'return await tools.agent({ description: "look", prompt: "Look around.", agent: "explore" })',
+  },
   Write: { file_path: path.join(repo, "written.txt"), content: "written\n" },
   Execute: { code: "return 1" },
   orbit_session_rename: { title: "renamed" },
@@ -82,14 +105,17 @@ const inputs = (repo: string): Readonly<Record<string, unknown>> => ({
   orbit_read_mcp_resource: { server: "docs", uri: "docs://none" },
 })
 
-// A call a tool needs made in a step before its own: Edit changes only a file the session has read.
+// A call a tool needs made in a step before its own: Edit and NotebookEdit change only a file the session has read.
 const before = (repo: string): Readonly<Record<string, { readonly name: string; readonly input: unknown }>> => ({
   Edit: { name: "Read", input: { file_path: path.join(repo, "note.txt") } },
+  NotebookEdit: { name: "Read", input: { file_path: path.join(repo, "book.ipynb") } },
 })
 
 interface Row {
   /** The tool's registry name, which the rule names. */
   readonly name: string
+  /** The action the tool puts its own question under, or `false` when it puts none (`Tool.Options.asks`). */
+  readonly asks: string | false
   /** The call the scripted model makes in the server whose repository is `repo`: the tool, or a script that calls it. */
   readonly call: (repo: string) => { readonly name: string; readonly input: unknown }
 }
@@ -107,6 +133,7 @@ const rows = Effect.gen(function* () {
   const registered = yield* s.inLocation(Tool.Service.use((registry) => registry.list()))
   const row = (tool: (typeof registered)[number]): Row => ({
     name: tool.id,
+    asks: tool.options?.asks ?? tool.options?.permission ?? tool.id,
     call: (repo) => {
       const input = inputs(repo)[tool.id] ?? {}
       if (direct.includes(tool.id)) return { name: tool.id, input }
@@ -120,11 +147,14 @@ const rows = Effect.gen(function* () {
   const inCatalog = (tool: (typeof registered)[number]) =>
     tool.options?.codemode !== false && tool.options?.available === undefined
   const offered = registered.filter((tool) => direct.includes(tool.id) || inCatalog(tool))
+  // Execute is the session's own Code Mode tool, which the registry does not list. It puts no question of its own.
+  const execute: Row = {
+    name: "Execute",
+    asks: false,
+    call: (repo) => ({ name: "Execute", input: inputs(repo).Execute }),
+  }
   return {
-    rows: [
-      ...offered.map(row),
-      { name: "Execute", call: (repo: string) => ({ name: "Execute", input: inputs(repo).Execute }) },
-    ],
+    rows: [...offered.map(row), execute],
     left: registered.filter((tool) => !offered.includes(tool)),
   }
 }).pipe(Effect.scoped)
@@ -132,49 +162,79 @@ const rows = Effect.gen(function* () {
 const REFUSED = /"type":"permission\.rejected"|Permission denied|Subagent denied/
 const MISSING = /THREW: Unknown tool /
 
-/**
- * What became of one call in a step of its own: `asked once` (one question was put for it, which the row answered for
- * this once; a second would show as `asked 2 times`), `denied` (a rule refused it, or the step did not offer its tool, or
- * its Code Mode function was not in the catalog), or `other` (it ran, or failed for a reason of its own). A form the tool
- * shows (a question, a plan) is dismissed.
- */
-const outcome = (s: Runner, row: Row) =>
-  Effect.gen(function* () {
-    const first = before(s.repo)[row.name]
-    if (first !== undefined) yield* step(s, { id: "before", ...first }, () => Effect.void)
-    const asked = { count: 0 }
-    const at = yield* step(s, { id: "call", ...row.call(s.repo) }, () =>
-      Effect.sync(() => {
-        asked.count++
-      }),
-    )
-    if (asked.count > 0) return asked.count === 1 ? "asked once" : `asked ${asked.count} times`
-    const text = resultOf((yield* s.requests)[at + 1], "call") ?? ""
-    if (REFUSED.test(text) || text.includes('"type":"tool.unknown"') || MISSING.test(text)) return "denied"
-    return "other"
-  })
+/** What an approval shows a person, with the server's folders written as `{root}` so two servers compare. */
+type Shown = {
+  readonly action: string
+  readonly resources: ReadonlyArray<string>
+  readonly metadata?: unknown
+  readonly revisable?: boolean
+}
 
 /**
- * Runs `call` in a step of its own, answering every question for this once (`asked` is told of one put for the call) and
- * dismissing every form, and answers the number of model requests made before it.
+ * What became of one call in a step of its own, and what each question put for it showed: `asked once` (one question
+ * was put for it, which the row answered for this once; a second would show as `asked 2 times`), `denied` (a rule refused
+ * it, or the step did not offer its tool, or its Code Mode function was not in the catalog), or `other` (it ran, or
+ * failed for a reason of its own). A form the tool shows (a question, a plan) is dismissed.
+ */
+const decide = (s: Runner, row: Row, reply: "once" | "always" = "once") =>
+  Effect.gen(function* () {
+    const first = before(s.repo)[row.name]
+    if (first !== undefined) yield* step(s, { id: "before", ...first }, "once", () => Effect.void)
+    const roots = yield* Effect.promise(() => fs.realpath(s.root)).pipe(Effect.map((real) => [s.root, real]))
+    const shown: Shown[] = []
+    const at = yield* step(s, { id: "call", ...row.call(s.repo) }, reply, (request) =>
+      Effect.sync(() => void shown.push(written(roots, request))),
+    )
+    if (shown.length > 0) return { outcome: shown.length === 1 ? "asked once" : `asked ${shown.length} times`, shown }
+    const text = resultOf((yield* s.requests)[at + 1], "call") ?? ""
+    if (REFUSED.test(text) || text.includes('"type":"tool.unknown"') || MISSING.test(text))
+      return { outcome: "denied", shown }
+    return { outcome: "other", shown }
+  })
+
+const outcome = (s: Runner, row: Row) => decide(s, row).pipe(Effect.map((result) => result.outcome))
+
+// What a request shows, with every spelling of the server's folder written `{root}`: the folder as made and as the disk
+// has it, each with its own separators and with forward slashes, as JSON writes them.
+function written(roots: ReadonlyArray<string>, request: Permission.Request): Shown {
+  const text = JSON.stringify({
+    action: request.action,
+    resources: request.resources,
+    metadata: request.metadata,
+    revisable: request.revisable,
+  })
+  const spellings = roots.flatMap((root) => [JSON.stringify(root).slice(1, -1), slashed(root)])
+  // A notebook cell the call inserts gets a new random id, which two runs of a call cannot share.
+  const cells = spellings
+    .reduce((value, spelling) => value.replaceAll(spelling, "{root}"), text)
+    .replace(/\\"id\\": \\"[0-9a-f]{8}\\"/g, '\\"id\\": \\"{cell}\\"')
+  return JSON.parse(cells)
+}
+
+/**
+ * Runs `call` in a step of its own, answering every question with `reply` (`asked` is told of each one put for the
+ * call) and dismissing every form, and answers the number of model requests made before it.
  */
 const step = (
   s: Runner,
   call: { readonly id: string; readonly name: string; readonly input: unknown },
-  asked: () => Effect.Effect<void>,
+  reply: "once" | "always",
+  asked: (request: Permission.Request) => Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const before = (yield* s.requests).length
+    const seen = new Set<string>()
     yield* s.llm.serve(() => done(`done-${before}`))
     yield* s.push(calls(call))
     yield* s.sessions.prompt({ sessionID: s.sessionID, text: "go" })
     const answer = Effect.gen(function* () {
       const requests = yield* s.permission.forSession(s.sessionID)
       yield* Effect.forEach(
-        requests,
+        requests.filter((request) => !seen.has(request.id)),
         (request) =>
-          (request.source?.id === call.id ? asked() : Effect.void).pipe(
-            Effect.andThen(s.permission.reply({ requestID: request.id, reply: "once" }).pipe(Effect.ignore)),
+          Effect.sync(() => seen.add(request.id)).pipe(
+            Effect.andThen(request.source?.id === call.id ? asked(request) : Effect.void),
+            Effect.andThen(s.permission.reply({ requestID: request.id, reply }).pipe(Effect.ignore)),
           ),
         { discard: true },
       )
@@ -231,32 +291,163 @@ describe("permissions-17: a whole-tool rule decides every call of every register
     }),
   )
 
-  // The rows are split over a few tests by their place in the table, so no test runs them all. Each ask is answered for
-  // this once, and the tool's own questions in the call are not asked again by the same rule. Mutations: let
-  // `Permission.assertTool` answer false without asking (drop the check): the ask rows of LSP and Execute then answer
-  // `other`; let the answer pass no whole-tool ask (`answered` in match.ts false): the ask rows of Read, Bash, Glob,
-  // Write and docs_search answer `asked 2 times`.
-  const PARTS = 6
+  // The rows are split over a few tests by their place in the table, so no test runs them all. For each tool a
+  // whole-tool deny refuses its call and a whole-tool ask asks once, and the question the ask puts shows what the
+  // question of a rule naming everything the call does shows (a legacy ask of `*` under the action the tool asks under):
+  // the file, the diff, the pattern, the URL, the command, the arguments (class 8). A tool that puts no question of its
+  // own is asked about as the registry asks for a tool that does not ask for itself: its action, on `*`. Mutations:
+  // ask before every tool that asks for itself with `<Tool> *` and no metadata (the round-5 pre-ask): the shown cells of
+  // Read, Edit, Write, Glob, Grep, WebFetch, Bash and the MCP tool differ; drop `asks: false` from Execute or
+  // `asks: "Read"` from LSP: their ask rows answer `other`.
+  const PARTS = 8
   Array.from({ length: PARTS }, (_, part) =>
     it.live(
-      `every registered tool, part ${part + 1} of ${PARTS}: a whole-tool deny refuses, a whole-tool ask asks`,
+      `every registered tool, part ${part + 1} of ${PARTS}: a whole-tool deny refuses, a whole-tool ask asks with what the call does`,
       () =>
         Effect.gen(function* () {
           const value = yield* table
           const mine = value.rows.filter((_, index) => index % PARTS === part)
+          const run = (row: Row, permissions: unknown) =>
+            Effect.scoped(Effect.flatMap(serve(permissions), (s) => decide(s, row)))
           const decided = yield* Effect.forEach(mine, (row) =>
             Effect.gen(function* () {
-              const control = yield* Effect.scoped(Effect.flatMap(serve(), (s) => outcome(s, row)))
-              const ask = yield* Effect.scoped(Effect.flatMap(serve({ ask: [row.name] }), (s) => outcome(s, row)))
-              const deny = yield* Effect.scoped(Effect.flatMap(serve({ deny: [row.name] }), (s) => outcome(s, row)))
-              return [row.name, { control, ask, deny }] as const
+              const control = yield* run(row, undefined)
+              const ask = yield* run(row, { ask: [row.name] })
+              const deny = yield* run(row, { deny: [row.name] })
+              const pattern = row.asks === false ? undefined : yield* run(row, [rule(row.asks, "*", "ask")])
+              return [
+                [row.name, { control: control.outcome, ask: ask.outcome, deny: deny.outcome, shown: ask.shown }],
+                [
+                  row.name,
+                  {
+                    control: "other",
+                    ask: "asked once",
+                    deny: "denied",
+                    shown: pattern?.shown ?? [{ action: row.name, resources: ["*"], metadata: {} }],
+                  },
+                ],
+              ] as const
             }),
           )
-          expect(Object.fromEntries(decided)).toEqual(
-            Object.fromEntries(mine.map((row) => [row.name, { control: "other", ask: "asked once", deny: "denied" }])),
+          expect(Object.fromEntries(decided.map((item) => item[0]))).toEqual(
+            Object.fromEntries(decided.map((item) => item[1])),
           )
         }),
     ),
+  )
+
+  // What the approval of a whole-tool ask shows, cell by cell, for the tools whose question carries a place, a diff, a
+  // pattern, a URL or a command (class 8). The Read and Edit cells are the rows of the approval matrix that the terminal
+  // UI and Mini draw (`approval-matrix-pinned.json`, `packages/tui/test/approval-matrix.test.tsx`). A shell command that
+  // asks nothing of its own (an assignment) is asked about as a whole, with the command and its folder. Mutation: ask
+  // before the tool runs with `<Tool> *` and no metadata: every cell differs.
+  it.live("the approval of a whole-tool ask shows the file, the diff, the pattern, the URL and the command", () =>
+    Effect.gen(function* () {
+      const value = yield* table
+      const pinned: ReadonlyArray<{ readonly id: string; readonly request: Shown }> = yield* Effect.promise(() =>
+        Bun.file(path.join(import.meta.dir, "..", "fixture", "approval-matrix-pinned.json")).json(),
+      )
+      const cell = (name: string, input?: unknown) =>
+        Effect.gen(function* () {
+          const row = value.rows.find((item) => item.name === name)!
+          const called: Row = input === undefined ? row : { ...row, call: () => ({ name: row.call("").name, input }) }
+          const result = yield* Effect.scoped(Effect.flatMap(serve({ ask: [name] }), (s) => decide(s, called)))
+          // Every path these calls show is one of the repository's, written with forward slashes as the fixture is.
+          const text = JSON.stringify(result.shown).replaceAll("\\\\", "/").replaceAll("{root}/repo", "{project}")
+          return JSON.parse(text) as Shown[]
+        })
+      const read = yield* cell("Read")
+      const edit = yield* cell("Edit")
+      const write = yield* cell("Write")
+      const notebook = yield* cell("NotebookEdit")
+      const glob = yield* cell("Glob")
+      const grep = yield* cell("Grep")
+      const web = yield* cell("WebFetch")
+      const bash = yield* cell("Bash")
+      const assignment = yield* cell("Bash", { command: "x=1", description: "set" })
+      const lsp = yield* cell("LSP")
+      const request = (id: string) => pinned.find((row) => row.id === id)?.request
+      expect({
+        read,
+        edit,
+        write: write.map((item) => ({
+          action: item.action,
+          revisable: item.revisable,
+          patch: patchOf(item).includes("+written"),
+        })),
+        notebook: notebook.map((item) => ({ action: item.action, patch: patchOf(item).includes('"source"') })),
+        glob: glob.map((item) => item.resources),
+        grep: grep.map((item) => item.resources),
+        web: web.map((item) => ({ resources: item.resources, metadata: item.metadata })),
+        bash: bash.map((item) => ({ resources: item.resources, workdir: workdirOf(item) })),
+        assignment: assignment.map((item) => ({ resources: item.resources, workdir: workdirOf(item) })),
+        lsp: lsp.map((item) => ({ action: item.action, metadata: item.metadata })),
+      }).toEqual({
+        read: [request("Read/whole-tool ask")!],
+        edit: [{ ...request("Edit/whole-tool ask")!, revisable: true }],
+        write: [{ action: "Edit", revisable: true, patch: true }],
+        notebook: [{ action: "Edit", patch: true }],
+        glob: [["*.txt"]],
+        grep: [["note"]],
+        web: [
+          {
+            resources: expect.arrayContaining(["http://127.0.0.1:9/"]),
+            metadata: expect.objectContaining({ url: "http://127.0.0.1:9/", method: "GET" }),
+          },
+        ],
+        bash: [{ resources: ["echo whole"], workdir: "{project}" }],
+        assignment: [{ resources: ["x=1"], workdir: "{project}" }],
+        lsp: [{ action: "Read", metadata: { paths: ["{project}/note.txt"] } }],
+      })
+    }),
+  )
+
+  // No allow rule, grant or mode answers the question of a whole-tool ask without a person, and a deny still wins. A
+  // Read of a file outside the project puts the folder question nobody wrote, which an "always" and bypass answer (the
+  // controls), beside the Read question that `ask: ["Read"]` asks: the "always" given to both questions answers the folder
+  // one for the next call, and bypass answers it, but the Read question is still asked. An allow of Read in the project's
+  // document, and a deny of Read beside the ask, decide a Read in the project. Mutations: let a native whole-tool ask be
+  // lifted as the question nobody wrote is (`PermissionMatch.liftable`): the allow and "always" cells answer `other`; let
+  // a mode lift an ask someone wrote (`unwritten` in `lifts` and `explicit` in `outcome`, in `Permission`, together): the
+  // bypass cell does.
+  it.live("an allow, a grant or a mode does not answer a whole-tool ask, and a deny beside it refuses", () =>
+    Effect.gen(function* () {
+      const read = (yield* table).rows.find((item) => item.name === "Read")!
+      const far: Row = {
+        name: "Read",
+        asks: "Read",
+        call: (repo) => ({ name: "Read", input: { file_path: path.join(repo, "..", "outside", "far.txt") } }),
+      }
+      const run = (row: Row, permissions: unknown, more: Partial<Setup> = {}) =>
+        Effect.scoped(Effect.flatMap(serve(permissions, more), (s) => outcome(s, row)))
+      const twice = (permissions: unknown) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const s = yield* serve(permissions)
+            const first = yield* decide(s, far, "always")
+            const second = yield* decide(s, far)
+            return [first.outcome, second.outcome]
+          }),
+        )
+      const bypass = { user: { permission_mode: "bypass" } }
+      expect({
+        outside: yield* run(far, undefined),
+        "always alone": yield* twice(undefined),
+        always: yield* twice({ ask: ["Read"] }),
+        "bypass alone": yield* run(far, undefined, bypass),
+        bypass: yield* run(far, { ask: ["Read"] }, bypass),
+        allow: yield* run(read, { ask: ["Read"] }, { project: { permissions: { allow: ["Read"] } } }),
+        deny: yield* run(read, { deny: ["Read"], ask: ["Read"] }),
+      }).toEqual({
+        outside: "asked once",
+        "always alone": ["asked once", "other"],
+        always: ["asked 2 times", "asked once"],
+        "bypass alone": "other",
+        bypass: "asked once",
+        allow: "asked once",
+        deny: "denied",
+      })
+    }),
   )
 
   // The reference's old names stand for the tools they were renamed to, for an ask as for a deny. Mutation: drop `Task`
@@ -284,22 +475,11 @@ describe("permissions-17: a whole-tool rule decides every call of every register
     }),
   )
 
-  // The answer to a whole-tool ask is the answer to that rule alone: an ask of Edit still asks Write's question about its
-  // file, after the ask of Write was answered. Control: the ask of Write alone asks once (its row above). Mutation: let
-  // the answer pass every whole-tool ask of the call's questions (`answered` in match.ts without the tool's own name);
-  // Write is then asked once.
-  it.live("an answered ask of Write does not answer an ask of Edit", () =>
-    Effect.gen(function* () {
-      const s = yield* serve({ ask: ["Write", "Edit"] })
-      const write: Row = { name: "Write", call: (repo) => ({ name: "Write", input: inputs(repo).Write }) }
-      expect(yield* outcome(s, write)).toBe("asked 2 times")
-    }),
-  )
-
-  // A person who turns down the ask before a tool runs, with a message, gives the model that message. A Code Mode script
-  // sees the registry gate's error, for a tool that asks for itself (the MCP fixture's tool, asked about as a whole first)
-  // as for one that does not (a plugin's `orbit_models`). Mutation: give the gate's error the refusal's own message
-  // (`Tool.Error` in the registry gate): neither script sees the person's message.
+  // A person who turns down a whole-tool ask with a message gives the model that message. A Code Mode script sees it as
+  // the error of the call, for a tool that asks for itself (the MCP fixture's tool, whose own question is the ask) as for
+  // one that does not (a plugin's `orbit_models`, which the registry gate asks about). Mutations: give the gate's error the
+  // refusal's own message (`Tool.Error` in the registry gate), or the MCP tool's (`ToolFailure` in tool/mcp.ts): that
+  // script does not see the person's message.
   it.live("turning a whole-tool ask down with a message gives a Code Mode script the message", () =>
     Effect.gen(function* () {
       const value = yield* table
@@ -327,9 +507,8 @@ describe("permissions-17: a whole-tool rule decides every call of every register
   )
 
   // An MCP tool asks for itself under its own name, and a native rule names it in the `mcp__server__tool` form too, or by
-  // its server alone. The ask before the tool runs answers the tool's own question, so the call is asked once. Mutations:
-  // ask before the tool runs without the tool's MCP identity (`Permission.assertTool`): never asked; do not tell the
-  // tool's question that the call was asked (`toolAsked` in `withCall` or `factsOf`, `asked` in the runtime): asked twice.
+  // its server alone, by the server and tool its question carries. Mutation: leave the MCP identity off the tool's
+  // question (`mcp` in tool/mcp.ts): never asked.
   it.live("a whole-tool ask of an MCP tool in the mcp__ form asks once", () =>
     Effect.gen(function* () {
       const row = (yield* table).rows.find((item) => item.name === "docs_search")!
@@ -342,24 +521,57 @@ describe("permissions-17: a whole-tool rule decides every call of every register
     }),
   )
 
-  // Only a native deny or ask of the tool as a whole has the call asked about before the tool runs. A legacy rule of the
-  // whole tool, a native rule with content, a native allow and a native rule of another tool leave the call to the tool's
-  // own question, which asks once (a native rule's content names every file, so the own question asks for it). Mutations
-  // (`Permission.assertTool`): take a legacy rule, a rule with content, an allow or a rule of any tool as naming the tool,
-  // or ask whatever the rules name: Read is then asked twice.
-  it.live(
-    "a legacy rule, a rule with content, an allow and another tool's rule leave the call to its own question",
-    () =>
-      Effect.gen(function* () {
-        const read: Row = { name: "Read", call: (repo) => ({ name: "Read", input: inputs(repo).Read }) }
-        const decided = (permissions: unknown) =>
-          Effect.scoped(Effect.flatMap(serve(permissions), (s) => outcome(s, read)))
-        expect({
-          legacy: yield* decided([rule("Read", "*", "ask")]),
-          content: yield* decided({ ask: ["Read(**)"] }),
-          allow: yield* decided({ allow: ["Read"], ask: ["Read(**)"] }),
-          other: yield* decided({ ask: ["Read(**)"], deny: ["WebFetch"] }),
-        }).toEqual({ legacy: "asked once", content: "asked once", allow: "asked once", other: "asked once" })
-      }),
+  // A call that puts no question of its own (Execute's, a shell assignment) is asked about before it runs only when a
+  // native rule names its tool, and then its tool's native rules decide it: a whole-tool ask asks, a rule for the
+  // assignment asks for it, a rule with content that the Execute call's `*` does not meet and an allow leave it unasked.
+  // A legacy rule of the whole tool, alone or beside a native rule of another tool, leaves it unasked too. Mutations
+  // (`Permission.nativelyNamed`): take a legacy rule as naming the tool: the legacy cell is asked; take a native rule of
+  // any tool as naming it: the cell of the legacy rule beside another tool's native rule is asked; leave out the
+  // command's own rule (only a rule of the whole shell): the assignment's rule cell answers `other`.
+  it.live("only a native rule naming its tool asks about a call that puts no question of its own", () =>
+    Effect.gen(function* () {
+      const execute = (yield* table).rows.find((item) => item.name === "Execute")!
+      const assignment: Row = {
+        name: "Bash",
+        asks: "Bash",
+        call: () => ({ name: "Bash", input: { command: "x=1", description: "set" } }),
+      }
+      const decided = (row: Row, permissions: unknown, more: Partial<Setup> = {}) =>
+        Effect.scoped(Effect.flatMap(serve(permissions, more), (s) => outcome(s, row)))
+      expect({
+        legacy: yield* decided(execute, [rule("Execute", "*", "ask")]),
+        "legacy beside another tool's native rule": yield* decided(execute, [rule("Execute", "*", "ask")], {
+          project: { permissions: { ask: ["Read"] } },
+        }),
+        content: yield* decided(execute, { ask: ["Execute(return 1)"] }),
+        allow: yield* decided(execute, { allow: ["Execute"] }),
+        other: yield* decided(execute, { ask: ["Read"] }),
+        whole: yield* decided(execute, { ask: ["Execute"] }),
+        assignment: yield* decided(assignment, undefined),
+        "assignment's rule": yield* decided(assignment, { ask: ["Bash(x=1)"] }),
+        "another command's rule": yield* decided(assignment, { ask: ["Bash(y=2)"] }),
+      }).toEqual({
+        legacy: "other",
+        "legacy beside another tool's native rule": "other",
+        content: "other",
+        allow: "other",
+        other: "other",
+        whole: "asked once",
+        assignment: "other",
+        "assignment's rule": "asked once",
+        "another command's rule": "other",
+      })
+    }),
   )
 })
+
+// The diff of the first file a question shows.
+function patchOf(item: Shown) {
+  const files = (item.metadata as { files?: ReadonlyArray<{ patch?: string }> } | undefined)?.files ?? []
+  return files[0]?.patch ?? ""
+}
+
+// The folder a shell question shows.
+function workdirOf(item: Shown) {
+  return (item.metadata as { workdir?: string } | undefined)?.workdir
+}

@@ -195,33 +195,27 @@ const layer = Layer.effect(
 
     // The registry gate, for every path that runs a tool: a direct call and a Code Mode inner call both pass through
     // `executeTool`. A tool that does not say it asks about the call itself is asked about here, on its permission action
-    // or its name, and a declaration that is missing or broken counts as not saying so. A tool that does ask for itself is
-    // asked about as a whole first when a native rule names the whole tool (`Permission.assertTool`), since what it asks
-    // itself may not be under its own name.
+    // or its name, and a declaration that is missing or broken counts as not saying so. A tool that asks for itself but
+    // puts no question of its own (`Tool.Options.asks`) is asked about here the same way when a native rule names it, so
+    // a whole-tool ask or deny of it decides its calls too.
     const gate: Authorize = (tool, decoded, context) => {
-      const source = { type: "tool" as const, messageID: context.messageID, id: context.id }
+      const asked: Permission.AssertInput = {
+        action: tool.options?.permission ?? effectiveName(tool),
+        resources: ["*"],
+        save: ["*"],
+        metadata: {},
+        sessionID: context.sessionID,
+        agent: context.agent,
+        source: { type: "tool", messageID: context.messageID, id: context.id },
+      }
       return ToolAuthorization.authorizesItself(tool, decoded).pipe(
-        Effect.flatMap((authorizes) =>
-          authorizes
-            ? permission.assertTool({
-                name: effectiveName(tool),
-                mcp: tool.options?.mcp,
-                sessionID: context.sessionID,
-                agent: context.agent,
-                source,
-              })
-            : permission
-                .assert({
-                  action: tool.options?.permission ?? effectiveName(tool),
-                  resources: ["*"],
-                  save: ["*"],
-                  metadata: {},
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  source,
-                })
-                .pipe(Effect.as(false)),
-        ),
+        Effect.flatMap((authorizes) => {
+          if (!authorizes) return permission.assert(asked)
+          if (tool.options?.asks !== false) return Effect.void
+          return permission
+            .nativelyNamed(asked)
+            .pipe(Effect.flatMap((named) => (named ? permission.assert(asked) : Effect.void)))
+        }),
         Effect.mapError(
           (error) =>
             new Tool.Error({
@@ -240,7 +234,13 @@ const layer = Layer.effect(
     ) {
       const execution = yield* execute(tool, input, context, gate).pipe(
         Effect.provideService(CurrentCall, { tool: name, input }),
-        Effect.provideService(Permission.CallTool, { name, action: tool.options?.permission ?? effectiveName(tool) }),
+        Effect.provideService(Permission.CallTool, {
+          name,
+          action:
+            typeof tool.options?.asks === "string"
+              ? tool.options.asks
+              : (tool.options?.permission ?? effectiveName(tool)),
+        }),
         Effect.map((value) => ({ value })),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
       )
