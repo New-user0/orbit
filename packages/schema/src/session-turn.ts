@@ -60,14 +60,14 @@ export const UsageInfo = Schema.Struct({
   }),
   tokens: NonNegativeInt.annotate({
     description:
-      "What `maxTokens` counts, over the same spend as `cost`: input, output, reasoning and cache-write tokens. Tokens read from the cache are not counted.",
+      "The counted tokens: what `maxTokens` and `--max-tokens` count, over the same spend as `cost`, as limits have always counted them. It is the sum of `breakdown`'s `input`, `output`, `reasoning` and `cache.write`; tokens read from the cache are not counted.",
   }),
   breakdown: TokenUsage.Info.annotate({
     description:
-      "The same spend's tokens by kind, as the records hold them. `tokens` is the sum of every kind but `cache.read`.",
+      "The same spend's tokens by kind, as the records hold them, including `cache.read`, which `tokens` does not count.",
   }),
 }).annotate({
   identifier: "Session.Turn.Usage",
   description:
-    "What the turn a prompt began has spent, as its limits count it. Spend is counted from the prompt that set the turn's limits, or from the prompt itself when the turn has none.",
+    "What the turn a prompt began has spent, as its limits count it. Spend is counted from the prompt that set the turn's limits, or from the prompt itself when the turn has none. It ends where the person's next turn begins: at the first later prompt that was queued, or the first later prompt delivered after an idle marker, a prompt steered into a wake-up included. A wake-up does not end it, so what a wake-up spends after the turn went idle counts here, and so does a prompt steered into the running turn, which joins it. A subagent's spend counts until the next turn's prompt was delivered.",
 })

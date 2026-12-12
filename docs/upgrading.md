@@ -4873,14 +4873,21 @@ A new route, `session.turnUsage` in the generated client (`client.session.turnUs
 what the turn a user prompt began has spent, as the turn's limits count it: `steps` (the main session's logical steps,
 what `maxSteps` counts: a retry or an output-limit continuation stays in the step it continues, and a subagent's steps
 are its own), `cost` (the session's responses, its subagents' at any depth, and its title, compaction, side-query and
-generation records), `tokens` (the same spend's input, output, reasoning and cache-write tokens, what `maxTokens`
-counts) and `breakdown` (those tokens by kind, with the tokens read from the cache). Spend counts from the prompt that
-set the turn's limits, or from the prompt itself when the turn has none. An unknown session is `SessionNotFoundError`,
-and a message the session does not hold as a user prompt is `MessageNotFoundError`. It reads stored rows only
-(`server/test/session-turn-usage.test.ts`: "turn usage counts subagent, title, compaction and side-query spend", "turn
-usage steps count logical steps", "turn usage reports its tokens by kind, and the total is the counted kinds' sum", "a
-read right after the terminal event includes the last step" and "turn usage refuses an unknown session and an unknown
-message").
+generation records), `tokens` (the counted tokens, what `maxTokens` and `--max-tokens` count, as limits always have:
+the same spend's input, output, reasoning and cache-write tokens) and `breakdown` (the same spend's tokens by kind,
+including the tokens read from the cache, which `tokens` does not count). Spend counts from the prompt that set the
+turn's limits, or from the prompt itself when the turn has none, and ends at the person's next turn: the first later
+prompt that was queued, or the first later prompt delivered after an idle marker, including a prompt steered into a
+wake-up. A wake-up does not end the turn, so what it spends counts in the earlier prompt's figure, and so does a prompt
+steered into the running turn, which joins it. A subagent's spend counts until the next turn's prompt was delivered. An
+unknown session is `SessionNotFoundError`, and a message the session does not hold as a user prompt is
+`MessageNotFoundError`. It reads stored rows only (`server/test/session-turn-usage.test.ts`: "turn usage counts
+subagent, title, compaction and side-query spend", "turn usage steps count logical steps", "turn usage reports its
+tokens by kind, and the counted tokens are the sum of the kinds maxTokens counts", "an earlier turn's figure ends at the
+next turn: a prompt after the idle marker", "... a queued prompt with no idle marker", "... a prompt steered into a
+wake-up", "... a prompt steered into the running turn", "... a prompt steered into the running turn after an ended
+turn", "an earlier turn's figure ends at the next turn for subagents and unrecorded responses", "a read right after the
+terminal event includes the last step" and "turn usage refuses an unknown session and an unknown message").
 
 **Affects:** SDK and HTTP callers that want a run's figures.
 

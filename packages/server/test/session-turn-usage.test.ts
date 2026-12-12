@@ -658,12 +658,13 @@ it.live("turn usage refuses an unknown session and an unknown message", () =>
   }).pipe(Effect.scoped),
 )
 
-// Coordinator decision of 12 Dec: the route reports the turn's tokens by kind beside the total its limits count. The
-// total is the sum of the breakdown's input, output, reasoning and cache-write tokens; tokens read from the cache are
-// reported in the breakdown and, as `maxTokens` has always counted them, left out of the total. The response, the
-// subagent's response and a usage record each add their kinds. Mutations: count cache reads in the total; leave the
-// usage records or the subagent out of the breakdown.
-it.live("turn usage reports its tokens by kind, and the total is the counted kinds' sum", () =>
+// Coordinator decision of 12 Dec, after review round 2 of p3 (`counted` plus the breakdown, replacing "total = sum"):
+// the route reports the counted tokens, `tokens`, beside the full breakdown. `tokens` is what `maxTokens` counts under
+// the definition loop-robustness-12 gave it, the sum of the breakdown's input, output, reasoning and cache-write
+// tokens; tokens read from the cache are reported in the breakdown and not counted. The limit check reads the same
+// figure. The response, the subagent's response and a usage record each add their kinds. Mutations: count cache reads
+// in `tokens`; stop at one token more than the limit; leave the usage records or the subagent out of the breakdown.
+it.live("turn usage reports its tokens by kind, and the counted tokens are the sum of the kinds maxTokens counts", () =>
   Effect.gen(function* () {
     const s = yield* server
     const session = yield* s.create()
@@ -702,6 +703,9 @@ it.live("turn usage reports its tokens by kind, and the total is the counted kin
       usage.breakdown.input + usage.breakdown.output + usage.breakdown.reasoning + usage.breakdown.cache.write,
     )
     expect(usage.tokens).toBe(151)
+    // `maxTokens` stops the turn at the route's figure and not before it.
+    expect(SessionTurn.exceeded({ maxTokens: 151 }, usage)).toMatchObject({ type: "limit.tokens" })
+    expect(SessionTurn.exceeded({ maxTokens: 152 }, usage)).toBeUndefined()
   }).pipe(Effect.scoped),
 )
 

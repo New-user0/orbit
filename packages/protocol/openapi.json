@@ -4804,7 +4804,7 @@
             }
           }
         },
-        "description": "What the turn a user prompt began has spent, as the turn's limits (`maxSteps`, `maxCost`, `maxTokens`) count it: the main session's logical steps, and the cost and tokens of its responses, its subagents' and the title, compaction, side-query and generation records. A message the session does not hold as a user prompt is MessageNotFoundError. It reads stored rows only: it opens no folder and sends nothing to a model.",
+        "description": "What the turn a user prompt began has spent, as the turn's limits (`maxSteps`, `maxCost`, `maxTokens`) count it: the main session's logical steps, and the cost and tokens of its responses, its subagents' and the title, compaction, side-query and generation records. Spend counts from the prompt that set the turn's limits, or from the prompt itself when the turn has none, until the person's next turn: the first later prompt that was queued, or the first later prompt delivered after an idle marker (a prompt steered into a wake-up included). A wake-up does not end the turn, so its spend counts in the earlier prompt's figure, as does that of a prompt steered into the running turn. `tokens` is what `maxTokens` counts: input, output, reasoning and cache-write tokens; `breakdown` adds the tokens read from the cache. A message the session does not hold as a user prompt is MessageNotFoundError. It reads stored rows only: it opens no folder and sends nothing to a model.",
         "summary": "Get turn usage"
       }
     },
@@ -23495,7 +23495,7 @@
           "tokens": {
             "type": "integer",
             "minimum": 0,
-            "description": "What `maxTokens` counts, over the same spend as `cost`: input, output, reasoning and cache-write tokens. Tokens read from the cache are not counted."
+            "description": "The counted tokens: what `maxTokens` and `--max-tokens` count, over the same spend as `cost`, as limits have always counted them. It is the sum of `breakdown`'s `input`, `output`, `reasoning` and `cache.write`; tokens read from the cache are not counted."
           },
           "breakdown": {
             "$ref": "#/components/schemas/TokenUsage.Info_1"
@@ -23503,7 +23503,7 @@
         },
         "required": ["steps", "cost", "tokens", "breakdown"],
         "additionalProperties": false,
-        "description": "What the turn a prompt began has spent, as its limits count it. Spend is counted from the prompt that set the turn's limits, or from the prompt itself when the turn has none."
+        "description": "What the turn a prompt began has spent, as its limits count it. Spend is counted from the prompt that set the turn's limits, or from the prompt itself when the turn has none. It ends where the person's next turn begins: at the first later prompt that was queued, or the first later prompt delivered after an idle marker, a prompt steered into a wake-up included. A wake-up does not end it, so what a wake-up spends after the turn went idle counts here, and so does a prompt steered into the running turn, which joins it. A subagent's spend counts until the next turn's prompt was delivered."
       },
       "SessionActive": {
         "type": "object",
@@ -24476,7 +24476,7 @@
         },
         "required": ["input", "output", "reasoning", "cache"],
         "additionalProperties": false,
-        "description": "The same spend's tokens by kind, as the records hold them. `tokens` is the sum of every kind but `cache.read`."
+        "description": "The same spend's tokens by kind, as the records hold them, including `cache.read`, which `tokens` does not count."
       },
       "Tool.Content": {
         "anyOf": [

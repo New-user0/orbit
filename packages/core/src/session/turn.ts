@@ -272,11 +272,14 @@ export interface Usage {
    */
   readonly steps: number
   readonly cost: number
-  /** Input, cache write, output and reasoning tokens. */
+  /** What `maxTokens` counts: input, cache write, output and reasoning tokens, never those read from the cache. */
   readonly tokens: number
 }
 
-/** What `usage` reads: the counted figures, and the same spend's tokens by kind, cache reads included. */
+/**
+ * What `usage` reads: the counted figures, and the same spend's tokens by kind, cache reads included. `tokens` is the
+ * counted figure of the turn usage route, so it is the sum of the breakdown's kinds but `cache.read`.
+ */
 export interface Spent extends Usage {
   readonly breakdown: TokenUsage.Info
 }
