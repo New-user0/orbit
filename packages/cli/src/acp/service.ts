@@ -196,10 +196,12 @@ export function make(input: {
       Effect.flatMap((history) => {
         // An attempt that stopped at the output limit and was asked again at the model's maximum is named by the notice
         // that replaced it, and the replay leaves it out (FU-M2-024). Live, its text was already streamed. Only that notice
-        // replaces anything, as the model's history reads it: other metadata is its sender's own.
+        // replaces anything, and only as the runner recorded it, with no delivery, as the model's history reads it: other
+        // metadata, and a client's steered or queued message naming the notice, are their sender's own (FU-M4-201).
         const replaced = new Set(
           history.flatMap((message) =>
             message.type === "synthetic" &&
+            message.delivery === undefined &&
             message.metadata?.notice === "output-escalation" &&
             typeof message.metadata.replaces === "string"
               ? [message.metadata.replaces]

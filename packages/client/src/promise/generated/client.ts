@@ -88,6 +88,8 @@ import type {
   SessionContextOutput,
   SessionContextUsageInput,
   SessionContextUsageOutput,
+  SessionTurnUsageInput,
+  SessionTurnUsageOutput,
   SessionCostInput,
   SessionCostOutput,
   SessionDiffInput,
@@ -1071,6 +1073,18 @@ export function make(options: ClientOptions) {
             path: `/api/session/${encodeURIComponent(input.sessionID)}/context/usage`,
             successStatus: 200,
             declaredStatuses: [400, 401, 403, 404, 409, 503],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      turnUsage: (input: SessionTurnUsageInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionTurnUsageOutput }>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/turn/usage`,
+            query: { message: input["message"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 500],
             empty: false,
           },
           requestOptions,

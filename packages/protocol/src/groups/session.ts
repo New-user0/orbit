@@ -742,6 +742,23 @@ export const makeSessionGroup = <
         ),
     )
     .add(
+      HttpApiEndpoint.get("session.turnUsage", "/api/session/:sessionID/turn/usage", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          message: SessionMessage.ID.annotate({ description: "The user message whose turn to report." }),
+        }),
+        success: Schema.Struct({ data: SessionTurn.UsageInfo }),
+        error: [SessionNotFoundError, MessageNotFoundError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "session.turnUsage",
+          summary: "Get turn usage",
+          description:
+            "What the turn a user prompt began has spent, as the turn's limits (`maxSteps`, `maxCost`, `maxTokens`) count it: the main session's logical steps, and the cost and tokens of its responses, its subagents' and the title, compaction, side-query and generation records. Spend counts from the prompt that set the turn's limits, or from the prompt itself when the turn has none, until the person's next turn: the first later prompt that was queued, or the first later prompt delivered after an idle marker (a prompt steered into a wake-up included). A wake-up does not end the turn, so its spend counts in the earlier prompt's figure, as does that of a prompt steered into the running turn. `counted` is the tokens `maxTokens` counts: input, output, reasoning and cache-write tokens; `breakdown` gives the same spend's tokens by kind, those read from the cache included. A message the session does not hold as a user prompt is MessageNotFoundError. It reads stored rows only: it opens no folder and sends nothing to a model.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.get("session.cost", "/api/session/:sessionID/cost", {
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: SessionCost.Info }),
