@@ -294,6 +294,113 @@ test.each([
   ])
 }, CLI_STALL_LIMIT)
 
+// Class 7: only a revert (the route's MessageNotFoundError) lets an earlier turn's re-read add nothing. Any other refusal
+// of it (here a server that no longer answers the route) leaves the budget unknown, so the wake-up's period ends the run
+// as a refusal of its own figure does. Mutation: take every refusal for a revert (the run goes on with figures of zero).
+test("an earlier turn's re-read that fails for another reason than a revert ends the run", async () => {
+  const h = harness({ turn: { maxCost: 1 } })
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  const id = h.state.admitted[0]!
+  h.state.usage.set(id, { steps: 1, cost: 0.3, counted: 2 })
+  h.state.messages = finished(id, "answer 0")
+  h.emit(delivered(id))
+  h.emit(succeeded)
+  await h.until((line) => line.type === "result")
+  h.state.usageError = new Error("UnsupportedContentType")
+  h.emit(delivered("msg_wake_1"))
+  h.emit(succeeded)
+  await h.until(() => h.lines.filter((line) => line.type === "result").length >= 2)
+  h.close()
+  h.idle()
+  expect(await h.settle()).toBe(1)
+
+  expect(h.state.usageReads).toEqual([
+    { sessionID, message: id },
+    { sessionID, message: id },
+  ])
+  expect(h.lines.filter((line) => line.type === "error")).toEqual([
+    expect.objectContaining({ error: expect.objectContaining({ type: "turn-usage" }) }),
+  ])
+  expect(h.lines.filter((line) => line.type === "result")).toEqual([
+    expect.objectContaining({ is_error: false, steps: 1, cost: 0.3 }),
+    expect.objectContaining({ is_error: true, outcome: "failed" }),
+  ])
+}, CLI_STALL_LIMIT)
+
+// A wake-up that follows another wake-up continues the same turn: each reads the turn of the last message and reports
+// what it added since the result before it, and the budget counts both. Mutation: forget the turn once a wake-up's
+// period ends (the second wake-up reads nothing and reports nothing, and the next message gets more than is left).
+test("a second wake-up in a row reads the same turn and reports what it added", async () => {
+  const h = harness({ turn: { maxCost: 1 } })
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  const id = h.state.admitted[0]!
+  h.state.usage.set(id, { steps: 1, cost: 0.1, counted: 2 })
+  h.state.messages = finished(id, "answer 0")
+  h.emit(delivered(id))
+  h.emit(succeeded)
+  await h.until((line) => line.type === "result")
+  for (const [index, wake] of [
+    [2, { steps: 2, cost: 0.3, counted: 4 }],
+    [3, { steps: 3, cost: 0.6, counted: 6 }],
+  ] as const) {
+    h.state.usage.set(id, wake)
+    h.emit(delivered(`msg_wake_${index}`))
+    h.emit(succeeded)
+    await h.until(() => h.lines.filter((line) => line.type === "result").length >= index)
+  }
+
+  h.send({ type: "user", text: "two" })
+  while (h.state.admitted.length < 2) await Bun.sleep(10)
+  h.close()
+  h.idle()
+  const second = h.state.admitted[1]!
+  h.state.messages = finished(second, "answer 1")
+  h.emit(delivered(second))
+  h.emit(succeeded)
+  expect(await h.settle()).toBe(0)
+
+  expect(h.state.usageReads.slice(0, 3)).toEqual([
+    { sessionID, message: id },
+    { sessionID, message: id },
+    { sessionID, message: id },
+  ])
+  const results = h.lines.filter((line) => line.type === "result")
+  expect(results[1]).toMatchObject({ steps: 1 })
+  expect(results[1]!.cost).toBeCloseTo(0.2, 10)
+  expect(results[2]).toMatchObject({ steps: 1 })
+  expect(results[2]!.cost).toBeCloseTo(0.3, 10)
+  // The second message gets what the turn and both wake-ups left of the budget.
+  expect(h.state.prompts[1]!.turn?.maxCost).toBeCloseTo(0.4, 10)
+}, CLI_STALL_LIMIT)
+
+// A message steered into a running period joins its turn, so the period reads the turn its first message began, and
+// only that one, and its one result reports that figure. Mutation: read the turn of the period's last message instead
+// (the result reports what the steered message alone began).
+test("a period of two messages reads the turn its first message began", async () => {
+  const h = harness({ turn: { maxCost: 1 } })
+  h.send({ type: "user", text: "one" })
+  h.send({ type: "user", text: "two" })
+  while (h.state.admitted.length < 2) await Bun.sleep(10)
+  const first = h.state.admitted[0]!
+  const second = h.state.admitted[1]!
+  h.state.usage.set(first, { steps: 2, cost: 0.4, counted: 3 })
+  h.state.usage.set(second, { steps: 1, cost: 0.1, counted: 1 })
+  h.state.messages = finished(second, "answer")
+  h.close()
+  h.idle()
+  h.emit(delivered(first))
+  h.emit(delivered(second))
+  h.emit(succeeded)
+  expect(await h.settle()).toBe(0)
+
+  expect(h.state.usageReads).toEqual([{ sessionID, message: first }])
+  expect(h.lines.filter((line) => line.type === "result")).toEqual([
+    expect.objectContaining({ is_error: false, steps: 2, cost: 0.4 }),
+  ])
+}, CLI_STALL_LIMIT)
+
 // A message that the server failed before delivering it never began a turn, so its failed result has no figures to read
 // and reports none. Control: the delivered message of the same run reads its turn. Mutation: read the turn of a period
 // that never ran.
