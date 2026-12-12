@@ -2935,6 +2935,56 @@ test("opening a session draws replaced and continued attempts as the live chat d
   }
 })
 
+// FU-M4-201, the runner-notice delivery rule: a client can POST a synthetic message whose metadata copies the runner's
+// output-escalation notice, or that has no metadata, and it reaches the history steered or queued, with a delivery. The
+// model still reads the reply the copy names, and live the chat never draws a client's message as a runner's notice, so
+// opening the session keeps that reply, and a client's message without metadata continues no cut-off reply. The runner's
+// notices, recorded with no delivery, still replace and continue. Mutations: drop the delivery check in `replacedBy`, and
+// the steer and queue escalation rows lose the draft; drop it where a notice without metadata carries the text on, and
+// the steer and queue continuation rows join the two replies.
+test.each([
+  ["the runner's output-escalation notice", "escalation", undefined, ["Whole."]],
+  ["a client's steered output-escalation notice", "escalation", "steer", ["A draft", "Whole."]],
+  ["a client's queued output-escalation notice", "escalation", "queue", ["A draft", "Whole."]],
+  ["the runner's continuation notice", "continuation", undefined, ["A draftWhole."]],
+  ["a client's steered message without metadata", "continuation", "steer", ["A draft", "Whole."]],
+  ["a client's queued message without metadata", "continuation", "queue", ["A draft", "Whole."]],
+] as const)("opening a session after %s draws what the model reads", async (_name, kind, delivery, shown) => {
+  const history = [
+    {
+      type: "assistant",
+      id: "msg_d1",
+      content: [{ type: "text", text: "A draft" }],
+      ...(kind === "continuation" ? { finish: "error", error: failure.error } : { finish: "length" }),
+    },
+    {
+      type: "synthetic",
+      id: "msg_s1",
+      text: "x",
+      ...(kind === "escalation" ? { metadata: { notice: "output-escalation", replaces: "msg_d1" } } : {}),
+      ...(delivery ? { delivery } : {}),
+    },
+    { type: "assistant", id: "msg_w1", content: [{ type: "text", text: "Whole." }], finish: "stop" },
+  ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: history, cursor: {} })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const { controller, texts } = chat(`http://127.0.0.1:${server.port}`)
+    await controller.open("ses_old")
+    expect(texts()).toEqual([...shown])
+  } finally {
+    await server.stop(true)
+  }
+})
+
 // clients-ux-21 part 4 (FU-M3-086): what the chat does when its event stream drops and connects again, on the test's own
 // server. Its first event stream says it connected and ends when the test says so; the next says it connected and stays
 // open. The test answers the read of whether the session runs, and a prompt.
