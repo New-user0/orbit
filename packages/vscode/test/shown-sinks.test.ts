@@ -2304,3 +2304,62 @@ test("a refused save fails with its reason written out, whatever the source's pr
   )
   expect(failed).toBe(shown(`refused ${raw}`))
 })
+
+// The check reads what it was handed once, by cloning it, and then reads only the clone (coordinator decision of 12
+// December, after review round 12): a list whose entry is a getter that answers safe text the first time and raw text
+// after reaches VS Code as the clone took it, and nothing is logged. Mutations: walk the message itself instead of its
+// clone in `checked` (notify.ts), or read the caller's list instead of the clone in `pick`, `pickMany` or `choose`
+// (ui.ts), and the entry is read twice, so VS Code gets the second answer written out and the log names it.
+test.each(["posted", "chosen", "picked", "pickedMany"] as const)(
+  "the check reads a list handed to %s once, from its clone",
+  async (sink) => {
+    const raw = "raw\u001b]0;x\u0007‮"
+    const logged: string[] = []
+    const got: unknown[] = []
+    mock.module("vscode", () => ({
+      default: {
+        window: {
+          createOutputChannel: () => ({ appendLine: (text: string) => logged.push(text) }),
+          showQuickPick: async (items: unknown) => void got.push(items),
+        },
+      },
+    }))
+    const ui = await import("../src/ui")
+    ui.outputChannel(shown("Orbit"))
+    const reads = { count: 0 }
+    // A list whose one entry answers `first` when it is read the first time, and `then` after.
+    const once = <T>(first: T, then: unknown) =>
+      Object.defineProperty([] as T[], 0, {
+        enumerable: true,
+        get: () => (reads.count++ === 0 ? first : then),
+      })
+    const model = { providerID: "a", id: "a", name: "a" }
+    const one = { label: "one", description: undefined, detail: undefined, buttons: undefined }
+    const webview = { postMessage: async (message: unknown) => (got.push(message), true) } as never
+    const expected = await {
+      posted: async () => {
+        await ui.post(
+          webview,
+          shownMessage({ type: "models", models: once(model, { providerID: raw, id: raw, name: raw }) }),
+        )
+        return [{ type: "models", models: [model] }]
+      },
+      chosen: async () => {
+        await ui.choose(once(shown("one"), raw), {})
+        return [["one"]]
+      },
+      picked: async () => {
+        await ui.pick(once({ label: shown("one") }, { label: raw }), {})
+        return [[one]]
+      },
+      pickedMany: async () => {
+        await ui.pickMany(once({ label: shown("one") }, { label: raw }), {})
+        return [[one]]
+      },
+    }[sink]()
+
+    expect(got).toEqual(expected)
+    expect(logged).toEqual([])
+    expect(reads.count).toBe(1)
+  },
+)

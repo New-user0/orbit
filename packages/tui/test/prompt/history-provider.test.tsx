@@ -169,6 +169,36 @@ test("an entry appended before the saved history is read counts toward the file'
   }
 })
 
+// The load writes the entries it read back over the file, so a line that does not parse and the entries past
+// history_limit leave it. Mutation: skip the load's write, and the file keeps both.
+test("the load rewrites the history file with the entries it read, within history_limit", async () => {
+  await using tmp = await tmpdir()
+  const line = (text: string) => JSON.stringify({ text, files: [], agents: [], pasted: [] }) + "\n"
+  const setup = await renderHistory(tmp.path, line("one") + "not json\n" + line("two") + line("three"), 2)
+  try {
+    const saved = await savedHistory(tmp.path, (text) => !text.includes("not json") && text.endsWith("\n"))
+    expect(saved.trim().split("\n").map((item) => JSON.parse(item).text)).toEqual(["two", "three"])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+// A file with no entry the load can read is not written by the load, as before the load was queued: an entry sent
+// afterwards is appended after its lines. Mutation: write the file even when it read no entry, and the load empties it
+// before the append lands.
+test("the load leaves a history file with no entry it can read as it is", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(tmp.path, "not json\n")
+  try {
+    setup.history.append({ text: "next", files: [], agents: [], pasted: [] })
+    const saved = await savedHistory(tmp.path, (text) => texts(text).includes("next"))
+    expect(saved.startsWith("not json\n")).toBe(true)
+    expect(texts(saved)).toEqual(["next"])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
 // An interrupted prompt that goes back into the input drops the entry it added, so Up does not offer it twice. The entry
 // is found by the ID of the message its prompt was sent as, never by its text; any other newest entry stays, and so
 // does one added without a message (a `!` command, a slash command, a cleared draft), which also replaces the entry an
