@@ -4504,22 +4504,34 @@ In a session whose shell is PowerShell, a native deny of `PowerShell` leaves the
 one does; in a bash session it names no tool, and Bash stays ("native and legacy PowerShell denies hide the shell" and
 "a native PowerShell deny leaves Bash in a bash session").
 
-A rule that names a whole tool decides every call of that tool, whatever the tool asks itself. Some tools ask under
-another action or ask nothing of their own (LSP asks as Read; Execute, the Code Mode tool, asks nothing), so before such
-a tool runs, a native deny or ask of the whole tool is asked about once under the tool's own name: `ask: ["LSP"]` asks
-for every LSP call and `deny: ["Execute"]` refuses every Code Mode script, for every tool the registry holds and every
-tool of an MCP server (`permission/whole-tool.test.ts`, "every registered tool"). The answer covers that rule alone for
-the call: another ask still asks, so `ask: ["Write", "Edit"]` asks twice ("an answered ask of Write does not answer an
-ask of Edit").
+A rule that names a whole tool decides every call of that tool, whatever the tool asks itself, for every tool the
+registry holds and every tool of an MCP server (`permission/whole-tool.test.ts`, "every registered tool"). A whole-tool
+ask is the tool's own question, so it shows what the call does, as a rule naming everything the call does would: the
+file Read opens, the diff an Edit, Write or NotebookEdit makes (which a person may still revise), the pattern Glob or
+Grep searches for, the URL and method WebFetch fetches, and the command Bash runs. LSP asks as Read, so `ask: ["LSP"]`
+asks with the file LSP reads. A shell command that asks nothing of its own, such as an assignment, is asked about as a
+whole with the command when a native rule names the shell ("the approval of a whole-tool ask shows the file, the diff,
+the pattern, the URL and the command"), so a native rule for that command decides it too: `ask: ["Bash(x=1)"]` asks
+before `x=1` runs. Execute, the Code Mode tool, puts no question of its own, so a native deny or ask of `Execute` is
+asked about before the script runs, as the registry asks about a tool that does not ask for itself; a legacy rule of
+`Execute`, a rule with content and another tool's rule leave it unasked ("only a native rule naming its tool asks about
+a call that puts no question of its own"). No allow rule, grant or mode answers a whole-tool ask without a person: an
+allow in the project's document, an "always" given to the same call before and bypass each still ask, and a deny
+beside the ask refuses ("an allow, a grant or a mode does not answer a whole-tool ask, and a deny beside it refuses").
 
 A rule's tool name must name something: a built-in tool, an old name of one, Orbit's `external_directory`, an
 `mcp__` form, or a tool a plugin or an MCP server registers. A plugin or an MCP server registers its tools after the
-config is read, so a name none of those has is reported once, when the first step's tools are known, at the rule's path
-(`$.permissions.deny.0`, or the agent file and its path), with the rule and the name written out. Such a rule decides
-nothing: `Bassh(rm:*)`, `Wrte`, `MultiEdit` and `ListMcpResourcesTool` are each reported, while a plugin's
-`orbit_models` and an MCP server's `docs_search` are not (`config/permission-lists.test.ts`, "a name that resolves to
-nothing is reported once and decides nothing", at the `permissions`, `agents.<id>`, `agent.<id>` and `mode.<id>` keys and
-in agent and mode files).
+config is read, so a name none of those has is reported once, at the first step after every configured MCP server has
+connected or failed, at the rule's path (`$.permissions.deny.0`, or the agent file and its path), with the rule and the
+name written out. Such a rule decides nothing: `Bassh(rm:*)`, `Wrte`, `MultiEdit` and `ListMcpResourcesTool` are each
+reported, while a plugin's `orbit_models` and an MCP server's `docs_search` are not (`config/permission-lists.test.ts`,
+"a name that resolves to nothing is reported once and decides nothing", at the `permissions`, `agents.<id>`,
+`agent.<id>` and `mode.<id>` keys and in agent and mode files). A step that runs while a server is still starting
+reports nothing, so a name that server registers later is never reported ("a step that runs before a server registers
+its tools reports nothing, and its tool is never reported"), and a server's tools count as soon as it has connected ("a
+connected server's tools count before the registry reads them"). A name that a server which failed to start would have
+given its tool (`gone_search` for the server `gone`) is reported once, saying that server did not start ("a name of a
+server that did not start is reported once, naming the server").
 
 Each entry is checked on its own. One that is not a string, does not parse (an unclosed parenthesis), names a tool in
 the wrong case, gives an MCP rule a pattern, or puts a URL in a WebFetch rule or a wildcard in a WebSearch rule, is
