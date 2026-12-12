@@ -1,5 +1,5 @@
 import { body, plain } from "@orbit/flow/plain"
-import type { ToView } from "./protocol.js"
+import type { Item, ToView } from "./protocol.js"
 
 /**
  * The one escape for text the extension hands to VS Code or to the chat webview (class 9). A server, a model, a tool
@@ -65,19 +65,20 @@ export function notice(input: {
 /**
  * Decides which events earn a notice, so each fires once. A pending permission notices the first time its id is seen,
  * however often the item is updated. The end of a busy period notices; the first idle report after connecting does
- * not, because it is not the end of anything.
+ * not, because it is not the end of anything, and neither does the state read after a reconnect (`read`): only the
+ * event that ends a run says it finished.
  */
 export function createNoticeTracker() {
   const noticed = new Set<string>()
   let busy = false
   return {
-    permission(item: { id: string; status: string }): "permission" | undefined {
+    permission(item: Pick<Extract<Item, { type: "permission" }>, "id" | "status">): "permission" | undefined {
       if (item.status !== "pending" || noticed.has(item.id)) return
       noticed.add(item.id)
       return "permission"
     },
-    busy(next: boolean): "done" | undefined {
-      const ended = busy && !next
+    busy(next: boolean, read = false): "done" | undefined {
+      const ended = busy && !next && !read
       busy = next
       return ended ? "done" : undefined
     },
