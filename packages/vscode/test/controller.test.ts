@@ -5,7 +5,8 @@ import os from "node:os"
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
-import { Controller, limits } from "../src/controller"
+import { Controller, limits, type Update } from "../src/controller"
+import { createNoticeTracker } from "../src/notify"
 import type { Item, ModeView } from "../src/protocol"
 import { legacyToolName } from "../src/tool-name"
 import { describe } from "../src/webview/present"
@@ -23,6 +24,44 @@ const hostileBody = "First line\nx‮y\x9bz"
 const hostileFile = "gone-‮\x9b.txt"
 const hostileLine = "refused ‮\x9b here"
 const holds = new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
+// clients-ux-21 part 4. `CUT-OFF`: the first attempt stops at the output limit with a draft, and the runner asks again at
+// the model's maximum (an output-escalation notice that replaces the draft). `INCOMPLETE`: the first attempt's stream
+// ends after some text with no finish reason, and the runner continues it in a new message.
+const draft = "A draft that stopped at the output limit."
+const whole = "The whole reply."
+const cuts: Record<string, (attempt: number) => Response> = {
+  "CUT-OFF": (attempt) =>
+    attempt === 1
+      ? sse([{ delta: { role: "assistant", content: draft } }], "length")
+      : sse([{ delta: { content: whole } }], "stop"),
+  // The same draft, then a Write call whose input the output limit cut off mid-stream.
+  "CUT-TOOL": (attempt) =>
+    attempt === 1
+      ? sse(
+          [
+            { delta: { role: "assistant", content: draft } },
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_cut",
+                    type: "function",
+                    function: { name: "Write", arguments: '{"file_path":"cut.txt","content":"a long' },
+                  },
+                ],
+              },
+            },
+          ],
+          "length",
+        )
+      : sse([{ delta: { content: whole } }], "stop"),
+  INCOMPLETE: (attempt) =>
+    attempt === 1
+      ? unfinished([{ delta: { role: "assistant", content: "Hello " } }])
+      : sse([{ delta: { content: "world." } }], "stop"),
+}
+const attempts = new Map<string, number>()
 const llm = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -39,6 +78,15 @@ const llm = Bun.serve({
       holds.delete(marker)
       held.reached.resolve()
       await held.release.promise
+    }
+    // clients-ux-21 part 4: a step whose history carries a marker of `cuts` is answered by the attempt it is: the first
+    // ends as the marker says, and the next one finishes.
+    const history = JSON.stringify(messages)
+    const cut = Object.keys(cuts).find((key) => history.includes(key))
+    if (cut !== undefined) {
+      const attempt = (attempts.get(cut) ?? 0) + 1
+      attempts.set(cut, attempt)
+      return cuts[cut]?.(attempt) ?? sse([], "stop")
     }
     // clients-ux-21 part 2 (P2-T3): text a model wrote, a tool's failure and a provider's refusal, each carrying a
     // right-to-left override and a C1 control (U+009B starts an escape sequence on a terminal that takes 8-bit controls).
@@ -475,6 +523,14 @@ function sse(deltas: Array<{ delta: Record<string, unknown> }>, finish: string) 
   })
 }
 
+// A stream that ends after its deltas with no finish reason: the response was cut off on the way.
+function unfinished(deltas: Array<{ delta: Record<string, unknown> }>) {
+  const chunks = deltas.map((item) => ({ choices: [{ index: 0, delta: item.delta, finish_reason: null }] }))
+  return new Response(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  })
+}
+
 // clients-ux-21 part 1: the permission-mode dropdown. Its rows run on servers of their own, started on first use, because
 // the server above asks for every edit by a rule the person wrote, which no mode lifts, and one row needs the
 // organization's managed settings. Both use the scripted model above and trust their folders, and each is told it runs
@@ -488,7 +544,7 @@ type Logged = { readonly method: string; readonly path: string; readonly body: s
 type Served = Awaited<ReturnType<typeof serve>> & { readonly workspace: string }
 const servers = new Map<string, Promise<Served>>()
 
-function started(name: "mode" | "managed") {
+function started(name: "mode" | "managed" | "recovery") {
   const existing = servers.get(name)
   if (existing) return existing
   const next = (async () => {
@@ -504,6 +560,9 @@ function started(name: "mode" | "managed") {
       path.join(home, "config", "orbit.json"),
       JSON.stringify({
         model: "test/test-model",
+        // The recovery rows (clients-ux-21 part 4) need the runner's own output cap below the model's limit, so a reply that
+        // stops at it is asked again at the maximum.
+        ...(name === "recovery" && { output_token_cap: 2_000 }),
         providers: {
           test: {
             name: "Test",
@@ -1137,6 +1196,227 @@ test("no card in accept-edits: Plan with the setting on sends allow_bypass, and 
     allow_bypass: true,
   })
   expect(await chat.state()).toMatchObject({ mode: "plan", allow_bypass: true })
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// clients-ux-21 part 4: replaced attempts, dropped streams and continued replies, on the `recovery` server. The chat writes
+// down every update the controller sends and every request its client makes, and the test can cut its event stream the
+// way a dropped connection does (the stream fails), after which the controller connects again.
+//
+// The controller's own update types are read through `kind`, so a row can look for updates the base does not send yet:
+// `{ type: "remove", id }` takes an item away (FU-M2-024), and `{ type: "connection", state: "lost" }` says the stream
+// dropped (FU-M3-086).
+const kind = (update: Update): { readonly type: string; readonly id?: string; readonly state?: string } => update
+
+async function recoveryChat() {
+  const running = await started("recovery")
+  const requests: Logged[] = []
+  const updates: Update[] = []
+  const streams: Array<{ connected: boolean; cut: (error: Error) => void }> = []
+  const client = Orbit.make({
+    baseUrl: running.url,
+    headers: { authorization: `Basic ${btoa("orbit:secret")}` },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const at = new URL(request.url).pathname
+      requests.push({ method: request.method, path: at, body: "" })
+      const response = await fetch(request)
+      if (at !== "/api/event" || !response.body) return response
+      const decoder = new TextDecoder()
+      const read = { text: "" }
+      const stream = { connected: false, cut: (_: Error) => {} }
+      streams.push(stream)
+      return new Response(
+        response.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            start(controller) {
+              stream.cut = (error) => controller.error(error)
+            },
+            transform(chunk, output) {
+              if (!stream.connected) read.text += decoder.decode(chunk, { stream: true })
+              if (read.text.includes('"server.connected"')) stream.connected = true
+              output.enqueue(chunk)
+            },
+          }),
+        ),
+        { status: response.status, headers: response.headers },
+      )
+    }) as typeof fetch,
+  })
+  const items = new Map<string, Item>()
+  const controller = new Controller(
+    client,
+    running.workspace,
+    (update) => {
+      updates.push(update)
+      const loose = kind(update)
+      if (loose.type === "remove" && loose.id !== undefined) items.delete(loose.id)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  if ((await until(() => streams[0]?.connected || undefined)) !== true)
+    throw new Error("The chat's event stream did not connect")
+  const busy = () => updates.flatMap((update) => (update.type === "busy" ? [update.busy] : []))
+  return {
+    running,
+    controller,
+    requests,
+    updates,
+    items,
+    busy,
+    connected: () => streams.filter((stream) => stream.connected).length,
+    cut: () => streams.at(-1)?.cut(new Error("The connection dropped")),
+    texts: (map = items) => [...map.values()].flatMap((item) => (item.type === "text" ? [item.text] : [])),
+    session: async () => (await controller.sessions())[0]?.id ?? "",
+    // The run that began after `from` busy updates has ended.
+    settled: async (from: number) => {
+      const ended = () => busy().slice(from).includes(true) && busy().at(-1) === false
+      if ((await until(() => (ended() ? true : undefined))) !== true) throw new Error("The run did not end")
+    },
+  }
+}
+
+// P4-T1, row 27 (FU-M2-024): the first attempt stops at the output limit with a draft, and the runner asks again at the
+// model's maximum with an output-escalation notice that names the draft's message. The draft was drawn while it streamed;
+// the notice takes it away, so the chat shows the whole reply once, live and when the session is opened again. Round 2:
+// the whole attempt goes, also a Write call whose input the limit cut off, which the runner fails without running and
+// whose card the chat drew live. Mutations: ignore `replaces` in the controller, and the draft stays beside the reply;
+// take away only text and reasoning, and the failed card stays in the live chat.
+test.each([
+  ["a text draft", "CUT-OFF", []],
+  ["a draft with a cut-off tool call", "CUT-TOOL", ["tool:call_cut"]],
+])("a replaced attempt with %s is removed live and on open", async (_name, marker, cards) => {
+  const chat = await recoveryChat()
+  const first = chat.busy().length
+  await chat.controller.send(`Write the ${marker} reply`)
+  await chat.settled(first)
+
+  // The server escalated: the draft's message is in the history, and the notice names it.
+  const sessionID = await chat.session()
+  const history = (await chat.running.client.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const notice = history.find(
+    (message) => message.type === "synthetic" && message.metadata?.notice === "output-escalation",
+  )
+  const replaced = notice?.type === "synthetic" ? notice.metadata?.replaces : undefined
+  expect(typeof replaced).toBe("string")
+  const attempt = history.find((message) => message.id === replaced)
+  expect(attempt).toMatchObject({ type: "assistant" })
+  expect(
+    attempt?.type === "assistant"
+      ? attempt.content.flatMap((part) => (part.type === "tool" ? [`tool:${part.id}`] : []))
+      : [],
+  ).toEqual(cards)
+  // The draft and its cards were drawn live before the notice arrived, so the row below tests a removal, not a draft
+  // never drawn.
+  expect(
+    chat.updates.some((update) => update.type === "item" && update.item.type === "text" && update.item.text === draft),
+  ).toBe(true)
+  expect([
+    ...new Set(
+      chat.updates.flatMap((update) => (update.type === "item" && update.item.type === "tool" ? [update.item.id] : [])),
+    ),
+  ]).toEqual(cards)
+
+  // Live: only the whole reply is left, and nothing of the replaced message.
+  expect(chat.texts()).toEqual([whole])
+  expect([...chat.items.keys()].filter((id) => id.includes(String(replaced)) || id.startsWith("tool:"))).toEqual([])
+
+  // On open: the same.
+  const reopened = new Map<string, Item>()
+  const other = new Controller(
+    chat.running.client,
+    chat.running.workspace,
+    (update) => {
+      const loose = kind(update)
+      if (loose.type === "remove" && loose.id !== undefined) reopened.delete(loose.id)
+      if (update.type === "item") reopened.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  await other.open(sessionID)
+  expect(chat.texts(reopened)).toEqual([whole])
+  expect([...reopened.keys()].filter((id) => id.includes(String(replaced)) || id.startsWith("tool:"))).toEqual([])
+  other.dispose()
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P4-T3, row 29 (FU-M3-086), forced: the run is held at the model, so it is busy, when the event stream drops. A drop says
+// the connection was lost, never that the run finished: no busy false and no "Orbit finished" notice. On reconnect the
+// chat reads the session's real state (`session.active`), still busy, and the one notice comes when the run really ends.
+// Mutations: emit busy false on the drop, and the drop gives a notice; read nothing on reconnect, and no read answers.
+test("a dropped stream never says finished", async () => {
+  const chat = await recoveryChat()
+  const held = hold("STREAM-DROP")
+  await chat.controller.send("Reply after the STREAM-DROP")
+  await held.reached.promise
+
+  const cut = chat.updates.length
+  const asked = chat.requests.length
+  chat.cut()
+  // The controller connects again after a pause, and then reads whether the session is still running.
+  if ((await until(() => (chat.connected() >= 2 ? true : undefined))) !== true)
+    throw new Error("The chat did not connect again")
+  expect(
+    await until(
+      () => chat.requests.slice(asked).some((request) => request.path === "/api/session/active") || undefined,
+    ),
+  ).toBe(true)
+  // The read answers that the run still goes on.
+  expect(
+    await until(() => chat.updates.slice(cut).find((update) => update.type === "busy" && update.read === true)),
+  ).toEqual({ type: "busy", busy: true, read: true })
+
+  const during = chat.updates.slice(cut)
+  // No busy false, so nothing that reads as the end of the run, while it is still held at the model.
+  expect(during.filter((update) => update.type === "busy" && !update.busy)).toEqual([])
+  expect(during.map(kind).filter((update) => update.type === "connection")).toEqual([
+    { type: "connection", state: "lost" },
+    { type: "connection", state: "open" },
+  ])
+  expect(chat.busy().at(-1)).toBe(true)
+  // The notices the extension's chat would show for these updates: it gives the tracker each busy update's `read`.
+  const tracker = createNoticeTracker()
+  const notices = (updates: ReadonlyArray<Update>) =>
+    updates
+      .flatMap((update) => (update.type === "busy" ? [tracker.busy(update.busy, update.read)] : []))
+      .filter(Boolean)
+  expect(notices(chat.updates)).toEqual([])
+
+  // The run ends after the reconnect: one busy false, and one notice.
+  const mark = chat.busy().length
+  const marked = chat.updates.length
+  held.release.resolve()
+  await chat.settled(0)
+  expect(
+    chat
+      .busy()
+      .slice(mark)
+      .filter((busy) => !busy),
+  ).toEqual([false])
+  expect(notices(chat.updates.slice(marked))).toEqual(["done"])
+  expect(chat.texts()).toEqual(["Wrote hello.txt."])
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P4-T4, row 30 (FU-M2-025): the first attempt's stream ends after "Hello " with no finish reason, and the server
+// continues the reply in a new message. The chat draws it as one reply with the joined text, and shows no error for the
+// step that the continuation recovered from.
+test("continue-synthetic recovery draws one reply", async () => {
+  const chat = await recoveryChat()
+  const first = chat.busy().length
+  await chat.controller.send("Answer the INCOMPLETE question")
+  await chat.settled(first)
+
+  // The server continued: the cut attempt, its continue synthetic, and the continuation in a message of its own.
+  const sessionID = await chat.session()
+  const history = (await chat.running.client.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const kinds = history.map((message) => message.type)
+  const start = kinds.indexOf("assistant")
+  expect(kinds.slice(start, start + 3)).toEqual(["assistant", "synthetic", "assistant"])
+
+  expect(chat.texts()).toEqual(["Hello world."])
+  expect([...chat.items.values()].filter((item) => item.type === "note" && item.tone === "error")).toEqual([])
   chat.controller.dispose()
 }, VSCODE_STALL_LIMIT)
 

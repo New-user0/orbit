@@ -32,6 +32,10 @@ const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
 
 const state = {
   busy: false,
+  // Whether the extension's event stream is connected. A run shown as busy while it is not may have ended meanwhile.
+  connection: "open" as "open" | "lost",
+  // The session's history did not load, so nothing is sent until the mode button's retry loads it.
+  unloaded: false,
   // The permission mode as the extension last reported it; nothing is shown until it has.
   mode: undefined as ModeView | undefined,
   models: [] as ReadonlyArray<Model>,
@@ -56,6 +60,7 @@ const column = element("div", "column")
 scroll.append(column)
 const empty = element("div", "empty")
 const busy = element("div", "busy")
+const lost = element("div", "busy", "Lost the connection to Orbit. Reconnecting…")
 column.append(empty)
 
 const menu = element("div", "menu")
@@ -83,6 +88,12 @@ const stopButton = element("button", "round", "■")
 stopButton.type = "button"
 stopButton.title = "Stop"
 bar.append(chipRow, element("span", "spacer"), agentsChip, modeButton, modelButton, sendButton, stopButton)
+// Says why the composer sends nothing while the session's history is not loaded.
+const unloaded = element(
+  "div",
+  "composer-note",
+  "This session's history did not load, so nothing can be sent to it. Click “Mode not read ↻” to load it again.",
+)
 composer.append(input, bar)
 app.append(banner, scroll, menu, modeMenu, map, composer)
 
@@ -94,7 +105,8 @@ let plan: HTMLElement | undefined
 
 function submit() {
   const text = input.value.trim()
-  if (!text) return
+  // The text stays in the field, to send once the session has loaded.
+  if (!text || state.unloaded) return
   const shown = chips(state.workspace, state.toggled).filter((item) => item.on && (item.kind !== "file" || !state.sent))
   vscode.postMessage({
     type: "send",
@@ -161,6 +173,12 @@ window.addEventListener("message", (event: MessageEvent<ToView>) => {
     case "busy":
       state.busy = message.busy
       return paint()
+    case "connection":
+      state.connection = message.state
+      return paint()
+    case "history":
+      state.unloaded = message.failed
+      return paint()
     case "status":
       state.status = message.text
       return paint()
@@ -193,6 +211,14 @@ window.addEventListener("message", (event: MessageEvent<ToView>) => {
       return renderPlan(message.todos)
     case "item":
       return render(message.item)
+    case "remove":
+      // A tool card goes from `items` too, so the agent map, its chip and the workflow redraw no longer read it.
+      nodes.get(message.id)?.remove()
+      nodes.delete(message.id)
+      items.delete(message.id)
+      paint()
+      if (!map.hidden) paintMap()
+      return
   }
 })
 
@@ -520,6 +546,8 @@ function paint() {
     busy.replaceChildren(element("span", "spin", SPIN[state.tick % 4]), element("span", undefined, "Working…"))
     column.append(busy)
   } else busy.remove()
+  if (state.connection === "lost") column.append(lost)
+  else lost.remove()
   input.placeholder = !thread
     ? "Ask Orbit to read, change or run anything…"
     : state.busy
@@ -557,7 +585,10 @@ function paint() {
   const model = state.models.find((item) => `${item.providerID}/${item.id}` === state.model)
   modelButton.textContent = `${model?.name ?? "Default model"} ▾`
   sendButton.hidden = state.busy
+  sendButton.disabled = state.unloaded
   stopButton.hidden = !state.busy
+  if (state.unloaded) composer.prepend(unloaded)
+  else unloaded.remove()
 }
 
 // The banner is built when the answer changes and not on every repaint, so a list the person opened stays open.
