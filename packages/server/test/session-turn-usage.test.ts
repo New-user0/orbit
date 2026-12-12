@@ -256,19 +256,47 @@ it.live("turn usage counts subagent, title, compaction and side-query spend", ()
 // later spend twice. The next turn begins at a prompt promoted after an idle marker, at a queued prompt (the runner
 // delivers one after the work before it, with no idle marker between), and at a prompt steered into a wake-up. A
 // wake-up continues the turn before it (D5), so its spend stays in the earlier figure; a prompt steered into a running
-// turn joins it. Mutations: no upper bound; bound at any later user prompt; bound at a wake-up; leave out the queued
-// rule or the idle rule.
+// turn joins it, and an idle marker before the earlier prompt (a turn that ended before it began) does not change that.
+// Mutations: no upper bound; bound at any later user prompt; bound at a wake-up; leave out the queued rule or the idle
+// rule; take an idle marker from before the earlier prompt, or from after the later one; end at the last later turn.
 const nextTurns = [
-  { name: "a prompt after the idle marker", idle: true, wakeUp: false, delivery: "steer", bounded: true },
-  { name: "a queued prompt with no idle marker", idle: false, wakeUp: false, delivery: "queue", bounded: true },
-  { name: "a prompt steered into a wake-up", idle: true, wakeUp: true, delivery: "steer", bounded: true },
-  { name: "a prompt steered into the running turn", idle: false, wakeUp: false, delivery: "steer", bounded: false },
+  { name: "a prompt after the idle marker", prior: false, idle: true, wakeUp: false, delivery: "steer", bounded: true },
+  {
+    name: "a queued prompt with no idle marker",
+    prior: false,
+    idle: false,
+    wakeUp: false,
+    delivery: "queue",
+    bounded: true,
+  },
+  { name: "a prompt steered into a wake-up", prior: false, idle: true, wakeUp: true, delivery: "steer", bounded: true },
+  {
+    name: "a prompt steered into the running turn",
+    prior: false,
+    idle: false,
+    wakeUp: false,
+    delivery: "steer",
+    bounded: false,
+  },
+  {
+    name: "a prompt steered into the running turn after an ended turn",
+    prior: true,
+    idle: false,
+    wakeUp: false,
+    delivery: "steer",
+    bounded: false,
+  },
 ] as const
 for (const next of nextTurns)
   it.live(`an earlier turn's figure ends at the next turn: ${next.name}`, () =>
     Effect.gen(function* () {
       const s = yield* server
       const session = yield* s.create()
+      if (next.prior) {
+        yield* s.promptDelivered(session.id, "Before")
+        yield* s.respond(session.id, "stop", 16)
+        yield* s.idle(session.id)
+      }
       const earlier = yield* s.promptDelivered(session.id, "Earlier")
       yield* s.respond(session.id, "tool-calls", 4)
       if (next.idle) yield* s.idle(session.id)
@@ -300,6 +328,11 @@ for (const next of nextTurns)
         cost: Money.USD.make(0.25),
         tokens,
       })
+      // The later turn ends too, and a third begins: an idle marker after a prompt does not make that prompt the start of
+      // a new turn, and each figure ends at the first turn after it, not at the last.
+      yield* s.idle(session.id)
+      yield* s.promptDelivered(session.id, "Last")
+      yield* s.respond(session.id, "stop", 8)
 
       const before = yield* s.usage(session.id, earlier)
       expect(before.status).toBe(200)

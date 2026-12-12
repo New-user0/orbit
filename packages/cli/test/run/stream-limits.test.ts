@@ -3,32 +3,13 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Orbit } from "@orbit/client/promise"
-import { App } from "@orbit/core/app"
-import { Bus } from "@orbit/core/bus"
-import { Database } from "@orbit/core/database/database"
-import { llmClient } from "@orbit/core/effect/app-node-platform"
-import { Watcher } from "@orbit/core/filesystem/watcher"
-import { ModelsDev } from "@orbit/core/models-dev"
-import { Session } from "@orbit/core/session"
-import { SessionMessage } from "@orbit/core/session/message"
-import { SessionRunnerModel } from "@orbit/core/session/runner/model"
-import { SessionInboxTable, SessionMessageTable } from "@orbit/core/session/sql"
-import { WorkspaceTrust } from "@orbit/core/workspace-trust"
-import { Agent } from "@orbit/schema/agent"
-import { Location } from "@orbit/schema/location"
-import { AbsolutePath } from "@orbit/schema/schema"
-import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Global } from "@orbit/util/global"
-import { and, asc, eq } from "drizzle-orm"
-import { Context, Deferred, Effect, Layer, Stream } from "effect"
-import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
-import { LanguageModel, LLMClient } from "../../../ai/src"
-import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
+import { SessionMessage } from "@orbit/schema/session-message"
+import { Deferred, Effect, Stream } from "effect"
 import { TestLLM } from "../../../ai/src/testing"
 import { it } from "../../../core/test/lib/effect"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
 import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-import { createEmbeddedRoutes } from "../../../server/src/routes"
+import { scriptedSession } from "../../../server/test/fixture/scripted-session"
 import { runStream } from "../../src/run/stream"
 import { delivered, finished, harness, sessionID, succeeded, type Event } from "../fixture/stream-harness"
 
@@ -90,7 +71,7 @@ test("each message gets what the earlier ones left of the cost limit, and none r
   expect(results.map((line) => line.cost)).toEqual([0.6, 0.5, 0])
   expect(results[2]).toMatchObject({ is_error: true, subtype: "error_max_cost", outcome: "failed" })
   expect(code).toBe(1)
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 test("a server that drops the limits it was sent stops the run with a version error", async () => {
   const h = harness({ turn: { maxSteps: 3 } })
@@ -106,7 +87,7 @@ test("a server that drops the limits it was sent stops the run with a version er
   expect(h.lines.filter((line) => line.type === "result")).toEqual([
     expect.objectContaining({ is_error: true, outcome: "failed" }),
   ])
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 // clients-ux-26 part 3 (FU-M4-004, D4): the process budget counts what the server's turn usage counts, a subagent's
 // spend included, and each result reports that figure. The root session's own response cost 0.3, which is all the
@@ -138,7 +119,7 @@ test("the shared cost limit counts subagent spend", async () => {
   expect(results[0]).toMatchObject({ steps: 1 })
   expect(results[1]).toMatchObject({ is_error: true, subtype: "error_max_cost", outcome: "failed" })
   expect(code).toBe(1)
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 // A period that runs none of this run's messages (a wake-up after a background task) belongs to the turn of the message
 // before it, so it reads that turn and reports what the turn added since its last result: the process budget then counts
@@ -196,7 +177,7 @@ test("a wake-up's result reports what it added to the turn before it", async () 
   expect(results[1]!.cost).toBeCloseTo(0.2, 10)
   // The second message gets what the first turn and its wake-up left of the budget.
   expect(h.state.prompts[1]!.turn?.maxCost).toBeCloseTo(0.5, 10)
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 // Classes 7 and 13: without the turn's figure the process budget cannot be kept, so a read the server refuses (a server
 // from before the route) ends the run with one error and one failed result. Mutation: go on with figures of zero.
@@ -220,7 +201,7 @@ test("a turn usage read that fails ends the run", async () => {
   expect(h.lines.filter((line) => line.type === "result")).toEqual([
     expect.objectContaining({ is_error: true, outcome: "failed" }),
   ])
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 // A message that the server failed before delivering it never began a turn, so its failed result has no figures to read
 // and reports none. Control: the delivered message of the same run reads its turn. Mutation: read the turn of a period
@@ -253,7 +234,7 @@ test("a message that failed before its delivery reads no turn usage", async () =
   const results = h.lines.filter((line) => line.type === "result")
   expect(results[0]).toMatchObject({ is_error: true, steps: 0, cost: 0 })
   expect(results[1]).toMatchObject({ is_error: false, steps: 1, cost: 0.25 })
-}, 30_000)
+}, CLI_STALL_LIMIT)
 
 // D4, one figure, end to end: each result reports only its own turn, read from the real server's turn usage route after
 // a later turn has run, and the process budget counts each spend once. The driver runs in process with the real
@@ -274,54 +255,14 @@ const turnBound = Effect.gen(function* () {
   const project = path.join(root, "project")
   yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
   yield* Effect.promise(() => Bun.$`git init -q`.cwd(project).quiet())
-  const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("side", "side_text") })))
-  const model = SessionRunnerModel.resolved(
-    LanguageModel.make({ id: "turn-bound-model", provider: "test", route: OpenAIChat.route }),
-    {
-      capabilities: { tools: true, input: ["text"], output: ["text"] },
-      cost: [],
-      limit: { context: 200_000, output: 8_192 },
-    },
-  )
-  const replacements: LayerNode.Replacements = [
-    Global.node.replace(
-      Global.layerWith({
-        home: path.join(root, "home"),
-        config: path.join(root, "config"),
-        data: path.join(root, "data"),
-        cache: path.join(root, "cache"),
-        state: path.join(root, "state"),
-        tmp: path.join(root, "tmp"),
-      }),
-    ),
-    Database.node.replace(Database.configured({ path: ":memory:" })),
-    Bus.node.replace(Bus.node),
-    App.node.replace(App.node),
-    ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
-    Watcher.node.replace(Watcher.configured({ enabled: false })),
-    WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: true })),
-    llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
-    SessionRunnerModel.node.replace(Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) })),
-  ]
-  const context = yield* Layer.build(createEmbeddedRoutes({}, replacements).pipe(Layer.provide(HttpServer.layerServices)))
-  const sessions = Context.get(context, Session.Service)
-  const db = Context.get(context, Database.Service).db
-  const handler = Context.get(context, HttpRouter.HttpRouter)
-    .asHttpEffect()
-    .pipe(HttpEffect.toWebHandlerWith(context))
   // The agent's steps take the scripted answers in order; the first waits for the test before it answers.
   const firstAnswered = yield* Deferred.make<void>()
-  const steps: TestLLM.Response[] = [
+  const server = yield* scriptedSession(root, project, [
     Stream.fromEffect(Deferred.await(firstAnswered)).pipe(
       Stream.flatMap(() => Stream.fromIterable(TestLLM.textWithUsage("answer one", "text_one", 4_000))),
     ),
     TestLLM.textWithUsage("answer two", "text_two", 8_000),
-  ]
-  yield* llm.serve((request) =>
-    (request.tools?.length ?? 0) > 0
-      ? (steps.shift() ?? TestLLM.text("done", "text_done"))
-      : TestLLM.text("side", "side_text"),
-  )
+  ])
   const proxy = {
     subscriptions: 0,
     cut: () => {},
@@ -336,10 +277,10 @@ const turnBound = Effect.gen(function* () {
       const url = new URL(request.url)
       const forward = new Request(`http://orbit.local${url.pathname}${url.search}`, request)
       if (url.pathname.endsWith("/turn/usage") && proxy.usage) await proxy.usage
-      if (url.pathname !== "/api/event") return handler(forward)
+      if (url.pathname !== "/api/event") return server.handler(forward)
       proxy.subscriptions += 1
       if (proxy.subscriptions > 1 && proxy.reconnect) await proxy.reconnect
-      const upstream = await handler(forward)
+      const upstream = await server.handler(forward)
       const reader = upstream.body!.getReader()
       proxy.cut = () => void reader.cancel()
       return new Response(
@@ -356,27 +297,12 @@ const turnBound = Effect.gen(function* () {
     },
   })
   yield* Effect.addFinalizer(() => Effect.promise(() => served.stop(true)))
-  const session = yield* sessions.create({
-    id: Session.ID.create(),
-    agent: Agent.ID.make("build"),
-    model: model.ref,
-    title: "Budget run",
-    location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
-  })
-  const rows = (type: "idle" | "assistant" | "user") =>
-    db
-      .select()
-      .from(SessionMessageTable)
-      .where(and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.type, type)))
-      .orderBy(asc(SessionMessageTable.seq))
-      .all()
-      .pipe(Effect.orDie)
   const lines: Array<Record<string, any>> = []
   const typed: string[] = []
   const input = { closed: false }
   const run = runStream({
     client: Orbit.make({ baseUrl: served.url.toString().replace(/\/$/, "") }),
-    sessionID: session.id,
+    sessionID: server.sessionID,
     location: { directory: project },
     thinking: false,
     attached: true,
@@ -398,18 +324,9 @@ const turnBound = Effect.gen(function* () {
   return {
     proxy,
     firstAnswered,
-    stepRequests: llm.requests().pipe(Effect.map((all) => all.filter((request) => (request.tools?.length ?? 0) > 0))),
-    rows,
-    queued: (id: SessionMessage.ID) =>
-      db
-        .select({ id: SessionInboxTable.id })
-        .from(SessionInboxTable)
-        .where(and(eq(SessionInboxTable.session_id, session.id), eq(SessionInboxTable.id, id)))
-        .get()
-        .pipe(
-          Effect.orDie,
-          Effect.map((row) => row !== undefined),
-        ),
+    stepRequests: server.stepRequests,
+    rows: server.rows,
+    queued: server.queued,
     send: (value: Record<string, unknown>) => typed.push(JSON.stringify({ type: "user", ...value }) + "\n"),
     results: () => lines.filter((line) => line.type === "result"),
     finish: Effect.promise(() => {
