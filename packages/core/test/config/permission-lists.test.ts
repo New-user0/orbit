@@ -5,12 +5,14 @@ import { Effect, Layer, Schedule } from "effect"
 import type { Permission as PermissionSchema } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Config } from "@orbit/core/config"
+import { Mcp } from "@orbit/core/mcp/index"
+import { McpTool } from "@orbit/core/tool/mcp"
 import { plain, plainPath } from "@orbit/util/plain"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
 import { readAt, tokenFiles } from "../lib/path-rules"
-import { rule, runner, type Runner, type Setup } from "../lib/permission-runner"
+import { rule, runner, toolNames, type Runner, type Setup } from "../lib/permission-runner"
 import { at, bash, decided, decidedEach, logged, strings, type Line } from "../lib/native-rules"
 
 // permissions-17 tests 7 and 8 (§2.2, §2a A, §4.0 R0, R1, N1 to N3, N14, N16, §4.2, §4.5): a config document's
@@ -488,6 +490,144 @@ describe("permissions-17: a name that resolves to nothing is reported once and d
         wrte: 0,
         bassh: 1,
       })
+    }),
+  )
+})
+
+// The coordinator's decision after review round 6: the report waits until every configured MCP server has connected or
+// failed, since a server still starting may register the name, and a server's tools count from the moment it connects.
+// The fixture server is held back until the row writes its gate file, so the first step always runs while it is still
+// starting. A name whose server did not start is reported once, naming the server.
+describe("permissions-17: a name an MCP server may have is reported only once every server has started (coordinator, 12 Dec)", () => {
+  /** The lines that name `name`. */
+  const naming = (lines: ReadonlyArray<Line>, name: string) =>
+    lines.filter((line) => strings(line).some((text) => text.includes(name)))
+
+  /** The status of the MCP server `server`, once it is `status`. */
+  const reached = (s: Runner, server: string, status: string) =>
+    s.inLocation(
+      Mcp.Service.use((mcp) =>
+        mcp.servers().pipe(
+          Effect.map((servers) => servers.find((item) => item.name === server)?.status.status),
+          Effect.repeat({ until: (found) => found === status, schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("30 seconds"),
+          Effect.orDie,
+        ),
+      ),
+    )
+
+  // The first step runs while the server is still starting: its status is pending and the step offered none of its
+  // tools. Nothing is reported then, not even the name no tool has (`Wrte`). Once the server registers `docs_search`, the
+  // next step reports `Wrte` once and `docs_search` never. Mutation: report while a server is still starting (drop the
+  // pending check in `SessionContext.select`): the first step reports `docs_search`.
+  it.live("a step that runs before a server registers its tools reports nothing, and its tool is never reported", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const result = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const gate = path.join((yield* tmpdirScoped()).path, "go")
+          const s = yield* runner({
+            user: {
+              ...shell,
+              mcp: { servers: { docs: { ...docs, environment: { MCP_NAMED_GATE: gate } } } },
+              permissions: { deny: ["docs_search", "Wrte", "Bash(echo held)"] },
+            },
+          })
+          const first = yield* decided(s, held)
+          const starting = yield* reached(s, "docs", "pending")
+          const offered = toolNames((yield* s.requests)[0]).includes("docs_search")
+          const early = { docs: naming(lines, "docs_search").length, wrte: naming(lines, "Wrte").length }
+          yield* Effect.promise(() => fs.writeFile(gate, ""))
+          yield* s.registered("search", "fetch")
+          const second = yield* decided(s, [bash("rm", "rm -f gone.txt")])
+          return { calls: { ...first, ...second }, starting, offered, early }
+        }),
+      )
+      expect({ ...result, docs: naming(lines, "docs_search").length, wrte: naming(lines, "Wrte").length }).toEqual({
+        calls: { held: "refused", free: "ran", rm: "ran" },
+        starting: "pending",
+        offered: false,
+        early: { docs: 0, wrte: 0 },
+        docs: 0,
+        wrte: 1,
+      })
+    }),
+  )
+
+  // A connected server's tools count as soon as it has connected, before the registry has read them: the registry here
+  // never reads an MCP server's tools, and `docs_search` is still not reported. Mutation: leave the connected servers'
+  // tools out (`mcp.tools()` in `SessionContext.select`): it is reported.
+  it.live("a connected server's tools count before the registry reads them", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const calls = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* runner({
+            user: { ...shell, mcp: { servers: { docs } }, permissions: { deny: ["docs_search", "Bash(echo held)"] } },
+            replace: [McpTool.node.replace(Layer.succeed(McpTool.Service, McpTool.Service.of({ flush: Effect.void })))],
+          })
+          yield* reached(s, "docs", "connected")
+          return yield* decided(s, held)
+        }),
+      )
+      expect({ calls, docs: naming(lines, "docs_search").length }).toEqual({
+        calls: { held: "refused", free: "ran" },
+        docs: 0,
+      })
+    }),
+  )
+
+  // A server that fails to start registers nothing, so a name it would have given a tool is reported, once, and the
+  // report says that server did not start; a name of no server is reported without it. Both readers that hold names say
+  // so: the config loader for a document and the agent plugin for an agent file. Mutations: leave out the servers that
+  // did not start (`unstarted` in `SessionContext.select`), or the note (`Config.reportNames`, or the agent plugin's
+  // report): the line does not name the server.
+  const gone = { gone: { type: "local", command: [process.execPath, "-e", "process.exit(1)"] } }
+  const unstarted = { deny: ["gone_search", "Wrte", "Bash(echo held)"] }
+  const doors: ReadonlyArray<readonly [string, Setup]> = [
+    ["user document", { user: { ...shell, mcp: { servers: gone }, permissions: unstarted } }],
+    [
+      "agent file",
+      {
+        user: { ...shell, mcp: { servers: gone } },
+        agent: "checker",
+        files: {
+          "repo/.orbit/agents/checker.md": `---\ndescription: checker\nmode: primary\npermissions: ${JSON.stringify(unstarted)}\n---\nCheck.\n`,
+        },
+      },
+    ],
+  ]
+  it.live("a name of a server that did not start is reported once, naming the server", () =>
+    Effect.gen(function* () {
+      const note = "the MCP server gone, which may have it, did not start"
+      const results = yield* Effect.forEach(doors, ([door, setup]) =>
+        Effect.gen(function* () {
+          const lines: Line[] = []
+          const calls = yield* logged(
+            lines,
+            Effect.gen(function* () {
+              const s = yield* runner(setup)
+              yield* reached(s, "gone", "failed")
+              const first = yield* decided(s, held)
+              const second = yield* decided(s, [bash("rm", "rm -f gone.txt")])
+              return { ...first, ...second }
+            }),
+          ).pipe(Effect.scoped)
+          const noted = (name: string) =>
+            naming(lines, name).map((line) => strings(line).some((text) => text.includes(note)))
+          return [door, { calls, gone: noted("gone_search"), wrte: noted("Wrte") }] as const
+        }),
+      )
+      expect(Object.fromEntries(results)).toEqual(
+        Object.fromEntries(
+          doors.map(([door]) => [
+            door,
+            { calls: { held: "refused", free: "ran", rm: "ran" }, gone: [true], wrte: [false] },
+          ]),
+        ),
+      )
     }),
   )
 })

@@ -60,11 +60,12 @@ export const Plugin = define({
           "agent files",
           held.map((item) => ({
             tool: item.tool,
-            report: Effect.suspend(() => {
-              if (reported.has(item.note)) return Effect.void
-              reported.add(item.note)
-              return Effect.logWarning(plain(item.note))
-            }),
+            report: (note = "") =>
+              Effect.suspend(() => {
+                if (reported.has(item.note)) return Effect.void
+                reported.add(item.note)
+                return Effect.logWarning(plain(item.note + note))
+              }),
           })),
         )
       return documents.flat()

@@ -21,4 +21,9 @@ server.setRequestHandler("tools/call", (request) =>
   Promise.resolve({ content: [{ type: "text", text: `MCP-RAN ${label}/${request.params.name}` }] }),
 )
 
+// A server that is still starting: with `MCP_NAMED_GATE` set to a file, it answers nothing until that file exists, so a
+// test decides the moment it registers its tools.
+const gate = process.env.MCP_NAMED_GATE
+if (gate !== undefined) while (!(await Bun.file(gate).exists())) await Bun.sleep(10)
+
 await server.connect(new StdioServerTransport())

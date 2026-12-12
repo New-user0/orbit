@@ -15,7 +15,7 @@ import { Credential } from "./credential.js"
 import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@orbit/util/fs-util"
-import { plainPath } from "@orbit/util/plain"
+import { plain, plainPath } from "@orbit/util/plain"
 import { LinkShare } from "@orbit/util/link-share"
 import { Global } from "@orbit/util/global"
 import { Location } from "./location.js"
@@ -119,17 +119,29 @@ export interface Interface {
    */
   readonly holdNames?: (reader: string, held: readonly Named[]) => Effect.Effect<void>
   /**
-   * Reports, once each, the held rules whose tool `registered` does not hold either: no registered tool has that name, so
-   * the rule decides nothing. `registered` is read only while a report is held. A session asks it at each step, once the
-   * tools of the step are known.
+   * Reports, once each, the held rules whose tool no tool `known` names has: the rule decides nothing. A held name that
+   * an MCP server which did not start would give its tools (`<server>_…`) says so. `known` is read only while a report
+   * is held, and answers nothing while an MCP server is still starting, since that server may register the name; the
+   * reports then stay held until a later ask. A session asks it at each step, once the tools of the step are known.
    */
-  readonly reportNames?: (registered: Effect.Effect<ReadonlySet<string>>) => Effect.Effect<void>
+  readonly reportNames?: (known: Effect.Effect<Known | undefined>) => Effect.Effect<void>
 }
 
-/** A rule's report that waits until the tools are known: the tool it names, and the report, which logs once. */
+/** The tools a held name is reported against (`reportNames`). */
+export interface Known {
+  /** Every name a tool has: the registry's, the actions they ask under, and every connected MCP server's. */
+  readonly names: ReadonlySet<string>
+  /** The MCP servers that did not start, each with the prefix its tools' names would have. */
+  readonly unstarted: ReadonlyArray<{ readonly server: string; readonly prefix: string }>
+}
+
+/**
+ * A rule's report that waits until the tools are known: the tool it names, and the report, which logs once, with `note`
+ * after it when one is given.
+ */
 export interface Named {
   readonly tool: string
-  readonly report: Effect.Effect<void>
+  readonly report: (note?: string) => Effect.Effect<void>
 }
 
 export interface Rejected {
@@ -267,18 +279,19 @@ export const layer = (options?: Options) =>
         yield* Effect.forEach(result.diagnostics, (diagnostic) => {
           const at = shownPath(diagnostic.path)
           const key = [source, at, diagnostic.kind, diagnostic.message].join("\0")
-          const report = Effect.suspend(() => {
-            if (reported.has(key) && !reports.preview) return Effect.void
-            reported.add(key)
-            return Effect.logWarning("configuration normalization diagnostic", {
-              source,
-              path: at,
-              kind: diagnostic.kind,
-              action: diagnostic.message,
+          const report = (note = "") =>
+            Effect.suspend(() => {
+              if (reported.has(key) && !reports.preview) return Effect.void
+              reported.add(key)
+              return Effect.logWarning("configuration normalization diagnostic", {
+                source,
+                path: at,
+                kind: diagnostic.kind,
+                action: `${diagnostic.message}${note}`,
+              })
             })
-          })
           const tool = diagnostic.tool
-          if (tool === undefined) return report
+          if (tool === undefined) return report()
           return Effect.sync(() => naming.push({ tool, report }))
         })
         // A root that is not an object has no keys, so it counts as a document that did not parse.
@@ -812,13 +825,21 @@ export const layer = (options?: Options) =>
         update,
         rejected: () => Effect.sync(() => rejected),
         holdNames: (reader, held) => Effect.sync(() => void named.set(reader, held)),
-        reportNames: Effect.fnUntraced(function* (registered) {
+        reportNames: Effect.fnUntraced(function* (known) {
           const held = [...named.values()].flat()
           if (held.length === 0) return
-          const known = yield* registered
+          const tools = yield* known
+          if (tools === undefined) return
           yield* Effect.forEach(
-            held.filter((item) => !known.has(item.tool)),
-            (item) => item.report,
+            held.filter((item) => !tools.names.has(item.tool)),
+            (item) => {
+              const server = tools.unstarted.find((entry) => item.tool.startsWith(entry.prefix))?.server
+              return item.report(
+                server === undefined
+                  ? undefined
+                  : `; the MCP server ${plain(server)}, which may have it, did not start`,
+              )
+            },
             { discard: true },
           )
         }),
