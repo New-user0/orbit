@@ -88,6 +88,20 @@ describe("Ripgrep", () => {
     ),
   )
 
+  // A grep limit counts matches, so it leaves room for each match's context rows: a limit of 1 with one line on each side
+  // answers with three rows. Mutations: ignore the limit (all nine rows); count context rows against it (one row).
+  it.live("a grep limit leaves room for each match's context rows", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* Effect.promise(() =>
+        Bun.write(path.join(tmp.path, "a.txt"), "x\nneedle 1\nx\nx\nneedle 2\nx\nx\nneedle 3\nx\n"),
+      )
+      const ripgrep = yield* Ripgrep.Service
+      const rows = yield* ripgrep.grep({ cwd: tmp.path, pattern: "needle", limit: 1, before: 1, after: 1 })
+      expect(rows.map((row) => row.line)).toEqual([1, 2, 3])
+    }),
+  )
+
   it.live("keeps ignored files out of catch-all find results", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => tmpdir()),
@@ -550,6 +564,49 @@ describe("Ripgrep: what a search reads", () => {
     }),
   )
 
+  // A search with a limit reads one result past it and then stops ripgrep, whose output may go on: it answers with the
+  // limit's worth, and its caller is told of no result past the limit. Mutations: read to the end of the output (the
+  // search waits for an end that never comes); answer with the result past the limit; tell the caller of it.
+  live.live("a limit stops the read one result past it, and nothing past it is answered or told", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const told: string[] = []
+      const run = yield* withSpawner(
+        () =>
+          handle({
+            stdout: Stream.make(new TextEncoder().encode("a.txt\nb.txt\nc.txt\n")).pipe(Stream.concat(Stream.never)),
+            exitCode: Effect.never,
+          }),
+        (ripgrep) =>
+          ripgrep.find({
+            cwd: tmp.path,
+            pattern: "*",
+            limit: 2,
+            onEntry: (entry) => Effect.sync(() => void told.push(entry.path)),
+          }),
+      ).pipe(Effect.timeout("20 seconds"))
+      expect(run.result.map((entry) => entry.path)).toEqual([RelativePath.make("a.txt"), RelativePath.make("b.txt")])
+      expect(told).toEqual(["a.txt", "b.txt"])
+    }),
+  )
+
+  // A ripgrep that ends with a code other than "found", "found nothing" or "some error" (2) failed, and its own words, or
+  // the code when it said nothing, are the failure. It is not a thread failure, so it is not run again. Mutations: let
+  // such a code pass as a result; drop the code from the message.
+  for (const stderr of ["rg: something went badly wrong\n", ""])
+    live.live(`a ripgrep that ends with code 101 ${stderr ? "and says why" : "silently"} fails the search`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const run = yield* withSpawner(
+          () => handle({ stdout: Stream.empty, stderr, exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(101)) }),
+          (ripgrep) => ripgrep.grep({ cwd: tmp.path, pattern: "needle" }).pipe(Effect.flip),
+        )
+        expect(run.starts).toHaveLength(1)
+        expect(run.result).toBeInstanceOf(Ripgrep.Error)
+        expect(run.result.message).toBe(stderr ? "rg: something went badly wrong" : "ripgrep failed with code 101")
+      }),
+    )
+
   live.live("output past the bound is not read, and the caller is told", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -568,6 +625,8 @@ describe("Ripgrep: what a search reads", () => {
         (ripgrep) =>
           ripgrep.files({ cwd: tmp.path, pattern: "needle", onCapped: () => Effect.sync(() => void capped++) }),
       ).pipe(Effect.timeout("20 seconds"))
+      // The bound is the reference's 20 MB of output (spec 2a, step 2).
+      expect(Ripgrep.MAX_OUTPUT_BYTES).toBe(20 * 1024 * 1024)
       expect(capped).toBe(1)
       expect(run.result.length).toBe(Math.floor(Ripgrep.MAX_OUTPUT_BYTES / line.length))
       expect(run.result.every((file) => file === line.trimEnd())).toBe(true)

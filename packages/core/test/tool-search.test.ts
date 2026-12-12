@@ -1337,8 +1337,8 @@ describe("sweep-m6-b-grep", () => {
     CORE_STALL_LIMIT,
   )
 
-  // T4, rows 8 and 9 (D4): `context` wins over `before` and `after`. The control gives `before` alone. Mutation: restore
-  // `before ?? context`.
+  // T4, rows 8 and 9 (D4): `context` wins over `before` and `after`. The control gives `before` alone. Mutations: restore
+  // `before ?? context`; with `limit: 0`, drop the context rows after the page's first offset.
   it.live("T4: context wins over before and after", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -1353,6 +1353,8 @@ describe("sweep-m6-b-grep", () => {
           expect(yield* lines({ context: 1, before: 3 })).toEqual([4, 5, 6])
           expect(yield* lines({ context: 1, after: 3 })).toEqual([4, 5, 6])
           expect(yield* lines({ before: 2 })).toEqual([3, 4, 5])
+          // With no cap a match keeps its context rows too.
+          expect(yield* lines({ context: 1, limit: 0 })).toEqual([4, 5, 6])
         }),
       )
     }),
@@ -1360,12 +1362,12 @@ describe("sweep-m6-b-grep", () => {
 
   // T6, row 11 (D5): files mode stats each found file through the Environment's files and lists the newest first, by
   // path on a tie, and a file whose stat fails as time 0. Ripgrep's lines are handed on in descending path order, so
-  // neither its own order nor the folder's can put the tied files in place. Mutations: drop the tie-break; fail the batch
-  // on a stat error.
+  // neither its own order nor the folder's can put the tied files in place, and the newest file that can be read is not
+  // first by path. Mutations: drop the tie-break; sort by path alone; fail the batch on a stat error.
   it.live("T6: files mode lists the newest first, ties by path, a failed stat last", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
-      const names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]
+      const names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"]
       yield* write(tmp.path, Object.fromEntries(names.map((name) => [name, "needle\n"])))
       yield* touch(tmp.path, [
         ["a.txt", 3_000],
@@ -1373,6 +1375,7 @@ describe("sweep-m6-b-grep", () => {
         ["c.txt", 3_000],
         ["d.txt", 1_000],
         ["e.txt", 5_000],
+        ["f.txt", 4_000],
       ])
       const reversed = environmentWith({
         spawn: (command, host) =>
@@ -1409,7 +1412,7 @@ describe("sweep-m6-b-grep", () => {
               call("Grep", { pattern: "needle", outputMode: "files_with_matches" }),
             )
             expect(result.status).toBe("completed")
-            expect(result.output).toEqual({ files: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] })
+            expect(result.output).toEqual({ files: ["f.txt", "a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] })
           }),
         undefined,
         true,
@@ -1627,8 +1630,8 @@ describe("sweep-m6-b-grep", () => {
     }),
   )
 
-  // T11, row 16 (D10): a record that fails to decode costs only itself, and the page says how many were left out.
-  // Mutation: drop the count.
+  // T11, row 16 (D10): a record that fails to decode costs only itself, and the page says how many were left out, an
+  // empty page past the last match too. Mutations: drop the count; drop it from an empty page.
   it.live("T11: records that fail to decode are counted under the page", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -1647,6 +1650,13 @@ describe("sweep-m6-b-grep", () => {
             expect(text(result)).toContain("Line 1: needle one")
             expect(text(result)).not.toContain("needle two")
             expect(text(result)).toContain("(2 results could not be read and are not shown.)")
+            // A page past the last match still says that results were left out.
+            const past = yield* executeTool(
+              registry,
+              call("Grep", { pattern: "needle", outputMode: "content", offset: 5 }),
+            )
+            expect(past.status).toBe("completed")
+            expect(text(past)).toContain("(2 results could not be read and are not shown.)")
           }),
         undefined,
         true,
@@ -1688,6 +1698,79 @@ describe("sweep-m6-b-grep", () => {
           expect(text(folder)).toContain("OKLINE")
           expect(JSON.stringify(folder)).not.toContain("skipped.dat")
           expect(JSON.stringify(folder)).not.toContain("BINSKIP")
+        }),
+      )
+    }),
+  )
+
+  // A gap between two rows of one file is marked `--` only on a page that shows context rows; without them every row is
+  // a match and a gap says nothing. Mutation: mark every gap.
+  it.live("a gap between rows of one file is marked only when context rows are shown", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "a.txt": "needle 1\nx\nx\nx\nneedle 5\n" })
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const grep = (extra: Record<string, number>) =>
+            executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content", ...extra }))
+          const bare = yield* grep({})
+          expect(text(bare)).toBe(
+            ["Found 2 matches", `${path.join(tmp.path, "a.txt")}:`, "  Line 1: needle 1", "  Line 5: needle 5"].join(
+              "\n",
+            ),
+          )
+          const context = yield* grep({ context: 1 })
+          expect(text(context)).toBe(
+            [
+              "Found 2 matches",
+              `${path.join(tmp.path, "a.txt")}:`,
+              "  Line 1: needle 1",
+              "  Line 2- x",
+              "  --",
+              "  Line 4- x",
+              "  Line 5: needle 5",
+            ].join("\n"),
+          )
+        }),
+      )
+    }),
+  )
+
+  // D9 in a searched folder: ripgrep writes the rows of a file whose NUL comes after its first buffer, and only then
+  // takes the file for binary. Those rows are dropped too, and the file's one line sits in path order between the other
+  // files, each set apart by a blank line. Mutations: ignore `binary_offset`; no blank line before the binary line or
+  // after it.
+  it.live("T12: a file found binary after its first rows shows one line among the other files", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const encode = (value: string) => new TextEncoder().encode(value)
+      yield* write(tmp.path, {
+        "a.txt": "needle early\n",
+        "late.dat": new Uint8Array([
+          ...encode(`needle LATELINE\u001b[31m\n${"x".repeat(200_000)}\n`),
+          0,
+          ...encode("needle after\n"),
+        ]),
+        "z.txt": "needle last\n",
+      })
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+          expect(result.status).toBe("completed")
+          expect(text(result)).toBe(
+            [
+              "Found 3 matches",
+              `${path.join(tmp.path, "a.txt")}:`,
+              "  Line 1: needle early",
+              "",
+              `${path.join(tmp.path, "late.dat")}: binary file matches`,
+              "",
+              `${path.join(tmp.path, "z.txt")}:`,
+              "  Line 1: needle last",
+            ].join("\n"),
+          )
+          expect(JSON.stringify(result)).not.toContain("LATELINE")
+          expect(strings(result).filter((value) => CONTROL.test(value))).toEqual([])
         }),
       )
     }),

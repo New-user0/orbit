@@ -298,7 +298,7 @@ const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>) =>
         if (end.value.data.binary_offset !== null) return [held, [{ kind: "binary", path: file }]]
         return [held, rows.map((row) => ({ kind: "row", row }))]
       },
-      { onHalt: (held) => [...held.values()].flat().map(() => ({ kind: "skipped" })) },
+      { onHalt: (held): ReadonlyArray<GrepEvent> => [...held.values()].flat().map(() => ({ kind: "skipped" })) },
     ),
   )
 
