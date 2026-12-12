@@ -4522,10 +4522,25 @@ lifts the question.
 
 Orbit now places the words of a shell command only in code it models: straight-line code (commands joined by `;`,
 `&&`, `||`, `|` and `&`, whose folder changes it follows in order), a literal script handed to a shell (`bash -c '...'`),
-and a loop, `if`, subshell, substitution or PowerShell block that changes no folder. A command it cannot place asks each
-time, with no "always" option, and no allow rule, saved approval, plugin hook, managed allow or permission mode lifts
-that question (bypass included; don't-ask refuses it). A deny written for the whole text, for one of its fragments, or a
-Read or Edit deny of a file Orbit still places, refuses it first. Such commands are:
+and a loop, `if`, subshell, substitution or PowerShell block that changes no folder. A command it cannot place is
+decided in this order, the reference's:
+
+1. A deny refuses it, in every mode, bypass included: a deny written for the whole text or for one of its fragments, or
+   a Read or Edit deny of a file one of its words names from any folder the command can reach. Those folders are the
+   folder it starts in and every folder its literal folder changes lead to, in any order and any number of times, both
+   by the name and where the system opens it (a change into a folder that is not there is not followed further). Where
+   they cannot be told (a change whose target is built as the command runs, `find -execdir`, a program named by a
+   variable), a deny meets each relative word as the end of the path it names: a deny of `repo/plain/s.txt` refuses
+   `cd "$X"; cat s.txt` and `cd "$X"; cat plain/s.txt`.
+2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
+3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
+   specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,
+   a saved approval or the managed rules, does not; don't-ask refuses it. A plugin hook's allow answers it, as it
+   answers any question no rule wrote.
+
+A folder outside the project that such a command can change to is asked about as the folder it is; where the folders
+reach the root of the drive (`cd ..` repeated) or cannot be told, the command is asked about as that root. Such commands
+are:
 
 - a folder change inside a loop, a condition, an `if`, a subshell or a substitution (`for i in 1 2; do cat a; cd b;
   done`, where `cat a` runs from `b` on the second pass, `(cd b && make)`, `if cd b; then ...`);
@@ -4541,13 +4556,16 @@ Read or Edit deny of a file Orbit still places, refuses it first. Such commands 
   any of that code. Such input that holds neither is placed from the folder it starts in, as before.
 
 Before, Orbit followed some of these in the order of the text, and a word that ran from another folder on a later pass or
-after a deferred change was checked in the wrong place, so a Read deny of the file it opened did not stop it.
+after a deferred change was checked in the wrong place, so a Read deny of the file it opened did not stop it, in any
+mode.
 
-**Affects:** anyone whose agent runs such commands under a broad allow (the default `* *` allow included), in bypass,
-or with a saved approval: they now ask each time.
+**Affects:** anyone with Read or Edit deny rules, whose agent runs such commands: a deny now refuses them in bypass too.
+Anyone who allows the shell by prefix only (`Bash(git *)`) or by a saved approval of a prefix: such commands now ask
+each time. Under the built-in `* *` allow, an allow of `Bash`, or bypass, they run as before, unless a deny meets them or
+they reach a folder outside the project.
 
-**What to do:** Approve them as they come, or ask the agent for straight-line commands (`cd b && make` instead of
-`(cd b && make)`).
+**What to do:** Approve them as they come, allow the exact command, or ask the agent for straight-line commands
+(`cd b && make` instead of `(cd b && make)`).
 
 PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
 place the shell does not open: the stricter answer is kept.

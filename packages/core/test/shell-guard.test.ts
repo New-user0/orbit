@@ -749,8 +749,15 @@ describe("ShellGuard.authorize", () => {
   // `peeled` without `builtin` and `command` and `folderChange` without them (those rows are not refused); `changes`
   // without `lost` (the top-level unreadable rows stop asking).
   const root = /^(?:[A-Za-z]:)?\/\*$/
+  // A deny of `sub/s` meets a word whose folder cannot be told (`trailing`) when the word is the deny's last parts, split
+  // as Permission splits it: at a backslash only on Windows.
   const subS = (input: Permission.AssertInput) =>
-    input.action === "Read" && input.resources.some((resource) => slash(resource).endsWith("sub/s"))
+    input.action === "Read" &&
+    input.resources.some((resource) =>
+      input.trailing
+        ? ["s", "sub/s"].includes((win ? slash(resource) : resource).replace(/^(?:\.\/)+/, ""))
+        : slash(resource).endsWith("sub/s"),
+    )
   for (const [command, rooted, refused] of [
     ["cat s", false, false],
     ["cd sub && bash -c 'cat s'", false, true],
@@ -760,31 +767,35 @@ describe("ShellGuard.authorize", () => {
     ["cd sub && cmd /c type s", false, true],
     ["cd sub && bash -c 'for f in s; do cat $f; done'", false, true],
     ["pwsh -c 'Get-Content s'", false, false],
-    ['cmd /c "cd sub & type s"', true, false],
-    ["find . -exec sh -c 'cd sub; cat s' \\;", true, false],
+    ['cmd /c "cd sub & type s"', true, true],
+    ["find . -exec sh -c 'cd sub; cat s' \\;", true, true],
     ["pwsh -EncodedCommand AAAA", true, false],
-    ["pwsh -wd sub -c 'Get-Content s'", true, false],
-    ["bash -c 'for d in sub; do cd $d; done; cat s'", true, false],
-    ["cd - ; cat s", true, false],
-    ["popd; cat s", true, false],
-    ["eval cd sub; cat s", true, false],
-    ["for d in sub; do cd $d; done; cat s", true, false],
+    ["pwsh -wd sub -c 'Get-Content s'", true, true],
+    ["bash -c 'for d in sub; do cd $d; done; cat s'", true, true],
+    ["cd - ; cat s", true, true],
+    ["popd; cat s", true, true],
+    ["eval cd sub; cat s", true, true],
+    ["for d in sub; do cd $d; done; cat s", true, true],
     // Input Orbit cannot read (the unknown `$Y`) takes `builtin` and `command` off a folder change too.
     ['builtin cd sub; cat s; echo "$Y"', false, true],
-    ['command cd "$X"; cat s', true, false],
-    ['cd "$X"; cat s', true, false],
+    ['command cd "$X"; cat s', true, true],
+    ['cd "$X"; cat s', true, true],
     ['bash -c "$S"', true, false],
     // Each change that leads somewhere unknown in input Orbit cannot read: `popd`, a bare `cd` and `cd -`.
-    ['popd; cat s; echo "$Y"', true, false],
-    ['cd; cat s; echo "$Y"', true, false],
-    ['cd -; cat s; echo "$Y"', true, false],
+    ['popd; cat s; echo "$Y"', true, true],
+    ['cd; cat s; echo "$Y"', true, true],
+    ['cd -; cat s; echo "$Y"', true, true],
     // A script Orbit cannot read that changes folder by `cmd`'s own `cd..`; a word it is handed that is built as it runs: a
     // `cmd` variable, and another user's home folder.
-    ['cmd /c "cd.. & type s"', true, false],
+    ['cmd /c "cd.. & type s"', true, true],
     ["cmd /c type %X%", true, false],
     ["wsl cat ~root/s", true, false],
     // An absolute word after a change that leads somewhere unknown is still placed where it is, with no question.
     ["popd; /usr/bin/wsl /bin/cat /etc/hostname", false, false],
+    // A folder a wrapper's option names, which Orbit does not read, that is a Windows share: it is never asked the disk
+    // (class 6), so the folders cannot be told, and the deny meets `s` as a trailing path. Elsewhere `//host` is a folder
+    // from the root. Mutation: `close` without the share check (the share is looked up, and the row is placed).
+    ["env -C //host/share cat s", process.platform === "win32", process.platform === "win32"],
   ] as const)
     it.live(`places a word from the folder its script starts in, or asks: ${command}`, () =>
       Effect.gen(function* () {
@@ -796,10 +807,11 @@ describe("ShellGuard.authorize", () => {
     )
   // permissions-3a-p2, the coordinator's decision of 12 Dec after review round 5 (classes 3 and 4): Orbit places the words
   // of straight-line code only, and a command with a folder change or code Orbit does not read in any other construct
-  // cannot be placed, so its shell request is `unplaced` (an ask nothing but a deny decides). Each row: whether the shell
-  // request is unplaced, and whether a Read deny of `sub/s` still refuses the command, for the words Orbit places from
-  // every folder a script it cannot read starts in. The first block is the reviewer's round-5 commands and every member of
-  // the construct list; the second, the straight-line and folder-keeping controls, which are placed.
+  // cannot be placed, so its shell request is `unplaced` (decided in the owner's order of 14 Oct). Each row: whether the
+  // shell request is unplaced, and whether a Read deny of `sub/s` still refuses the command, for the words Orbit places
+  // from every folder the input can reach (the decision after review round 6), or meets as a trailing path where those
+  // cannot be told. The first block is the reviewer's round-5 commands and every member of the construct list; the
+  // second, the straight-line and folder-keeping controls, which are placed.
   //
   // Mutations: `enclosed` never set (every loop, `if`, subshell and substitution row with a change is placed); `UNREAD`
   // without `eval` (the `eval` rows are placed); `unplaced` false for opaque input (`unreadText` returns false: the
@@ -808,21 +820,21 @@ describe("ShellGuard.authorize", () => {
   const anyShell = (input: Permission.AssertInput) => input.action === "Bash"
   const unplacedRows: ReadonlyArray<readonly [string, boolean, boolean]> = [
     // A word before a folder change in a loop body runs from the new folder on the next pass.
-    ["for i in 1 2; do cat s; cd sub; done", true, false],
-    ["for i in 1 2; do bash -c 'cat s'; cd sub; done", true, false],
-    ["while true; do cat s; cd sub; done", true, false],
-    ["until false; do cat s; cd sub; done", true, false],
-    ["for i in 1 2; do cat s; pushd sub; done", true, false],
-    ["for i in 1 2; do cat s; builtin cd sub; done", true, false],
+    ["for i in 1 2; do cat s; cd sub; done", true, true],
+    ["for i in 1 2; do bash -c 'cat s'; cd sub; done", true, true],
+    ["while true; do cat s; cd sub; done", true, true],
+    ["until false; do cat s; cd sub; done", true, true],
+    ["for i in 1 2; do cat s; pushd sub; done", true, true],
+    ["for i in 1 2; do cat s; builtin cd sub; done", true, true],
     ["for i in 1 2; do cat s; cd ..; done", true, false],
-    ["for i in 1 2; do cat s; cd sub | true; done", true, false],
+    ["for i in 1 2; do cat s; cd sub | true; done", true, true],
     // A change in a condition, an `if`, a subshell or a substitution.
     ["if true; then cd sub; fi; cat s", true, true],
     ["if cd sub; then cat s; fi", true, true],
     ["(cd sub; cat s)", true, true],
     ["x=$(cd sub; cat s)", true, true],
     // Code Orbit does not read: `find -execdir` runs in each match's folder, and the rest is handed on unread.
-    ["find . -name s -execdir cat s \\;", true, false],
+    ["find . -name s -execdir cat s \\;", true, true],
     ["find . -exec cat sub/s \\;", true, true],
     ["find . -ok cat s \\;", true, false],
     ["command bash -c 'cat sub/s'", true, true],
@@ -831,17 +843,17 @@ describe("ShellGuard.authorize", () => {
     ["builtin eval 'cat sub/s'", true, true],
     ["trap 'cat sub/s' EXIT", true, true],
     ["eval 'cat sub/s'", true, true],
-    ["eval cd sub; cat s", true, false],
+    ["eval cd sub; cat s", true, true],
     ["source x.sh; cat s", true, false],
     [". x.sh; cat s", true, false],
     ["bash <<< 'cat sub/s'", true, true],
-    ["echo 'cat sub/s' | bash", true, false],
+    ["echo 'cat sub/s' | bash", true, true],
     ["cat <<'EOF' | sh\ncat sub/s\nEOF", true, true],
     ["echo 'open(1)' | python3", true, false],
     ["node <<< 'x'", true, false],
     ["ls | xargs cat", true, false],
     ["alias c=cd; cat s", true, false],
-    ["env -C sub cat s", true, false],
+    ["env -C sub cat s", true, true],
     // Constructs the analysis does not walk (a function, `case`, a brace group, `select`) and a program named as it runs.
     ["f() { cd sub; }; f; cat s", true, true],
     ["case x in x) cd sub;; esac; cat s", true, true],
@@ -851,10 +863,10 @@ describe("ShellGuard.authorize", () => {
     ['cat s; echo "$(cd sub; pwd)"', true, true],
     // Each other member of the lists: a program named by a pattern, the rest of the code-running programs, a script
     // nested deeper than Orbit reads.
-    ["./c* sub; cat s", true, false],
+    ["./c* sub; cat s", true, true],
     ["ls | parallel cat", true, false],
     ["fc -s", true, false],
-    ["chroot sub cat s", true, false],
+    ["chroot sub cat s", true, true],
     ["coproc cat s", true, false],
     [`bash -c "sh -c 'bash -c \\"sh -c ls\\"'"`, true, false],
     // Input the analysis cannot walk (an unknown variable), with each kind of piece that moves or runs unread code.
@@ -869,8 +881,8 @@ describe("ShellGuard.authorize", () => {
     // without `&` or without the backtick, and `unplacedInput` without `lost`, each place one of these rows.
     ['echo "$Y" && cd sub && cat s', true, true],
     ['echo "$Y" `eval cat s`', true, false],
-    ["popd; cat s", true, false],
-    ["cd - ; cat s", true, false],
+    ["popd; cat s", true, true],
+    ["cd - ; cat s", true, true],
   ]
   const placedRows: ReadonlyArray<readonly [string, boolean]> = [
     ["cat s", false],
@@ -985,6 +997,44 @@ describe("ShellGuard.authorize", () => {
       }),
     )
 
+  // The same input under a Read deny of `sub/s`: each word is placed from every folder the input can reach, so the deny
+  // meets it whatever the order its pieces run in (the coordinator's decision of 12 Dec after review round 6).
+  for (const [command, refused] of [
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location sub }", true],
+    ["Get-Content s; sl sub", true],
+    ["$x = Set-Location sub; Get-Content s", true],
+    ["iex 'Get-Content sub/s'", true],
+    // A word whose folder cannot be told is met as a trailing path, split at PowerShell's backslash on every host.
+    // Mutation: the words of PowerShell not given `/` off Windows (`native`: the row runs on Linux and macOS).
+    ["Pop-Location; Get-Content sub\\s", true],
+    ["Get-Content s; sl other", false],
+    ["Get-Content s", false],
+  ] as const)
+    it.live(`meets a deny from every folder unread PowerShell can reach: ${command}`, () =>
+      Effect.gen(function* () {
+        expect(Exit.isFailure(yield* run(command, subS, { shell: "pwsh" }))).toBe(refused)
+      }),
+    )
+  // A file such input writes meets an Edit deny from every folder it can reach, and as a trailing path where those
+  // cannot be told: a file a command writes by the analysis, and the target of a write redirect in the text. Mutations:
+  // the analysis's written files left out (the `touch` row runs); the redirect targets left out (the `cd "$X"` row runs,
+  // since the analysis cannot walk it).
+  const subN = (input: Permission.AssertInput) =>
+    input.action === "Edit" &&
+    input.resources.some((resource) =>
+      input.trailing ? ["n", "sub/n"].includes(slash(resource)) : slash(resource).endsWith("sub/n"),
+    )
+  for (const [command, refused] of [
+    ["for i in 1 2; do touch n; cd sub; done", true],
+    ["for i in 1 2; do echo x > n; cd sub; done", true],
+    ['cd "$X"; echo x > n', true],
+    ["for i in 1 2; do echo x > n; cd a; done", false],
+  ] as const)
+    it.live(`meets an Edit deny of a file unplaced input writes: ${command}`, () =>
+      Effect.gen(function* () {
+        expect(Exit.isFailure(yield* run(command, subN))).toBe(refused)
+      }),
+    )
   // PowerShell input Orbit cannot read (no parse host here): `Pop-Location`, `Set-Location -` and `Set-Location +` lead
   // somewhere unknown, and so does `$PWD`, which is wherever an earlier change led.
   for (const command of [
@@ -1418,10 +1468,16 @@ describe("ShellGuard.authorize", () => {
     ["$h = @'\nit's <#\n'@", misread[1][0]],
   ] as const)
     // The words of unreadable input are placed from every folder it changes to (re-plan round 3), so `outside\s`, which
-    // `Remove-Item` takes from `..\`, asks about `outside` beside the folder above.
+    // `Remove-Item` takes from `..\`, asks about `outside` beside the folder above. Its changes are closed under
+    // repetition (the coordinator's decision of 12 Dec after review round 6), so `..\` reaches the root of the drive,
+    // which is asked about too.
     for (const [line, why, folder] of [
       ["Set-Location ..\\outside\\\nRemove-Item s", "a trailing backslash", [/\/outside\/\*$/]],
-      ["Set-Location ..\\\nRemove-Item outside\\s", "a bare trailing backslash", [/\/orbit-core-test-[^/]+\/\*$/, /\/outside\/\*$/]],
+      [
+        "Set-Location ..\\\nRemove-Item outside\\s",
+        "a bare trailing backslash",
+        [/\/orbit-core-test-[^/]+\/\*$/, /\/outside\/\*$/, /^(?:[A-Za-z]:)?\/\*$/],
+      ],
       ["Set-Location <# c #> ../outside\nRemove-Item s", "a block comment before the folder", [/\/outside\/\*$/]],
     ] as const)
       it.live(
@@ -2206,6 +2262,34 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       ]).toEqual([true, [secret], []])
     }),
   )
+
+  // The coordinator's decision of 12 Dec after review round 6: the folders a command Orbit cannot place can reach are
+  // capped at 64; past the cap they count as untold, so a deny meets each relative word as a trailing path and the root
+  // of the drive is asked about. `cd d` in a loop reaches one folder deeper on each pass while `d/d/...` exists. The
+  // control is the same loop over a chain of 10, which is placed from each folder. Mutation: no cap (`REACH` never
+  // passed: the long chain is placed and has no trailing probe).
+  it.live("count the folders past 64 as untold (trusted)", () =>
+    Effect.gen(function* () {
+      const { project } = yield* layout
+      const command = "for i in 1 2; do cat s; cd d; done"
+      const seen: unknown[] = []
+      for (const depth of [66, 10]) {
+        const cwd = path.join(project, `chain-${depth}`)
+        yield* Effect.promise(() => fs.mkdir(path.join(cwd, ...Array.from({ length: depth }, () => "d")), { recursive: true }))
+        const prepared = yield* prepare(command, cwd, "bash")
+        const trailing = prepared.requests.filter((request) => request.trailing === true).flatMap((request) => request.resources)
+        const deepest = slash(path.join(cwd, ...Array.from({ length: depth }, () => "d"), "s"))
+        const reads = prepared.requests
+          .filter((request) => request.action === "Read" && request.trailing !== true)
+          .flatMap((request) => request.resources.map((resource) => slash(path.resolve(cwd, resource))))
+        seen.push([depth, trailing.includes("s"), reads.includes(deepest)])
+      }
+      expect(seen).toEqual([
+        [66, true, false],
+        [10, false, true],
+      ])
+    }),
+  )
 })
 
 // permissions-3a (§4.1 S30 and S42, classes 4 and 6): a word that names a share, a device or a data stream is refused
@@ -2296,9 +2380,12 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
 // literal `bash -c` script) with what it does not (a change inside a loop, an `if`, a subshell or a substitution, `eval`,
 // `trap`, a function, `case`, a brace group, `xargs`, `find -exec` and `-execdir`). A small evaluator runs each program
 // over a fake folder tree as bash would and lists every file `cat` opens. ShellGuard.prepare, the production gate, must
-// either mark the shell request unplaced or hand Permission a Read probe of every one of those files: never placed
-// wrongly. Mutations: `enclosed` never set, `UNREAD` without `eval` or `trap`, opaque input placed whatever it holds
-// (`unreadText` false): each makes this row fail with the first program that is placed wrongly.
+// hand Permission a Read probe of every one of those files, whether it places the program or marks it unplaced: a deny
+// meets each file in every mode (the coordinator's decision of 12 Dec after review round 6), by its place or, where the
+// folders the program can reach cannot be told, as a trailing path. Mutations: `enclosed` never set, `UNREAD` without
+// `eval` or `trap`, opaque input placed whatever it holds (`unreadText` false), and the words of an unplaced program
+// placed from the working folder alone (`reach` of that folder only): each makes this row fail with the first program
+// whose file no probe meets.
 describe("ShellGuard.prepare: a generated program is placed rightly or not at all", () => {
   type Shape = "loop" | "if" | "subshell" | "substitution" | "nest" | "function" | "case" | "brace" | "pipe"
   type Node =
@@ -2432,16 +2519,23 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
               portable: true,
               base: { sessionID },
             })
-            if (prepared.shell?.unplaced === true) {
-              seen.unplaced++
-              continue
-            }
-            seen.placed++
-            // A Read probe names a place in the project relative to it.
-            const probed = prepared.requests
-              .filter((input) => input.action === "Read")
+            if (prepared.shell?.unplaced === true) seen.unplaced++
+            else seen.placed++
+            // A Read probe names a place in the project relative to it; a trailing one names a word whose folder cannot be
+            // told, which a deny of a file meets when the word's last parts are the file's (`Permission`'s `trailed`).
+            const reads = prepared.requests.filter((input) => input.action === "Read")
+            const probed = reads
+              .filter((input) => input.trailing !== true)
               .flatMap((input) => input.resources.map((resource) => path.resolve(project, resource)))
-            const missed = evaluate(program, project).filter((file) => !probed.some((place) => same(place, file)))
+            const trailing = reads.filter((input) => input.trailing === true).flatMap((input) => input.resources)
+            const meets = (word: string, file: string) => {
+              const parts = word.split("/")
+              const tail = parts.slice(parts.lastIndexOf("..") + 1).filter((part) => part !== "" && part !== ".")
+              return tail.length > 0 && same(slash(file).split("/").slice(-tail.length).join("/"), tail.join("/"))
+            }
+            const missed = evaluate(program, project).filter(
+              (file) => !probed.some((place) => same(place, file)) && !trailing.some((word) => meets(word, file)),
+            )
             if (missed.length > 0) wrong.push(`${command} -> ${missed.map(slash).join(", ")}`)
           }
         }).pipe(

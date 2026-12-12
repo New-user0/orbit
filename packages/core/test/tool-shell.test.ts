@@ -4726,13 +4726,19 @@ describe("ShellTool guard (PowerShell)", () => {
   // A misread that drops the folder must not drop the one after it (class 3/4/8): the raw reading is the text as written,
   // so a trailing backslash does not join the next line, and a block comment between the cmdlet and its folder is blanks.
   // The words of unreadable input are placed from every folder it changes to (permissions-3a re-plan round 3), so
-  // `outside\s`, which `Remove-Item` takes from `..\`, asks about `outside` beside the folder above.
+  // `outside\s`, which `Remove-Item` takes from `..\`, asks about `outside` beside the folder above. Its changes are
+  // closed under repetition (the coordinator's decision of 12 Dec after review round 6 of permissions-3a-p2), so `..\`
+  // reaches the root of the drive, which is asked about too.
   for (const opener of ["Write-Output x<#", "$h = @'\nit's <#\n'@"])
     for (const [name, line, folder] of [
       [
         "a trailing backslash",
         "Set-Location ..\\\nRemove-Item outside\\s",
-        (fixture: { active: string; outside: string }) => [path.dirname(fixture.active), fixture.outside],
+        (fixture: { active: string; outside: string }) => [
+          path.dirname(fixture.active),
+          fixture.outside,
+          path.parse(fixture.active).root,
+        ],
       ],
       [
         "a block comment before the folder",

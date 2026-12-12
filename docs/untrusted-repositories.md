@@ -4889,11 +4889,17 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   location, a change whose target cannot be told (`cd "$X"`, `popd`), code a command hands on unread (`eval`, `trap`,
   `source`, `xargs`, `find -exec` and `-execdir`, `command bash -c`, a shell or interpreter fed from input, PowerShell's
   dot-source, Invoke-Expression and script files), and input the analysis cannot walk that holds a folder change or such
-  code. Such a command asks with no "always", whatever allows it, bypass included, and only a deny of its text, a
-  fragment, or a word Orbit still places decides it otherwise (`ShellGuard`'s `unplaced`; FU-M3-236; `shell-guard.test.ts`,
-  "cannot place a word in a construct whose order or folder it does not model" and "a generated program is placed
-  rightly or not at all"; `shell-climb.test.ts`, "a script a command starts, and every folder change";
-  `permission/mode-working.test.ts`, "a shell command whose words cannot be placed");
+  code. Such a command (`ShellGuard`'s `unplaced`; FU-M3-236) is decided in the owner's order of 14 Oct: a deny of its
+  text or a fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder
+  it starts in closed under its literal folder changes, both ways, up to 64 folders), refuses it in every mode, and
+  where those folders cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`); then
+  a rule for its whole text decides; otherwise it asks with no "always", which bypass and an allow of the shell with no
+  specifier lift and a prefix allow does not. A folder outside the project it can change to is asked about, and the
+  root of the drive where its folders reach it or cannot be told (`shell-guard.test.ts`, "cannot place a word in a
+  construct whose order or folder it does not model" and "a generated program is placed rightly or not at all";
+  `shell-climb.test.ts`, "a script a command starts, and every folder change" and "what lifts a command Orbit cannot
+  place"; `permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed" and "a word whose
+  folder cannot be told meets a deny as a trailing path");
   and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder

@@ -43,7 +43,11 @@ export type Place = {
   real: string[]
 }
 
-export type Probe = { action: "Read" | "Edit"; resources: string[] }
+/**
+ * A deny-only check of the person's Read or Edit rules. A `trailing` one holds relative words of input whose folder cannot
+ * be told, which a deny meets as a trailing path (`Permission.AssertInput.trailing`).
+ */
+export type Probe = { action: "Read" | "Edit"; resources: string[]; trailing?: true }
 
 export type Facts = {
   places: Place[]
@@ -55,8 +59,9 @@ export type Facts = {
   findings: ShellSafety.Finding[]
   /**
    * Orbit cannot place the input's words: a folder change or code it runs is in a construct whose order or folder Orbit
-   * does not model (`unplaced`), or a folder change leads somewhere its text does not give. The command then asks, and
-   * nothing but a deny decides it (`Permission.AssertInput.unplaced`).
+   * does not model (`unplaced`), or a folder change leads somewhere its text does not give. Its words are then checked
+   * against the denies from every folder it can reach (`probes`), and the command is decided in the owner's order of
+   * 14 Oct (`Permission.AssertInput.unplaced`).
    */
   unplaced: boolean
 }
@@ -305,19 +310,163 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     )
   // The coordinator's decision of 12 Dec (round 5): only straight-line code is placed, and everything else asks.
   const unplacedInput = lost || all.some((level) => unplaced(level, input.ctx))
-  const unknown = lost
-    ? [
-        yield* resolvePlace({
-          candidates: [path.parse(input.cwd.absolute).root],
-          kind: "directory",
-          role: "read",
-          removal: false,
-          change: false,
-          level: 0,
-        }),
-      ]
-    : []
-  const everything = [...resolved, ...extra, ...guessed, ...worded, ...placed, ...unknown]
+
+  // The coordinator's decision of 12 Dec after review round 6: input Orbit cannot place may open any of its words from
+  // any folder it can reach, so each word is placed from every one of them, by name and where the system opens it. A
+  // deny then meets it in every mode, before bypass or an allow may lift the command's question (the deny floor), and a
+  // place outside the project is asked about. The folders are the working folder closed under every literal folder
+  // change the input holds, in any order and any number of times, both ways (`reach`). When they cannot be told, or
+  // pass `REACH`, a deny meets a relative word as a trailing path (`Probe.trailing`), and the command asks about the
+  // root of the working folder's drive.
+  const scripts = unplacedInput ? scriptsOf(all) : []
+  // Both readings give folders (the raw one can only add one); whether a change leads somewhere untold is read with
+  // comments and strings taken out, since the raw reading splits a braced variable (`${env:X}`) at its braces (`adrift`).
+  const changed = scripts.flatMap((script) =>
+    [false, true].map((raw) => ({
+      raw,
+      ...changes(script.text, script.dialect, input.ctx.platform, input.cwd.absolute, "", raw),
+    })),
+  )
+  const moves = distinct([
+    ...changed.flatMap((item) => item.folders),
+    ...scripts.flatMap((script) => optionMoves(script.text).folders),
+  ])
+  // `opens` follows links through `ProjectTrust`, which names a share without reading it (class 6).
+  const both = (folder: string, word: string) =>
+    access.opens(folder, word).pipe(Effect.map((opened) => distinct([FileAccess.resolvePath(folder, word), opened])))
+  // A share is never asked the disk (class 6), so a change to one leaves the folders untold.
+  const share = (place: string) =>
+    input.ctx.platform === "win32" && (/^[\\/]{2}/.test(place) || ShellReadOnly.windowsShare(place))
+  // A change into a folder that is not there fails and leaves the shell where it was, so the folders are closed only
+  // from those that are: a change the command makes into a folder it creates is placed once, and `cd sub` in a loop
+  // reaches `sub/sub` only where that folder exists, which keeps the set bounded.
+  const close = (
+    seen: readonly string[],
+    frontier: readonly string[],
+  ): Effect.Effect<readonly string[] | undefined> =>
+    Effect.gen(function* () {
+      if (frontier.some(share)) return undefined
+      const open = yield* Effect.filter(frontier, (folder) => fs.isDir(folder))
+      if (open.length === 0) return seen
+      const next = yield* Effect.forEach(open, (folder) => Effect.forEach(moves, (move) => both(folder, move)))
+      const fresh = distinct(next.flat(2)).filter((folder) => !seen.includes(folder))
+      if (seen.length + fresh.length > REACH) return undefined
+      return yield* close([...seen, ...fresh], fresh)
+    })
+  // The folders cannot be told after a change whose target cannot be read, under `find -execdir`, or after a command
+  // whose program is decided as it runs, which may be `cd` itself.
+  const bounded =
+    unplacedInput &&
+    !lost &&
+    !changed.some((item) => item.lost && !item.raw) &&
+    !scripts.some((script) => EXECDIR.test(script.text) || optionMoves(script.text).lost) &&
+    // A program named as it runs moves only the commands that run after it, so it matters beside another one. A
+    // PowerShell expression statement has no head; a call on a variable or a block is `dynamic`.
+    !(
+      all.reduce((total, item) => total + item.analysis.commands.length, 0) > 1 &&
+      all.some((level) =>
+        level.analysis.commands.some((command) =>
+          isPowerShell(level.analysis) ? command.source?.dynamic === true : command.dynamicHead,
+        ),
+      )
+    )
+  const reach = bounded ? yield* close([input.cwd.absolute], [input.cwd.absolute]) : undefined
+  // The words to place: the arguments of every script, read; and the files it writes, which an Edit deny meets. pwsh off
+  // Windows takes a backslash as a separator too, so a PowerShell word is read that way on every host.
+  const native = (script: { ps: boolean }) => (word: string) =>
+    script.ps && input.ctx.platform !== "win32" ? word.replaceAll("\\", "/") : word
+  const argued = distinct(
+    [
+      ...scripts.flatMap((script) => fragmentWords(script.text, script.ps).map(native(script))),
+      ...unread.map((item) => item.word),
+    ]
+      .map(redirected)
+      // A fragment cut inside a quoted script leaves a quote on the word at the cut (`../s'`).
+      .flatMap((word) => [word, word.replace(/^["']+|["']+$/g, "")]),
+  ).filter(
+    (word) =>
+      // Not `cmd`'s own switches (`/c`), which would read as a Git Bash drive.
+      word !== "" &&
+      !/[$`]/.test(word) &&
+      !/^\/[A-Za-z?]$/.test(word) &&
+      !ShellReadOnly.nullSink(word),
+  )
+  const words = [
+    ...argued.map((word) => ({ word, role: "read" as const })),
+    ...distinct([
+      ...all.flatMap((level) =>
+        level.analysis.paths.files.flatMap((operand) =>
+          WRITES.has(operand.role) && operand.form !== "dynamic" ? [operand.prefix ?? operand.spelled] : [],
+        ),
+      ),
+      // The target of every write redirect in the text, which input the analysis cannot walk has no operand for.
+      ...scripts.flatMap((script) =>
+        [...script.text.matchAll(WRITTEN)]
+          .map((match) => native(script)(match[2]!))
+          .filter((word) => !/[$`]/.test(word) && !ShellReadOnly.nullSink(word)),
+      ),
+    ]).map((word) => ({ word, role: "write" as const })),
+  ]
+  const relative = (word: string) =>
+    !word.startsWith("~") && !path.isAbsolute(FSUtil.windowsPath(word, input.ctx.platform))
+  // An absolute word names one place from any folder; a relative one is placed from each folder, or, when the folders
+  // cannot be told, met as a trailing path.
+  const placements = words.flatMap((item) =>
+    reach === undefined && relative(item.word)
+      ? []
+      : (relative(item.word) ? (reach ?? []) : [input.cwd.absolute]).map((folder) => ({ ...item, folder })),
+  )
+  // Each word placed from those folders is checked against the denies only (`probes`), each place once, since many words
+  // name one place from different folders; a folder outside the project that the input can be in is asked about as the
+  // folder it is (`visited`, class 4).
+  const spots = yield* Effect.forEach(
+    placements,
+    (item) =>
+      both(item.folder, item.word).pipe(
+        Effect.map((candidates) => candidates.map((candidate) => `${item.role}\0${candidate}`)),
+      ),
+    { concurrency: 8 },
+  )
+  const reached = yield* Effect.forEach(
+    distinct(spots.flat()),
+    (spot) => {
+      const [role, candidate] = spot.split("\0") as ["read" | "write", string]
+      return resolvePlace({ candidates: [candidate], kind: "file", role, removal: false, change: false, level: 0 })
+    },
+    { concurrency: 8 },
+  )
+  // A folder the input may change to but that is not there is one the shell never is in. Folders that reach the root of
+  // a drive (`cd ..` repeated) are every folder above the working one, which the question about the root stands for.
+  const rootward = (reach ?? []).some((folder) => path.parse(folder).root === folder)
+  const visited = rootward
+    ? []
+    : yield* Effect.forEach(
+        yield* Effect.filter((reach ?? []).slice(1), (folder) => fs.isDir(folder)),
+        (folder) =>
+          resolvePlace({ candidates: [folder], kind: "directory", role: "read", removal: false, change: false, level: 0 }),
+      )
+  const trailing: Probe[] =
+    unplacedInput && reach === undefined
+      ? (["read", "write"] as const).flatMap((role) => {
+          const resources = words.filter((item) => item.role === role && relative(item.word)).map((item) => item.word)
+          return resources.length === 0 ? [] : [{ action: role === "read" ? "Read" : "Edit", resources, trailing: true }]
+        })
+      : []
+  // A relative argument whose folder cannot be told may be a file in any folder; a program's name is looked up elsewhere.
+  const unknown =
+    lost || rootward || (unplacedInput && reach === undefined && argued.some(relative))
+      ? [
+          yield* resolvePlace({
+            candidates: [path.parse(input.cwd.absolute).root],
+            kind: "directory",
+            role: "read",
+            removal: false,
+            change: false,
+            level: 0,
+          }),
+        ]
+      : []
+  const everything = [...resolved, ...extra, ...guessed, ...worded, ...placed, ...visited, ...unknown]
 
   const git = ShellSafety.runsGit(input.analysis, input.ctx.platform)
   const probed = git ? yield* probeGit(all, input.cwd.absolute, input.ctx) : { bare: [], dynamic: false }
@@ -346,13 +495,28 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   return {
     places: everything.map(({ resources: _resources, external: _external, ...place }) => place),
     external: everything.flatMap((item) => item.external),
-    probes: everything.flatMap((item) => {
-      const actions = [...new Set(item.resources.map((entry) => entry.action))]
-      return actions.map((action) => ({
-        action,
-        resources: item.resources.filter((entry) => entry.action === action).map((entry) => entry.resource),
-      }))
-    }),
+    probes: [
+      ...everything.flatMap((item) => {
+        const actions = [...new Set(item.resources.map((entry) => entry.action))]
+        return actions.map(
+          (action): Probe => ({
+            action,
+            resources: item.resources.filter((entry) => entry.action === action).map((entry) => entry.resource),
+          }),
+        )
+      }),
+      // The places of the words of input Orbit cannot place, each once and only where no other probe names it.
+      ...(["Read", "Edit"] as const).flatMap((action): Probe[] => {
+        const named = new Set(
+          everything.flatMap((item) => item.resources.filter((entry) => entry.action === action).map((entry) => entry.resource)),
+        )
+        const resources = distinct(
+          reached.flatMap((item) => item.resources.filter((entry) => entry.action === action).map((entry) => entry.resource)),
+        ).filter((resource) => !named.has(resource))
+        return resources.length === 0 ? [] : [{ action, resources }]
+      }),
+      ...trailing,
+    ],
     bare,
     findings: [
       ...found,
@@ -609,6 +773,7 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
         action: probe.action,
         resources: probe.resources,
         probe: true,
+        ...(probe.trailing ? { trailing: true } : {}),
         ...input.base,
       }),
     ),
@@ -1334,6 +1499,57 @@ function unplaced(level: Level, ctx: Context) {
     (command) => command.enclosed === true && ShellPaths.folderChange(command.inner, ctx) !== undefined,
   )
 }
+
+// The most folders `ShellGuard.facts` places a word of input it cannot place from; past it, the folders count as untold.
+const REACH = 64
+// A write redirect (`>`, `>>`, `>|`, `2>`, `&>`, PowerShell's `*>`) and its target; not `<>` or a copy of a descriptor.
+const WRITTEN = /(?<![<>&\d*])[\d*&]?>{1,2}\|?\s*(["']?)([^\s;&|<>()"'`&]+)\1/g
+// `find` runs these in the folder of each file it finds, which can be any folder below where it starts.
+const EXECDIR = /(?:^|\s)-(?:execdir|okdir)(?=\s|$)/
+
+/**
+ * The texts of input Orbit cannot place that may hold a script or a word it opens, with the dialect of the level they are
+ * in: each level's own text and each of its commands' text, and every quoted word in them that holds more than one word,
+ * which a shell may be handed (`echo 'cd sub; cat s' | bash`, `bash <<< 'cat s'`, `eval 'cd sub'`).
+ */
+function scriptsOf(all: Level[]) {
+  return all.flatMap((level) => {
+    const ps = isPowerShell(level.analysis)
+    const texts = distinct([level.text, ...level.analysis.commands.map((command) => command.text)])
+    return [...texts, ...quoted(texts, ps, 0)].map((text) => ({ text, ps, dialect: level.analysis.dialect }))
+  })
+}
+
+// A word that holds more than one word, which a shell it is handed runs as a script.
+const SCRIPT = /[\s;&|]/
+
+// The quoted scripts inside `texts` that input Orbit cannot analyse hands on (`bash -c 'cd a; cat s'`, `eval 'cat s'`),
+// read out of them to the depth Orbit reads nested scripts.
+function quoted(texts: readonly string[], ps: boolean, depth: number): string[] {
+  if (depth >= 3) return []
+  const found = distinct(
+    texts.flatMap((text) => [...fragmentWords(text, ps), ...fragmentWords(text, ps, true)].filter((word) => SCRIPT.test(word))),
+  ).filter((word) => !texts.includes(word))
+  return found.length === 0 ? [] : [...found, ...quoted(found, ps, depth + 1)]
+}
+
+/**
+ * The folders an option or a program in `text` names for the command it starts to run in (`env -C dir`, `make
+ * --directory=dir`, `chroot dir`, PowerShell's `-WorkingDirectory dir`), and whether one of them is built as it runs. In
+ * input Orbit cannot place, each is a folder a word may be opened from.
+ */
+function optionMoves(text: string) {
+  const words = text.split(/[\s;|&()<>{}'"]+/).filter((word) => word !== "")
+  const found = words.flatMap((word, index) => {
+    const bound = /^(?:--chdir|--directory|--cwd|--working-directory|-workingdirectory|-wd)[=:](.+)$/i.exec(word)
+    if (bound) return [bound[1]!]
+    const next = words[index + 1]
+    return next !== undefined && (word === "-C" || CHDIR.test(word)) ? [next] : []
+  })
+  return { folders: found.filter((folder) => !/[$`%]/.test(folder)), lost: found.some((folder) => /[$`%]/.test(folder)) }
+}
+
+const CHDIR = /^(?:--chdir|--directory|--cwd|--working-directory|-workingdirectory|-wd|chroot)$/i
 
 // The .NET spellings of a PowerShell location change, which a method call makes with no command.
 const LOCATION_API = /\$ExecutionContext|SetLocation|PushCurrentLocation|PopLocation/i
