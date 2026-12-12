@@ -319,17 +319,20 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   // pass `REACH`, a deny meets a relative word as a trailing path (`Probe.trailing`), and the command asks about the
   // root of the working folder's drive.
   const scripts = unplacedInput ? scriptsOf(all) : []
+  // pwsh off Windows takes a backslash as a separator too, so a PowerShell word is read that way on every host.
+  const native = (script: { ps: boolean }) => (word: string) =>
+    script.ps && input.ctx.platform !== "win32" ? word.replaceAll("\\", "/") : word
   // Both readings give folders (the raw one can only add one); whether a change leads somewhere untold is read with
   // comments and strings taken out, since the raw reading splits a braced variable (`${env:X}`) at its braces (`adrift`).
   const changed = scripts.flatMap((script) =>
-    [false, true].map((raw) => ({
-      raw,
-      ...changes(script.text, script.dialect, input.ctx.platform, input.cwd.absolute, "", raw),
-    })),
+    [false, true].map((raw) => {
+      const found = changes(script.text, script.dialect, input.ctx.platform, input.cwd.absolute, "", raw)
+      return { raw, lost: found.lost, folders: found.folders.map(native(script)) }
+    }),
   )
   const moves = distinct([
     ...changed.flatMap((item) => item.folders),
-    ...scripts.flatMap((script) => optionMoves(script.text).folders),
+    ...scripts.flatMap((script) => optionMoves(script.text).folders.map(native(script))),
   ])
   // `opens` follows links through `ProjectTrust`, which names a share without reading it (class 6).
   const both = (folder: string, word: string) =>
@@ -371,10 +374,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       )
     )
   const reach = bounded ? yield* close([input.cwd.absolute], [input.cwd.absolute]) : undefined
-  // The words to place: the arguments of every script, read; and the files it writes, which an Edit deny meets. pwsh off
-  // Windows takes a backslash as a separator too, so a PowerShell word is read that way on every host.
-  const native = (script: { ps: boolean }) => (word: string) =>
-    script.ps && input.ctx.platform !== "win32" ? word.replaceAll("\\", "/") : word
+  // The words to place: the arguments of every script, read; and the files it writes, which an Edit deny meets.
   const argued = distinct(
     [
       ...scripts.flatMap((script) => fragmentWords(script.text, script.ps).map(native(script))),
