@@ -591,16 +591,20 @@ const layer = Layer.effect(
       }
     })
 
-    // What the managed rules say about a resource: a deny of any managed file, else an ask, else an allow
-    // (`PermissionMatch.managedVerdict`), or nothing, which leaves the resource to the hooks and the rest.
+    // What the managed rules say about a resource: a deny of any managed file's top-level rules (`written`) or of its
+    // rules for the agent (`agent`), else an ask, else an allow (`PermissionMatch.managedVerdict`), or nothing, which
+    // leaves the resource to the hooks and the rest.
     function managedRule(
       folders: readonly MemoryTeam.Folder[],
       input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "tool">,
       resource: string,
       written: Permission.Ruleset,
+      agent: Permission.Ruleset,
     ) {
       // A managed ask does not reach a memory folder either; a managed deny does, by either spelling of the folder.
       const memoryFolder = inMemory(folders, input, resource)
+      const reaching = (rules: Permission.Ruleset) =>
+        memoryFolder === undefined ? rules : rules.filter((rule) => rule.effect !== "ask")
       return PermissionMatch.managedVerdict(
         input.action,
         [
@@ -611,9 +615,10 @@ const layer = Layer.effect(
           ...(input.aliases?.[resource] ?? []),
         ],
         (input.leads?.[resource] ?? []).map(leadSpellings),
-        memoryFolder === undefined ? written : written.filter((rule) => rule.effect !== "ask"),
+        reaching(written),
         anchors,
         factsOf(input),
+        reaching(agent),
       )
     }
 
@@ -780,11 +785,10 @@ const layer = Layer.effect(
       const event = yield* judge(effect)
       // The managed layer runs last and in core, so no plugin hook (nor a later classifier) can override it. Order:
       // configured deny > managed rule > plugin hooks > grants and config rules > default ask.
-      const layer = [
-        ...current.rules,
-        ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
-      ]
-      const decided = input.resources.map((resource) => managedRule(folders, input, resource, layer))
+      // A managed file's rules for the agent are decided apart from its top-level rules, so neither lifts the other's deny.
+      const forAgent = configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])
+      const layer = [...current.rules, ...forAgent]
+      const decided = input.resources.map((resource) => managedRule(folders, input, resource, current.rules, forAgent))
       const blocked =
         current.organization === undefined
           ? "Blocked by managed settings"
@@ -972,10 +976,10 @@ const layer = Layer.effect(
       const configuredRules = yield* configured(sessionID, agentID)
       return [
         ...configuredRules.lists,
-        ...PermissionMatch.managedLists([
-          ...current.rules,
-          ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
-        ]),
+        ...PermissionMatch.managedLists(
+          current.rules,
+          configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? []),
+        ),
       ]
     })
 

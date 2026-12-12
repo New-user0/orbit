@@ -218,8 +218,9 @@ export function verdict(
 }
 
 /**
- * The managed layer's verdict: each managed file speaks for itself, in either syntax, and a deny from any of them wins,
- * then an ask, then an allow, whatever order the files were read in (`managedLists`).
+ * The managed layer's verdict: each managed file's top-level rules (`rules`) and its rules for the agent (`agent`) speak
+ * each for themselves, in either syntax, and a deny from any of them wins, then an ask, then an allow, whatever order
+ * the files were read in (`managedLists`).
  */
 export function managedVerdict(
   action: string,
@@ -228,19 +229,22 @@ export function managedVerdict(
   rules: Permission.Ruleset,
   folders: Folders | undefined,
   facts?: Facts,
+  agent: Permission.Ruleset = [],
 ) {
-  return verdict(action, subjects, leads, managedLists(rules), folders, facts)
+  return verdict(action, subjects, leads, managedLists(rules, agent), folders, facts)
 }
 
 /**
- * The managed rules as the lists they are decided in: one for each managed file, its own rules and then its rules for the
- * agent, as `groups` gives one for each config document. Inside a file the last rule that matches speaks, as in any
- * list (a native file's lists come out allows, then asks, then denies, so a deny of it wins there too); the files'
- * answers together (`pick`) give deny, then ask, then allow, so a later file's allow never undoes an earlier file's deny
- * or ask. Rules of no file (set by no managed file) are one list.
+ * The managed rules as the lists they are decided in: one for each managed file's top-level rules (`rules`) and another
+ * for each file's rules for the agent (`agent`), as `groups` keeps a config document's agent entries apart from its own
+ * list. Inside a list the last rule that matches speaks, as in any list (a native file's lists come out allows, then
+ * asks, then denies, so a deny of it wins there too); the lists' answers together (`pick`) give deny, then ask, then
+ * allow. So neither a later file's allow nor a file's own allow for the agent undoes a deny or an ask of the file's
+ * top-level list or of another file, nor the other way round: a deny is a floor inside one file too (class 8). Rules of
+ * no file (set by no managed file) are one list of each kind.
  */
-export function managedLists(rules: Permission.Ruleset): ReadonlyArray<Permission.Ruleset> {
-  return [...Map.groupBy(rules, (rule) => rule.origin?.document ?? "").values()]
+export function managedLists(rules: Permission.Ruleset, agent: Permission.Ruleset = []) {
+  return [rules, agent].flatMap((kind) => [...Map.groupBy(kind, (rule) => rule.origin?.document ?? "").values()])
 }
 
 // An Edit allow also allows a Read (D5): a Read that no list denies and no written ask holds is allowed when the lists

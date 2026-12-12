@@ -233,6 +233,116 @@ describe("permissions-17 p2: a managed native rule decides as the same rule of t
   )
 })
 
+// Coordinator decision of 12 Dec (after review round 1 of p2), class 8: a deny is a floor inside one managed file too. A
+// file's top-level rules and its `agents.<id>.permissions` are decided as lists of their own, so a deny in either is not
+// lifted by an allow in the other, and an ask in one still asks against an allow in the other (deny, then ask, then
+// allow, as the reference pools them). Controls: the same rules split over the base file and a drop-in, and in the
+// person's document (where `groups` keeps an agent's entries apart from the document's list), are refused as before.
+// Mutation: decide a file's top-level rules and its rules for the agent as one last-match list again (`managedLists`
+// grouping by document alone); the same-file rows then read the secret, run `echo held` and run the asked call.
+describe("permissions-17 p2: a managed file's agents.<id>.permissions never lifts the file's own deny or ask", () => {
+  const agentRead = {
+    legacy: { agents: { build: { permissions: [rule("Read", "*", "allow")] } } },
+    native: { agents: { build: { permissions: { allow: ["Read"] } } } },
+  }
+  const agentSshDeny = {
+    legacy: { agents: { build: { permissions: [rule("Read", "~/.ssh/*", "deny")] } } },
+    native: { agents: { build: { permissions: { deny: ["Read(~/.ssh/*)"] } } } },
+  }
+  for (const syntax of ["legacy", "native"] as const) {
+    it.live(`one ${syntax} file: its top-level deny of ~/.ssh/* holds against its own agents.build allow of Read`, () =>
+      Effect.gen(function* () {
+        const s = yield* managed({ ...sshDeny[syntax], ...agentRead[syntax] }, undefined, homeReads)
+        expect(yield* decided(s, reads(s))).toEqual({ secret: "refused", free: "ran" })
+      }),
+    )
+
+    it.live(`one ${syntax} file: its agents.build deny of ~/.ssh/* holds against its own top-level allow of Read`, () =>
+      Effect.gen(function* () {
+        const s = yield* managed({ ...readAllow[syntax], ...agentSshDeny[syntax] }, undefined, homeReads)
+        expect(yield* decided(s, reads(s))).toEqual({ secret: "refused", free: "ran" })
+      }),
+    )
+
+    it.live(`two ${syntax} files (control): a base deny of ~/.ssh/* holds against a drop-in's agents.build allow`, () =>
+      Effect.gen(function* () {
+        const s = yield* managed(sshDeny[syntax], agentRead[syntax], homeReads)
+        expect(yield* decided(s, reads(s))).toEqual({ secret: "refused", free: "ran" })
+      }),
+    )
+  }
+
+  for (const [syntax, file] of [
+    [
+      "legacy",
+      {
+        permissions: [rule("Bash", "echo held", "deny")],
+        agents: { build: { permissions: [rule("Bash", "*", "allow")] } },
+      },
+    ],
+    ["native", { permissions: { deny: ["Bash(echo held)"] }, agents: { build: { permissions: { allow: ["Bash"] } } } }],
+  ] as const)
+    it.live(`one ${syntax} file: its top-level Bash deny holds against its own agents.build allow of Bash`, () =>
+      Effect.gen(function* () {
+        const s = yield* managed(file)
+        expect(yield* decided(s, [bash("held", "echo held"), bash("free", "echo free")])).toEqual({
+          held: "refused",
+          free: "ran",
+        })
+      }),
+    )
+
+  for (const [syntax, file] of [
+    [
+      "legacy",
+      {
+        permissions: [rule("Bash", "echo held", "ask")],
+        agents: { build: { permissions: [rule("Bash", "*", "allow")] } },
+      },
+    ],
+    ["native", { permissions: { ask: ["Bash(echo held)"] }, agents: { build: { permissions: { allow: ["Bash"] } } } }],
+  ] as const)
+    it.live(`one ${syntax} file: its top-level ask still asks against its own agents.build allow`, () =>
+      Effect.gen(function* () {
+        const s = yield* managed(file)
+        expect(yield* decidedEach(s, [bash("held", "echo held"), bash("free", "echo free")])).toEqual({
+          held: "asked",
+          free: "ran",
+        })
+      }),
+    )
+
+  // The step's listing decides the same lists (`Permission.hidden`): a file's deny of every Bash call hides the tool against
+  // the file's own agents.build allow, as against a drop-in's. Control: the allow alone hides nothing. Mutation: list the
+  // file's rules and its rules for the agent as one list for `hidden` (`everyList`); nothing is then hidden.
+  it.live("one file: its deny of every Bash call hides the tool against its own agents.build allow", () =>
+    Effect.gen(function* () {
+      const allow = { agents: { build: { permissions: [rule("Bash", "*", "allow")] } } }
+      const both = yield* managed({ permissions: [rule("Bash", "*", "deny")], ...allow })
+      const alone = yield* managed(allow)
+      expect({
+        both: yield* decided(both, [bash("held", "echo held")]),
+        alone: yield* decided(alone, [bash("held", "echo held")]),
+      }).toEqual({ both: { held: "hidden" }, alone: { held: "ran" } })
+    }),
+  )
+
+  // The person's document keeps an agent's entries apart from its own list, so its deny already holds there.
+  it.live("the person's document (control): its deny of ~/.ssh/* holds against its own agents.build allow", () =>
+    Effect.gen(function* () {
+      const s = yield* managed({}, undefined, {
+        ...homeReads,
+        user: {
+          ...shell,
+          permissions: [rule("external_directory", "~/*", "allow"), rule("Read", "~/.ssh/*", "deny")],
+          ...agentRead.legacy,
+        },
+      })
+      expect(yield* decided(s, reads(s))).toEqual({ secret: "refused", free: "ran" })
+    }),
+  )
+})
+
 // Test 13 (§2a C, §4.0 M4, forced timing): a drop-in written while the server runs applies from the next check. The
 // drop-in sorts before the team's file, and its deny is native, so it denies only when the files are converted each on
 // its own and decided deny first. Two orders are forced: a subscriber to `ManagedSettings.changes()` that is in place
