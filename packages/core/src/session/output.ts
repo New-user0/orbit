@@ -1,7 +1,7 @@
 export * as SessionOutput from "./output.js"
 
 import { and, asc, eq, gt, sql } from "drizzle-orm"
-import { Context, Data, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { OUTPUT_TOOL } from "@orbit/schema/session-turn"
 import { Tool } from "@orbit/schema/tool"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
@@ -39,14 +39,22 @@ const MAX_MESSAGE_CHARS = 8_000
 export const CHECK_DEADLINE_MS = 10_000
 const LATE = "The structured output check did not finish in time, so the answer was rejected"
 
-/** How a costly schema is checked: in a Worker started by `run`, given `deadline` milliseconds. */
+/**
+ * How a costly schema is checked: in a Worker started by `run`, given `deadline` milliseconds. `available` says whether
+ * the host can start a Worker at all; where it cannot, a turn whose schema is costly fails before its first step.
+ */
 export interface Check {
   readonly deadline: number
   readonly run: typeof WorkerDeadline.run
+  readonly available: () => boolean
 }
 
 export const Service = Context.Reference<Check>("@orbit/SessionOutput", {
-  defaultValue: () => ({ deadline: CHECK_DEADLINE_MS, run: WorkerDeadline.run }),
+  defaultValue: () => ({
+    deadline: CHECK_DEADLINE_MS,
+    run: WorkerDeadline.run,
+    available: () => WorkerDeadline.host() !== undefined,
+  }),
 })
 
 export const node = makeGlobalNode({
@@ -56,14 +64,19 @@ export const node = makeGlobalNode({
 })
 
 /**
- * The host has no Worker to check a costly schema in (workerd, or Node, which has none of the web's), so the hand-in is
- * refused: the check never runs on the host's own thread, where a pattern that backtracks would hold it.
+ * The check of a profile whose host has no Worker of any kind (workerd): a turn whose schema is costly is refused, and
+ * its check never runs on the host's own thread, where a pattern that backtracks would hold it.
  */
-export class Unsupported extends Data.TaggedError("SessionOutput.Unsupported")<{ readonly message: string }> {}
+export const workerlessLayer = Layer.succeed(Service, { ...Service.defaultValue(), available: () => false })
 
-// The Worker's file, relative to this module's own URL (see `execute`).
-const WORKER =
-  typeof Bun !== "undefined" && Bun.isStandaloneExecutable ? "./output-worker.js" : "../session/output-worker.js"
+/** The error type, and the text, of a turn refused because its schema is costly and the host has no Worker. */
+export const UNSUPPORTED_HOST = "output.unsupported-host"
+export const UNSUPPORTED_HOST_TEXT =
+  'The structured answer cannot be checked: this host cannot run the schema check in a worker, and the schema has "$ref", "pattern" or "patternProperties", which are only checked in one.'
+
+// The Worker's file, relative to this module's own URL (see `execute`). Read through globalThis, so a host without Bun
+// (Node, workerd) reads no global it lacks.
+const WORKER = globalThis.Bun?.isStandaloneExecutable ? "./output-worker.js" : "../session/output-worker.js"
 
 const Reply = Schema.Struct({
   failures: Schema.Array(Schema.Struct({ pointer: Schema.String, reason: Schema.String })),
@@ -84,8 +97,8 @@ export function rejection(failures: ReadonlyArray<Failure>) {
  * Runs one hand-in. It fails with `REJECTED` when the input does not follow the schema, and also when the check itself
  * fails or passes its deadline: an answer that could not be checked is never accepted. A schema that can be costly
  * (`Validator.isolated`) is checked in a Worker, which is terminated however the check ends, so a slow check holds only
- * this hand-in and never the server's event loop. Any other schema is checked here. A host without a Worker refuses a
- * costly check (`Unsupported`) rather than run it here.
+ * this hand-in and never the server's event loop. Any other schema is checked here. On a host without a Worker the
+ * runner refuses the turn before its first step (`UNSUPPORTED_HOST`), so a costly check never runs here.
  *
  * The Worker is found from this module's own URL, never from a path that the folder the process runs in could supply.
  * In source this module is session/output.ts, and Bun resolves session/output-worker.js to the .ts beside it. The
@@ -100,15 +113,13 @@ export const execute = (check: Check, validator: Validator, input: unknown, sess
       ? yield* (
           !validator.isolated
             ? Effect.try({ try: () => validator.validate(input), catch: (cause): unknown => cause })
-            : typeof Worker === "undefined"
-              ? Effect.fail(new Unsupported({ message: "this host cannot run the schema check in a worker" }))
-              : check
-                  .run(
-                    new URL(WORKER, import.meta.url),
-                    { schema: validator.schema, input },
-                    { deadline: check.deadline, decode: decodeReply },
-                  )
-                  .pipe(Effect.map((reply): ReadonlyArray<Failure> => reply.failures))
+            : check
+                .run(
+                  new URL(WORKER, import.meta.url),
+                  { schema: validator.schema, input },
+                  { deadline: check.deadline, decode: decodeReply },
+                )
+                .pipe(Effect.map((reply): ReadonlyArray<Failure> => reply.failures))
         ).pipe(
           Effect.catch((cause) =>
             cause instanceof WorkerDeadline.Timeout
@@ -117,16 +128,12 @@ export const execute = (check: Check, validator: Validator, input: unknown, sess
                     { pointer: "", reason: "could not be checked against the schema within 10 seconds" },
                   ] as ReadonlyArray<Failure>),
                 )
-              : cause instanceof Unsupported
-                ? Effect.logWarning(
-                    "This host has no Worker for the structured output check, so the answer was rejected",
-                  ).pipe(Effect.as([{ pointer: "", reason: cause.message }] as ReadonlyArray<Failure>))
-                : Effect.logWarning("The structured output validator failed, so the answer was rejected").pipe(
-                    Effect.annotateLogs({ cause: cause instanceof Error ? cause.message : String(cause) }),
-                    Effect.as([
-                      { pointer: "", reason: "could not be checked against the schema" },
-                    ] as ReadonlyArray<Failure>),
-                  ),
+              : Effect.logWarning("The structured output validator failed, so the answer was rejected").pipe(
+                  Effect.annotateLogs({ cause: cause instanceof Error ? cause.message : String(cause) }),
+                  Effect.as([
+                    { pointer: "", reason: "could not be checked against the schema" },
+                  ] as ReadonlyArray<Failure>),
+                ),
           ),
           Effect.annotateLogs({ sessionID }),
         )

@@ -38,6 +38,8 @@ type Run = (entry: string | URL, message: unknown, options: RunOptions) => Effec
 interface Check {
   readonly deadline: number
   readonly run: Run
+  /** Whether the host can start a Worker; this server's host, Bun, can. */
+  readonly available: () => boolean
 }
 
 const specifier = { output: "@orbit/core/session/output", helper: "@orbit/util/worker-deadline" }
@@ -93,6 +95,7 @@ export const checkServer = Effect.fnUntraced(function* (input: {
     ? [
         seam.node.replace(
           Layer.succeed(seam.Service, {
+            available: () => true,
             deadline: input.deadline,
             run: (entry, message, options) =>
               Effect.suspend(() => {

@@ -683,22 +683,48 @@ function equal(left: unknown, right: unknown): boolean {
 }
 
 // The check runs on the server's event loop (`uniqueItems` does not make a schema costly), so it takes one pass: two JSON
-// values are equal exactly when their canonical texts are. An item too deep for a canonical text can equal only another
-// such item, so only those are compared pair by pair.
+// values are equal exactly when their keys are, and each item's key is built once, however deep the item is.
 function repeats(items: ReadonlyArray<unknown>) {
   const seen = new Set<string>()
-  const deep: unknown[] = []
   return items.some((item) => {
-    const text = canonical(item, 0)
-    if (text === undefined) {
-      if (deep.some((other) => equal(item, other))) return true
-      deep.push(item)
-      return false
-    }
+    const text = key(item)
     if (seen.has(text)) return true
     seen.add(text)
     return false
   })
+}
+
+/**
+ * Canonical JSON of a value at any depth, object keys sorted. It keeps its own stack of what is left to write, so an
+ * answer nested deeper than the call stack allows is read in one pass as well.
+ */
+function key(value: unknown) {
+  const stack: Array<{ readonly text: string } | { readonly value: unknown }> = [{ value }]
+  const parts: string[] = []
+  while (stack.length > 0) {
+    const next = stack.pop()!
+    if ("text" in next) {
+      parts.push(next.text)
+      continue
+    }
+    const item = next.value
+    if (!Array.isArray(item) && !isObject(item)) {
+      parts.push(JSON.stringify(item) ?? "null")
+      continue
+    }
+    const entries = Array.isArray(item)
+      ? item.map((entry) => ["", entry] as const)
+      : Object.keys(item)
+          .sort()
+          .map((name) => [`${JSON.stringify(name)}:`, item[name]] as const)
+    parts.push(Array.isArray(item) ? "[" : "{")
+    stack.push({ text: Array.isArray(item) ? "]" : "}" })
+    // Pushed last to first, so they are written first to last.
+    entries.toReversed().forEach(([prefix, entry], index) => {
+      stack.push({ value: entry }, { text: `${index === entries.length - 1 ? "" : ","}${prefix}` })
+    })
+  }
+  return parts.join("")
 }
 
 /** Canonical JSON: keys sorted, so equal schemas share a cache entry. Undefined when the nesting is too deep. */

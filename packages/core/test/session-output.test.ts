@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm"
 import { Effect, Exit, Option, Schema } from "effect"
 import { mkdir, mkdtemp, rm } from "fs/promises"
 import path from "path"
+import { MessageChannel } from "node:worker_threads"
 import { SessionOutput } from "@orbit/core/session/output"
 import { serve } from "@orbit/core/session/output-worker"
 import { SessionMessageTable } from "@orbit/core/session/sql"
@@ -496,6 +497,11 @@ describe("SessionOutput.compile", () => {
   const UNIQUE_DEADLINE = 5_000
   const UNIQUE_RATIO = 33
   const UNIQUE_LIMIT = 5_000
+  // Limits for the deep uniqueItems test below, from 20 runs of its child with Bun 1.4.5, two at a time beside two busy
+  // loops on a Windows desktop: the worst list of 3,000 took 0.34 s (of 1,500, 0.28 s), and the worst child 0.67 s with
+  // its import. Each doubled and rounded up to 5 s.
+  const DEEP_DEADLINE = 5_000
+  const DEEP_LIMIT = 5_000
 
   test(
     "follows a recursive reference down the answer",
@@ -719,6 +725,46 @@ describe("SessionOutput.compile", () => {
     CORE_STALL_LIMIT,
   )
 
+  // Items nested deeper than any limit of the validator are read in the same one pass: 1,500 and 3,000 lists, each 195
+  // levels deep and differing only at the bottom (591 KB and 1.18 MB of answer), stay under DEEP_LIMIT, and a list with
+  // a repeated item 1,000 levels deep is refused. Comparing such items pair by pair took 5 s and 20 s for the two lists.
+  // Mutation: compare items deeper than 192 levels pair by pair (the child passes DEEP_DEADLINE).
+  test(
+    "finds a repeated item among deeply nested ones in one pass, on the thread that checks inline",
+    async () => {
+      const result = await afterReady(
+        `
+        import { SessionOutput } from ${outputModule}
+        console.log("ready")
+        const compiled = SessionOutput.compile({ type: "object", properties: { list: { type: "array", uniqueItems: true } } })
+        if (!compiled.ok) throw new Error(compiled.message)
+        const nested = (leaf, depth) => Array.from({ length: depth }).reduce((value) => [value], leaf)
+        const check = (items, depth) => {
+          const answer = { list: Array.from({ length: items }, (_, index) => nested(index, depth)) }
+          const start = performance.now()
+          const failures = compiled.validator.validate(answer).length
+          return { failures, time: performance.now() - start, size: JSON.stringify(answer).length }
+        }
+        const lists = [check(1_500, 195), check(3_000, 195)]
+        const repeated = compiled.validator.validate({ list: [nested(1, 1_000), nested(2, 1_000), nested(1, 1_000)] })
+        console.log(JSON.stringify({ isolated: compiled.validator.isolated, lists, repeated }))
+      `,
+        DEEP_DEADLINE,
+      )
+
+      expect(result.code).toBe(0)
+      const measured = JSON.parse(result.out)
+      expect(measured.isolated).toBe(false)
+      expect(measured.lists.map((list: { failures: number; size: number }) => [list.failures, list.size])).toEqual([
+        [0, 591_400],
+        [0, 1_183_900],
+      ])
+      for (const list of measured.lists) expect(list.time).toBeLessThan(DEEP_LIMIT)
+      expect(measured.repeated).toEqual([{ pointer: "/list", reason: "must not repeat an item" }])
+    },
+    CORE_STALL_LIMIT,
+  )
+
   test("counts only the references on the path being checked against the reference cap", () => {
     const result = compiled({
       type: "object",
@@ -866,6 +912,7 @@ describe("SessionOutput.execute", () => {
             given.push(options.deadline)
             return WorkerDeadline.run(entry, message, options)
           },
+          available: () => true,
         },
         validator,
         input,
@@ -892,6 +939,7 @@ describe("SessionOutput.execute", () => {
 
     expect(check.deadline).toBe(10_000)
     expect(check.run).toBe(WorkerDeadline.run)
+    expect(check.available()).toBe(true)
   })
 
   // A costly schema is checked in the Worker of output-worker.ts, which gives the inline validator's answer. Mutation:
@@ -933,34 +981,77 @@ describe("SessionOutput.execute", () => {
     expect(given).toEqual([300])
   })
 
-  // The host without a Worker of the child row below, on the test's own thread so coverage sees the refusal; the pattern
-  // here cannot backtrack, so a check that a mutation leaves on this thread still ends. Mutations: start the Worker
-  // anyway, or check the costly schema here (the wrong word gets another rejection, the right one is accepted).
-  test("refuses a costly check on this thread when the host has no Worker", async () => {
-    const words = compiled({ type: "object", properties: { word: { type: "string", pattern: "^[a-z]+$" } } })
+  // Each host the default check meets, on the test's own thread so coverage sees each path. Bun has both the web's
+  // Worker and worker_threads, so a row takes away the globals that the host it stands for lacks; that is the only way to
+  // be Node (no web Worker) or workerd (neither) here. Bun and Node check a `$ref` and a `pattern` hand-in, each wrong
+  // then right, in a Worker and give the inline answers. workerd has no Worker: the default check says so, which is what
+  // makes the runner refuse the turn (session-runner.test.ts), and a hand-in that reached it anyway is never accepted.
+  // Mutations: refuse on Node (its row is rejected as one that could not be checked), or start a Worker where none
+  // exists (the workerd row throws).
+  test.each([
+    ["Bun", "", true],
+    ["Node", "Worker", true],
+    ["workerd", "Worker getBuiltinModule", false],
+  ] as const)("checks a costly schema on a host like %s by what the host has", async (_, missing, available) => {
+    const named = compiled({
+      type: "object",
+      $defs: { word: { type: "string", minLength: 2 } },
+      properties: { a: { $ref: "#/$defs/word" } },
+    })
+    const words = compiled({ type: "object", properties: { a: { type: "string", pattern: "^[a-z]+$" } } })
     const worker = globalThis.Worker
-    // oxlint-disable-next-line no-restricted-globals -- This test removes the global Worker to be a host without one.
-    Reflect.deleteProperty(globalThis, "Worker")
+    const builtin = process.getBuiltinModule
+    // oxlint-disable-next-line no-restricted-globals -- The row removes the globals that the host it stands for lacks.
+    if (missing.includes("Worker")) Reflect.deleteProperty(globalThis, "Worker")
+    // oxlint-disable-next-line no-restricted-globals -- As above, for the module lookup that workerd lacks.
+    if (missing.includes("getBuiltinModule")) Reflect.deleteProperty(process, "getBuiltinModule")
     try {
-      const refusal = {
-        message: SessionOutput.rejection([
-          { pointer: "", reason: "this host cannot run the schema check in a worker" },
-        ]),
-        code: SessionOutput.REJECTED,
-      }
-      expect(rejected(await run(words, { word: "Not a word" }))).toEqual(refusal)
-      expect(rejected(await run(words, { word: "word" }))).toEqual(refusal)
+      const answers = await Promise.all(
+        [
+          [named, { a: "x" }],
+          [named, { a: "xy" }],
+          [words, { a: "Not a word" }],
+          [words, { a: "word" }],
+        ].map(async ([validator, input]) => {
+          const exit = await run(validator as SessionOutput.Validator, input)
+          return Exit.isSuccess(exit) ? "accepted" : rejected(exit)?.message
+        }),
+      )
+      const unchecked = SessionOutput.rejection([{ pointer: "", reason: "could not be checked against the schema" }])
+      expect({ available: SessionOutput.Service.defaultValue().available(), answers }).toEqual({
+        available,
+        answers: available
+          ? [
+              SessionOutput.rejection(named.validate({ a: "x" })),
+              "accepted",
+              SessionOutput.rejection(words.validate({ a: "Not a word" })),
+              "accepted",
+            ]
+          : [unchecked, unchecked, unchecked, unchecked],
+      })
     } finally {
       globalThis.Worker = worker
+      process.getBuiltinModule = builtin
     }
   })
 
-  // Limit for the two hosts below after their child has loaded. In 20 runs of each, two at a time beside two busy loops on
-  // a Windows desktop with Bun 1.4.5, the whole row took at most 0.90 s (published build, the build included) and 0.25 s
-  // (no Worker). Twice that, rounded up to 5 s, is 5 s; the limit is 20 s so that it is never shorter than the Worker's
-  // own 10 s deadline, which a hand-in that started slowly meets first.
-  const HOST_DEADLINE = 20_000
-  const backtracks = { type: "object", properties: { a: { type: "string", pattern: "^(a+)+$" } } }
+  // Limit for the two hosts below after their child has loaded. With Bun 1.4.5 on a Windows desktop, two at a time beside
+  // two busy loops, the published build's row took at most 0.90 s in 20 runs (the build included), and the Node host's
+  // row, whose first hand-in waits out the Worker's own 10 s deadline, at most 13.4 s in 10 runs (its whole test file,
+  // the import included). Twice the longer, rounded up to 5 s, is 30 s.
+  const HOST_DEADLINE = 30_000
+  // A 40-level `anyOf` chain that `{}` fails: 2^40 walks, which no machine finishes within the deadline.
+  const endless = {
+    type: "object",
+    $ref: "#/$defs/level0",
+    $defs: Object.fromEntries([
+      ...Array.from({ length: 40 }, (_, index) => [
+        `level${index}`,
+        { anyOf: [{ $ref: `#/$defs/level${index + 1}` }, { $ref: `#/$defs/level${index + 1}` }] },
+      ]),
+      ["level40", { required: ["done"] }],
+    ]),
+  }
   // Each hand-in below, as the code and message it fails with, or "accepted".
   const handIns = `
         const handIn = (schema, input) => {
@@ -1060,12 +1151,13 @@ describe("SessionOutput.execute", () => {
     CORE_STALL_LIMIT,
   )
 
-  // workerd and Node have no Worker of the web's; this child takes Bun's away (the only way to be such a host here)
-  // before any hand-in. A costly hand-in is refused with the reason, and its pattern, which backtracks for 2^40 steps,
-  // never runs on the host's thread; a plain schema is still checked. Mutations: start the Worker anyway (the missing
-  // Worker is a defect, not a result), or check the costly schema here (the child passes its deadline).
+  // Node has no Worker of the web's; this child takes Bun's away (the only way to be such a host here) before any
+  // hand-in, so the default check starts worker_threads. A check that takes 2^40 walks is stopped there at the 10 s
+  // deadline, and the child's own thread is free all the while; a plain schema is still checked inline.
+  // Mutations: refuse on Node (the costly hand-in is rejected as one that could not be checked), or check the costly
+  // schema here (the child passes its deadline).
   test(
-    "refuses a costly check on a host without a Worker, and never runs it on the host's thread",
+    "checks a costly schema in worker_threads on a host without the web's Worker, never on the host's thread",
     async () => {
       const result = await afterReady(
         `
@@ -1075,7 +1167,7 @@ describe("SessionOutput.execute", () => {
         console.log("ready")
         ${handIns}
         console.log(JSON.stringify([
-          await handIn(${JSON.stringify(backtracks)}, { a: "${"a".repeat(40)}!" }),
+          await handIn(${JSON.stringify(endless)}, {}),
           await handIn(${JSON.stringify(person)}, { name: "Ada", age: 36 }),
           await handIn(${JSON.stringify(person)}, { name: 7, age: 36 }),
         ]))
@@ -1086,7 +1178,7 @@ describe("SessionOutput.execute", () => {
 
       expect(result.code).toBe(0)
       expect(answers(result.out)).toEqual([
-        refusal([{ pointer: "", reason: "this host cannot run the schema check in a worker" }]),
+        refusal([{ pointer: "", reason: "could not be checked against the schema within 10 seconds" }]),
         "accepted",
         refusal(compiled(person).validate({ name: 7, age: 36 })),
       ])
@@ -1101,12 +1193,10 @@ describe("SessionOutput.execute", () => {
     serve(channel.port1)
     const replies: unknown[] = []
     const answered = Promise.withResolvers<void>()
-    channel.port2.addEventListener("message", (event) => {
-      replies.push((event as MessageEvent).data)
+    channel.port2.on("message", (data) => {
+      replies.push(data)
       if (replies.length === 4) answered.resolve()
     })
-    channel.port1.start()
-    channel.port2.start()
     channel.port2.postMessage({ schema: person, input: { name: 7, age: 1 } })
     channel.port2.postMessage({ schema: { type: "string" }, input: {} })
     await answered.promise

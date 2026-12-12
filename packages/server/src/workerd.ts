@@ -10,6 +10,7 @@ import { FileSystem } from "@orbit/core/filesystem"
 import { FileSystemSearch } from "@orbit/core/filesystem/search"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { Pty } from "@orbit/core/pty"
+import { SessionOutput } from "@orbit/core/session/output"
 import { Snapshot } from "@orbit/core/snapshot"
 import { Vcs } from "@orbit/core/vcs"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
@@ -88,6 +89,8 @@ export function replacements(options: Options): LayerNode.Replacements {
     // Precompiled (internal and SDK) plugins only: no plugin-directory scan, npm
     // install, or import of plugin code from disk.
     ConfigPluginSource.node.replace(ConfigPluginSource.empty),
+    // No Worker to check a costly structured-output schema in, so such a turn is refused.
+    SessionOutput.node.replace(SessionOutput.workerlessLayer),
   ]
 }
 

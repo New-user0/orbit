@@ -118,8 +118,9 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ["packages/tui/src/context/keymap.tsx", "context.require(MODE.key, value)"],
   ),
   ...held(
-    "starts the Worker that its one caller names: SessionOutput.execute passes the structured-output Worker, which the binary embeds as the build's second entry (packages/core/src/session/output-worker.ts, written as output-worker.js) and starts by a URL inside the binary, relative to the URL of the module that starts it, never by a name looked up in the folder it runs in",
+    "starts the Worker that its one caller names, on the web's Worker or, on a host without it (Node), on worker_threads: SessionOutput.execute passes the structured-output Worker, which the binary embeds as the build's second entry (packages/core/src/session/output-worker.ts, written as output-worker.js) and starts by new URL(\"./output-worker.js\", import.meta.url), where import.meta.url is that of SessionOutput's own module at the root of the binary's files, never by a name looked up in the folder it runs in",
     ["packages/util/src/worker-deadline.ts", "new Worker(entry)"],
+    ["packages/util/src/worker-deadline.ts", "new threads.Worker(entry)"],
   ),
   ...held(
     "Orbit's own CPU profile, taken on SIGPROF: an inspector Session of its own process that posts only Profiler.enable, Profiler.start and Profiler.stop, so it evaluates no code and opens no port",
