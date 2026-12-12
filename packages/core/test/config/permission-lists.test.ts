@@ -580,18 +580,21 @@ describe("permissions-17: a name an MCP server may have is reported only once ev
   )
 
   // A server that fails to start registers nothing, so a name it would have given a tool is reported, once, and the
-  // report says that server did not start; a name of no server is reported without it. Both readers that hold names say
-  // so: the config loader for a document and the agent plugin for an agent file. Mutations: leave out the servers that
-  // did not start (`unstarted` in `SessionContext.select`), or the note (`Config.reportNames`, or the agent plugin's
-  // report): the line does not name the server.
-  const gone = { gone: { type: "local", command: [process.execPath, "-e", "process.exit(1)"] } }
-  const unstarted = { deny: ["gone_search", "Wrte", "Bash(echo held)"] }
-  const doors: ReadonlyArray<readonly [string, Setup]> = [
-    ["user document", { user: { ...shell, mcp: { servers: gone }, permissions: unstarted } }],
+  // report says that server did not start; a name of no server is reported without it. A remote server that wants a
+  // login it was never given (`needs_auth`) did not start either. Both readers that hold names say so: the config loader
+  // for a document and the agent plugin for an agent file. Mutations: leave out the servers that did not start
+  // (`unstarted` in `SessionContext.select`), or only those that need a login, or the note (`Config.reportNames`, or the
+  // agent plugin's report): the line does not name the server. A server's name is a key the document chose, so it is
+  // written out in the note (class 9). Mutation: name the server as it is (`Config.reportNames`): the line holds U+202E
+  // and U+2066.
+  const WILD = "ev‮il⁦"
+  const unstarted = { deny: ["gone_search", "locked_search", "ev_il__search", "Wrte", "Bash(echo held)"] }
+  const doors = (servers: unknown): ReadonlyArray<readonly [string, Setup]> => [
+    ["user document", { user: { ...shell, mcp: { servers }, permissions: unstarted } }],
     [
       "agent file",
       {
-        user: { ...shell, mcp: { servers: gone } },
+        user: { ...shell, mcp: { servers } },
         agent: "checker",
         files: {
           "repo/.orbit/agents/checker.md": `---\ndescription: checker\nmode: primary\npermissions: ${JSON.stringify(unstarted)}\n---\nCheck.\n`,
@@ -601,8 +604,18 @@ describe("permissions-17: a name an MCP server may have is reported only once ev
   ]
   it.live("a name of a server that did not start is reported once, naming the server", () =>
     Effect.gen(function* () {
-      const note = "the MCP server gone, which may have it, did not start"
-      const results = yield* Effect.forEach(doors, ([door, setup]) =>
+      // A remote server that answers every request without a login with 401, so it ends in `needs_auth`.
+      const locked = yield* Effect.acquireRelease(
+        Effect.sync(() => Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) })),
+        (server) => Effect.promise(() => server.stop(true)),
+      )
+      const servers = {
+        gone: { type: "local", command: [process.execPath, "-e", "process.exit(1)"] },
+        [WILD]: { type: "local", command: [process.execPath, "-e", "process.exit(1)"] },
+        locked: { type: "remote", url: `${locked.url.origin}/mcp` },
+      }
+      const note = (server: string) => `the MCP server ${server}, which may have it, did not start`
+      const results = yield* Effect.forEach(doors(servers), ([door, setup]) =>
         Effect.gen(function* () {
           const lines: Line[] = []
           const calls = yield* logged(
@@ -610,21 +623,41 @@ describe("permissions-17: a name an MCP server may have is reported only once ev
             Effect.gen(function* () {
               const s = yield* runner(setup)
               yield* reached(s, "gone", "failed")
+              yield* reached(s, "locked", "needs_auth")
+              yield* reached(s, WILD, "failed")
               const first = yield* decided(s, held)
               const second = yield* decided(s, [bash("rm", "rm -f gone.txt")])
               return { ...first, ...second }
             }),
           ).pipe(Effect.scoped)
-          const noted = (name: string) =>
-            naming(lines, name).map((line) => strings(line).some((text) => text.includes(note)))
-          return [door, { calls, gone: noted("gone_search"), wrte: noted("Wrte") }] as const
+          const noted = (name: string, server: string) =>
+            naming(lines, name).map((line) => strings(line).some((text) => text.includes(note(server))))
+          return [
+            door,
+            {
+              calls,
+              gone: noted("gone_search", "gone"),
+              locked: noted("locked_search", "locked"),
+              wild: naming(lines, "ev_il__search").map((line) => ({
+                noted: strings(line).some((text) => text.includes(note(plain(WILD)))),
+                raw: strings(line).some((text) => CONTROL.test(text)),
+              })),
+              wrte: noted("Wrte", "gone"),
+            },
+          ] as const
         }),
       )
       expect(Object.fromEntries(results)).toEqual(
         Object.fromEntries(
-          doors.map(([door]) => [
+          doors(servers).map(([door]) => [
             door,
-            { calls: { held: "refused", free: "ran", rm: "ran" }, gone: [true], wrte: [false] },
+            {
+              calls: { held: "refused", free: "ran", rm: "ran" },
+              gone: [true],
+              locked: [true],
+              wild: [{ noted: true, raw: false }],
+              wrte: [false],
+            },
           ]),
         ),
       )

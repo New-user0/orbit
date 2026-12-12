@@ -527,15 +527,17 @@ describe("permissions-17: a whole-tool rule decides every call of every register
   // A legacy rule of the whole tool, alone or beside a native rule of another tool, leaves it unasked too. Mutations
   // (`Permission.nativelyNamed`): take a legacy rule as naming the tool: the legacy cell is asked; take a native rule of
   // any tool as naming it: the cell of the legacy rule beside another tool's native rule is asked; leave out the
-  // command's own rule (only a rule of the whole shell): the assignment's rule cell answers `other`.
+  // command's own rule (only a rule of the whole shell): the assignment's rule cell answers `other`; keep the spaces
+  // around the command (`ShellGuard.prepare`): the rule no longer meets the spaced assignment.
   it.live("only a native rule naming its tool asks about a call that puts no question of its own", () =>
     Effect.gen(function* () {
       const execute = (yield* table).rows.find((item) => item.name === "Execute")!
-      const assignment: Row = {
+      const assigning = (command: string): Row => ({
         name: "Bash",
         asks: "Bash",
-        call: () => ({ name: "Bash", input: { command: "x=1", description: "set" } }),
-      }
+        call: () => ({ name: "Bash", input: { command, description: "set" } }),
+      })
+      const assignment = assigning("x=1")
       const decided = (row: Row, permissions: unknown, more: Partial<Setup> = {}) =>
         Effect.scoped(Effect.flatMap(serve(permissions, more), (s) => outcome(s, row)))
       expect({
@@ -549,6 +551,7 @@ describe("permissions-17: a whole-tool rule decides every call of every register
         whole: yield* decided(execute, { ask: ["Execute"] }),
         assignment: yield* decided(assignment, undefined),
         "assignment's rule": yield* decided(assignment, { ask: ["Bash(x=1)"] }),
+        "assignment's rule, spaces around the command": yield* decided(assigning("  x=1 \n"), { ask: ["Bash(x=1)"] }),
         "another command's rule": yield* decided(assignment, { ask: ["Bash(y=2)"] }),
       }).toEqual({
         legacy: "other",
@@ -559,6 +562,7 @@ describe("permissions-17: a whole-tool rule decides every call of every register
         whole: "asked once",
         assignment: "other",
         "assignment's rule": "asked once",
+        "assignment's rule, spaces around the command": "asked once",
         "another command's rule": "other",
       })
     }),
