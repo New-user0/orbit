@@ -84,7 +84,12 @@ export interface Call {
  * request, so the answer that ends a step is not queued with its calls: the model answers any request past the queue
  * with text, and a declined step leaves nothing for the next one.
  */
-export const step = (s: Runner, items: ReadonlyArray<Call>) =>
+export const step = (
+  s: Runner,
+  items: ReadonlyArray<Call>,
+  /** Takes what each shell question offered to save, by its call's ID: undefined for one that offers no "always". */
+  saves?: Map<string, ReadonlyArray<string> | undefined>,
+) =>
   Effect.gen(function* () {
     const before = (yield* s.requests).length
     yield* s.llm.serve(() => done(`done-${before}`))
@@ -97,6 +102,7 @@ export const step = (s: Runner, items: ReadonlyArray<Call>) =>
           requests,
           (request) => {
             asked.add(request.source?.id ?? "")
+            if (request.action === "Bash") saves?.set(request.source?.id ?? "", request.save)
             return s.permission.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.ignore)
           },
           { discard: true },

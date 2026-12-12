@@ -4492,6 +4492,127 @@ empty or not a policy, and organizations whose managed settings turn bypass off.
 change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
 take the run's default. Otherwise nothing.
 
+### A deny or ask written for a session folder's real place decides the files read through another spelling of it
+
+A session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` now
+has a Read or Edit call's place also matched under the folder's real path. A deny or an ask written for where the file
+really is (`C:\work\project\secret.txt`) now refuses or asks for a call that names it from the session's spelling
+(`secret.txt` in `Q:\` or in `C:\work\PROJEC~1`). Before, only the spelling the session started with was matched, so
+such a rule missed the call. An allow is still matched only against the place as named.
+
+**Affects:** people who start Orbit in a folder through `subst`, a junction, a link or a short name and write rules for
+the real path.
+
+**What to do:** Nothing.
+
+### A shell command that names a share, a device or a data stream is refused
+
+On Windows a shell command that opens as a file a word naming a network share (`\\server\share\x`,
+`//server/share/x`, `\\?\UNC\…`), a device (`\\.\pipe\x`, `\\?\Volume{…}\x`) or a data stream (`x::$DATA`,
+`notes.txt:s`), such as `cat '//server/share/x'`, is now refused before it runs, with the same message the file tools
+give for such a path. Before, the command was asked about, or ran where a rule allowed it, and a word such as
+`//localhost/C$/…` read a file that a Read deny covered. A `\\?\` or `\\.\` prefix before a drive path (`\\?\C:\x`) is
+now read as that drive path, so the Read and Edit rules for it decide the word. A word that the program may read as
+text rather than open, such as the pattern in `grep -rn '//TODO' src` or the revision in `git diff main:a.ts`, is asked
+about as before and not refused. So is a share or device that only the raw text of a command names, where the command
+cannot be read word by word.
+
+**Affects:** Windows users whose shell commands name shares, devices or data streams.
+
+**What to do:** Use the local drive path, or map the share to a drive letter, which is an ordinary path to the rules.
+
+### A shell word that climbs with `..` after a link is checked both ways
+
+A path in a shell command that climbs with `..`, such as `cat lnk/../secret.txt`, is now checked at two places: by its
+name, where `..` drops the part before it (`secret.txt` beside `lnk`), and where the system opens it, with the link
+followed before the `..` is applied (`secret.txt` beside the folder `lnk` leads to). The stricter answer wins: a deny
+at either place refuses the command, and a place outside the project at either place is asked about. This holds on
+Linux, macOS and Windows, in bash, Git Bash and PowerShell. Before, Linux and macOS checked only one of the two places
+for most words, and Windows checked the name only, although Git Bash follows a junction or link before a `..`, so
+`cat lnk/../secret.txt` there read a file outside the project with no question and past a deny.
+
+The folder a command changes to is tracked both ways too, through `cd`, `cd -P`, `cd -L`, `pushd` and `Set-Location`,
+whatever an earlier `set -P` said. So `cd -P lnk/.. && cat secret.txt`, `set -P; cd lnk/..; cat secret.txt` and
+`cd lnk && cat ../secret.txt` are checked at the file the system opens, and `cd lnk/../.. && ls` at the folder bash
+goes to as well. The folders git starts in after such a change, and a folder named by `git -C`, are probed both ways.
+Each change may double the folders a command can be in, so after more than 64 of them (seven changes or more) a later
+relative path is no longer placed: it is not known where it leads. A command Orbit cannot read (for example while the
+PowerShell parser is still starting, or bash it does not parse) has each of its words checked the same two ways, as a
+file it may read, from the folder it runs in and from every folder it changes to; before, in a trusted project, only the
+folders it changes to were checked. The file tools still open a path by its name, as before.
+
+A script that a command starts (`bash -c`, `sh -c`, `zsh -c`, `dash -c`, `pwsh -c`, `powershell -Command`) now starts in
+the folders of that command, so `cd plain && bash -c 'cat s.txt'`, `pushd plain && bash -c 'cat s.txt'` and
+`Set-Location plain; powershell -Command 'Get-Content s.txt'` are checked at `plain/s.txt`; before, the words of such a
+script were placed from the session folder, and a deny of `plain/s.txt` did not stop them. `builtin cd` and `command cd`
+change folder as `cd` does, a `Set-Location` to `$HOME` or `$env:NAME` moves to the folder it names, and a
+`Set-Location -StackName` alone no longer counts as a move. The words of a script Orbit cannot read, such as
+`cmd /c type s.txt` or a nested script it does not parse, are each checked as a file it may read from the folders that
+script starts in.
+
+Where the folder a word is opened from cannot be told, the command is now asked about as the root of the drive it runs
+on (`C:\` or `/`): a relative word after a folder change Orbit cannot place (`cd "$X"`, `cd -`, `popd`, `Pop-Location`,
+`Set-Location $PWD\x`, `eval cd x`, `Set-Location (Join-Path . x)`), a script handed to a shell that is built as the
+command runs or encoded (`bash -c "$S"`, `pwsh -EncodedCommand`, `pwsh -WorkingDirectory`), and a script Orbit cannot
+read that changes folder itself (`cmd /c "cd x & type y"`). Before, such a command ran with no question. A deny that
+names a file the command still checks refuses it first; an `external_directory` allow of that root, or of every folder,
+lifts the question.
+
+Orbit now places the words of a shell command only in code it models: straight-line code (commands joined by `;`,
+`&&`, `||`, `|` and `&`, whose folder changes it follows in order), a literal script handed to a shell (`bash -c '...'`),
+and a loop, `if`, subshell, substitution or PowerShell block that changes no folder. A command it cannot place is
+decided in this order, the reference's:
+
+1. A deny refuses it, in every mode, bypass included: a deny written for the whole text or for one of its fragments, or
+   a Read or Edit deny of a file one of its words names from any folder the command can reach. Those folders are the
+   folder it starts in and every folder its literal folder changes lead to, in any order and any number of times, both
+   by the name and where the system opens it (a change into a folder that is not there is not followed further). Where
+   they cannot be told (a change whose target is built as the command runs, `find -execdir`, a program named by a
+   variable), a deny meets each relative word as the end of the path it names: a deny of `repo/plain/s.txt` refuses
+   `cd "$X"; cat s.txt` and `cd "$X"; cat plain/s.txt`.
+2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
+3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
+   specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,
+   a saved approval or the managed rules, does not; don't-ask refuses it. A plugin hook's allow answers it, as it
+   answers any question no rule wrote.
+
+A folder outside the project that such a command can change to is asked about as the folder it is; where the folders
+reach the root of the drive (`cd ..` repeated) or cannot be told, the command is asked about as that root. Such commands
+are:
+
+- a folder change inside a loop, a condition, an `if`, a subshell or a substitution (`for i in 1 2; do cat a; cd b;
+  done`, where `cat a` runs from `b` on the second pass, `(cd b && make)`, `if cd b; then ...`);
+- PowerShell input that changes location and also has a script block, loop or function, which may run after the change
+  (`foreach ($i in 1,2) { Get-Content a; Set-Location b }`), and `cd..`, `cd\`, the `$ExecutionContext` location calls;
+- code a command hands on that Orbit does not read: `eval`, `trap`, `source` and `.`, `xargs`, `find -exec`, `-execdir`,
+  `-ok` and `-okdir`, `command bash -c` and `builtin eval`, a shell or an interpreter that reads its script from a pipe,
+  a here-string or a here-document (`echo ... | bash`, `node <<< ...`), a program named by a variable, a wrapper whose
+  options Orbit cannot read (`env -C dir`), `alias`, and in PowerShell dot-sourcing, Invoke-Expression, Invoke-Command,
+  Start-Process, Start-Job, a `.ps1` script, `ForEach-Object -Parallel` and a call whose target is not a name;
+- a folder change whose target cannot be told (`cd "$X"`, `popd`, `Pop-Location`), as above;
+- input the analysis cannot walk (a function, `case`, a brace group, an unknown variable) that holds any folder change or
+  any of that code. Such input that holds neither is placed from the folder it starts in, as before.
+
+Before, Orbit followed some of these in the order of the text, and a word that ran from another folder on a later pass or
+after a deferred change was checked in the wrong place, so a Read deny of the file it opened did not stop it, in any
+mode.
+
+**Affects:** anyone with Read or Edit deny rules, whose agent runs such commands: a deny now refuses them in bypass too.
+Anyone who allows the shell by prefix only (`Bash(git *)`) or by a saved approval of a prefix: such commands now ask
+each time. Under the built-in `* *` allow, an allow of `Bash`, or bypass, they run as before, unless a deny meets them or
+they reach a folder outside the project.
+
+**What to do:** Approve them as they come, allow the exact command, or ask the agent for straight-line commands
+(`cd b && make` instead of `(cd b && make)`).
+
+PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
+place the shell does not open: the stricter answer is kept.
+
+**Affects:** Users with Read or Edit deny rules, or folders outside the project, and links or junctions in their
+projects, on every platform.
+
+**What to do:** Nothing.
+
 ### Rules can be written as `Tool(pattern)` in allow, ask and deny lists
 
 `permissions` in a config document, in `agents.<id>.permissions` and in an agent file's front matter may now be an

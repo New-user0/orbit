@@ -11,6 +11,7 @@ import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { Permission } from "@orbit/core/permission"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
@@ -39,8 +40,10 @@ export interface Setup {
   readonly permissions?: PermissionSchema.Ruleset
   /** The session's agent (`build` when not given). */
   readonly agent?: string
-  /** The folder the session starts in, relative to the root (`repo` when not given). */
+  /** The folder the session starts in, relative to the root or absolute (`repo` when not given). */
   readonly directory?: string
+  /** Orbit's temporary folder, relative to the root (the system's when not given). */
+  readonly tmp?: string
   /** The home folder, relative to the root (`home` when not given). */
   readonly home?: string
   /** The global config folder, relative to the root (`config` when not given). */
@@ -49,6 +52,8 @@ export interface Setup {
   readonly watch?: boolean
   /** More replacements, for the server's services and for each Location's. */
   readonly replace?: LayerNode.Replacements
+  /** The session may select bypass (`select`). */
+  readonly allowBypass?: boolean
 }
 
 /** One server over a new repository, with one top-level session in it. */
@@ -95,6 +100,7 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
               data: path.join(root, "data"),
               state: path.join(root, "state"),
               cache: path.join(root, "cache"),
+              ...(setup.tmp === undefined ? {} : { tmp: path.join(root, setup.tmp) }),
             }),
           ),
           ...(setup.watch ? [Watcher.node.replace(Watcher.testLayer)] : []),
@@ -107,13 +113,14 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     scope,
   )
   const sessions = Context.get(context, Session.Service)
-  const directory = AbsolutePath.make(path.join(root, setup.directory ?? "repo"))
+  const directory = AbsolutePath.make(path.resolve(root, setup.directory ?? "repo"))
   const created = yield* sessions.create({
     location: Location.Ref.make({ directory }),
     // A title, so that no title request reaches the scripted model.
     title: "permissions-3-p2",
     agent: Agent.ID.make(setup.agent ?? "build"),
     ...(setup.permissions === undefined ? {} : { permissions: [...setup.permissions] }),
+    ...(setup.allowBypass ? { allowBypass: true } : {}),
   })
   const sessionID = created.id
   const inLocation = Context.get(context, Instance.Service).provide(created)
@@ -138,6 +145,9 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     directory,
     inLocation,
     permission,
+    /** Selects the session's permission mode, as a client does. */
+    select: (mode: PermissionSchema.Mode) =>
+      inLocation(PermissionMode.Service.use((modes) => modes.select({ sessionID, mode, source: "api" }))),
     /** The server's managed layer, which `Permission` reads the managed rules from. */
     policy: Context.get(context, ManagedPolicy.Service),
     prompt,

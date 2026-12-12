@@ -4519,12 +4519,14 @@ change that touches that surface fixes it or asks.
 
 The program-wide register of every follow-up, these gaps included, with each one's carrier and status, is [follow-ups.md](follow-ups.md).
 
-- **A drive letter mapped to a share is not told from a local drive by an import.** A trusted project's `@Z:/x.md` on a
-  mapped network drive is read, where it was always refused before the outside rule, and an untrusted repository's one is
-  still resolved and statted before `allow` refuses it (9b order). Unmapped `\\server` and `//server` spellings are
-  refused before any disk access. Carried by `permissions-3a` as FU-M3-003; see "A share named before anyone is asked" below.
-  Accepted by the owner until `permissions-3a` (FU-M1-026): the reference treats a drive letter as an ordinary path. A
-  word that a shell builds as it runs stays with `shell-safety-12`.
+- **Decided: a drive letter mapped to a share is an ordinary path.** A trusted project's `@Z:/x.md` on a mapped network
+  drive is read, where it was always refused before the outside rule, and an untrusted repository's one is still resolved
+  and statted before `allow` refuses it (9b order). Unmapped `\\server` and `//server` spellings are refused before any
+  disk access. `permissions-3a` closed FU-M3-003 by decision D9, which follows the reference: a mapped drive, a macOS
+  firmlink and a Linux bind mount are paths of their own, so a deny written for the drive's spelling refuses a read
+  through it and a deny written only for the share does not reach it (`permission/spellings.test.ts`, "permissions-3a
+  test 15"; its bind-mount row needs `mount --bind`, see `docs/known-failures.md`). A word that a shell builds as it runs
+  stays with `shell-safety-12`.
 - **Decided: `model`, a provider and a budget are withheld.** The owner decided on 2026-10-08, choosing "Withhold
   all, now": "Every field that picks a model, provider or budget (top-level model, agent model and steps, side/title
   models, fallback_model, output_token_cap) is withheld in untrusted folders; Orbit uses your own settings until you
@@ -4870,6 +4872,37 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   that is made from the project's folder (`subst Q: <project>`) is anchored too, because the root is the first part
   asked about. An 8.3 short name of the project's folder, or of a folder above it, is expanded to the long name first, and the anchor, not a difference from the long name, says the path is in the project (the review found that the first version decided such a spelling as outside it, because the expansion gave the project's own name). The core table and the `orb acp` table have these rows, and fail on a Windows volume that makes no 8.3 names rather than pass without them. What remains: a path that goes through a link that is not in the project and that leads into it by a
   route this walk cannot read (a mapped network drive); a word of a command that a shell builds as it runs.
+  `permissions-3a` part 2 closed three more spellings, pinned by `permission/spellings.test.ts` (and the slices of its
+  spelling table, `spellings-part2.test.ts` to `spellings-part4.test.ts`) through the runner:
+  a session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` has
+  each file tool's place also decided under the folder's real spelling, as a lead that a deny or an ask meets and an
+  allow does not ("permissions-3a test 12", FU-M3-058; `FSUtil.Service.resolve` now gives long names, FU-M3-125); a
+  shell word that climbs with `..` after a link is placed both by its name and where the system opens it, the link
+  followed first, on every platform and in every shell (`FileAccess.opens`, "a link followed by ..", FU-M3-325;
+  `permission/shell-climb.test.ts`). Orbit places words only in code it models, a list: straight-line code (commands
+  joined by `;`, `&&`, `||`, `|` and `&`), whose folder changes it follows in order and both ways, by every spelling of a
+  change (`builtin cd`, `command cd`, FU-M3-237), with a literal script a shell is given (`bash -c`, `sh -c`,
+  `powershell -Command`) starting in the folders of the command that starts it; and a loop, `if`, subshell, substitution
+  or PowerShell block that changes no folder, whose words all run from where it starts. Anything else cannot be placed: a
+  folder change inside a loop, condition, `if`, subshell or substitution, a PowerShell block in input that changes
+  location, a change whose target cannot be told (`cd "$X"`, `popd`), code a command hands on unread (`eval`, `trap`,
+  `source`, `xargs`, `find -exec` and `-execdir`, `command bash -c`, a shell or interpreter fed from input, PowerShell's
+  dot-source, Invoke-Expression and script files), and input the analysis cannot walk that holds a folder change or such
+  code. Such a command (`ShellGuard`'s `unplaced`; FU-M3-236) is decided in the owner's order of 14 Oct: a deny of its
+  text or a fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder
+  it starts in closed under its literal folder changes, both ways, up to 64 folders), refuses it in every mode, and
+  where those folders cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`); then
+  a rule for its whole text decides; otherwise it asks with no "always", which bypass and an allow of the shell with no
+  specifier lift and a prefix allow does not. A folder outside the project it can change to is asked about, and the
+  root of the drive where its folders reach it or cannot be told (`shell-guard.test.ts`, "cannot place a word in a
+  construct whose order or folder it does not model" and "a generated program is placed rightly or not at all";
+  `shell-climb.test.ts`, "a script a command starts, and every folder change" and "what lifts a command Orbit cannot
+  place"; `permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed" and "a word whose
+  folder cannot be told meets a deny as a trailing path");
+  and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
+  disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
+  S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
+  ("permissions-3a test 14", FU-M3-335).
 - **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23` and
   `permissions-3`).** A place a link leads to is decided without Orbit's own allows (`Agent.folders`). They are marked
   where they are made, and `Permission` leaves out the marked rules instead of comparing values, so a rule of the

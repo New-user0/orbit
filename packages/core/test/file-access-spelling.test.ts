@@ -24,6 +24,57 @@ import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
+/**
+ * The recorded calls (`method path`) other than `readLink` that name `link` or a path below it: any of them follows the
+ * link and opens the share it leads to.
+ */
+const callsPast = (calls: readonly string[], link: string) => {
+  const at = comparable(link)
+  return calls.filter((call) => {
+    const [method, ...rest] = call.split(" ")
+    const file = comparable(rest.join(" "))
+    return method !== "readLink" && (file === at || file.startsWith(at + path.sep))
+  })
+}
+
+// One form for every spelling Windows opens as the same path: no `\\?\` or `\\.\` prefix, `\` between the parts, and
+// one case.
+const comparable = (file: string) =>
+  (process.platform === "win32" ? file.replace(/^[\\/]{2}[?.][\\/]/, "").replaceAll("/", "\\") : file).toLowerCase()
+
+// permissions-3a test 17 (FU-M3-002): the filter above finds a call that names the link in any spelling the file
+// system takes for it: either separator, any case, a `\\?\` or `\\.\` prefix and a trailing separator, so a call that
+// spells the link another way cannot slip past the "only readLink" assertions. `readLink` itself and a sibling whose
+// name only starts with the link's are not found. On the base it compared the lower-case, backslash form only.
+// Mutation: filter on the lower-case backslash form only; a forward-slash row must fail.
+describe("callsPast", () => {
+  const link = process.platform === "win32" ? "C:\\work\\project\\shared0" : "/work/project/shared0"
+  const windowsOnly = process.platform === "win32"
+  const rows: ReadonlyArray<readonly [string, boolean]> = [
+    [`stat ${link}`, true],
+    [`stat ${link}${path.sep}a.txt`, true],
+    [`readLink ${link}`, false],
+    [`stat ${link}x${path.sep}a.txt`, false],
+    [`stat ${link}${path.sep}`, true],
+    ...(windowsOnly
+      ? ([
+          [`stat ${link.toUpperCase()}`, true],
+          [`stat ${link.replaceAll("\\", "/")}`, true],
+          [`stat ${link.replaceAll("\\", "/")}/a.txt`, true],
+          [`readDirectory ${link.replaceAll("\\", "/").toUpperCase()}/sub`, true],
+          [`stat \\\\?\\${link}\\a.txt`, true],
+          [`stat \\\\.\\${link}`, true],
+          [`stat //?/${link.replaceAll("\\", "/")}`, true],
+          [`stat ${link.replace("\\project", "/project")}\\a.txt`, true],
+        ] as const)
+      : []),
+  ]
+  for (const [call, found] of rows)
+    it.effect(`${found ? "finds" : "leaves"} ${JSON.stringify(call)}`, () =>
+      Effect.sync(() => expect(callsPast([call], link)).toEqual(found ? [call] : [])),
+    )
+})
+
 const provideProject = (directory: string, trusted: boolean, recorded?: ReturnType<typeof recordedFileSystem>) =>
   Effect.provide(
     AppNodeBuilder.build(LayerNode.group([FileAccess.node, Location.node, ProjectTrust.node]), [
@@ -269,15 +320,10 @@ describe("FileAccess for another spelling of the project's folder", () => {
             expect([link.name, sharesTouched(recorded.touched)]).toEqual([link.name, []])
             // A call on the link's own path follows the link and opens the share, which `sharesTouched` cannot see
             // (its path is a drive path), so only `readLink` may name the link or a path below it.
-            const at = path.join(project, `shared${index}`).toLowerCase()
-            expect([
+            expect([link.name, callsPast(recorded.calls, path.join(project, `shared${index}`))]).toEqual([
               link.name,
-              recorded.calls.filter((call) => {
-                const [method, ...rest] = call.split(" ")
-                const file = rest.join(" ").toLowerCase()
-                return method !== "readLink" && (file === at || file.startsWith(at + path.sep))
-              }),
-            ]).toEqual([link.name, []])
+              [],
+            ])
           }
         }).pipe(provideProject(project, false, recorded))
       }),
@@ -309,14 +355,7 @@ describe("FileAccess for another spelling of the project's folder", () => {
           expect(failure).toMatchObject({ code: "file.spelling" })
           expect(sharesTouched(recorded.touched)).toEqual([])
           // Only `readLink` may name the link or a path below it: any other call follows it and opens the share.
-          const at = path.join(project, "shared").toLowerCase()
-          expect(
-            recorded.calls.filter((call) => {
-              const [method, ...rest] = call.split(" ")
-              const file = rest.join(" ").toLowerCase()
-              return method !== "readLink" && (file === at || file.startsWith(at + path.sep))
-            }),
-          ).toEqual([])
+          expect(callsPast(recorded.calls, path.join(project, "shared"))).toEqual([])
         }).pipe(provideProject(project, false, recorded))
         // The owner trusted the folder: its link is followed as the reference follows one, but a share is asked about
         // before anything is opened, as a folder outside the project is, and the place is not read to draw the question.

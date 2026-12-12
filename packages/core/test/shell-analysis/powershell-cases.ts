@@ -49,6 +49,7 @@ export const readOnly = [
   "findstr /D:sub foo C:\\x\\f",
   "findstr /D:sub foo \\x\\f",
   "findstr /D:sub foo C:x",
+  "findstr /D:lnk foo ..\\leak",
 ]
 
 export const notReadOnly = [

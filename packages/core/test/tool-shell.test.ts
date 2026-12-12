@@ -4373,8 +4373,12 @@ describe("ShellTool guard", () => {
             const saved = yield* PermissionSaved.Service
             const location = yield* Location.Service
             yield* saved.add({ projectID: location.project.id, action: "Bash", resources: ["printf *", "echo *"] })
+            // The words of input that cannot be analysed are placed (permissions-3a re-plan round 3), so `~` may ask about
+            // the home folder first; folders are allowed here, so the shell question is the one judged.
+            yield* permissions([{ action: "external_directory", resource: "*", effect: "allow" }])
             const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["reject"])
             expect(result.requests).toHaveLength(1)
+            expect(result.requests[0]?.action).toBe("Bash")
             expect(result.requests[0]?.save).toBeUndefined()
             expectDeclined(result.exit)
           }),
@@ -4763,13 +4767,25 @@ describe("ShellTool guard (PowerShell)", () => {
 
   // A misread that drops the folder must not drop the one after it (class 3/4/8): the raw reading is the text as written,
   // so a trailing backslash does not join the next line, and a block comment between the cmdlet and its folder is blanks.
+  // The words of unreadable input are placed from every folder it changes to (permissions-3a re-plan round 3), so
+  // `outside\s`, which `Remove-Item` takes from `..\`, asks about `outside` beside the folder above. Its changes are
+  // closed under repetition (the coordinator's decision of 12 Dec after review round 6 of permissions-3a-p2), so `..\`
+  // reaches the root of the drive, which is asked about too.
   for (const opener of ["Write-Output x<#", "$h = @'\nit's <#\n'@"])
     for (const [name, line, folder] of [
-      ["a trailing backslash", "Set-Location ..\\\nRemove-Item outside\\s", (fixture: { active: string }) => path.dirname(fixture.active)],
+      [
+        "a trailing backslash",
+        "Set-Location ..\\\nRemove-Item outside\\s",
+        (fixture: { active: string; outside: string }) => [
+          path.dirname(fixture.active),
+          fixture.outside,
+          path.parse(fixture.active).root,
+        ],
+      ],
       [
         "a block comment before the folder",
         "Set-Location <# c #> ../outside\nRemove-Item s",
-        (fixture: { outside: string }) => fixture.outside,
+        (fixture: { active: string; outside: string }) => [fixture.outside],
       ],
     ] as const)
       test(
@@ -4784,7 +4800,9 @@ describe("ShellTool guard (PowerShell)", () => {
               expect(result.requests).toHaveLength(1)
               expect(result.requests[0]).toMatchObject({
                 action: "external_directory",
-                resources: [path.join(folder(fixture as { active: string; outside: string }), "*").replaceAll("\\", "/")],
+                resources: folder(fixture as { active: string; outside: string }).map((item) =>
+                  path.join(item, "*").replaceAll("\\", "/"),
+                ),
               })
               expectDeclined(result.exit)
               expect(yield* absent(path.join(fixture.outside, "s"))).toBe(false)

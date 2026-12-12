@@ -590,3 +590,278 @@ describe("permissions-7-p1: a hook's allow", () => {
     }),
   )
 })
+
+// permissions-3a-p2, the coordinator's correction of 12 Dec (the owner's rule of 14 Oct, restated after the round-5
+// redesign and again after review round 6): a shell command whose words ShellGuard cannot place
+// (`AssertInput.unplaced`) is decided in this order. A deny of the whole text or of a fragment denies; a rule for the
+// whole text exactly decides; otherwise it asks with no "always", and bypass and an allow of the whole tool (no
+// specifier) lift that ask, while a prefix allow, in any list, does not. The placed request beside it is the control.
+describe("permissions-3a-p2: what lifts a shell command whose words cannot be placed", () => {
+  const whole = "for i in 1 2; do cat s; cd sub; done"
+  const shell = (unplaced: boolean, save: string[] = ["for *"]): Permission.AssertInput => ({
+    id: Permission.ID.create(),
+    sessionID,
+    action: "Bash",
+    resources: [whole, "cat s", "cd sub"],
+    save,
+    traits,
+    ...(unplaced ? { unplaced: true } : {}),
+  })
+  const bash = (resource: string, effect: Permission.Rule["effect"] = "allow"): Permission.Rule => ({
+    action: "Bash",
+    resource,
+    effect,
+  })
+  // The same rules in the native syntax (permissions-17), as a config document's loader writes them.
+  const native = (resource: string): Permission.Rule => ({
+    action: "Bash",
+    resource,
+    effect: "allow",
+    origin: { source: "config", scope: "project", syntax: "native" },
+  })
+  // A prefix allow of every part: it allows the placed request.
+  const prefixes = [bash("for *"), bash("cat *"), bash("cd *")]
+  const modes = ["default", "accept-edits", "plan", "auto", "bypass", "dont-ask"] as const
+  const lifted = { default: "allow", "accept-edits": "allow", plan: "allow", auto: "allow", bypass: "allow", "dont-ask": "allow" }
+  const asked = { default: "ask", "accept-edits": "ask", plan: "ask", auto: "ask", bypass: "allow", "dont-ask": "deny" }
+  const each = Effect.fnUntraced(function* () {
+    const decided: Record<string, unknown> = {}
+    for (const mode of modes) {
+      state.mode = mode
+      decided[mode] = yield* decide(shell(true))
+    }
+    state.mode = "default"
+    return { unplaced: decided, placed: yield* decide(shell(false)) }
+  })
+
+  // Mutations: `placeable` that keeps a prefix allow (the prefix row reads allow in every mode); the ask made
+  // bypass-immune again (`ruled` asks for every unplaced request: the bypass column reads ask); `exactly` that keeps every
+  // resource (the exact rows ask); `exact` that reads a native rule as a legacy one (the native whole-text row asks) or
+  // that takes a native pattern for an exact rule (the native pattern row is lifted).
+  it.effect("bypass and an allow of the whole tool lift its question, and a prefix allow does not", () =>
+    Effect.gen(function* () {
+      const rows: Record<string, Permission.Ruleset> = {
+        "no allow": [],
+        "Bash with no specifier": [bash("*")],
+        "the built-in allow of every tool": [{ action: "*", resource: "*", effect: "allow" }],
+        "a prefix allow of every part": prefixes,
+        "the whole text exactly": [bash(whole)],
+        "the whole text exactly, after an ask of every command": [bash("*", "ask"), bash(whole)],
+        "a native rule of the whole text": [native(whole)],
+        "a native prefix of every part": [native("for:*"), native("cat:*"), native("cd:*")],
+        "a native pattern of the whole text": [native("for i in 1 2; do cat s; cd *")],
+      }
+      const decided: Record<string, unknown> = {}
+      for (const [name, rules] of Object.entries(rows)) {
+        yield* setup(rules)
+        decided[name] = yield* each()
+      }
+      expect(decided).toEqual({
+        "no allow": { unplaced: asked, placed: "ask" },
+        "Bash with no specifier": { unplaced: lifted, placed: "allow" },
+        "the built-in allow of every tool": { unplaced: lifted, placed: "allow" },
+        "a prefix allow of every part": { unplaced: asked, placed: "allow" },
+        "the whole text exactly": { unplaced: lifted, placed: "ask" },
+        "the whole text exactly, after an ask of every command": { unplaced: lifted, placed: "ask" },
+        "a native rule of the whole text": { unplaced: lifted, placed: "ask" },
+        "a native prefix of every part": { unplaced: asked, placed: "allow" },
+        "a native pattern of the whole text": { unplaced: asked, placed: "ask" },
+      })
+      // `check` names the stage: the question nobody wrote, not a written ask.
+      state.mode = "default"
+      yield* setup(prefixes)
+      const permission = yield* Permission.Service
+      expect(yield* permission.check(shell(true))).toMatchObject({ effect: "ask", stage: "default" })
+    }),
+  )
+
+  // A native rule names a star in the text as `\*`: that rule is the whole text exactly, while the same text with a bare
+  // `*` is a pattern, which may name other commands too. Mutations: `exact` that compares a native rule's text as a
+  // legacy one (the first row asks); `exact` without the wildcard check (the second row is lifted).
+  it.effect("a native rule of the whole text decides it, and a native pattern does not", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const starred = "for f in *; do cat $f; cd sub; done"
+      const request = { ...shell(true), resources: [starred, "cat $f", "cd sub"] }
+      const decided: Record<string, unknown> = {}
+      for (const [name, rules] of Object.entries({
+        exact: [native("for f in \\*; do cat $f; cd sub; done")],
+        pattern: [native(starred)],
+      })) {
+        yield* setup(rules)
+        decided[name] = yield* decide(request)
+      }
+      expect(decided).toEqual({ exact: "allow", pattern: "ask" })
+    }),
+  )
+
+  // A saved grant is a rule of the person's: one of the whole text decides it, a prefix grant does not. Mutation:
+  // `placeable` that keeps a saved prefix grant (the first row reads allow).
+  it.effect("a saved grant decides it only when it is the whole text exactly", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "Bash", resources: ["for *", "cat *", "cd *"] })
+      const prefix = { unplaced: yield* decide(shell(true)), placed: yield* decide(shell(false)) }
+      yield* saved.add({ projectID: Project.ID.global, action: "Bash", resources: [whole] })
+      expect({ prefix, exact: yield* decide(shell(true)) }).toEqual({
+        prefix: { unplaced: "ask", placed: "allow" },
+        exact: "allow",
+      })
+    }),
+  )
+
+  // The managed layer is held to the same order: a managed allow of the whole tool lifts the question, a managed prefix
+  // allow does not. Mutation: `managedRule` without `placeable` (the prefix row reads allow).
+  it.effect("a managed allow lifts it only when it is the whole tool's or the whole text's", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([])
+      const policy = yield* ManagedPolicy.Service
+      yield* policy.set("file", { statements: [], rules: prefixes })
+      const prefix = { unplaced: yield* decide(shell(true)), placed: yield* decide(shell(false)) }
+      yield* policy.set("file", { statements: [], rules: [bash("*")] })
+      const tool = yield* decide(shell(true))
+      yield* policy.set("file", { statements: [], rules: [bash(whole)] })
+      const exact = yield* decide(shell(true))
+      yield* policy.set("file", { statements: [], rules: [] })
+      expect({ prefix, tool, exact }).toEqual({ prefix: { unplaced: "ask", placed: "allow" }, tool: "allow", exact: "allow" })
+    }),
+  )
+
+  // A plugin hook's allow answers the question nobody wrote, as it answers any such question.
+  it.effect("a plugin hook's allow answers it", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([])
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          event.effect = "allow"
+        }),
+      )
+      expect(yield* decide(shell(true))).toBe("allow")
+    }),
+  )
+
+  // A deny of any of its resources (the whole text or a fragment) refuses it before anything is asked, in bypass and
+  // under an allow of the whole tool. Mutation: the floor after the exact rule (`exactly` before the floor: the exact
+  // allow of the whole text lifts the fragment's deny).
+  it.effect("is refused by a deny of the whole text or of a fragment, in bypass too", () =>
+    Effect.gen(function* () {
+      state.mode = "bypass"
+      const decided: Record<string, unknown> = {}
+      for (const [name, rules] of Object.entries({
+        fragment: [bash("*"), bash("cat s", "deny")],
+        whole: [bash("*"), bash(whole, "deny")],
+        "fragment, with the whole text allowed exactly": [bash("cat *", "deny"), bash(whole)],
+      })) {
+        yield* setup(rules)
+        decided[name] = yield* decide(shell(true))
+      }
+      expect(decided).toEqual({ fragment: "deny", whole: "deny", "fragment, with the whole text allowed exactly": "deny" })
+    }),
+  )
+
+  // Its question offers no "always", and an "always" given to another question for a prefix does not settle it.
+  // Mutations: `request` that keeps the save of an unplaced request (it offers one); `asked` that drops `unplaced` from a
+  // pending question (the prefix grant settles it).
+  it.effect("offers no always and is not settled by another question's prefix always", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([])
+      const permission = yield* Permission.Service
+      const held = yield* permission.ask(shell(true))
+      const placed = yield* permission.ask(shell(false))
+      const other = yield* permission.ask({ ...shell(false), resources: ["for x"], save: ["for *", "cat *", "cd *"] })
+      expect([held.effect, placed.effect, other.effect]).toEqual(["ask", "ask", "ask"])
+      expect({ held: (yield* permission.get(held.id))?.save, placed: (yield* permission.get(placed.id))?.save }).toEqual({
+        held: undefined,
+        placed: ["for *"],
+      })
+      yield* permission.reply({ requestID: other.id, reply: "always" })
+      expect((yield* permission.list()).map((request) => request.id)).toEqual([held.id])
+      yield* permission.reply({ requestID: held.id, reply: "reject" })
+    }),
+  )
+})
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec after review round 6: a relative word of a shell command whose
+// folder cannot be told (`AssertInput.trailing`) meets a deny as a trailing path, whatever syntax and anchor the deny
+// has. Mutations: `trailed` not called (every `trailing` row reads false); `deniedPlace` without the native anchors (the
+// native rows read false).
+describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as a trailing path", () => {
+  const probe = (action: string, resources: string[], trailing = true): Permission.AssertInput => ({
+    id: Permission.ID.create(),
+    sessionID,
+    action,
+    resources,
+    probe: true,
+    traits,
+    ...(trailing ? { trailing: true } : {}),
+  })
+  const slashed = (place: string) => place.replaceAll("\\", "/")
+  const rooted = (place: string) => {
+    const posix = slashed(place)
+    const drive = /^([A-Za-z]):\//.exec(posix)
+    return drive ? `//${drive[1]!.toLowerCase()}/${posix.slice(3)}` : `/${posix}`
+  }
+  // A project document of another folder, so a `/x` rule is anchored there and not at the session folder.
+  const document = path.join(root, "orbit-mode-working-other", "orbit.json")
+  const native = (resource: string, action = "Read"): Permission.Rule => ({
+    action,
+    resource,
+    effect: "deny",
+    origin: { source: "config", scope: "project", document, syntax: "native" },
+  })
+  const secret = path.join(root, "elsewhere", "plain", "s.txt")
+
+  it.effect("a deny of any syntax and anchor meets the word's last parts", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const permission = yield* Permission.Service
+      const rows: ReadonlyArray<readonly [string, Permission.Ruleset, Permission.AssertInput]> = [
+        ["an absolute deny, the file's name", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", ["s.txt"])],
+        ["an absolute deny, the folder and name", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", ["./plain/s.txt"])],
+        ["an absolute deny, a word after `..`", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", ["../plain/s.txt"])],
+        ["an absolute deny, another file", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", ["other.txt"])],
+        ["an absolute deny, placed from the session folder", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", ["s.txt"], false)],
+        ["a relative deny", [{ action: "Read", resource: "elsewhere/plain/s.txt", effect: "deny" }], probe("Read", ["s.txt"])],
+        ["a deny from home", [{ action: "Read", resource: "~/plain/s.txt", effect: "deny" }], probe("Read", ["plain/s.txt"])],
+        ["a native deny from the root", [native(rooted(secret))], probe("Read", ["s.txt"])],
+        ["a native literal", [native(`=${rooted(secret).slice(1)}`)], probe("Read", ["plain/s.txt"])],
+        ["a native deny of the project's folder", [native("/plain/s.txt")], probe("Read", ["s.txt"])],
+        ["a native deny anywhere", [native("**/.env")], probe("Read", [".env"])],
+        ["a native deny below a folder", [native("secret/**")], probe("Read", ["a.txt"])],
+        ["a native deny from home", [native("~/plain/s.txt")], probe("Read", ["s.txt"])],
+        ["an Edit deny, an Edit word", [native(rooted(secret), "Edit")], probe("Edit", ["s.txt"])],
+        ["an Edit deny, a Read word", [native(rooted(secret), "Edit")], probe("Read", ["s.txt"])],
+        ["a `!` rule names no place", [native(`!${rooted(secret)}`)], probe("Read", ["s.txt"])],
+      ]
+      const decided: Record<string, boolean> = {}
+      for (const [name, rules, input] of rows) {
+        yield* setup(rules)
+        decided[name] = yield* permission.denied(input)
+      }
+      expect(decided).toEqual({
+        "an absolute deny, the file's name": true,
+        "an absolute deny, the folder and name": true,
+        "an absolute deny, a word after `..`": true,
+        "an absolute deny, another file": false,
+        "an absolute deny, placed from the session folder": false,
+        "a relative deny": true,
+        "a deny from home": true,
+        "a native deny from the root": true,
+        "a native literal": true,
+        "a native deny of the project's folder": true,
+        "a native deny anywhere": true,
+        "a native deny below a folder": true,
+        "a native deny from home": true,
+        "an Edit deny, an Edit word": true,
+        "an Edit deny, a Read word": false,
+        "a `!` rule names no place": false,
+      })
+    }),
+  )
+})

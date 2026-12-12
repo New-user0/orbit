@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { ShellPaths } from "../../src/shell/paths"
 import { CMDLETS, type Entry } from "../../src/shell/paths-table"
-import { bash, linux, powershell, pwsh, pwshLinux, windows } from "./helper"
+import { bash, linux, nest, powershell, pwsh, pwshLinux, windows } from "./helper"
 import { pathCases } from "./path-cases"
 import win51 from "./cmdlets-win51.json"
 import linux7 from "./cmdlets-linux7.json"
@@ -239,7 +239,7 @@ describe("forms and flags", () => {
     ["rm '\\\\srv\\share\\x'", windows(), ["remove \\\\srv\\share\\x [share]"]],
     ["rm '//srv/share/x'", windows(), ["remove //srv/share/x [share]"]],
     ["rm '\\\\10.255.255.1\\s'", windows(), ["remove \\\\10.255.255.1\\s [share]"]],
-    ["rm '\\\\?\\C:\\x'", windows(), ["remove \\\\?\\C:\\x [device,share]"]],
+    ["rm '\\\\?\\C:\\x'", windows(), ["remove C:\\x"]],
     ["rm 'f.txt:s'", windows(), ["remove C:\\work\\f.txt:s [stream]"]],
     ["rm 'f::$DATA'", windows(), ["remove f::$DATA [expansion,stream,drive-relative] (dynamic)"]],
     ["rm 'PROGRA~1/x'", windows(), ["remove C:\\work\\PROGRA~1\\x [short-name]"]],
@@ -266,10 +266,104 @@ describe("forms and flags", () => {
   })
 
   test("a share or a device has no candidate place, so the guard never touches the disk for it", () => {
-    for (const text of ["rm '\\\\srv\\share\\x'", "rm '//srv/share/x'", "rm '\\\\?\\C:\\x'", "rm '\\\\.\\pipe\\x'"]) {
+    for (const text of ["rm '\\\\srv\\share\\x'", "rm '//srv/share/x'", "rm '\\\\?\\UNC\\srv\\s\\x'", "rm '\\\\.\\pipe\\x'"]) {
       const item = bash(text, windows()).paths.files[0]
       expect(item.candidates).toEqual([])
       expect(item.flags.some((flag) => flag === "share" || flag === "device")).toBe(true)
+    }
+  })
+
+  // permissions-3a (S31 to S36): a `\\?\` or `\\.\` prefix before a drive path names the path on the local disk, so a
+  // deny written for the path meets the word. Mutation: keep the device flag for it; these rows fail.
+  test("a device prefix before a drive path is placed as the path", () => {
+    for (const text of ["rm '\\\\?\\C:\\x'", "rm '\\\\.\\C:\\x'", "rm '//?/C:/x'"]) {
+      const item = bash(text, windows()).paths.files[0]
+      expect([text, item.candidates, item.flags]).toEqual([text, ["C:\\x"], []])
+    }
+  })
+
+  // permissions-3a (classes 4 and 6): a bare `\\.\C:` or `\\?\C:`, with no path after the drive's colon, is the raw
+  // volume, a device, not the drive-relative folder `C:`. Mutation: let the drive prefix end at the colon
+  // (`(?:[\\/]|$)`); these rows are placed as the drive and lose the device flag.
+  test("a device prefix before a bare drive is the volume device", () => {
+    for (const text of ["cat '\\\\.\\C:'", "cat '\\\\?\\C:'", "cat '//./C:'", "cat '//?/C:'"]) {
+      const item = bash(text, windows()).paths.files[0]
+      expect([text, item.candidates, item.flags.includes("device")]).toEqual([text, [], true])
+    }
+  })
+
+  // permissions-3a (coordinator decision of 11 Dec, after review round 3; classes 3 and 4): every word is placed both
+  // ways, on every platform and in every shell. The candidates apply `..` to the name; each spelling of the word from a
+  // folder the shell may be in that climbs with `..` is kept as written (`climbs`), for the guard to place where the
+  // system opens it. A folder change keeps both views whatever its options say (`cd -P`, `set -P`, `cd -L`), and a
+  // `cd` the read-only check refuses still reports its target. The analysis is pure, so the Windows rows run everywhere.
+  // Mutations: drop the climbs on Windows or in PowerShell (the win32 and PowerShell rows lose them); keep only the
+  // working folder's spelling (`state.trails` not extended by a change: the rows after a `cd` lose `lnk/`); do not record
+  // a refused `cd`'s target (the `cd -P` rows lose their first entry); apply `..` in `expandHome` or fd's join (the `~/`
+  // and fd rows lose their climb).
+  test("every word that climbs keeps its spelling from each folder the shell may be in", () => {
+    type Row = [string, ReturnType<typeof linux>, (string | string[])[][]]
+    const placed = (result: ReturnType<typeof bash>) =>
+      result.paths.files.map((item) => [item.spelled, item.candidates, (item.climbs ?? []).map((climb) => climb.path)])
+    const rows: Row[] = [
+      ["cat lnk/../x", linux(), [["lnk/../x", ["/work/x"], ["lnk/../x"]]]],
+      ["cat lnk/../x", windows(), [["lnk/../x", ["C:\\work\\x"], ["lnk/../x"]]]],
+      ["cat lnk/x", linux(), [["lnk/x", ["/work/lnk/x"], []]]],
+      ["cat lnk/x", windows(), [["lnk/x", ["C:\\work\\lnk\\x"], []]]],
+      ["cat ~/a/../x", linux(), [["/home/u/a/../x", ["/home/u/x"], ["/home/u/a/../x"]]]],
+      ["cat ~/a/../x", windows(), [["C:\\Users\\u\\a/../x", ["C:\\Users\\u\\x"], ["C:\\Users\\u\\a/../x"]]]],
+      ...[linux(), windows()].flatMap((ctx): Row[] => {
+        const work = ctx.cwd
+        const at = (name: string) => ctx.path.join(work, name)
+        return [
+          ["cd -P lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["set -P; cd lnk/..; cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["cd lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["pushd lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["cd lnk && cat ../x", ctx, [["lnk", [at("lnk")], []], ["../x", [ctx.path.join(ctx.path.dirname(work), "x"), at("x")], ["../x", "lnk/../x"]]]],
+          ["cd -P lnk/.. && echo x > notes", ctx, [["lnk/..", [work], ["lnk/.."]], ["notes", [at("notes")], ["lnk/../notes"]]]],
+          // An absolute word stands alone after a change.
+          ["cd lnk/.. && cat /abs/x", ctx, [["lnk/..", [work], ["lnk/.."]], ["/abs/x", [ctx.path.resolve(work, "/abs/x")], []]]],
+        ]
+      }),
+      ["fd --base-directory lnk x ../leak", linux(), [["lnk", ["/work/lnk"], []], ["lnk/../leak", ["/work/leak"], ["lnk/../leak"]]]],
+      ["fd --base-directory lnk x ../leak", windows(), [["lnk", ["C:\\work\\lnk"], []], ["lnk\\../leak", ["C:\\work\\leak"], ["lnk\\../leak"]]]],
+      // A base spelled with a trailing separator is joined with one, so a base at the root stays the root and is not read
+      // as a share (`/\..`). Mutation: keep the base's trailing separator in `joined` (the root row becomes a share).
+      ["fd --base-directory lnk/ x ../leak", linux(), [["lnk/", ["/work/lnk"], []], ["lnk/../leak", ["/work/leak"], ["lnk/../leak"]]]],
+      ["fd --base-directory lnk/ x ../leak", windows(), [["lnk/", ["C:\\work\\lnk"], []], ["lnk\\../leak", ["C:\\work\\leak"], ["lnk\\../leak"]]]],
+      ["fd --base-directory / x ../leak", windows(), [["/", ["C:\\"], []], ["\\../leak", ["C:\\leak"], ["\\../leak"]]]],
+      // A share word is judged by its spelling alone, so it has no climb for the guard to place on the disk (class 6).
+      // Mutation: give a closed word its trails.
+      ["grep x '\\\\host\\share\\..\\y'", windows(), [["x", ["C:\\work\\x"], []], ["\\\\host\\share\\..\\y", [], []]]],
+    ]
+    for (const [text, ctx, expected] of rows) expect([text, ctx.platform, placed(bash(text, ctx))]).toEqual([text, ctx.platform, expected])
+    // PowerShell, on Windows and on Linux, the same.
+    expect(placed(powershell("Remove-Item a\\..\\..\\x", pwsh()))).toEqual([["a\\..\\..\\x", ["C:\\x"], ["a\\..\\..\\x"]]])
+    expect(placed(powershell("Remove-Item a\\..\\..\\x", pwshLinux()))).toEqual([["a/../../x", ["/x"], ["a/../../x"]]])
+    // findstr joins each /D: folder onto a relative file and keeps its `..`. Mutation: join them with `path.join` (the
+    // joined word loses its climb).
+    expect(placed(powershell("findstr /D:lnk foo ..\\leak", pwsh()))).toEqual([
+      ["lnk", ["C:\\work\\lnk"], []],
+      ["..\\leak", ["C:\\leak"], ["..\\leak"]],
+      ["lnk\\..\\leak", ["C:\\work\\leak"], ["lnk\\..\\leak"]],
+    ])
+  })
+
+  // Each folder change can double the folders the shell may be in (it keeps the old one, as the change may fail), by name
+  // and as spelled. Unbounded, the work doubles with each change (16 changes took 20 s on Windows). Past 64 folders a
+  // later relative word cannot be placed, and is asked about; six changes still fit. Mutation: drop the bound in `move`
+  // (the seventh and twelfth changes' word is literal). Twelve changes stay quick unbounded, so the mutation cannot hang
+  // the test runner.
+  test("the folders the shell may be in are bounded", () => {
+    const last = (changes: number, target: (index: number) => string) => {
+      const item = bash(`${Array.from({ length: changes }, (_, index) => `cd ${target(index)}`).join("; ")}; cat x`).paths.files.at(-1)
+      return [item?.form, item?.flags.includes("directory") ?? false]
+    }
+    for (const target of [(index: number) => `d${index}`, (index: number) => `d${index}/..`]) {
+      expect(last(6, target)).toEqual(["literal", false])
+      expect(last(7, target)).toEqual(["dynamic", true])
+      expect(last(12, target)).toEqual(["dynamic", true])
     }
   })
 
@@ -603,7 +697,7 @@ describe("PowerShell forms", () => {
     ["Remove-Item a\\..\\..\\x", ["remove C:\\x"], ["remove /x"]],
     ["Remove-Item //srv/share/x", ["remove //srv/share/x [share]"], ["remove //srv/share/x [share]"]],
     ["Remove-Item \\\\srv\\share\\x", ["remove \\\\srv\\share\\x [share]"], ["remove //srv/share/x [share]"]],
-    ["Remove-Item \\\\?\\C:\\x", ["remove \\\\?\\C:\\x [device,share]"], ["remove //?/C:/x [device,share]"]],
+    ["Remove-Item \\\\?\\C:\\x", ["remove C:\\x"], ["remove //?/C:/x [device,share]"]],
     ["Remove-Item 'f.txt:s'", ["remove C:\\work\\f.txt:s [stream]"], ["remove /work/f.txt:s"]],
     ["Remove-Item PROGRA~1\\x", ["remove C:\\work\\PROGRA~1\\x [short-name]"], ["remove /work/PROGRA~1/x"]],
     ["Remove-Item 'x. '", ["remove C:\\work\\x [trailing]"], ["remove /work/x. "]],
@@ -664,7 +758,8 @@ describe("PowerShell directory changes", () => {
     ["Set-Location sub; Remove-Item x", 1, ["remove C:\\work\\x|C:\\work\\sub\\x"]],
     ["Set-Location sub", 0, []],
     ["Set-Location .; Remove-Item x", 1, ["remove C:\\work\\x"]],
-    ["Set-Location -StackName s; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
+    // A stack name alone chooses the stack; the location stays.
+    ["Set-Location -StackName s; Remove-Item x", 1, ["remove C:\\work\\x"]],
     ["Set-Location $d; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
     ["Pop-Location; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
   ] as const)("%s", (text, count, expected) => {
@@ -833,5 +928,50 @@ describe("the module is pure", () => {
       expect(powershell(text, pwsh()).opaque).toBeUndefined()
       expect(powershell(text, pwshLinux()).opaque).toBeUndefined()
     }
+  })
+})
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec (classes 3 and 4): every spelling of a folder change moves the
+// folders later words are placed from, a script a command starts begins in the folders of that command, and a change the
+// text cannot place leaves later relative words unknown. Mutations: `folderChange` without `builtin` and `command` (their
+// rows keep only `/work/x`); `eval` not taken as a change (its rows are placed from `/work`); `nest` without `start` (the
+// nested rows are placed from `/work` alone); `ctx.folder` not read (the `$d` row stays dynamic).
+describe("folder changes: every spelling, and the scripts a command starts", () => {
+  test.each([
+    ["builtin cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["command cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["command -p cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["builtin pushd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    // `command -v` only looks the name up.
+    ["command -v cd; rm x", ["remove /work/x"]],
+    ["eval cd sub; rm x", ["remove x [directory] (dynamic)"]],
+    ["eval 'cd sub'; rm x", ["remove x [directory] (dynamic)"]],
+    ["eval echo hi; rm x", ["remove /work/x"]],
+  ])("%s", (text, expected) => {
+    expect(files(bash(text))).toEqual(expected)
+  })
+
+  test.each([
+    ["bash -c 'rm x'", ["remove /work/x"]],
+    ["cd sub && bash -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["cd sub; sh -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["pushd sub && zsh -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["builtin cd sub && dash -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["popd; bash -c 'rm x'", ["remove x [directory] (dynamic)"]],
+  ])("%s", (text, expected) => {
+    expect(nest(bash(text), linux()).nested?.map((item) => files(item.analysis))).toEqual([expected])
+  })
+
+  test("a script two levels down starts where the level above it is", () => {
+    const result = nest(bash("cd a && bash -c \"cd b && sh -c 'rm x'\""), linux())
+    const deepest = result.nested?.[0]?.analysis.nested?.[0]?.analysis
+    expect(deepest ? files(deepest) : undefined).toEqual(["remove /work/x|/work/a/x|/work/b/x|/work/a/b/x"])
+  })
+
+  test("a location that a variable the shell defines for folders names moves the folders", () => {
+    const folder = (text: string) => (text === "$d" ? "C:\\elsewhere" : undefined)
+    expect(files(powershell("Set-Location $d; Remove-Item x", pwsh({ folder })))).toEqual([
+      "remove C:\\work\\x|C:\\elsewhere\\x",
+    ])
   })
 })
