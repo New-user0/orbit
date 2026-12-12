@@ -7,13 +7,44 @@ import { ReadToolFileSystem } from "@orbit/core/tool/read-filesystem"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNodePlatform } from "@orbit/util/effect/app-node-platform"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Effect, FileSystem } from "effect"
-import { ChildProcessSpawner } from "effect/unstable/process"
+import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, Sink, Stream, type Scope } from "effect"
+import { TestClock } from "effect/testing"
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib"
+import { Config } from "@orbit/core/config"
+import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { FileAccess } from "@orbit/core/file-access"
+import { FileLedger } from "@orbit/core/file-ledger"
+import { Image } from "@orbit/core/image"
+import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
+import { InstructionTriggers } from "@orbit/core/instruction-triggers"
+import { Location } from "@orbit/core/location"
+import { Permission } from "@orbit/core/permission"
+import { Session } from "@orbit/core/session"
+import { SessionInstructions } from "@orbit/core/session/instructions"
+import { Tool } from "@orbit/core/tool"
+import { ReadTool } from "@orbit/core/tool/plugin/read"
+import { makeLocationNode } from "@orbit/util/effect/app-node"
+import { FSUtil } from "@orbit/util/fs-util"
+import { Global } from "@orbit/util/global"
 import { testEffect } from "./lib/effect"
+import { permissionLayer } from "./lib/permission"
+import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 import fs from "node:fs/promises"
 import os from "node:os"
-import { encryptedPdf, heavyPagePdf, makePdf, pageTreePdf, pageWidth, rawPdf, strayInvalidObjectPdf, widths } from "./lib/pdf"
+import {
+  encryptedPdf,
+  heavyPagePdf,
+  makePdf,
+  pageTreePdf,
+  pageWidth,
+  rawPdf,
+  strayInvalidObjectPdf,
+  widths,
+} from "./lib/pdf"
+import { hostEnvironmentLayer } from "./fixture/environment"
+import { location } from "./fixture/location"
+import { runProgram } from "./fixture/run-program"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const fixtureFile = (name: string) => path.join(import.meta.dir, "fixture", name)
@@ -393,4 +424,636 @@ describe("what the strict parse refuses", () => {
     expect(error).toMatchObject({ reason: "corrupt" })
     expect((await PDFDocument.load(strayInvalidObjectPdf(), { throwOnInvalidObject: false })).getPageCount()).toBe(1)
   })
+})
+
+// sweep-m6-b-pdf (FU-M1-019, FU-M3-188): Read parses a PDF in a child process that exits after each read. The count line
+// must arrive within 10 s of the spawn and the cut line within 120 s of the count; a deadline, a child that stops without
+// the line it owes, an answer past the stdout bound and an interrupted Read each end the child and fail the Read with a
+// typed refusal and one log line (spec §2a). Each row drives a Read tool call through the tool registry with the real
+// reader, and wraps the Environment spawner the reader starts the child through. The forced rows (P3 to P7) hold the
+// child's answer with a fake or a wrapped handle and move the TestClock, so no deadline depends on load.
+type Spawn = ChildProcessSpawner.ChildProcessSpawner["Service"]["spawn"]
+type Wrap = (host: Spawn) => Spawn
+
+const sessionID = Session.ID.make("ses_read_pdf_child")
+const readToolNode = makeLocationNode({
+  name: "test/read-tool-pdf-child",
+  layer: Layer.effectDiscard(registerToolPlugin(ReadTool.Plugin)),
+  deps: [
+    Config.node,
+    Environment.node,
+    FileLedger.node,
+    Tool.node,
+    ReadToolFileSystem.node,
+    FileAccess.node,
+    Image.node,
+    Permission.node,
+    SessionInstructions.node,
+    InstructionTriggers.node,
+    InstructionDiscovery.node,
+    FSUtil.node,
+    Location.node,
+  ],
+})
+
+// The PDF child is told apart by its entry (`pdf-child` in its argv under a runtime) or by the variable that dispatches
+// a compiled binary to it.
+const isPdfChild = (command: ChildProcess.Command): command is ChildProcess.StandardCommand =>
+  command._tag === "StandardCommand" &&
+  ([command.command, ...command.args].some((part) => part.includes("pdf-child")) ||
+    command.options.env?.ORBIT_PDF_CHILD !== undefined)
+
+const toolLayer = (directory: string, wrap: Wrap) => {
+  const environment = Layer.effect(
+    Environment.Service,
+    Effect.gen(function* () {
+      const host = yield* Environment.Service
+      return Environment.Service.of({ ...host, spawner: ChildProcessSpawner.make(wrap(host.spawner.spawn)) })
+    }),
+  ).pipe(Layer.provide(hostEnvironmentLayer))
+  const config = Config.testLayer()
+  return Layer.mergeAll(
+    AppNodeBuilder.build(LayerNode.group([Tool.node, readToolNode]), [
+      Environment.node.replace(environment),
+      Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+      Config.node.replace(config),
+      Location.node.replace(
+        Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
+      ),
+      Global.node.replace(Global.layerWith({ data: Global.Path.data })),
+    ]),
+    config,
+  )
+}
+
+/**
+ * Runs `body` with a Read tool whose PDF child is started through `wrap`, in a project folder of its own. The tool's
+ * layer lives as long as `body`, so a child that only a layer's end would stop is still running when a Read returns.
+ * `read` executes one Read call and records every log line it writes; `pdfLogs` lists the ones that name a PDF.
+ */
+const withReadTool = <A, E>(
+  wrap: Wrap,
+  body: (tool: {
+    readonly directory: string
+    readonly put: (name: string, bytes: Uint8Array) => Effect.Effect<void, unknown>
+    readonly read: (name: string, pages?: string) => ReturnType<typeof executeTool>
+    readonly pdfLogs: () => string[]
+  }) => Effect.Effect<A, E, Scope.Scope | Tool.Service>,
+) =>
+  Effect.gen(function* () {
+    const files = yield* FileSystem.FileSystem
+    const directory = yield* files.makeTempDirectoryScoped()
+    const lines: string[] = []
+    const logger = Logger.make((entry) => {
+      lines.push(Array.isArray(entry.message) ? entry.message.map(String).join(" ") : String(entry.message))
+    })
+    let calls = 0
+    return yield* Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      return yield* body({
+        directory,
+        put: (name, bytes) => files.writeFile(path.join(directory, name), bytes),
+        read: (name, pages) =>
+          executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: `call-pdf-${++calls}`,
+              name: "Read",
+              input: { file_path: path.join(directory, name), ...(pages === undefined ? {} : { pages }) },
+            },
+          }).pipe(Effect.provide(Logger.layer([logger]))),
+        pdfLogs: () => lines.filter((line) => /pdf/i.test(line)),
+      })
+    }).pipe(Effect.provide(toolLayer(directory, wrap)))
+  })
+
+const passThrough: Wrap = (host) => host
+const recording =
+  (spawns: ChildProcess.StandardCommand[]): Wrap =>
+  (host) =>
+  (command) => {
+    if (isPdfChild(command)) spawns.push(command)
+    return host(command)
+  }
+// Records what the real child writes to stdout, so a row can tell which answer lines it wrote and in what order.
+const teeing =
+  (spawns: ChildProcess.StandardCommand[], written: Uint8Array[]): Wrap =>
+  (host) =>
+  (command) => {
+    if (!isPdfChild(command)) return host(command)
+    spawns.push(command)
+    return host(command).pipe(
+      Effect.map((handle) =>
+        ChildProcessSpawner.makeHandle({
+          ...handle,
+          stdout: handle.stdout.pipe(Stream.tap((chunk) => Effect.sync(() => written.push(chunk)))),
+        }),
+      ),
+    )
+  }
+const answerLines = (written: Uint8Array[]) =>
+  Buffer.concat(written)
+    .toString("utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+
+const line = (value: unknown) => new TextEncoder().encode(`${JSON.stringify(value)}\n`)
+
+/** What happened to a fake child: `kill` calls, and whether the scope it was spawned in has closed. */
+interface Ended {
+  kills: number
+  closed: boolean
+}
+/**
+ * A spawn of the PDF child that starts no process: it signals `spawned`, marks `ended.closed` when the scope it was
+ * spawned in closes (where a real spawner kills its child), and answers with the given stdout, stderr and exit code.
+ */
+const fakeChild =
+  (
+    spawned: Deferred.Deferred<void>,
+    ended: Ended,
+    answer: {
+      readonly stdout: Stream.Stream<Uint8Array>
+      readonly exitCode: Effect.Effect<number>
+      readonly stderr?: Stream.Stream<Uint8Array>
+    },
+  ): Wrap =>
+  (host) =>
+  (command) => {
+    if (!isPdfChild(command)) return host(command)
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          ended.closed = true
+        }),
+      )
+      yield* Deferred.succeed(spawned, undefined)
+      return ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(2_147_000_000),
+        exitCode: answer.exitCode.pipe(Effect.map(ChildProcessSpawner.ExitCode)),
+        isRunning: Effect.succeed(true),
+        kill: () =>
+          Effect.sync(() => {
+            ended.kills++
+          }),
+        stdin: Sink.drain,
+        stdout: answer.stdout,
+        stderr: answer.stderr ?? Stream.empty,
+        all: answer.stdout,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+        unref: Effect.succeed(Effect.void),
+      })
+    })
+  }
+/** A stdout that signals `pulled` when the reader first asks it for output, and never writes anything. */
+const silentUntilPulled = (pulled: Deferred.Deferred<void>) =>
+  Stream.unwrap(Deferred.succeed(pulled, undefined).pipe(Effect.as(Stream.never)))
+
+/**
+ * Waits for `signal`, and fails the row with what the Read answered if the Read ends first: before the fix the Read
+ * starts no child, so it ends without ever reaching the moment a row forces.
+ */
+const awaitBeforeRead = <A, E>(
+  signal: Deferred.Deferred<void>,
+  read: Fiber.Fiber<A, E>,
+  moment: string,
+) =>
+  Effect.raceFirst(
+    Deferred.await(signal).pipe(Effect.as(moment)),
+    Fiber.await(read).pipe(Effect.map((exit) => `the Read ended before ${moment}: ${JSON.stringify(exit)}`)),
+  ).pipe(Effect.map((reached) => expect(reached).toBe(moment)))
+
+// Lets the fibers that a released signal woke run up to their next real wait (a timer, a pull, a process), so that a
+// deadline started right after the signal is registered on the TestClock before the row moves it.
+const settle = Effect.forEach(Array.from({ length: 100 }), () => Effect.yieldNow, { discard: true })
+// Yields until `fiber` is done, at most 10,000 times. A Read whose child starts no process ends without waiting on
+// anything real once its deadline fires, so a Read still running after this has no deadline to end it.
+const settleUntilDone = <A, E>(fiber: Fiber.Fiber<A, E>) =>
+  Effect.gen(function* () {
+    for (let turn = 0; turn < 10_000 && fiber.pollUnsafe() === undefined; turn++) yield* Effect.yieldNow
+  })
+
+const MAX_CUT_LINE = Math.ceil((ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES * 4) / 3) + 1024
+const killed = (ended: Ended) => ended.kills > 0 || ended.closed
+// Before its deadline a Read is still waiting: not done, its child not ended, and nothing logged. A deadline that fires
+// ends the child and logs at once, while the Read itself may still be waiting for a real child to close.
+const running = { done: false, ended: false, logs: [] }
+
+describe("Read parses a PDF in a child that exits after each read", () => {
+  // P2 a, rows 1 and 2: one child per Read, whole and by range, with the same answer as before.
+  it.effect("starts exactly one child for a whole read and one for a range read", () =>
+    Effect.gen(function* () {
+      const spawns: ChildProcess.StandardCommand[] = []
+      const bytes = yield* Effect.promise(() => makePdf(5))
+      yield* withReadTool(recording(spawns), (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("five.pdf", bytes)
+
+          const whole = yield* tool.read("five.pdf")
+          expect(whole).toMatchObject({ status: "completed", output: { type: "file", mime: "application/pdf" } })
+          if (whole.status === "completed") expect(decode(whole.output as never)).toEqual(bytes)
+          expect(spawns).toHaveLength(1)
+
+          const part = yield* tool.read("five.pdf", "2-3")
+          expect(part).toMatchObject({ status: "completed", output: { pages: { first: 2, last: 3, total: 5 } } })
+          if (part.status === "completed")
+            expect(yield* Effect.promise(() => widths(decode(part.output as never)))).toEqual([2, 3].map(pageWidth))
+          expect(spawns).toHaveLength(2)
+        }),
+      )
+    }),
+  )
+
+  // P2 b, supporting: the child's answer for a range comes from one load, the count line first and then the cut.
+  test("the child's answer loads the document once for the count and the cut", async () => {
+    const { answer, load } = await import("@orbit/core/tool/pdf-child")
+    let loads = 0
+    const counting: typeof load = (...args) => {
+      loads++
+      return load(...args)
+    }
+    const lines = await Effect.runPromise(Stream.runCollect(answer(await makePdf(4), { first: 2, last: 3 }, counting)))
+
+    expect(loads).toBe(1)
+    expect(lines.map((item) => Object.keys(item))).toEqual([["total"], ["cut"]])
+    expect(lines[0]).toEqual({ total: 4 })
+    const cut = new Uint8Array(Buffer.from((lines[1] as { cut: string }).cut, "base64"))
+    expect(await widths(cut)).toEqual([2, 3].map(pageWidth))
+  })
+
+  // P3, row 3, forced: the child never writes its count line.
+  it.effect("fails with timeout 10 s after the spawn when the count never comes, and ends the child", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>()
+      const pulled = yield* Deferred.make<void>()
+      const ended: Ended = { kills: 0, closed: false }
+      yield* withReadTool(fakeChild(spawned, ended, { stdout: silentUntilPulled(pulled), exitCode: Effect.never }), (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+          const read = yield* tool.read("three.pdf").pipe(Effect.forkChild)
+          yield* awaitBeforeRead(pulled, read, "the reader waits for the count")
+          yield* settle
+
+          yield* TestClock.adjust("9999 millis")
+          yield* settle
+          expect({ done: read.pollUnsafe() !== undefined, ended: killed(ended), logs: tool.pdfLogs() }).toEqual(running)
+
+          yield* TestClock.adjust("1 millis")
+          yield* settleUntilDone(read)
+          expect(read.pollUnsafe()).toBeDefined()
+          const result = yield* Fiber.join(read)
+          expect(result).toMatchObject({
+            status: "error",
+            error: { message: expect.stringContaining("the PDF took too long to read") },
+          })
+          expect(killed(ended)).toBe(true)
+          expect(tool.pdfLogs()).toHaveLength(1)
+        }),
+      )
+    }),
+  )
+
+  // P4, row 4, forced: the real child counts, and a wrapper holds back everything it writes after its count line. The
+  // count line itself is held for 5 s, so a cut deadline that starts at the spawn instead of at the count would end at
+  // 120 s and fail the row at 124 s; one 10 s deadline for both phases would fail it at once.
+  it.effect("gives the cut 120 s from the count line, then fails with timeout and ends the child", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const awaitingCut = yield* Deferred.make<void>()
+      const ended: Ended = { kills: 0, closed: false }
+      const holdAfterCount: Wrap = (host) => (command) => {
+        if (!isPdfChild(command)) return host(command)
+        return Effect.gen(function* () {
+          const handle = yield* host(command)
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              ended.closed = true
+            }),
+          )
+          // The whole of the child's stdout is read here, so it never blocks on a full pipe; only its first line is passed on.
+          const received: Uint8Array[] = []
+          const first = yield* Deferred.make<Uint8Array>()
+          yield* Effect.forkScoped(
+            handle.stdout.pipe(
+              Stream.runForEach((chunk) => {
+                received.push(chunk)
+                const all = Buffer.concat(received)
+                const end = all.indexOf(10)
+                return end < 0 ? Effect.void : Deferred.succeed(first, all.subarray(0, end + 1)).pipe(Effect.asVoid)
+              }),
+              Effect.ignore,
+            ),
+          )
+          yield* Deferred.succeed(spawned, undefined)
+          const stdout = Stream.unwrap(
+            Effect.gen(function* () {
+              const count = yield* Deferred.await(first)
+              yield* Deferred.await(release)
+              return Stream.make(count).pipe(Stream.concat(silentUntilPulled(awaitingCut)))
+            }),
+          )
+          return ChildProcessSpawner.makeHandle({
+            ...handle,
+            stdout,
+            all: stdout,
+            exitCode: Effect.never,
+            kill: (options) =>
+              Effect.sync(() => {
+                ended.kills++
+              }).pipe(Effect.andThen(handle.kill(options).pipe(Effect.ignore))),
+          })
+        })
+      }
+      yield* withReadTool(holdAfterCount, (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+          const read = yield* tool.read("three.pdf", "1-2").pipe(Effect.forkChild)
+          yield* awaitBeforeRead(spawned, read, "the child starts")
+          yield* settle
+          yield* TestClock.adjust("5 seconds")
+          yield* settle
+          expect({ done: read.pollUnsafe() !== undefined, ended: killed(ended), logs: tool.pdfLogs() }).toEqual(running)
+
+          yield* Deferred.succeed(release, undefined)
+          yield* awaitBeforeRead(awaitingCut, read, "the reader waits for the cut")
+          yield* settle
+          yield* TestClock.adjust("119 seconds")
+          yield* settle
+          expect({ done: read.pollUnsafe() !== undefined, ended: killed(ended), logs: tool.pdfLogs() }).toEqual(running)
+
+          yield* TestClock.adjust("1 second")
+          const result = yield* Fiber.join(read)
+          expect(result).toMatchObject({
+            status: "error",
+            error: { message: expect.stringContaining("the PDF took too long to read") },
+          })
+          expect(killed(ended)).toBe(true)
+          expect(tool.pdfLogs()).toHaveLength(1)
+        }),
+      )
+    }),
+  )
+
+  // P5 a, row 5: the child ends (137, as a kill by the system ends it) with no line. What it wrote to stderr never
+  // reaches the error or the log.
+  it.effect("fails with stopped when the child exits without its count line", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>()
+      const ended: Ended = { kills: 0, closed: false }
+      const stderr = Stream.make(new TextEncoder().encode("CHILD-STDERR-MARKER out of memory"))
+      yield* withReadTool(fakeChild(spawned, ended, { stdout: Stream.empty, exitCode: Effect.succeed(137), stderr }), (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+          const result = yield* tool.read("three.pdf")
+
+          expect(yield* Deferred.isDone(spawned)).toBe(true)
+          expect(result).toMatchObject({
+            status: "error",
+            error: { message: expect.stringContaining("the PDF reader stopped before it finished") },
+          })
+          expect(JSON.stringify(result)).not.toContain("CHILD-STDERR-MARKER")
+          expect(tool.pdfLogs()).toHaveLength(1)
+          expect(tool.pdfLogs().join("\n")).not.toContain("CHILD-STDERR-MARKER")
+        }),
+      )
+    }),
+  )
+
+  // P5 b, row 6: the count arrives, then the child exits 1 before the cut. No total is returned.
+  it.effect("fails with stopped when the child exits after its count and before its cut", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>()
+      const ended: Ended = { kills: 0, closed: false }
+      yield* withReadTool(
+        fakeChild(spawned, ended, { stdout: Stream.make(line({ total: 3 })), exitCode: Effect.succeed(1) }),
+        (tool) =>
+          Effect.gen(function* () {
+            yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+            const result = yield* tool.read("three.pdf", "1")
+
+            expect(yield* Deferred.isDone(spawned)).toBe(true)
+            expect(result).toMatchObject({
+              status: "error",
+              error: { message: expect.stringContaining("the PDF reader stopped before it finished") },
+            })
+            expect(result).not.toHaveProperty("output")
+            expect(tool.pdfLogs()).toHaveLength(1)
+          }),
+      )
+    }),
+  )
+
+  // P6, row 7, forced: the real child is held waiting for its input, and the Read is interrupted while it waits.
+  it.effect("ends the real child within 5 s when the Read is interrupted", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>()
+      const alive = (pid: number) => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      let pid: number | undefined
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (pid !== undefined && alive(pid)) process.kill(pid)
+        }),
+      )
+      // The child reads its request from stdin until the end, so a stdin that is open and never written holds it.
+      const holdInput: Wrap = (host) => (command) => {
+        if (!isPdfChild(command)) return host(command)
+        return host(ChildProcess.make(command.command, command.args, { ...command.options, stdin: "pipe" })).pipe(
+          Effect.map((handle) => {
+            pid = handle.pid
+            return ChildProcessSpawner.makeHandle({ ...handle, stdin: Sink.drain })
+          }),
+          Effect.tap(() => Deferred.succeed(spawned, undefined)),
+        )
+      }
+      yield* withReadTool(holdInput, (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+          const read = yield* tool.read("three.pdf").pipe(Effect.forkChild)
+          yield* awaitBeforeRead(spawned, read, "the child starts")
+          const child = pid!
+          expect(alive(child)).toBe(true)
+
+          yield* Fiber.interrupt(read)
+          const gone = yield* Effect.promise(async () => {
+            const deadline = Date.now() + 5_000
+            while (Date.now() < deadline && alive(child)) await Bun.sleep(25)
+            return !alive(child)
+          })
+          expect(gone).toBe(true)
+        }),
+      )
+    }),
+  )
+
+  // P7, row 8: a cut line that runs past the stdout bound. The fake child writes the bound and 16 MiB more and then
+  // signals; a reader that checks as the output arrives has refused and stopped reading long before.
+  it.effect("refuses an answer longer than the stdout bound as too large, and ends the child", () =>
+    Effect.gen(function* () {
+      const spawned = yield* Deferred.make<void>()
+      const overrun = yield* Deferred.make<void>()
+      const ended: Ended = { kills: 0, closed: false }
+      const chunk = new Uint8Array(256 * 1024).fill(65)
+      const chunks = Math.ceil((MAX_CUT_LINE + 16 * 1024 * 1024) / chunk.length)
+      const stdout = Stream.make(line({ total: 1 })).pipe(
+        Stream.concat(Stream.fromIterable(Array.from({ length: chunks }, () => chunk))),
+        Stream.concat(Stream.unwrap(Deferred.succeed(overrun, undefined).pipe(Effect.as(Stream.never)))),
+      )
+      yield* withReadTool(fakeChild(spawned, ended, { stdout, exitCode: Effect.never }), (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("one.pdf", yield* Effect.promise(() => makePdf(1)))
+          const read = yield* tool.read("one.pdf", "1").pipe(Effect.forkChild)
+          yield* awaitBeforeRead(spawned, read, "the child starts")
+          const first = yield* Effect.raceFirst(
+            Fiber.join(read).pipe(Effect.map((result) => ({ refused: result }))),
+            Deferred.await(overrun).pipe(Effect.as({ refused: "the reader read past the bound" })),
+          )
+
+          expect(first.refused).toMatchObject({
+            status: "error",
+            error: {
+              message: expect.stringContaining(
+                `Media exceeds ${ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES} byte ingestion limit`,
+              ),
+            },
+          })
+          expect(killed(ended)).toBe(true)
+        }),
+      )
+    }),
+  )
+
+  // P8, rows 9 and 10: a page-tree node with /Kids but no /Type /Pages. The library counts none of its pages and a
+  // viewer counts them all, so the read refuses it, whole and by range; the same tree typed as /Pages is one page.
+  it.effect("refuses an untyped page-tree node that has kids, and reads the same tree typed", () =>
+    Effect.gen(function* () {
+      const page = "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 101 200] >>"
+      const tree = (node: string) =>
+        rawPdf(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", node, page])
+      yield* withReadTool(passThrough, (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("untyped.pdf", tree("<< /Parent 2 0 R /Kids [4 0 R] /Count 1 >>"))
+          yield* tool.put("typed.pdf", tree("<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 >>"))
+
+          for (const pages of [undefined, "1"]) {
+            expect(yield* tool.read("untyped.pdf", pages)).toMatchObject({
+              status: "error",
+              error: { message: expect.stringContaining("the file is not a well-formed PDF") },
+            })
+          }
+          expect(yield* tool.read("typed.pdf")).toMatchObject({ status: "completed", output: { type: "file" } })
+          const part = yield* tool.read("typed.pdf", "1")
+          expect(part).toMatchObject({ status: "completed", output: { pages: { first: 1, last: 1, total: 1 } } })
+          if (part.status === "completed")
+            expect(yield* Effect.promise(() => widths(decode(part.output as never)))).toEqual([101])
+        }),
+      )
+    }),
+  )
+
+  // P9, row 12: a page whose /Parent chain loops (the page is its own parent; a page and a node that are each other's
+  // parent). The child refuses it in its count line, before any cut, whole and by range.
+  it.effect("refuses a page whose parent chain loops at count time, before any cut", () =>
+    Effect.gen(function* () {
+      const files = {
+        "self.pdf": rawPdf([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+          "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 10 10] >>",
+        ]),
+        "pair.pdf": rawPdf([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+          "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 10 10] >>",
+          "<< /Type /Pages /Kids [3 0 R] /Count 1 /Parent 3 0 R >>",
+        ]),
+      }
+      for (const [name, bytes] of Object.entries(files)) {
+        for (const pages of [undefined, "1"]) {
+          const spawns: ChildProcess.StandardCommand[] = []
+          const written: Uint8Array[] = []
+          yield* withReadTool(teeing(spawns, written), (tool) =>
+            Effect.gen(function* () {
+              yield* tool.put(name, bytes)
+              const result = yield* tool.read(name, pages)
+
+              expect({ name, pages, result }).toMatchObject({
+                result: { status: "error", error: { message: expect.stringContaining("the file is not a well-formed PDF") } },
+              })
+              expect(spawns).toHaveLength(1)
+              expect(answerLines(written)).toEqual([{ refused: "corrupt" }])
+            }),
+          )
+        }
+      }
+    }),
+  )
+
+  // P12, row 15: the child starts from an absolute program, in the temporary folder, and is given bytes, never a path.
+  it.effect("starts the child from an absolute program in the temporary folder, with no project path", () =>
+    Effect.gen(function* () {
+      const spawns: ChildProcess.StandardCommand[] = []
+      yield* withReadTool(recording(spawns), (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+          expect(yield* tool.read("three.pdf", "1")).toMatchObject({ status: "completed" })
+
+          expect(spawns).toHaveLength(1)
+          const command = spawns[0]
+          const real = yield* Effect.promise(() => fs.realpath(tool.directory))
+          expect(path.isAbsolute(command.command)).toBe(true)
+          expect(command.options.cwd).toBeDefined()
+          expect(yield* Effect.promise(() => fs.realpath(command.options.cwd!))).toBe(
+            yield* Effect.promise(() => fs.realpath(os.tmpdir())),
+          )
+          const spelled = [tool.directory, real, "three.pdf"].map((part) => part.toLowerCase())
+          const argv = [command.command, ...command.args, ...Object.values(command.options.env ?? {})].map((part) =>
+            String(part).toLowerCase(),
+          )
+          expect(argv.filter((part) => spelled.some((item) => part.includes(item)))).toEqual([])
+        }),
+      )
+    }),
+  )
+})
+
+// P10, row 13: five reads of the doubled-Flate file and the references file leave the reading process's heap where it
+// was, in a process of its own with a deadline. The control loads the same files with the library in that process,
+// which keeps the references it interned until it exits.
+describe("a hostile PDF costs the reading process no memory", () => {
+  const run = async (mode: "read" | "load") => {
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-pdf-memory-"))
+    const result = await runProgram([process.execPath, fixtureFile("pdf-memory.ts"), mode, folder], {
+      deadline: CORE_STALL_LIMIT - 10_000,
+    })
+    await fs.rm(folder, { recursive: true, force: true })
+    expect({ code: result.exitCode, stderr: result.exitCode === 0 ? "" : result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    })
+    return JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!) as { growth: number; outcomes: string[] }
+  }
+
+  test("reads the files five times and the heap grows less than 50 MiB", async () => {
+    const read = await run("read")
+    expect(read.outcomes).toEqual(["file", "file", "file", "file", "file"])
+    expect(read.growth).toBeLessThan(50)
+  }, CORE_STALL_LIMIT)
+
+  test("control: loading the same files in the process grows its heap past 50 MiB", async () => {
+    const load = await run("load")
+    expect(load.outcomes).toEqual(["loaded", "loaded", "loaded", "loaded", "loaded"])
+    expect(load.growth).toBeGreaterThan(50)
+  }, CORE_STALL_LIMIT)
 })

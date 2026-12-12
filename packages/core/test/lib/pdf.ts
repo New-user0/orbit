@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib"
 import { PDFDocument, PDFName } from "pdf-lib"
 
 /** Page `n` (1-based) is `100 + n` points wide, so a test can tell which source page landed where. */
@@ -84,3 +85,55 @@ export const heavyPagePdf = async (bytes: number) => {
   page.node.set(PDFName.of("Contents"), document.context.register(document.context.stream(new Uint8Array(bytes))))
   return new Uint8Array(await document.save())
 }
+
+/** `rawPdf` for object bodies that hold binary bytes: each body is written byte for byte. */
+export const binaryPdf = (objects: Array<string | Uint8Array>) => {
+  const latin1 = (text: string) => Buffer.from(text, "latin1")
+  const head = latin1("%PDF-1.7\n")
+  const bodies = objects.map((object, index) =>
+    Buffer.concat([
+      latin1(`${index + 1} 0 obj\n`),
+      typeof object === "string" ? latin1(object) : object,
+      latin1("\nendobj\n"),
+    ]),
+  )
+  const offsets = bodies.map((_, index) => head.length + bodies.slice(0, index).reduce((sum, body) => sum + body.length, 0))
+  const xref = head.length + bodies.reduce((sum, body) => sum + body.length, 0)
+  const tail =
+    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("") +
+    `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return new Uint8Array(Buffer.concat([head, ...bodies, latin1(tail)]))
+}
+
+const onePage = [
+  "<< /Type /Catalog /Pages 2 0 R >>",
+  "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+]
+
+/**
+ * A one-page PDF of about a kilobyte plus an object stream behind `[/FlateDecode /FlateDecode]` that inflates to
+ * `inflated` bytes. The library inflates object streams whole when it loads a file (the Known gap's doubled Flate).
+ */
+export const flateBombPdf = (inflated: number) => {
+  const outer = deflateSync(deflateSync(Buffer.alloc(inflated), { level: 9 }), { level: 9 })
+  return binaryPdf([
+    ...onePage,
+    Buffer.concat([
+      Buffer.from(
+        `<< /Type /ObjStm /N 0 /First 0 /Length ${outer.length} /Filter [/FlateDecode /FlateDecode] >>\nstream\n`,
+        "latin1",
+      ),
+      outer,
+      Buffer.from("\nendstream", "latin1"),
+    ]),
+  ])
+}
+
+/**
+ * A one-page PDF plus an unreferenced array of `count` distinct references. The library interns every distinct
+ * reference in a module-global pool that is never cleared, so a process that loads it keeps that memory until it exits.
+ */
+export const referencesPdf = (count: number) =>
+  binaryPdf([...onePage, `[${Array.from({ length: count }, (_, index) => `${1_000_000 + index} 0 R`).join(" ")}]`])

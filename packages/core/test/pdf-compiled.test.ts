@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import fs from "node:fs/promises"
+import { isBuiltin } from "node:module"
 import os from "node:os"
 import path from "node:path"
 import { autoload } from "../../cli/script/autoload"
-import { makePdf } from "./lib/pdf"
+import { makePdf, pageWidth, widths } from "./lib/pdf"
 import { removeTree } from "./fixture/remove-tree"
+import { runProgram } from "./fixture/run-program"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The PDF library loads with a dynamic import, which a compiled binary must bundle: a name the bundle leaves open is
@@ -36,26 +38,51 @@ beforeAll(async () => {
 
 afterAll(() => removeTree(root))
 
+const planted = () =>
+  Promise.all(decoys.map((name) => Bun.file(path.join(repository, `decoy-${name.replace("/", "-")}.marker`)).exists()))
+
+// sweep-m6-b-pdf P11 (row 14): the binary reads the PDF through the PDF child, which is the binary started again with
+// ORBIT_PDF_CHILD set. Without the dispatch at the top of the entry, that start runs the whole program instead of the
+// child, and no page is counted.
 test("cuts pages through the compiled binary and never loads the library from the folder it started in", async () => {
-  const child = Bun.spawn([binary, "document.pdf", "2", "4"], {
+  const run = await runProgram([binary, "document.pdf", "2", "4"], { cwd: repository, deadline: CORE_STALL_LIMIT - 10_000 })
+
+  expect(run.stderr.toString()).toBe("")
+  expect(run.exitCode).toBe(0)
+  expect(JSON.parse(run.stdout.toString().trim().split("\n").at(-1) ?? "")).toEqual({ total: 6, cut: 3 })
+  expect(await planted()).toEqual(decoys.map(() => false))
+})
+
+// P11: the dispatch itself. Started as the child, the binary takes a header line and the PDF on stdin and answers with
+// its count line, then the cut.
+test("started as the PDF child, the compiled binary answers its count line and then the cut", async () => {
+  const child = Bun.spawn([binary], {
     cwd: repository,
-    stdin: "ignore",
+    env: { ...process.env, ORBIT_PDF_CHILD: "1" },
+    stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
   })
+  child.stdin.write(`${JSON.stringify({ first: 2, last: 4 })}\n`)
+  child.stdin.write(await Bun.file(path.join(repository, "document.pdf")).bytes())
+  await child.stdin.end()
+  const late = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ])
+  clearTimeout(late)
 
-  expect(stderr).toBe("")
-  expect(code).toBe(0)
-  expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "")).toEqual({ total: 6, cut: 3 })
-  const planted = await Promise.all(
-    decoys.map((name) => Bun.file(path.join(repository, `decoy-${name.replace("/", "-")}.marker`)).exists()),
-  )
-  expect(planted).toEqual(decoys.map(() => false))
+  expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+  const lines = stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+  expect(lines.map((line) => Object.keys(line))).toEqual([["total"], ["cut"]])
+  expect(lines[0]).toEqual({ total: 6 })
+  expect(await widths(new Uint8Array(Buffer.from(lines[1].cut as string, "base64")))).toEqual([2, 3, 4].map(pageWidth))
+  expect(await planted()).toEqual(decoys.map(() => false))
 })
 
 test("the bundle leaves nothing for the runtime to resolve", async () => {
@@ -66,7 +93,10 @@ test("the bundle leaves nothing for the runtime to resolve", async () => {
   // The library is inside the bundle, so these would only appear as imports the bundler could not follow.
   expect(text).not.toMatch(/\bimport\(\s*["']pdf-lib["']\s*\)/)
   expect(text).not.toMatch(/\brequire\(\s*["'](?:canvas|@napi-rs\/canvas)["']\s*\)/)
-  expect(text).not.toContain("__require(")
+  // The fixture starts the child through CrossSpawnSpawner, whose CommonJS dependencies require Node's builtins; Bun
+  // carries those, so only a require of anything else is a lookup left to the folder.
+  const required = [...text.matchAll(/__require\(([^)]*)\)/g)].map((match) => match[1].trim())
+  expect(required.filter((name) => !/^["'][^"']+["']$/.test(name) || !isBuiltin(name.slice(1, -1)))).toEqual([])
   expect(text).not.toContain("new Function")
   expect(text).not.toContain("eval(")
   expect(text).not.toContain("dlopen")
