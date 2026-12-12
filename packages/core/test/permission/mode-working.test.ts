@@ -612,6 +612,13 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
     resource,
     effect,
   })
+  // The same rules in the native syntax (permissions-17), as a config document's loader writes them.
+  const native = (resource: string): Permission.Rule => ({
+    action: "Bash",
+    resource,
+    effect: "allow",
+    origin: { source: "config", scope: "project", syntax: "native" },
+  })
   // A prefix allow of every part: it allows the placed request.
   const prefixes = [bash("for *"), bash("cat *"), bash("cd *")]
   const modes = ["default", "accept-edits", "plan", "auto", "bypass", "dont-ask"] as const
@@ -629,7 +636,8 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
 
   // Mutations: `placeable` that keeps a prefix allow (the prefix row reads allow in every mode); the ask made
   // bypass-immune again (`ruled` asks for every unplaced request: the bypass column reads ask); `exactly` that keeps every
-  // resource (the last row asks, and refuses in don't-ask).
+  // resource (the exact rows ask); `exact` that reads a native rule as a legacy one (the native whole-text row asks) or
+  // that takes a native pattern for an exact rule (the native pattern row is lifted).
   it.effect("bypass and an allow of the whole tool lift its question, and a prefix allow does not", () =>
     Effect.gen(function* () {
       const rows: Record<string, Permission.Ruleset> = {
@@ -639,6 +647,9 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
         "a prefix allow of every part": prefixes,
         "the whole text exactly": [bash(whole)],
         "the whole text exactly, after an ask of every command": [bash("*", "ask"), bash(whole)],
+        "a native rule of the whole text": [native(whole)],
+        "a native prefix of every part": [native("for:*"), native("cat:*"), native("cd:*")],
+        "a native pattern of the whole text": [native("for i in 1 2; do cat s; cd *")],
       }
       const decided: Record<string, unknown> = {}
       for (const [name, rules] of Object.entries(rows)) {
@@ -652,12 +663,35 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
         "a prefix allow of every part": { unplaced: asked, placed: "allow" },
         "the whole text exactly": { unplaced: lifted, placed: "ask" },
         "the whole text exactly, after an ask of every command": { unplaced: lifted, placed: "ask" },
+        "a native rule of the whole text": { unplaced: lifted, placed: "ask" },
+        "a native prefix of every part": { unplaced: asked, placed: "allow" },
+        "a native pattern of the whole text": { unplaced: asked, placed: "ask" },
       })
       // `check` names the stage: the question nobody wrote, not a written ask.
       state.mode = "default"
       yield* setup(prefixes)
       const permission = yield* Permission.Service
       expect(yield* permission.check(shell(true))).toMatchObject({ effect: "ask", stage: "default" })
+    }),
+  )
+
+  // A native rule names a star in the text as `\*`: that rule is the whole text exactly, while the same text with a bare
+  // `*` is a pattern, which may name other commands too. Mutations: `exact` that compares a native rule's text as a
+  // legacy one (the first row asks); `exact` without the wildcard check (the second row is lifted).
+  it.effect("a native rule of the whole text decides it, and a native pattern does not", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const starred = "for f in *; do cat $f; cd sub; done"
+      const request = { ...shell(true), resources: [starred, "cat $f", "cd sub"] }
+      const decided: Record<string, unknown> = {}
+      for (const [name, rules] of Object.entries({
+        exact: [native("for f in \\*; do cat $f; cd sub; done")],
+        pattern: [native(starred)],
+      })) {
+        yield* setup(rules)
+        decided[name] = yield* decide(request)
+      }
+      expect(decided).toEqual({ exact: "allow", pattern: "ask" })
     }),
   )
 
