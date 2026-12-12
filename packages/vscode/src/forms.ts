@@ -1,6 +1,7 @@
 import vscode from "vscode"
 import { shown } from "./notify.js"
 import type { FormField, FormRequest } from "./protocol.js"
+import { choose, document, input, pick, pickMany } from "./ui.js"
 
 type Value = string | boolean | number | string[]
 
@@ -16,11 +17,8 @@ export async function askForm(form: FormRequest): Promise<Record<string, Value> 
   for (const field of form.fields.filter((item) => item.type !== "external" && !item.hidden)) {
     // The controller chose where the description goes (`formRequest`): it is either the picker's line or this document.
     if (field.document) {
-      const document = await vscode.workspace.openTextDocument({
-        content: shown(field.document, "lines"),
-        language: "markdown",
-      })
-      await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside, preview: true })
+      const opened = await document(shown(field.document, "lines"), "markdown")
+      await vscode.window.showTextDocument(opened, { viewColumn: vscode.ViewColumn.Beside, preview: true })
     }
     const value = await askField(form.title, field)
     if (value === undefined) return undefined
@@ -31,47 +29,32 @@ export async function askForm(form: FormRequest): Promise<Record<string, Value> 
 
 async function askField(title: string, field: FormField): Promise<Value | undefined> {
   const placeHolder = field.description || (field.document ? `${field.title} (shown beside)` : field.title)
+  const options = { title: shown(title), placeHolder: shown(placeHolder), ignoreFocusOut: true }
   if (field.type === "boolean") {
-    const picked = await vscode.window.showQuickPick(["Yes", "No"], {
-      title: shown(title),
-      placeHolder: shown(placeHolder),
-      ignoreFocusOut: true,
-    })
+    const picked = await choose([shown("Yes"), shown("No")], options)
     return picked === undefined ? undefined : picked === "Yes"
   }
-  if (field.type === "multiselect") {
-    const picked = await vscode.window.showQuickPick(
-      (field.options ?? []).map((option) => ({
-        label: shown(option.label),
-        description: shown(option.description),
-        value: option.value,
-      })),
-      { title: shown(title), placeHolder: shown(placeHolder), canPickMany: true, ignoreFocusOut: true },
-    )
-    return picked?.map((item) => item.value)
-  }
+  const choices = (field.options ?? []).map((option) => ({
+    label: shown(option.label),
+    description: shown(option.description),
+    value: option.value,
+  }))
+  if (field.type === "multiselect") return (await pickMany(choices, options))?.map((item) => item.value)
   if (field.type === "number" || field.type === "integer") {
-    const typed = await vscode.window.showInputBox({
+    const typed = await input({
       title: shown(title),
       prompt: shown(placeHolder),
       ignoreFocusOut: true,
-      validateInput: (text) => (Number.isFinite(Number(text)) ? undefined : "Enter a number"),
+      validateInput: (text) => (Number.isFinite(Number(text)) ? undefined : shown("Enter a number")),
     })
     return typed === undefined ? undefined : Number(typed)
   }
-  if (field.options && field.options.length > 0) {
-    const picked = await vscode.window.showQuickPick(
-      [
-        ...field.options.map((option) => ({
-          label: shown(option.label),
-          description: shown(option.description),
-          value: option.value,
-        })),
-        ...(field.custom ? [{ label: OTHER, description: undefined, value: OTHER }] : []),
-      ],
-      { title: shown(title), placeHolder: shown(placeHolder), ignoreFocusOut: true },
+  if (choices.length > 0) {
+    const picked = await pick(
+      [...choices, ...(field.custom ? [{ label: shown(OTHER), description: undefined, value: OTHER }] : [])],
+      options,
     )
     if (picked?.value !== OTHER) return picked?.value
   }
-  return vscode.window.showInputBox({ title: shown(title), prompt: shown(placeHolder), ignoreFocusOut: true })
+  return input({ title: shown(title), prompt: shown(placeHolder), ignoreFocusOut: true })
 }
