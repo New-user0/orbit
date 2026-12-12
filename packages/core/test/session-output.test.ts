@@ -994,17 +994,53 @@ describe("SessionOutput.execute", () => {
   })
 
   // Each host the default check meets, on the test's own thread so coverage sees each path. Bun has both the web's
-  // Worker and worker_threads, so a row takes away the globals that the host it stands for lacks; that is the only way to
-  // be Node (no web Worker) or workerd (neither) here. Bun and Node check a `$ref` and a `pattern` hand-in, each wrong
-  // then right, in a Worker and give the inline answers. workerd has no Worker: the default check says so, which is what
-  // makes the runner refuse the turn (session-runner.test.ts), and a hand-in that reached it anyway is never accepted.
-  // Mutations: refuse on Node (its row is rejected as one that could not be checked), or start a Worker where none
-  // exists (the workerd row throws).
+  // Worker and worker_threads, so a row takes away or replaces the globals of the host it stands for; that is the only
+  // way to be that host here. Bun and Node check a `$ref` and a `pattern` hand-in, each wrong then right, in a Worker and
+  // give the inline answers. A host with no Worker to construct (workerd, or a module lookup that gives no
+  // worker_threads, throws, or gives one without a Worker) is not available: the default check says so, which is what
+  // makes the runner refuse the turn (session-runner.test.ts), and a hand-in that reached it anyway is never accepted. A
+  // host whose Worker exists by name and cannot be constructed is available, since only a start can tell, and each of
+  // its hand-ins is rejected as one that could not be checked, never a defect. Mutations: refuse on Node (its row is
+  // rejected as one that could not be checked); offer worker_threads whatever the lookup gives (the "gives no
+  // worker_threads" and "no Worker" rows are available and die); start a Worker bare (the "cannot be constructed" row
+  // dies).
+  const remove = (target: object, key: string) =>
+    // oxlint-disable-next-line no-restricted-globals -- A row removes the global of a host that lacks it.
+    Reflect.deleteProperty(target, key)
+  /** A host without the web's Worker whose module lookup is `found`. */
+  const lookup = (found: () => unknown) => {
+    remove(globalThis, "Worker")
+    process.getBuiltinModule = found as typeof process.getBuiltinModule
+  }
   test.each([
-    ["Bun", "", true],
-    ["Node", "Worker", true],
-    ["workerd", "Worker getBuiltinModule", false],
-  ] as const)("checks a costly schema on a host like %s by what the host has", async (_, missing, available) => {
+    ["Bun", () => undefined, true, "checked"],
+    ["Node", () => remove(globalThis, "Worker"), true, "checked"],
+    ["workerd", () => remove(globalThis, "Worker") && remove(process, "getBuiltinModule"), false, "unchecked"],
+    ["a host whose module lookup gives no worker_threads", () => lookup(() => undefined), false, "unchecked"],
+    [
+      "a host whose module lookup throws",
+      () =>
+        lookup(() => {
+          throw new Error("no such module")
+        }),
+      false,
+      "unchecked",
+    ],
+    ["a host whose worker_threads has no Worker", () => lookup(() => ({})), false, "unchecked"],
+    [
+      "a host whose worker_threads Worker cannot be constructed",
+      () =>
+        lookup(() => ({
+          Worker: class {
+            constructor() {
+              throw new Error("Worker is not implemented")
+            }
+          },
+        })),
+      true,
+      "unchecked",
+    ],
+  ] as const)("checks a costly schema on a host like %s by what the host has", async (_, install, available, checked) => {
     const named = compiled({
       type: "object",
       $defs: { word: { type: "string", minLength: 2 } },
@@ -1013,10 +1049,7 @@ describe("SessionOutput.execute", () => {
     const words = compiled({ type: "object", properties: { a: { type: "string", pattern: "^[a-z]+$" } } })
     const worker = globalThis.Worker
     const builtin = process.getBuiltinModule
-    // oxlint-disable-next-line no-restricted-globals -- The row removes the globals that the host it stands for lacks.
-    if (missing.includes("Worker")) Reflect.deleteProperty(globalThis, "Worker")
-    // oxlint-disable-next-line no-restricted-globals -- As above, for the module lookup that workerd lacks.
-    if (missing.includes("getBuiltinModule")) Reflect.deleteProperty(process, "getBuiltinModule")
+    install()
     try {
       const answers = await Promise.all(
         [
@@ -1026,20 +1059,21 @@ describe("SessionOutput.execute", () => {
           [words, { a: "word" }],
         ].map(async ([validator, input]) => {
           const exit = await run(validator as SessionOutput.Validator, input)
-          return Exit.isSuccess(exit) ? "accepted" : rejected(exit)?.message
+          return Exit.isSuccess(exit) ? "accepted" : (rejected(exit)?.message ?? exit)
         }),
       )
       const unchecked = SessionOutput.rejection([{ pointer: "", reason: "could not be checked against the schema" }])
       expect({ available: SessionOutput.Service.defaultValue().available(), answers }).toEqual({
         available,
-        answers: available
-          ? [
-              SessionOutput.rejection(named.validate({ a: "x" })),
-              "accepted",
-              SessionOutput.rejection(words.validate({ a: "Not a word" })),
-              "accepted",
-            ]
-          : [unchecked, unchecked, unchecked, unchecked],
+        answers:
+          checked === "checked"
+            ? [
+                SessionOutput.rejection(named.validate({ a: "x" })),
+                "accepted",
+                SessionOutput.rejection(words.validate({ a: "Not a word" })),
+                "accepted",
+              ]
+            : [unchecked, unchecked, unchecked, unchecked],
       })
     } finally {
       globalThis.Worker = worker

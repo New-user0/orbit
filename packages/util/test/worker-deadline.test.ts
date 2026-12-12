@@ -32,13 +32,13 @@ const failedWith = (exit: Exit.Exit<unknown, unknown>, type: abstract new (...ar
 
 describe.each(hosts)("on %s", (_, host) => {
   /** Runs one fixture Worker through the helper, with what its hooks heard. */
-  async function check(name: string, deadline = 10_000) {
+  async function check(name: string, deadline = 10_000, message: unknown = { schema: { type: "object" }, input: {} }) {
     const heard = { started: 0 }
     const terminated = Promise.withResolvers<"terminated">()
     const exit = await Effect.runPromiseExit(
       WorkerDeadline.run(
         fixture(name),
-        { schema: { type: "object" }, input: {} },
+        message,
         {
           deadline,
           decode: Schema.decodeUnknownOption(Reply),
@@ -99,6 +99,17 @@ describe.each(hosts)("on %s", (_, host) => {
     )
   }, 60_000)
 
+  // A message the Worker cannot be sent (one that does not clone) is Exited, a typed failure and not a throw out of
+  // `run`, and the Worker that was started for it, which would answer and stay alive, is stopped all the same. Mutations:
+  // send it bare (the run dies with DataCloneError), or fail the send as Unavailable.
+  test("fails as Exited when the Worker cannot be sent its message, and stops it", async () => {
+    const unsent = await check("answer", 10_000, { send: () => "a function does not clone" })
+    expect({ exited: failedWith(unsent.exit, WorkerDeadline.Exited), stopped: unsent.stopped }).toEqual({
+      exited: true,
+      stopped: "terminated",
+    })
+  }, 60_000)
+
   // The deadline also bounds the start: a Worker that never says it has started is stopped all the same. Mutation: start
   // the clock only on "started" (the wait never ends).
   test("fails as Timeout when the Worker never says it has started", async () => {
@@ -144,30 +155,78 @@ test("starts the deadline again once the Worker says it has started", async () =
 }, 60_000)
 
 // Which Worker the host starts (class 7, a result for every host): the web's where there is one, Node's worker_threads
-// where there is only that, and none, as a typed `Unavailable`, where there is neither. Bun has both, so the rows take
-// away the globals that Node and workerd lack; that is the only way to be either host here. Mutations: refuse where only
-// worker_threads exists (the Node row gets none), or start a Worker where none exists (the workerd row throws).
+// where there is only that, and none, as a typed `Unavailable`, wherever no Worker can be constructed. Bun has both, so
+// each row takes away or replaces the globals of the host it stands for; that is the only way to be that host here. A
+// host whose module lookup gives nothing, throws, or gives a module without a Worker is offered no host, so the default
+// `available()` of SessionOutput says false for it too (session-output.test.ts). A host whose Worker cannot be
+// constructed is offered one, which only a start can tell, and that start fails as `Unavailable` with why, never as a
+// throw out of `run`. Mutations: refuse where only worker_threads exists (the Node row gets none); return the module
+// whatever it holds (the "gives nothing" and "no Worker" rows die with a TypeError); look the module up without the
+// guard (the "throws" row dies); start the Worker bare (both "cannot be constructed" rows die).
+const NONE = "unavailable: this host has no Worker to start"
+/** The Worker constructor of a host that has the name and nothing behind it. */
+const notImplemented = class {
+  constructor() {
+    throw new Error("Worker is not implemented")
+  }
+}
+const remove = (target: object, key: string) =>
+  // oxlint-disable-next-line no-restricted-globals -- A row removes the global of a host that lacks it.
+  Reflect.deleteProperty(target, key)
+/** A host without the web's Worker whose module lookup is `found`. */
+const lookup = (found: () => unknown) => {
+  remove(globalThis, "Worker")
+  process.getBuiltinModule = found as typeof process.getBuiltinModule
+}
 test.each([
-  ["Bun", "", "web", "accepted"],
-  ["Node", "Worker", "threads", "accepted"],
-  ["workerd", "Worker getBuiltinModule", "none", "unavailable"],
-] as const)("picks the Worker of a host like %s", async (_, missing, picked, outcome) => {
+  ["Bun", () => undefined, "web", "accepted"],
+  ["Node", () => remove(globalThis, "Worker"), "threads", "accepted"],
+  ["workerd", () => remove(globalThis, "Worker") && remove(process, "getBuiltinModule"), "none", NONE],
+  ["a host with no process", () => remove(globalThis, "Worker") && remove(globalThis, "process"), "none", NONE],
+  ["a host whose module lookup gives no worker_threads", () => lookup(() => undefined), "none", NONE],
+  [
+    "a host whose module lookup throws",
+    () =>
+      lookup(() => {
+        throw new Error("no such module")
+      }),
+    "none",
+    NONE,
+  ],
+  ["a host whose worker_threads has no Worker", () => lookup(() => ({})), "none", NONE],
+  [
+    "a host whose worker_threads Worker cannot be constructed",
+    () => lookup(() => ({ Worker: notImplemented })),
+    "threads",
+    "unavailable: Worker is not implemented",
+  ],
+  [
+    "a host whose web Worker cannot be constructed",
+    () => (globalThis.Worker = notImplemented as unknown as typeof Worker),
+    "web",
+    "unavailable: Worker is not implemented",
+  ],
+] as const)("picks the Worker of a host like %s", async (_, install, picked, outcome) => {
   const worker = globalThis.Worker
+  const node = globalThis.process
   const builtin = process.getBuiltinModule
-  // oxlint-disable-next-line no-restricted-globals -- The row removes the globals that the host it stands for lacks.
-  if (missing.includes("Worker")) Reflect.deleteProperty(globalThis, "Worker")
-  // oxlint-disable-next-line no-restricted-globals -- As above, for the module lookup that workerd lacks.
-  if (missing.includes("getBuiltinModule")) Reflect.deleteProperty(process, "getBuiltinModule")
+  install()
   try {
     const host = WorkerDeadline.host()
     const exit = await Effect.runPromiseExit(
       WorkerDeadline.run(fixture("answer"), {}, { deadline: 10_000, decode: Schema.decodeUnknownOption(Reply) }),
     )
+    const error = Exit.findErrorOption(exit)
     expect({
       picked: host === undefined ? "none" : host === WorkerDeadline.web ? "web" : "threads",
-      outcome: Exit.isSuccess(exit) ? "accepted" : failedWith(exit, WorkerDeadline.Unavailable) ? "unavailable" : exit,
+      outcome: Exit.isSuccess(exit)
+        ? "accepted"
+        : Option.isSome(error) && error.value instanceof WorkerDeadline.Unavailable
+          ? `unavailable: ${error.value.message}`
+          : exit,
     }).toEqual({ picked, outcome })
   } finally {
+    globalThis.process = node
     globalThis.Worker = worker
     process.getBuiltinModule = builtin
   }
