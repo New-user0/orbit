@@ -30,7 +30,8 @@ export function actionMatches(action: string, pattern: string) {
  * does, and `Permission` tells the person once.
  */
 export function folded(action: string, rule: Permission.Rule) {
-  if (rule.origin?.syntax === "native" || rule.effect === "allow" || actionMatches(action, rule.action)) return undefined
+  if (rule.origin?.syntax === "native" || rule.effect === "allow" || actionMatches(action, rule.action))
+    return undefined
   return ToolNames.spellings(action).find((spelling) => Wildcard.match(spelling, rule.action, true))
 }
 
@@ -78,14 +79,70 @@ export function last(
   // A native deny or ask whose pattern is over the budget is never run: it matches every subject as an ask, and a deny
   // that the rules before it end in still holds over it (`PathRules.over`, class 7).
   let asked: Permission.Rule | undefined
+  const heard = speakers()
   for (let index = rules.length - 1; index >= 0; index--) {
     const rule = rules[index]!
+    // Once a rule spoke, an older allow changes nothing unless it is the newest rule of its own legacy list.
+    if (!heard.may(rule) || (heard.heads.length > 0 && rule.effect === "allow" && heard.segment(rule) === undefined))
+      continue
     if (!matched(rule, index)) continue
-    if (!PermissionNative.paths.has(ToolNames.canonical(rule.action)) || !PathRules.over(rule))
-      return asked === undefined || rule.effect === "deny" ? rule : asked
-    asked ??= PathRules.asked(rule)
+    heard.hear(rule)
+    if (PermissionNative.paths.has(ToolNames.canonical(rule.action)) && PathRules.over(rule)) {
+      asked ??= PathRules.asked(rule)
+      continue
+    }
+    heard.heads.push(rule)
+    if (rule.effect === "deny") break
   }
-  return asked
+  const spoke = heard.said()
+  return spoke === undefined || (asked !== undefined && spoke.effect !== "deny") ? (asked ?? spoke) : spoke
+}
+
+/**
+ * Which rules of one list speak to a request, read newest first; the list's answer is a deny of any of them, else an
+ * ask of the block the newest is in, else the newest (`said`). A rule that no document wrote (Orbit's own, a mode's, a
+ * plugin's) speaks only when no newer rule spoke, as in any ordered list, so a person's later rule still lifts a built-in
+ * deny. A document's legacy rules (its v1 `permission` key, `tools` map and legacy `permissions` array, at the top level
+ * or in one of its `agents.<id>` blocks) are one ordered list, in which only the newest that matches speaks (§3). Every
+ * native rule a document wrote speaks. So a deny that a document wrote is a floor that no rule of another source lifts:
+ * not a native allow of the same file, not another document's rules for the agent, not a rule that no document wrote
+ * (class 8). An ask that a document wrote holds against the other rules of its own block, in either syntax; past that,
+ * asks and allows keep their order, so a later document's rule for the agent still answers it.
+ */
+function speakers() {
+  const heads: Permission.Rule[] = []
+  const spoken = new Set<string>()
+  // The block of a document that `rule` is in (its top level, or its rules for one agent), in either syntax; nothing for
+  // a rule that no document wrote.
+  const block = (rule: Permission.Rule) =>
+    rule.origin?.document === undefined
+      ? undefined
+      : `${rule.origin.source}\0${rule.origin.scope ?? ""}\0${rule.origin.document}`
+  // The legacy list of a document that `rule` is in; nothing for a native rule or one that no document wrote.
+  const segment = (rule: Permission.Rule) => (rule.origin?.syntax === "native" ? undefined : block(rule))
+  return {
+    heads,
+    segment,
+    /** Whether `rule` can still speak if it matches. */
+    may: (rule: Permission.Rule) => {
+      if (rule.origin?.document === undefined) return heads.length === 0
+      const key = segment(rule)
+      return key === undefined || !spoken.has(key)
+    },
+    /** `rule` matched, so its legacy list has spoken. */
+    hear: (rule: Permission.Rule) => {
+      const key = segment(rule)
+      if (key !== undefined) spoken.add(key)
+    },
+    said: () => {
+      const newest = heads.at(0)
+      return (
+        heads.find((rule) => rule.effect === "deny") ??
+        heads.find((rule) => rule.effect === "ask" && block(rule) === block(newest!)) ??
+        newest
+      )
+    },
+  }
 }
 
 // A legacy rule's pattern against one subject. The `METHOD url` resource of a write is met only by a pattern that is `*`
@@ -168,19 +225,25 @@ export type Hidden = (
 
 /**
  * What `lists` leave out, each list decided on its own so that no list shows what another denies (the floor). A list
- * denies a tool as a whole when its last rule for the tool's action, a deny with content (`Bash rm *`) left aside, is a
- * deny of `*`: a deny with content hides nothing and lifts nothing, so it never undoes an earlier whole-tool deny, while a
- * list that allows or asks about something of the tool after its own deny of `*` hides nothing. A list denies a name when
- * its last rule that matches the name is a deny.
+ * denies a tool as a whole when one of its rules for the tool's action that speak (`speakers`), a deny with content
+ * (`Bash rm *`) left aside, is a deny of `*`: a deny with content hides nothing and lifts nothing, so it never undoes an
+ * earlier whole-tool deny, while a list that allows or asks about something of the tool after its own deny of `*`, in the
+ * same ordered list, hides nothing. A list denies a name when it denies the name (`last`).
  */
 export function hiddenBy(lists: ReadonlyArray<Permission.Ruleset>): Hidden {
   return (action, name, mcp, facts) =>
     lists.some((rules) => {
       if (name !== undefined) return last(action, [name], rules)?.effect === "deny"
-      const rule = rules.findLast(
-        (rule) => names(action, rule, { ...facts, mcp }) && !(rule.effect === "deny" && rule.resource !== "*"),
-      )
-      return rule?.effect === "deny" && rule.resource === "*"
+      const heard = speakers()
+      rules
+        .toReversed()
+        .filter((rule) => names(action, rule, { ...facts, mcp }) && !(rule.effect === "deny" && rule.resource !== "*"))
+        .forEach((rule) => {
+          if (!heard.may(rule)) return
+          heard.hear(rule)
+          heard.heads.push(rule)
+        })
+      return heard.heads.some((rule) => rule.effect === "deny")
     })
 }
 
@@ -217,7 +280,11 @@ export function verdict(
   return liftable(decided) && !liftable(led) ? led : decided
 }
 
-/** The managed layer's verdict, which is last-match over the managed rules, one list. */
+/**
+ * The managed layer's verdict: each managed file's top-level rules (`rules`) and its rules for the agent (`agent`) speak
+ * each for themselves, in either syntax, and a deny from any of them wins, then an ask, then an allow, whatever order
+ * the files were read in (`managedLists`).
+ */
 export function managedVerdict(
   action: string,
   subjects: ReadonlyArray<string>,
@@ -225,8 +292,22 @@ export function managedVerdict(
   rules: Permission.Ruleset,
   folders: Folders | undefined,
   facts?: Facts,
+  agent: Permission.Ruleset = [],
 ) {
-  return verdict(action, subjects, leads, [rules], folders, facts)
+  return verdict(action, subjects, leads, managedLists(rules, agent), folders, facts)
+}
+
+/**
+ * The managed rules as the lists they are decided in: one for each managed file's top-level rules (`rules`) and another
+ * for each file's rules for the agent (`agent`), as `groups` keeps a config document's agent entries apart from its own
+ * list. Inside a list the file's legacy rules are one ordered list, in which the last that matches speaks, and each of
+ * its native rules speaks for itself (`speakers`); the lists' answers together (`pick`) give deny, then ask, then allow.
+ * So no later file's allow, no allow of the file's other syntax and no allow of the file for the agent undoes a deny or
+ * an ask of the file or of another file, nor the other way round: a deny is a floor inside one file too (class 8). Rules
+ * of no file (set by no managed file) are one list of each kind.
+ */
+export function managedLists(rules: Permission.Ruleset, agent: Permission.Ruleset = []) {
+  return [rules, agent].flatMap((kind) => [...Map.groupBy(kind, (rule) => rule.origin?.document ?? "").values()])
 }
 
 // An Edit allow also allows a Read (D5): a Read that no list denies and no written ask holds is allowed when the lists

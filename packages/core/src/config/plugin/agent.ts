@@ -12,6 +12,7 @@ import { plain } from "@orbit/util/plain"
 import { Global } from "@orbit/util/global"
 import { Permission } from "../../permission.js"
 import { ManagedPolicy } from "../../managed-policy.js"
+import { ManagedSettings } from "../../managed-settings.js"
 import { ProjectTrust } from "../../project-trust.js"
 import { ConfigPermissionExpand } from "../expand-permissions.js"
 import { AgentFile } from "./agent-file.js"
@@ -108,7 +109,7 @@ export const Plugin = define({
       const permissions = loaded.documents.flatMap((document, index) =>
         document.scope === "managed" || only
           ? []
-          : stamped(
+          : ManagedSettings.withOrigin(
               ConfigPermissionExpand.expandPermissions(document.info.permissions ?? [], global.home),
               origin("config", document, index),
             ),
@@ -234,7 +235,7 @@ export const Plugin = define({
             if (item.steps !== undefined || item.max_turns !== undefined) agent.steps = item.steps ?? item.max_turns
             if (item.permissions !== undefined && document.scope !== "managed" && !only) {
               agent.permissions.push(
-                ...stamped(
+                ...ManagedSettings.withOrigin(
                   ConfigPermissionExpand.expandPermissions(item.permissions, global.home),
                   origin("agent", document, index),
                 ),
@@ -267,15 +268,6 @@ export const Plugin = define({
 function origin(source: "config" | "agent", document: Document, index: number): Permission.Origin {
   const scope = document.scope ?? "user"
   return { source, scope, document: document.path ?? `(${scope} document ${index + 1})` }
-}
-
-// `rules` with `origin` in place of the one each had, keeping only the syntax it is written in (the native lists give
-// `syntax: "native"`, `ConfigPermissionLists`). The syntax says how a rule is matched, never what it may decide, so a
-// document's rule keeps no other part of an origin it claims (class 8).
-function stamped(rules: Permission.Ruleset, origin: Permission.Origin) {
-  return Permission.stamp(rules, origin).map((rule, index) =>
-    rules[index]!.origin?.syntax === "native" ? { ...rule, origin: { ...origin, syntax: "native" as const } } : rule,
-  )
 }
 
 // A copy the transform may edit: the document it came from stays as it was read.
