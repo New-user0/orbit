@@ -204,13 +204,14 @@ function balanced(text: string, at: number) {
 }
 
 // Whether double-quoted text expands anything as the command runs: an unescaped `$` before a name, `{`, `(` or a
-// special parameter, a `$` at its end (cut), or a backtick.
+// special parameter, or a backtick. A `$` before the closing quote is itself (`"a$"b` is `a$b`); a string a cut left
+// open after a `$` ends the text, and `bash` takes that word as built.
 function expands(text: string) {
   for (let at = 0; at < text.length; at++) {
     const char = text[at]!
     if (char === "\\") at++
     else if (char === "`") return true
-    else if (char === "$" && (at === text.length - 1 || /[A-Za-z_{(0-9@*#?$!-]/.test(text[at + 1]!))) return true
+    else if (char === "$" && /[A-Za-z_{(0-9@*#?$!-]/.test(text[at + 1] ?? "")) return true
   }
   return false
 }

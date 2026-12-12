@@ -27,9 +27,9 @@ import { rule, runner, slashed, type Runner } from "../lib/permission-runner"
 // logical `cd`, `cd` into the link and PowerShell rows, and the Git Bash `cat olnk/../secret.txt` row, ran.
 
 const it = testEffect(Layer.empty)
-// Each table starts a server and runs a shell for every row: the slowest, the bash table of round 7, took 57.28 s on
-// Windows with another test file running (13 Dec); the bash folder-change table took 46.97 s on a loaded machine.
-setDefaultTimeout(stallLimit(57.28))
+// Each table starts a server and runs a shell for every row: the slowest, the bash table of round 7, took 87.48 s in the
+// Windows JUnit of run 49026798954 (core 2/3), and 57.28 s locally on Windows with another test file running.
+setDefaultTimeout(stallLimit(87.48))
 
 const windows = process.platform === "win32"
 // The PowerShell host the shell tool starts: Windows PowerShell on Windows, pwsh elsewhere where it is installed.

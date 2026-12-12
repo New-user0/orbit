@@ -22,9 +22,16 @@ describe("ShellWords: a word as its shell reads it", () => {
     ["$'s.txt'", "s.txt", true, false],
     ["$'\\x73.txt'", "s.txt", true, false],
     ["$'\\163.txt'", "s.txt", true, false],
+    // Test gate on 08332ff8: the named and control escapes of `$''` (mutations: `ansi` without its table, `\t` stays `t`;
+    // without the control rule, `\cJ` stays `cJ`).
+    ["$'a\\tb'", "a\tb", true, false],
+    ["$'a\\cJb'", "a\nb", true, false],
     ['$"s.txt"', "s.txt", true, false],
     ['"a\\"b"', 'a"b', true, false],
     ['"a\\nb"', "a\\nb", true, false],
+    // An escaped quote does not close the string, so the blank after it is inside the word (test gate on 08332ff8;
+    // mutation: `close` without escapes, the word ends at the escaped quote and the row is two words).
+    ['"a\\" b"', 'a" b', true, false],
     // A quote left open by a cut runs to the end.
     ["'cat s.txt", "cat s.txt", true, false],
     ["s.txt'", "s.txt", true, false],
@@ -33,11 +40,23 @@ describe("ShellWords: a word as its shell reads it", () => {
     ['"$X"/s', "$X/s", false, false],
     ["../out/${X}", "../out/${X}", false, false],
     ["$(pwd)/s", "$(pwd)/s", false, false],
+    // A bracket in single quotes inside a substitution does not close it (test gate on 08332ff8; mutation: `balanced`
+    // without the quote rule, the substitution ends at the quoted bracket and the quote after it runs to the end).
+    ["$(echo ')' b)/s", "$(echo ')' b)/s", false, false],
+    // A substitution a cut left open runs to the end of the text, blanks and all (mutation: `balanced` ending it where
+    // it starts, the row is two words).
+    ["$(echo a", "$(echo a", false, false],
     ["`pwd`/s", "`pwd`/s", false, false],
     ['"$', "$", false, false],
+    // A `$` before a closing quote is itself, as bash reads it (test gate on 08332ff8; mutation: `expands` taking a `$` at
+    // the end of the quoted text for a cut expansion, the word is built).
+    ['"a$"b', "a$b", true, false],
     ["$", "$", false, false],
     ["'$X'", "$X", true, false],
     ["a$ b", "a$", true, false],
+    // A special parameter is two characters, so a wildcard after it is still one (test gate on 08332ff8; mutation: `part`
+    // without the special-parameter rule, the `*` is taken into the expansion).
+    ["$1*", "$1*", false, true],
     // Wildcards, and the same characters quoted or escaped.
     ["pla*", "pla*", true, true],
     ["s?txt", "s?txt", true, true],
@@ -72,6 +91,11 @@ describe("ShellWords: a word as its shell reads it", () => {
     ["{plain}", ["{plain}"], true],
     ["{a..}", ["{a..}"], false],
     ["{1..100}", ["{1..100}"], false],
+    // Test gate on 08332ff8: each limit holds alone. Groups that multiply past 64 words (mutation: no limit on the words
+    // `expand` makes, the row gives 128 names), and a sequence too long to make at all (mutation: no limit on the count in
+    // `sequence`, which then builds an array past the longest there is and throws).
+    ["{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}", ["{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"], false],
+    ["{1..99999999999}", ["{1..99999999999}"], false],
   ]
   for (const [raw, values, literal] of BRACES)
     test(`bash braces ${raw}`, () => {
@@ -122,6 +146,12 @@ describe("PermissionWitness: a name two patterns share", () => {
     ["s?txt", "s.txt", "s.txt"],
     ["[s].txt", "s.txt", "s.txt"],
     ["[!t].txt", "s.txt", "s.txt"],
+    // Test gate on 08332ff8: a range in a class (mutation: `bracket` reading `-` as a member, `b` is in no class).
+    ["[a-c].txt", "b.txt", "b.txt"],
+    // A class's case is ignored (mutation: `bracket` testing the character as given, `b` is not in `A-C`), and a `]` first
+    // in a class is a member of it (mutation: the class closed at the first `]`, the class is empty).
+    ["[A-C].txt", "b.txt", "b.txt"],
+    ["[]a]", "]", "]"],
     ["*.md", "s.txt", undefined],
     ["s*", "*.txt", "s.txt"],
     ["S*", "s.TXT", "s.TXT"],
