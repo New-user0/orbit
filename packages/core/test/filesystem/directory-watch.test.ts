@@ -833,6 +833,51 @@ describe("a directory watch of a large folder", () => {
     )
 })
 
+// Windows refuses to read an entry that is being deleted (EPERM), and a folder removed with what it holds is told of entry
+// by entry while they are (CI, run 48961565377: `config/reload.test.ts` failed with "EPERM: operation not permitted, lstat
+// '…\.orbit\orbit.jsonc'" thrown from the watch's event). The read of the system is stood in for, refusing as Windows does
+// for the one entry; the watch reports it as gone, as its walk does, and goes on with the next event.
+describe("a directory watch told of an entry that Windows is deleting", () => {
+  it.live("reports the entry as deleted, and throws nothing from the system's event", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const deleting = path.join(tmp.path, "orbit.jsonc")
+        yield* Effect.promise(() => Bun.write(deleting, "{}"))
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "kept.txt"), "k"))
+        const refused = Object.assign(new Error(`EPERM: operation not permitted, lstat '${deleting}'`), {
+          code: "EPERM",
+        })
+        const seen: string[] = []
+        let listener: (event: string, name: string | null) => void = () => {}
+        const subscription = DirectoryWatch.make(
+          tmp.path,
+          [],
+          (update) => seen.push(`${update.type} ${path.basename(update.path)}`),
+          undefined,
+          {
+            watch: (_directory, _options, next) => {
+              listener = next
+              return { close: () => {}, on: () => {} }
+            },
+            reads: {
+              ...DirectoryWatch.systemReads,
+              lstatSync: (file) => {
+                if (file === deleting) throw refused
+                return DirectoryWatch.systemReads.lstatSync(file)
+              },
+            },
+          },
+        )
+        expect(() => listener("change", "orbit.jsonc")).not.toThrow()
+        expect(() => listener("rename", "orbit.jsonc")).not.toThrow()
+        listener("change", "kept.txt")
+        expect(seen).toEqual(["delete orbit.jsonc", "update kept.txt"])
+        yield* Effect.promise(() => subscription.unsubscribe())
+      }),
+    ),
+  )
+})
+
 // How many changes the rows above make, and how many events the system hands over at once: a buffer of 64 KB holds about
 // a thousand.
 const CHANGES = 3000

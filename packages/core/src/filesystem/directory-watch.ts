@@ -91,10 +91,16 @@ export function make(
   }
   const same = (left: string, right: string) =>
     process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right
-  // What a path is now, without following a link at its end; nothing when it is not there.
+  // What a path is now, without following a link at its end; nothing when it is not there or cannot be read, as the walk
+  // takes it. Windows refuses to read an entry that is being deleted (EPERM), and the events of a folder removed with what
+  // it holds name such entries. It runs in the system's callback, where a throw is an uncaught error.
   const describe = (file: string) => {
-    const info = reads.lstatSync(file)
-    return info && signature(info)
+    try {
+      const info = reads.lstatSync(file)
+      return info && signature(info)
+    } catch {
+      return undefined
+    }
   }
 
   let closed = false
