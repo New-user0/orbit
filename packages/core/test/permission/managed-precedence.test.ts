@@ -105,7 +105,11 @@ describe("permissions-17 test 12: managed rules: deny, then ask, then allow", ()
 
   // M5: an earlier allow and a later deny deny, in either syntax (a guard: last-match gives the same answer).
   for (const [syntax, allow, deny] of [
-    ["legacy", { permissions: [rule("Bash", "echo held", "allow")] }, { permissions: [rule("Bash", "echo held", "deny")] }],
+    [
+      "legacy",
+      { permissions: [rule("Bash", "echo held", "allow")] },
+      { permissions: [rule("Bash", "echo held", "deny")] },
+    ],
     ["native", { permissions: { allow: ["Bash(echo held)"] } }, { permissions: { deny: ["Bash(echo held)"] } }],
   ] as const)
     it.live(`M5: a base ${syntax} allow and a drop-in's deny deny`, () =>
@@ -389,21 +393,23 @@ describe("permissions-17 test 13: a drop-in added while running applies at once"
     }),
   )
 
-  it.live("a subscriber that comes after the reload settled loses nothing: current() holds it, and the check denies", () =>
-    Effect.gen(function* () {
-      const s = yield* managed({}, undefined, { watch: true, files: { [DROP_IN]: JSON.stringify(team) } })
-      const file = yield* addSecurity(s)
-      yield* holds(s, file)
-      // Subscribed late: nothing more is published, and nothing is needed, since what the server holds is current.
-      const late = yield* s.managedSettings
-        .changes()
-        .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
-      expect({
-        current: s.managedSettings.current().sources.includes(file),
-        after: yield* decided(s, [bash("held", "echo held"), bash("free", "echo free")]),
-      }).toEqual({ current: true, after: { held: "refused", free: "ran" } })
-      yield* Fiber.interrupt(late)
-    }),
+  it.live(
+    "a subscriber that comes after the reload settled loses nothing: current() holds it, and the check denies",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* managed({}, undefined, { watch: true, files: { [DROP_IN]: JSON.stringify(team) } })
+        const file = yield* addSecurity(s)
+        yield* holds(s, file)
+        // Subscribed late: nothing more is published, and nothing is needed, since what the server holds is current.
+        const late = yield* s.managedSettings
+          .changes()
+          .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
+        expect({
+          current: s.managedSettings.current().sources.includes(file),
+          after: yield* decided(s, [bash("held", "echo held"), bash("free", "echo free")]),
+        }).toEqual({ current: true, after: { held: "refused", free: "ran" } })
+        yield* Fiber.interrupt(late)
+      }),
   )
 })
 
@@ -411,9 +417,9 @@ describe("permissions-17 test 13: a drop-in added while running applies at once"
 // holds Orbit's built-in rules, every document's `agents.<id>` rules and what a plugin or a mode adds; a document's list
 // holds its legacy and its native rules. These rows count for no row of the outcome matrix; each pins one line of
 // `speakers`, named by the mutation that fails it.
-describe("PermissionMatch.last: a deny or an ask a document wrote is a floor in its list", () => {
-  const written = (document: string, syntax?: "native") => ({
-    source: "agent" as const,
+describe("PermissionMatch.last: a deny a document wrote is a floor in its list", () => {
+  const written = (document: string, syntax?: "native", source: "agent" | "config" = "agent") => ({
+    source,
     scope: "user" as const,
     document,
     ...(syntax === undefined ? {} : { syntax }),
@@ -447,6 +453,19 @@ describe("PermissionMatch.last: a deny or an ask a document wrote is a floor in 
     "a document's native allow does not lift its own legacy ask": [
       [at("ask", written("a")), at("allow", written("a", "native"))],
       "ask",
+    ],
+    // Mutation: let an ask of any block hold (`said` takes any ask, not only one of the newest rule's block); this row
+    // then asks, and so do `config/agent.test.ts` "applies all global permissions before agent-specific permissions" and
+    // test 9's allow row.
+    "another document's later allow answers a document's ask": [
+      [at("ask", written("a")), at("allow", written("b", "native"))],
+      "allow",
+    ],
+    // A document's top level and its rules for an agent are two blocks, as `Permission.evaluate` reads an agent's list.
+    // Mutation: leave the source out of the block (`block`); this row then asks.
+    "a document's later rule for the agent answers its own top-level ask": [
+      [at("ask", written("a", "native", "config")), at("allow", written("a", "native"))],
+      "allow",
     ],
     "the newest of two rules no document wrote speaks": [[at("deny"), at("allow")], "allow"],
   } as const
@@ -526,14 +545,17 @@ describe("permissions-17 p2: a file's native allow never lifts its own legacy de
 // Coordinator addendum of 12 Dec (after review round 2 of p2), the generated row: seeded documents (the managed base file
 // and a drop-in, the person's document and the project's) each mix native lists, v1 `permission` keys, legacy
 // `permissions` arrays and `tools` maps, at the top level and in `agents.<id>`, and every call is decided by
-// `Permission.check` over the real files, documents and agents. The oracle: a deny if any written rule that matches the
-// call denies, else an ask if one asks, else an allow if one allows, else what an agent with no rules is told. A legacy
-// list keeps last match (§3: a file's later legacy allow still carves out of its own earlier legacy deny, pinned by
-// "inside one legacy managed file the last rule that matches speaks"), so the generator writes at most one legacy rule
-// of one list for each call, and the oracle is then the addendum's. Each case has an agent of its own and commands that
-// no other case names (`c<case>-a run`, `c<case>-b run`), so the cases of one server do not meet. Mutations: let a
-// document's native rules join its legacy list (`segment`: 209 calls differ), or decide `said` by the newest
-// rule alone (334 differ).
+// `Permission.check` over the real files, documents and agents. The oracle is the addendum's: a deny if any written rule
+// that matches the call denies, else the ordered asks and allows, else what an agent with no rules is told. Every list
+// but one gives its asks before its allows: each managed file's top-level rules and its rules for the agent, and each
+// of the person's and the project's top-level rules, are lists of their own that the floor and the managed layer decide
+// together, deny, then ask, then allow. The one ordered list is the agent's, which holds the person's rules for the agent
+// and then the project's, so past a deny the project's block answers when it speaks, an ask of it over its allow. A
+// legacy list keeps last match (§3: a file's later legacy allow still carves out of its own earlier legacy deny, pinned
+// by "inside one legacy managed file the last rule that matches speaks"), so the generator writes at most one legacy rule
+// of one list for each call. Each case has an agent of its own and commands that no other case names (`c<case>-a run`,
+// `c<case>-b run`), so the cases of one server do not meet. Mutations: let a document's native rules join its legacy list
+// (`segment`), decide `said` by the newest rule alone, or let an ask of any block hold (`said`); each makes calls differ.
 describe("permissions-17 p2: generated: any deny a document wrote wins, in either syntax and block", () => {
   const SEED = 1_212_221
   const CASES = 2_000
@@ -658,8 +680,16 @@ describe("permissions-17 p2: generated: any deny a document wrote wins, in eithe
   }
 
   const oracle = (written: ReadonlyArray<Written>, probe: "a" | "b", none: string) => {
-    const said = written.filter((item) => item.covers.includes(probe)).map((item) => item.effect)
-    return (["deny", "ask", "allow"] as const).find((effect) => said.includes(effect)) ?? none
+    const said = written.filter((item) => item.covers.includes(probe))
+    const agentList = said.filter((item) => item.doc === "user agents" || item.doc === "project agents")
+    const newest = agentList.some((item) => item.doc === "project agents") ? "project agents" : "user agents"
+    const effects = [
+      ...said.filter((item) => !agentList.includes(item)),
+      ...(agentList.some((item) => item.effect === "deny")
+        ? agentList
+        : agentList.filter((item) => item.doc === newest)),
+    ].map((item) => item.effect)
+    return (["deny", "ask", "allow"] as const).find((effect) => effects.includes(effect)) ?? none
   }
 
   it.live(`${CASES} seeded cases: a deny any document wrote wins over every allow and ask`, () =>
@@ -717,8 +747,16 @@ describe("permissions-17 p2: generated: any deny a document wrote wins, in eithe
         topLevelDeny: meets((item) => !item.doc.endsWith("agents"), "deny", "allow") > 0,
         agentDeny: meets((item) => item.doc.endsWith("agents"), "deny", "allow") > 0,
         ask: meets(() => true, "ask", "allow") > 0,
+        // And calls where the project's rules for the agent answer the person's ask for it, which an ask of any block
+        // holding would decide otherwise.
+        ordered:
+          found.filter(
+            (row) =>
+              row.expected === "allow" &&
+              row.written.some((item) => item.doc === "user agents" && item.effect === "ask"),
+          ).length > 0,
         outcomes: [...new Set(found.map((row) => row.actual))].toSorted(),
-      }).toEqual({ topLevelDeny: true, agentDeny: true, ask: true, outcomes: ["allow", "ask", "deny"] })
+      }).toEqual({ topLevelDeny: true, agentDeny: true, ask: true, ordered: true, outcomes: ["allow", "ask", "deny"] })
     }),
   )
 })

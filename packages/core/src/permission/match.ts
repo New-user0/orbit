@@ -30,7 +30,8 @@ export function actionMatches(action: string, pattern: string) {
  * does, and `Permission` tells the person once.
  */
 export function folded(action: string, rule: Permission.Rule) {
-  if (rule.origin?.syntax === "native" || rule.effect === "allow" || actionMatches(action, rule.action)) return undefined
+  if (rule.origin?.syntax === "native" || rule.effect === "allow" || actionMatches(action, rule.action))
+    return undefined
   return ToolNames.spellings(action).find((spelling) => Wildcard.match(spelling, rule.action, true))
 }
 
@@ -99,21 +100,26 @@ export function last(
 
 /**
  * Which rules of one list speak to a request, read newest first; the list's answer is a deny of any of them, else an
- * ask, else the newest (`said`). A rule that no document wrote (Orbit's own, a mode's, a plugin's) speaks only when no
- * newer rule spoke, as in any ordered list, so a person's later rule still lifts a built-in deny. A document's legacy
- * rules (its v1 `permission` key, `tools` map and legacy `permissions` array, at the top level or in one of its
- * `agents.<id>` blocks) are one ordered list, in which only the newest that matches speaks (§3). Every native rule a
- * document wrote speaks. So a deny or an ask that a document wrote is a floor that no rule of another source lifts: not a
- * native allow of the same file, not another document's rules for the agent, not a rule that no document wrote (class 8).
+ * ask of the block the newest is in, else the newest (`said`). A rule that no document wrote (Orbit's own, a mode's, a
+ * plugin's) speaks only when no newer rule spoke, as in any ordered list, so a person's later rule still lifts a built-in
+ * deny. A document's legacy rules (its v1 `permission` key, `tools` map and legacy `permissions` array, at the top level
+ * or in one of its `agents.<id>` blocks) are one ordered list, in which only the newest that matches speaks (§3). Every
+ * native rule a document wrote speaks. So a deny that a document wrote is a floor that no rule of another source lifts:
+ * not a native allow of the same file, not another document's rules for the agent, not a rule that no document wrote
+ * (class 8). An ask that a document wrote holds against the other rules of its own block, in either syntax; past that,
+ * asks and allows keep their order, so a later document's rule for the agent still answers it.
  */
 function speakers() {
   const heads: Permission.Rule[] = []
   const spoken = new Set<string>()
-  // The legacy list of a document that `rule` is in; nothing for a native rule or one that no document wrote.
-  const segment = (rule: Permission.Rule) =>
-    rule.origin?.document === undefined || rule.origin.syntax === "native"
+  // The block of a document that `rule` is in (its top level, or its rules for one agent), in either syntax; nothing for
+  // a rule that no document wrote.
+  const block = (rule: Permission.Rule) =>
+    rule.origin?.document === undefined
       ? undefined
       : `${rule.origin.source}\0${rule.origin.scope ?? ""}\0${rule.origin.document}`
+  // The legacy list of a document that `rule` is in; nothing for a native rule or one that no document wrote.
+  const segment = (rule: Permission.Rule) => (rule.origin?.syntax === "native" ? undefined : block(rule))
   return {
     heads,
     segment,
@@ -128,8 +134,14 @@ function speakers() {
       const key = segment(rule)
       if (key !== undefined) spoken.add(key)
     },
-    said: () =>
-      heads.find((rule) => rule.effect === "deny") ?? heads.find((rule) => rule.effect === "ask") ?? heads.at(0),
+    said: () => {
+      const newest = heads.at(0)
+      return (
+        heads.find((rule) => rule.effect === "deny") ??
+        heads.find((rule) => rule.effect === "ask" && block(rule) === block(newest!)) ??
+        newest
+      )
+    },
   }
 }
 

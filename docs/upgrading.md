@@ -4120,15 +4120,17 @@ list. That question is the one no rule speaks to, every agent's default question
 and Plan's ask before each shell command, which a mode puts on that agent.
 
 Inside a list, the last rule that matches decides only among the rules of one ordered list: Orbit's own rules, and each
-document's legacy rules (its v1 `permission` key, `tools` map and legacy `permissions` array). A deny or an ask that a
-document wrote holds against every other rule of the list: against the same document's native `{ allow, ask, deny }`
-rules, at the top level or in `agents.<id>`, and against another document's `agents.<id>` rules for the same agent. Before,
-a native `allow: ["Read"]` undid the same document's `permission: { read: { "~/.ssh/*": "deny" } }`, `allow: ["Bash"]`
-undid `tools: { bash: false }`, and a project's `agents.build` allow undid your own `agents.build` deny
+document's legacy rules (its v1 `permission` key, `tools` map and legacy `permissions` array). A deny that a document
+wrote holds against every other rule of the list: against the same document's native `{ allow, ask, deny }` rules, at
+the top level or in `agents.<id>`, and against another document's `agents.<id>` rules for the same agent. An ask that a
+document wrote holds against the other rules of its own block (its top level, or its rules for one agent) in either
+syntax; a later document's rules for the agent still answer it, as before. Before, a native `allow: ["Read"]` undid the
+same document's `permission: { read: { "~/.ssh/*": "deny" } }`, `allow: ["Bash"]` undid `tools: { bash: false }`, a
+native allow undid the same block's legacy ask, and a project's `agents.build` allow undid your own `agents.build` deny
 (`permission/managed-precedence.test.ts`, "the person's top level" and "the person's agents.build" rows of "a file's
 native allow never lifts its own legacy deny or ask", the generated row "a deny any document wrote wins over every allow
-and ask", and "a deny or an ask a document wrote is a floor in its list"). A document's allow still lifts a deny of
-Orbit's own, such as Explore's.
+and ask", and "a deny a document wrote is a floor in its list"). A document's allow still lifts a deny of Orbit's own,
+such as Explore's.
 
 Before, a later document, a session or a saved approval could lift an earlier deny or ask: a project's
 `Bash * allow` undid your own `Bash git push * deny`, a document's `Read * allow` undid the built-in ask before reading
@@ -4155,7 +4157,7 @@ offered to every session as before (`tool-registry.test.ts`, "a tool offered onl
 
 **Affects:** setups whose documents, session rules or saved approvals relied on a later allow to undo a deny or an ask
 of another list, a document's native allow to undo its own legacy deny or ask, or one document's `agents.<id>` allow to
-undo another's; and anyone who answered an `.env` or a configured ask with "Always". An agent that denies what it does
+undo another's deny; and anyone who answered an `.env` or a configured ask with "Always". An agent that denies what it does
 not name, such as Explore, no longer uses an attached desktop browser.
 
 **What to do:** To allow what one list denies or asks about, change that list: remove or narrow the deny or the ask in
