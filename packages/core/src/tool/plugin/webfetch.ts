@@ -213,11 +213,12 @@ export const Plugin = {
               // Only after the permission above: a hit must not skip it. It also asks about each hop the page was reached
               // through, in order, so a rule written for a hop applies to a cached page as to a live one. A page whose
               // chain was checked with local servers allowed is a miss where they are not allowed now, so the address
-              // guard decides about it again.
+              // guard decides about it again. The setting is read after the hop asks, which can wait as long as the person
+              // takes, so it is the one in force when the page is served.
               const key = web.metadata.url
               const stored = yield* cache.get(key)
+              if (stored) for (const item of stored.hops) yield* assertHop(item.from, item.to, item.status)
               const cached = stored?.local && !(yield* tools.webAllowsLocal()) ? undefined : stored
-              if (cached) for (const item of cached.hops) yield* assertHop(item.from, item.to, item.status)
 
               const follow = (
                 url: URL,

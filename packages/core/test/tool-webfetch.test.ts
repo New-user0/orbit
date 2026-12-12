@@ -113,10 +113,19 @@ let denying = false
 // A URL whose ask is declined, and a URL whose ask takes this long to answer.
 let denyUrl: string | undefined
 let slow: { readonly url: string; readonly by: Duration.Duration } | undefined
+// A URL whose ask is answered only when the test releases it, after it has said that the ask arrived.
+let held:
+  | { readonly url: string; readonly arrived: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
+  | undefined
 const permission = permissionLayer({
   assert: (input) =>
     Effect.sync(() => assertions.push(input)).pipe(
       Effect.andThen(slow !== undefined && input.metadata?.url === slow.url ? Effect.sleep(slow.by) : Effect.void),
+      Effect.andThen(
+        held !== undefined && input.metadata?.url === held.url
+          ? Deferred.succeed(held.arrived, undefined).pipe(Effect.andThen(Deferred.await(held.release)))
+          : Effect.void,
+      ),
       Effect.andThen(
         denying || (denyUrl !== undefined && input.metadata?.url === denyUrl)
           ? Effect.die(new Error("declined"))
@@ -141,6 +150,7 @@ const reset = () => {
   reply = echo
   queries.length = 0
   slow = undefined
+  held = undefined
   requests.length = 0
   assertions.length = 0
   lookups.length = 0
@@ -1950,6 +1960,43 @@ describe("WebFetchTool cache", () => {
     }),
   )
 
+  // Forced: every ask of a hit (the URL's, then each stored hop's) can wait as long as the person takes, and local servers
+  // are turned off while one of them waits. The setting is read after the last ask, so the page is not served and the
+  // next request to the loopback host is refused by the guard.
+  ;[
+    { name: "the URL's ask", url: "https://example.com/a" },
+    { name: "a stored hop's ask", url: "https://www.example.com/b" },
+  ].forEach((row) =>
+    it.effect(`does not serve a local page when local servers are turned off while ${row.name} of a hit waits`, () =>
+      Effect.gen(function* () {
+        reset()
+        addresses = { "www.example.com": ["127.0.0.1"] }
+        route({
+          "example.com/a": () => redirect(301, "https://www.example.com/b"),
+          "www.example.com/b": () => text("local page"),
+        })
+        const registry = yield* Tool.Service
+        const input = { url: "https://example.com/a", prompt: "q" } as const
+        const toLoopback = () => requested().filter((item) => item === "www.example.com/b")
+
+        yield* setLocal(registry, true)
+        expect(yield* run(registry, input)).toMatchObject({ status: "completed", content: [{ type: "text", text: "local page" }] })
+        expect(requests).toHaveLength(2)
+
+        const hold = { url: row.url, arrived: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() }
+        held = hold
+        const fiber = yield* run(registry, input).pipe(Effect.forkChild)
+        yield* Deferred.await(hold.arrived)
+        held = undefined
+        yield* setLocal(registry, false)
+        yield* Deferred.succeed(hold.release, undefined)
+
+        expect(yield* Fiber.join(fiber)).toMatchObject({ status: "error", error: { type: "webfetch.refused" } })
+        expect(toLoopback()).toHaveLength(1)
+      }),
+    ),
+  )
+
   // Forced: the first hop goes to a loopback address while local servers are allowed, and they are turned off before it
   // answers with a redirect to a public host. The last hop is not local, but the chain is, so the page is not served once
   // local servers are refused: the next call fetches again and the guard refuses its first hop.
@@ -1978,7 +2025,7 @@ describe("WebFetchTool cache", () => {
   )
 })
 
-const markdown =(body: string, type = "text/markdown; charset=utf-8") =>
+const markdown = (body: string, type = "text/markdown; charset=utf-8") =>
   new Response(body, { headers: { "content-type": type } })
 const html = (body: string) => new Response(body, { headers: { "content-type": "text/html" } })
 const textOf = (settled: { readonly content?: ReadonlyArray<unknown> }) =>

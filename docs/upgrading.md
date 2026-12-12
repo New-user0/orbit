@@ -7679,10 +7679,12 @@ folder is served from the cache in another, after the same permission questions 
 
 A page whose fetch reached a loopback or private address while `experimental.allow_local_fetch` was on is served from
 the cache only where that setting is on at the time of the call. Before, it was served for up to 15 minutes after the
-setting was turned off. Now such a call fetches again, and the address check refuses it with `webfetch.refused`. A page
-reached through a configured proxy counts as not local, since the proxy is the same for every folder. (Tests: describe
-"WebFetchTool cache" in `packages/core/test/tool-webfetch.test.ts` and "WebFetchCache.node" in
-`packages/core/test/tool-webfetch-cache.test.ts`.)
+setting was turned off. Now such a call fetches again, and the address check refuses it with `webfetch.refused`. The
+setting is read after the permission questions for the URL and each redirect have been answered, so turning it off while
+one of them waits also keeps the page from being served. A page reached through a configured proxy counts as not local,
+since the proxy is the same for every folder. (Tests: describe "WebFetchTool cache" in
+`packages/core/test/tool-webfetch.test.ts`, including "does not serve a local page when local servers are turned off
+while a stored hop's ask of a hit waits", and "WebFetchCache.node" in `packages/core/test/tool-webfetch-cache.test.ts`.)
 
 **Affects:** people who use `WebFetch` from several folders on one server, and people who turn
 `experimental.allow_local_fetch` off.
