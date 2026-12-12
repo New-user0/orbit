@@ -423,9 +423,14 @@ describe("permissions-17 test 13: a drop-in added while running applies at once"
 // holds its legacy and its native rules. These rows count for no row of the outcome matrix; each pins one line of
 // `speakers`, named by the mutation that fails it.
 describe("PermissionMatch.last: a deny a document wrote is a floor in its list", () => {
-  const written = (document: string, syntax?: "native", source: "agent" | "config" = "agent") => ({
+  const written = (
+    document: string,
+    syntax?: "native",
+    source: "agent" | "config" = "agent",
+    scope: "user" | "project" = "user",
+  ) => ({
     source,
-    scope: "user" as const,
+    scope,
     document,
     ...(syntax === undefined ? {} : { syntax }),
   })
@@ -470,6 +475,12 @@ describe("PermissionMatch.last: a deny a document wrote is a floor in its list",
     // Mutation: leave the source out of the block (`block`); this row then asks.
     "a document's later rule for the agent answers its own top-level ask": [
       [at("ask", written("a", "native", "config")), at("allow", written("a", "native"))],
+      "allow",
+    ],
+    // A block is a document's source, scope and document. Mutation: leave the scope out of the block (`block`); this row
+    // then asks.
+    "a later rule of the same document under another scope answers its ask": [
+      [at("ask", written("a", "native", "config")), at("allow", written("a", "native", "config", "project"))],
       "allow",
     ],
     "the newest of two rules no document wrote speaks": [[at("deny"), at("allow")], "allow"],
@@ -804,10 +815,13 @@ describe("permissions-17 p2: generated: any deny a document wrote wins, in eithe
 // - `same`: a document's rule, then its own `!` rule: taken back, so nothing speaks (the gitignore rule still holds);
 // - `none`: the same with rules no document wrote, which are one block;
 // - `mixed`: a document's rule, then a `!` rule no document wrote: the first still speaks;
-// - `blocks`: a document's rule for the agent, then its own top-level `!` rule: two blocks, so the first still speaks.
+// - `blocks`: a document's rule for the agent, then its own top-level `!` rule: two blocks, so the first still speaks;
+// - `scopes`: a document's rule, then a `!` rule that names the same document under another scope: two blocks, so the
+//   first still speaks.
 // Mutation: leave the document out of the group of a `!` rule (`Compiled.document` in `PathRules.list` and `takersOf`);
-// every `other`, `mixed` and `blocks` cell then finds nothing. Mutation: leave the source out of a block (`documentOf`);
-// the `blocks` cells then find nothing.
+// every `other`, `mixed`, `blocks` and `scopes` cell then finds nothing. Mutation: leave the source out of a block
+// (`documentOf`); the `blocks` cells then find nothing. Mutation: leave the scope out of a block; the `scopes` cells then
+// find nothing.
 describe("PathRules: a ! rule takes back only what its own document block matched, for every anchor and effect", () => {
   const folders = {
     directory: path.resolve("/orbit-negation/repo"),
@@ -842,6 +856,10 @@ describe("PathRules: a ! rule takes back only what its own document block matche
         none: [made(at.pattern, "session"), made(`!${at.pattern}`, "session")],
         mixed: [made(at.pattern, "agent", at.first), made(`!${at.pattern}`, "session")],
         blocks: [made(at.pattern, "agent", at.first), made(`!${at.pattern}`, "config", at.first)],
+        scopes: [
+          made(at.pattern, "agent", at.first),
+          made(`!${at.pattern}`, "agent", { ...at.first, scope: at.second.scope }),
+        ],
       }
       return Object.entries(pairs).map(([pair, rules]) => ({
         name: `${anchor} ${effect} ${pair}`,
