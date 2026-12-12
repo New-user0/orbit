@@ -191,7 +191,13 @@ export interface FormField {
 /** From the extension host to the webview. */
 export type ToView =
   | { readonly type: "item"; readonly item: Item }
+  /** Takes away an item drawn earlier: an attempt that a later one replaced. */
+  | { readonly type: "remove"; readonly id: string }
   | { readonly type: "busy"; readonly busy: boolean }
+  /** The event stream dropped (`lost`) or connected again after it had dropped (`open`). */
+  | { readonly type: "connection"; readonly state: "lost" | "open" }
+  /** The session's history did not load (`failed`): nothing is sent to it until a retry loads it. */
+  | { readonly type: "history"; readonly failed: boolean }
   | { readonly type: "reset" }
   | { readonly type: "models"; readonly models: ReadonlyArray<Model>; readonly selected?: string }
   | { readonly type: "status"; readonly text: string }
