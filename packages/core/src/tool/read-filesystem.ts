@@ -5,6 +5,7 @@ import { pathToFileURL } from "url"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
 import { lookup } from "mime-types"
+import { ChildProcessSpawner } from "effect/unstable/process"
 import { Environment } from "../environment/index.js"
 import { FileLedger } from "../file-ledger.js"
 import type { Files } from "../environment/index.js"
@@ -17,7 +18,7 @@ import { Pdf } from "./pdf.js"
 export const MAX_READ_LINES = 2_000
 /** What one read may render for the model, estimated as `Token.estimate` does, line numbers included. */
 export const MAX_READ_TOKENS = 25_000
-export const MAX_MEDIA_INGEST_BYTES = 20 * 1024 * 1024
+export const MAX_MEDIA_INGEST_BYTES = Mime.MAX_INGEST_BYTES
 /** A PDF is read whole to count and cut its pages, so its source stays below the process driver's 64 MiB read cap. */
 export const MAX_PDF_SOURCE_BYTES = 32 * 1024 * 1024
 const FIRST_CHUNK = 256 * 1024
@@ -222,6 +223,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
 })
 
 // A PDF is read whole to count its pages (the count decides whether a whole read is allowed) and to cut a range from it.
+// The parse runs in a child that exits after the read (Pdf.read); this process only reads the bytes and hashes them.
 const readPdf = Effect.fn("ReadTool.readPdf")(function* (
   files: Files,
   size: number,
@@ -234,7 +236,15 @@ const readPdf = Effect.fn("ReadTool.readPdf")(function* (
   const whole = yield* readFile(files, input, resource).pipe(
     Effect.catchTag("Environment.Failed", () => Effect.fail(new PdfSourceError({ resource }))),
   )
-  const total = yield* Pdf.pageCount(whole.bytes, resource)
+  // One child counts the pages and, for a range, cuts them from the same parse.
+  const answer = yield* Pdf.read(whole.bytes, resource, page.pages).pipe(
+    Effect.catchTag("Pdf.AnswerTooLarge", () =>
+      Effect.fail(
+        new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES, advice: "Ask for fewer pages" }),
+      ),
+    ),
+  )
+  const total = answer.total
   const seen = { mtimeMs: whole.info.mtimeMs, digest: FileLedger.digest(whole.bytes) }
   const result = (bytes: Uint8Array, pages?: { first: number; last: number }) =>
     ({
@@ -260,9 +270,10 @@ const readPdf = Effect.fn("ReadTool.readPdf")(function* (
       })
     return result(whole.bytes)
   }
-  if (page.pages.first > total) return yield* new PdfPageRangeError({ resource, first: page.pages.first, total })
+  // The child cuts nothing only when the range starts past the last page.
+  if (answer.cut === undefined) return yield* new PdfPageRangeError({ resource, first: page.pages.first, total })
   const last = Math.min(page.pages.last, total)
-  const bytes = yield* Pdf.extract(whole.bytes, resource, page.pages.first, last)
+  const bytes = answer.cut
   if (bytes.length > MAX_MEDIA_INGEST_BYTES)
     return yield* new MediaIngestLimitError({
       resource,
@@ -565,7 +576,11 @@ const layer = Layer.effect(
     const environment = yield* Environment.Service
     return Service.of({
       list: environment.files.list,
-      read: (path, resource, page) => read(environment.files, path, resource, page),
+      // The PDF child starts through the Environment's spawner, the one every process of this Location uses.
+      read: (path, resource, page) =>
+        read(environment.files, path, resource, page).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, environment.spawner),
+        ),
     })
   }),
 )

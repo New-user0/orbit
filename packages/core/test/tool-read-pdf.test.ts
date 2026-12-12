@@ -4,6 +4,7 @@ import { Environment } from "@orbit/core/environment/index"
 import { AbsolutePath, PositiveInt } from "@orbit/core/schema"
 import { Pdf } from "@orbit/core/tool/pdf"
 import { ReadToolFileSystem } from "@orbit/core/tool/read-filesystem"
+import { PdfChild } from "@orbit/core/tool/pdf-child"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNodePlatform } from "@orbit/util/effect/app-node-platform"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -332,22 +333,24 @@ describe("PDF content is never evaluated", () => {
   )
 })
 
-describe("Pdf.extract", () => {
-  test("stamps no producer or date, and gives the same bytes every run", async () => {
-    const source = await makePdf(4)
-    const first = await Effect.runPromise(Pdf.extract(source, "a.pdf", 2, 3))
-    const second = await Effect.runPromise(Pdf.extract(source, "a.pdf", 2, 3))
+describe("the PDF child's cut", () => {
+  it.effect("stamps no producer or date, and gives the same bytes every run", () =>
+    Effect.gen(function* () {
+      const source = yield* Effect.promise(() => makePdf(4))
+      const first = (yield* Pdf.read(source, "a.pdf", { first: 2, last: 3 })).cut!
+      const second = (yield* Pdf.read(source, "a.pdf", { first: 2, last: 3 })).cut!
 
-    expect(first).toEqual(second)
-    // The info dictionary sits in a compressed object stream, so the bytes cannot show it: ask the document.
-    const cut = await PDFDocument.load(first, { updateMetadata: false })
-    expect([cut.getProducer(), cut.getCreator(), cut.getCreationDate(), cut.getModificationDate()]).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ])
-  })
+      expect(first).toEqual(second)
+      // The info dictionary sits in a compressed object stream, so the bytes cannot show it: ask the document.
+      const cut = yield* Effect.promise(() => PDFDocument.load(first, { updateMetadata: false }))
+      expect([cut.getProducer(), cut.getCreator(), cut.getCreationDate(), cut.getModificationDate()]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ])
+    }),
+  )
 })
 
 describe("a PDF is refused when a few bytes would make the parser stall", () => {
@@ -419,11 +422,16 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
 
 describe("what the strict parse refuses", () => {
   // Pinned on purpose: the parse fails closed, so one invalid object makes the whole file unreadable.
-  test("a PDF with one invalid object, even an unreferenced one", async () => {
-    const error = await Effect.runPromise(Pdf.pageCount(strayInvalidObjectPdf(), "stray.pdf").pipe(Effect.flip))
-    expect(error).toMatchObject({ reason: "corrupt" })
-    expect((await PDFDocument.load(strayInvalidObjectPdf(), { throwOnInvalidObject: false })).getPageCount()).toBe(1)
-  })
+  it.effect("a PDF with one invalid object, even an unreferenced one", () =>
+    Effect.gen(function* () {
+      const error = yield* Pdf.read(strayInvalidObjectPdf(), "stray.pdf").pipe(Effect.flip)
+      expect(error).toMatchObject({ reason: "corrupt" })
+      const lenient = yield* Effect.promise(() =>
+        PDFDocument.load(strayInvalidObjectPdf(), { throwOnInvalidObject: false }),
+      )
+      expect(lenient.getPageCount()).toBe(1)
+    }),
+  )
 })
 
 // sweep-m6-b-pdf (FU-M1-019, FU-M3-188): Read parses a PDF in a child process that exits after each read. The count line
@@ -703,6 +711,28 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     expect(await widths(cut)).toEqual([2, 3].map(pageWidth))
   })
 
+  // Supporting: a range that starts past the last page gets the count line only, so the child exits without a cut the
+  // reader would not use; an open range runs to the last page.
+  test("the child answers only the count for a range past the end, and cuts an open range to the last page", async () => {
+    const bytes = await makePdf(4)
+    const answer = (range: { first: number; last?: number }) =>
+      Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, range, PdfChild.load)))
+
+    expect(await answer({ first: 5, last: 9 })).toEqual([{ total: 4 }])
+    const open = await answer({ first: 3 })
+    expect(open[0]).toEqual({ total: 4 })
+    expect(await widths(new Uint8Array(Buffer.from((open[1] as { cut: string }).cut, "base64")))).toEqual(
+      [3, 4].map(pageWidth),
+    )
+
+    // A document the library counted but cannot copy from: the cut line is a refusal, not a child that dies.
+    const uncopyable: typeof PdfChild.load = (source, resource) =>
+      PdfChild.load(source, resource).pipe(Effect.map((loaded) => ({ ...loaded, document: {} as never })))
+    expect(
+      await Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 2 }, uncopyable))),
+    ).toEqual([{ total: 4 }, { refused: "corrupt" }])
+  })
+
   // P3, row 3, forced: the child never writes its count line.
   it.effect("fails with timeout 10 s after the spawn when the count never comes, and ends the child", () =>
     Effect.gen(function* () {
@@ -863,6 +893,35 @@ describe("Read parses a PDF in a child that exits after each read", () => {
             expect(tool.pdfLogs()).toHaveLength(1)
           }),
       )
+    }),
+  )
+
+  // Class 7, supporting P5: a line that is not the answer the child owes at that point is a child that stopped, and a
+  // refusal in the cut line is that refusal.
+  it.effect("fails with stopped on a line that is not the answer owed, and with the refusal a cut line names", () =>
+    Effect.gen(function* () {
+      const cases = [
+        { lines: [new TextEncoder().encode("not an answer\n")], pages: undefined, says: "stopped before it finished" },
+        { lines: [line({ cut: "AA==" })], pages: undefined, says: "stopped before it finished" },
+        { lines: [line({ total: 3 }), line({ total: 3 })], pages: "1", says: "stopped before it finished" },
+        { lines: [line({ total: 3 }), line({ refused: "corrupt" })], pages: "1", says: "not a well-formed PDF" },
+      ]
+      for (const item of cases) {
+        const spawned = yield* Deferred.make<void>()
+        const ended: Ended = { kills: 0, closed: false }
+        const child = fakeChild(spawned, ended, { stdout: Stream.fromIterable(item.lines), exitCode: Effect.succeed(0) })
+        yield* withReadTool(child, (tool) =>
+          Effect.gen(function* () {
+            yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+            const result = yield* tool.read("three.pdf", item.pages)
+
+            expect({ item, spawned: yield* Deferred.isDone(spawned), result }).toMatchObject({
+              spawned: true,
+              result: { status: "error", error: { message: expect.stringContaining(item.says) } },
+            })
+          }),
+        )
+      }
     }),
   )
 
@@ -1040,6 +1099,11 @@ describe("Read parses a PDF in a child that exits after each read", () => {
             String(part).toLowerCase(),
           )
           expect(argv.filter((part) => spelled.some((item) => part.includes(item)))).toEqual([])
+          // Its environment is the variable that sends it to the PDF entry and nothing of this process's.
+          expect({ env: command.options.env, extendEnv: command.options.extendEnv }).toEqual({
+            env: { ORBIT_PDF_CHILD: "1" },
+            extendEnv: false,
+          })
         }),
       )
     }),
