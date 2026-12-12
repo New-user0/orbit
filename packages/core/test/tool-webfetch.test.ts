@@ -1920,6 +1920,36 @@ describe("WebFetchTool cache", () => {
     }),
   )
 
+  // Forced, the other way round: the first request is checked with local servers refused, and the site turns them on
+  // before it answers with a challenge, so only the retry is checked with them allowed. The page still counts as local.
+  it.effect("tags the entry local when only the retry of a challenge was checked with local servers allowed", () =>
+    Effect.gen(function* () {
+      reset()
+      const registry = yield* Tool.Service
+      const scope = yield* Effect.scope
+      let count = 0
+      respond = () =>
+        ++count === 1
+          ? setLocal(registry, true).pipe(
+              Effect.provideService(Scope.Scope, scope),
+              Effect.as(new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } })),
+            )
+          : Effect.succeed(text("retried page"))
+      const input = { url: "https://example.com/c", prompt: "q" } as const
+
+      expect(yield* run(registry, input)).toMatchObject({ status: "completed", content: [{ type: "text", text: "retried page" }] })
+      expect(requests).toHaveLength(2)
+      // Control: while local servers are allowed, a repeat is a hit.
+      expect((yield* run(registry, input)).status).toBe("completed")
+      expect(requests).toHaveLength(2)
+
+      // Once they are refused, the page is fetched again instead of served from the cache.
+      yield* setLocal(registry, false)
+      expect((yield* run(registry, input)).status).toBe("completed")
+      expect(requests).toHaveLength(3)
+    }),
+  )
+
   // Forced: the first hop goes to a loopback address while local servers are allowed, and they are turned off before it
   // answers with a redirect to a public host. The last hop is not local, but the chain is, so the page is not served once
   // local servers are refused: the next call fetches again and the guard refuses its first hop.

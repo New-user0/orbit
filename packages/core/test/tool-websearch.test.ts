@@ -788,6 +788,7 @@ describe("WebSearchTool refusals", () => {
         const fixture = yield* setupBare
         const failure = yield* refusal(fixture, "call-bare")
         expectFixed(failure)
+        expect(failure.session.message).toBe(WebSearchTool.UNAVAILABLE)
         expect(yield* fixture.forms.list({ sessionID })).toEqual([])
       }),
   )
@@ -812,6 +813,7 @@ describe("WebSearchTool refusals", () => {
         yield* fixture.forms.reply({ id: second.id, answer: { provider: "gone" } })
         const failure = yield* Fiber.join(fiber)
         expectFixed(failure)
+        expect(failure.session.message).toBe(WebSearchTool.UNAVAILABLE)
         expect(failure.session.message).not.toContain("gone")
         expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
       }),

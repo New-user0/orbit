@@ -127,6 +127,11 @@ describe("WebFetchCache.node", () => {
 
       expect(yield* cache.get("huge")).toBeUndefined()
       expect((yield* cache.get("small"))?.content).toBe("abc")
+
+      // A page of exactly the bound is kept, and pushes out the rest to fit.
+      yield* cache.set("full", page("x".repeat(50 * 1024 * 1024)))
+      expect((yield* cache.get("full"))?.content.length).toBe(50 * 1024 * 1024)
+      expect(yield* cache.get("small")).toBeUndefined()
     }),
   )
 })
