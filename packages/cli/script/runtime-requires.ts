@@ -118,7 +118,7 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ["packages/tui/src/context/keymap.tsx", "context.require(MODE.key, value)"],
   ),
   ...held(
-    "starts the Worker that its one caller names: SessionOutput.execute passes the structured-output Worker, which the binary embeds as the build's second entry (packages/core/src/session/output-worker.ts, written as output-worker.js) and starts by a URL inside the binary, built from Bun.main, never by a name looked up in the folder it runs in",
+    "starts the Worker that its one caller names: SessionOutput.execute passes the structured-output Worker, which the binary embeds as the build's second entry (packages/core/src/session/output-worker.ts, written as output-worker.js) and starts by a URL inside the binary, relative to the URL of the module that starts it, never by a name looked up in the folder it runs in",
     ["packages/util/src/worker-deadline.ts", "new Worker(entry)"],
   ),
   ...held(
