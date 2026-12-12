@@ -2010,4 +2010,60 @@ describe("sweep-m6-b-grep", () => {
       }),
     CORE_STALL_LIMIT,
   )
+
+  // Forced: a record that fails to decode arrives, then the deadline passes while ripgrep is still running. The page
+  // keeps the good row under the incomplete and skipped notes, and the call still logs its one line with the count, as
+  // a search that ran to its end does. Mutation: log only when the search ends on its own (`tap` for `ensuring`).
+  it.effect("a search stopped at its deadline still logs the records it skipped", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const ended = yield* Deferred.make<void>()
+      const unreadable = JSON.stringify({ type: "match", data: { path: { text: "b.txt" }, line_number: 0 } })
+      const stalled = environmentWith({
+        spawn: (command, host) =>
+          isRipgrep(command)
+            ? Effect.succeed(
+                fakeHandle({
+                  stdout: Stream.make(
+                    new TextEncoder().encode(
+                      [matchRecord("a.txt", 1, "needle a"), endRecord("a.txt"), unreadable].join("\n") + "\n",
+                    ),
+                  ).pipe(
+                    Stream.concat(Stream.fromEffect(Deferred.succeed(ended, undefined)).pipe(Stream.drain)),
+                    Stream.concat(Stream.never),
+                  ),
+                  exitCode: Effect.never,
+                }),
+              )
+            : host.spawner.spawn(command),
+      })
+      yield* withTools(
+        tmp.path,
+        (registry) =>
+          Effect.gen(function* () {
+            const warnings: unknown[] = []
+            const logger = Logger.make((entry) => {
+              const [message, fields] = Array.isArray(entry.message) ? entry.message : [entry.message]
+              if (message === "Skipped ripgrep records that could not be decoded") warnings.push(fields)
+            })
+            const fiber = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" })).pipe(
+              Effect.provide(Logger.layer([logger])),
+              Effect.forkChild,
+            )
+            yield* Deferred.await(ended)
+            yield* TestClock.adjust("61 seconds")
+            const result = yield* Fiber.join(fiber)
+            expect(result.status).toBe("completed")
+            expect(text(result)).toContain("Line 1: needle a")
+            expect(text(result)).toContain("(1 result could not be read and is not shown.)")
+            expect(result.metadata).toMatchObject({ incomplete: true })
+            expect(warnings).toEqual([{ skipped: 1 }])
+          }),
+        undefined,
+        true,
+        [],
+        [stalled],
+      )
+    }),
+  )
 })
