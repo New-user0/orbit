@@ -3184,7 +3184,15 @@ runs" is a permission.
 - Classify each new field in `ConfigTrust.classification` (`info`, `agent` and `command`). Ask of every field: does it
   choose which rules, agent or mode apply? Then it is a permission, `withhold("permissions")`, and a permission list
   keeps deny rules only (`denyRules`); the `allow`, `ask` and `deny` lists of the native form are read into the same
-  list first, so only their denies survive (an agent file: `config/agent-entry-denies.test.ts`, test 10). `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
+  list first, so only their denies survive (an agent file: `config/agent-entry-denies.test.ts`, test 10). A native `!`
+  deny of a path (`Read(!x)`, `Edit(!x)`) only takes back what a deny matched, so `denyRules` withholds it too and the
+  document lists `permissions` as withheld (`permission/managed-precedence.test.ts`, "ConfigTrust.sanitize keeps an
+  untrusted document's plain denies and withholds its negated ones"). That is the second gate: an untrusted folder's
+  documents are not read at all, with one "config source skipped" log line each ("the person's agents.build deny of
+  ~/.ssh/* holds against an untrusted project's deny of !~/.ssh/*"). In a trusted folder a `!` rule takes back only
+  what the rules of its own document block matched (`PathRules.list`; "A `!` path rule takes back only what its own
+  document matched" in `docs/upgrading.md`).
+  `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.

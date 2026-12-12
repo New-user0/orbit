@@ -4164,6 +4164,31 @@ not name, such as Explore, no longer uses an attached desktop browser.
 the document that has it, or for one agent add the allow to its `agents.<id>.permissions` (which still lifts a deny
 of Orbit's own for that agent).
 
+### A `!` path rule takes back only what its own document matched
+
+A native `Read(!…)` or `Edit(!…)` rule takes back a match, as a later `!` line of a `.gitignore` file does, only from
+the earlier rules of the same effect, tool and anchor that its own document block wrote: a document's top level, or its
+rules for one agent. Rules that no document wrote (a session's, Orbit's own) are one block. An agent's rules hold every
+document's `agents.<id>` rules for it, and `~/`, `//`, `=` and session-relative patterns, and the `/x` patterns of two
+documents in one folder (`orbit.json` and `orbit.local.json`), stand for the same place in every document. Before, a
+later document's `!` rule took back what another document's rule for the agent matched, so a project's
+`agents.build.permissions: { deny: ["Read(!~/.ssh/*)"] }` undid your own `agents.build` deny of `Read(~/.ssh/*)` and the
+secret was read (`permission/managed-precedence.test.ts`, "a project's agents.build deny of !~/.ssh/* does not take back
+the person's agents.build deny of it", its ask and local-document rows, "a ! rule takes back only what its own document
+block matched, for every anchor and effect", and the generated row "a document's negation never takes back another
+document's deny"). Inside one document it still narrows: `deny: ["Read(src/*)", "Read(!src/ok.txt)"]` denies
+`src/no.txt` and not `src/ok.txt` ("a document's deny of !src/ok.txt still takes back its own deny of src/*").
+
+A folder that is not trusted supplies no `!` deny. Its documents are not read at all until it is trusted; where an
+untrusted document or agent file is cut down instead, its `!` denies of Read and Edit go with its allows and asks, and it
+lists `permissions` as withheld ("ConfigTrust.sanitize keeps an untrusted document's plain denies and withholds its
+negated ones", and "the person's agents.build deny of ~/.ssh/* holds against an untrusted project's deny of
+!~/.ssh/*").
+
+**Affects:** setups that wrote a `!` rule in one document, or in an agent file, to narrow a rule of another document.
+
+**What to do:** Narrow the rule in the document that has it, with a `!` rule beside it there.
+
 ### Rules say where they came from
 
 Every permission rule that the server holds now has an optional `origin`: where it was read from (`builtin`, `agent`,
