@@ -1,8 +1,9 @@
 /** @jsxImportSource @opentui/solid */
 import { testRenderTimed } from "../fixture/render"
 import { expect, test } from "bun:test"
-import { appendFile, link, mkdir, readFile } from "node:fs/promises"
+import { appendFile, link, mkdir, open, readFile, readdir } from "node:fs/promises"
 import path from "node:path"
+import { Flock } from "@orbit/util/flock"
 import { ConfigProvider } from "../../src/config"
 import { TuiPathsProvider } from "../../src/context/runtime"
 import { PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
@@ -126,6 +127,92 @@ test("forgets the newest entry only when it was sent as the given message, in me
   }
 })
 
+// Run 48987582134 (Linux tui) left only "first" on disk after "first", "sent" and "ls" were sent: the provider read the
+// file to load it outside its queue of writes, the read finished only after "first" had been written, and the rewrite it
+// queued from that copy replaced every line written after it. The load also replaced the entries in memory with its copy.
+// A prompt sent while the provider is still being drawn is sent before the load's read can finish, on every run.
+test("a prompt sent before the history file has loaded is kept, in memory and on disk", async () => {
+  await using tmp = await tmpdir()
+  const image = { uri: "data:image/png;base64,AAAA", mention: { start: 5, end: 14, text: "[Image 1]" } }
+  const setup = await renderHistory(
+    tmp.path,
+    JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n",
+    undefined,
+    (history) => history.append({ text: "look [Image 1]", files: [image], agents: [], pasted: [] }, undefined, "msg_look"),
+  )
+  try {
+    const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,look [Image 1]")
+    expect(texts(saved)).toEqual(["first", "look [Image 1]"])
+    // The load puts the saved entries before the one sent while it ran, which keeps the image the file does not save.
+    expect(setup.history.entries().map((item) => item.text)).toEqual(["first", "look [Image 1]"])
+    expect(setup.history.entries()[1]?.files).toEqual([image])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+// A load that finds lines to drop rewrites the file. It does so holding the history lock and from the file as it is then,
+// not from the copy it loaded: a line another process wrote since that copy stays.
+test("the load's repair of the history file keeps a line another process wrote after the load read it", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+  const lease = await holdHistoryLock(tmp.path)
+  const setup = await renderHistory(
+    tmp.path,
+    JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\nnot json\n",
+  )
+  try {
+    expect((await waitForHistory(setup.history))?.text).toBe("first")
+    await appendFile(file, JSON.stringify({ text: "other process", files: [], agents: [], pasted: [] }) + "\n")
+    await lease.release()
+
+    const saved = await savedHistory(tmp.path, (text) => !text.includes("not json"))
+    expect(saved.split("\n").filter(Boolean)).toEqual([
+      JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }),
+      JSON.stringify({ text: "other process", files: [], agents: [], pasted: [] }),
+    ])
+  } finally {
+    setup.app.renderer.destroy()
+  }
+})
+
+// FU-M6-017: a forget reads the shared file, drops its own line and replaces the file with the rest. A line another TUI
+// process appended between that read and the replace went into the file the replace threw away. Every change to the file
+// now holds the history lock from its read to its replace, so the other process's send waits and lands after. On Windows
+// a replace waits while a reader has the file open, which holds the forget between its read and its replace on every run;
+// a rename on Linux and macOS does not wait for readers, so nothing there can hold it at that point.
+test.skipIf(process.platform !== "win32")(
+  "a prompt another process sends while a forget is between its read and its replace waits for it and is kept",
+  async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+    const setup = await renderHistory(tmp.path, JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n")
+    const other = await renderHistory(tmp.path)
+    try {
+      expect((await waitForHistory(setup.history))?.text).toBe("first")
+      expect((await waitForHistory(other.history))?.text).toBe("first")
+      setup.history.append({ text: "interrupted", files: [], agents: [], pasted: [] }, undefined, "msg_interrupted")
+      await savedHistory(tmp.path, (text) => texts(text).join() === "first,interrupted")
+
+      const reader = await open(file, "r")
+      setup.history.forget("msg_interrupted")
+      const pending = await replacePending(tmp.path)
+      // The forget has read the file and waits to replace it, holding the lock that every writer of the file takes.
+      const held = await historyLockHeld(tmp.path)
+      other.history.append({ text: "other process", files: [], agents: [], pasted: [] })
+      await reader.close()
+      expect(pending).toBe(true)
+      expect(held).toBe(true)
+
+      const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,other process")
+      expect(texts(saved)).toEqual(["first", "other process"])
+    } finally {
+      setup.app.renderer.destroy()
+      other.app.renderer.destroy()
+    }
+  },
+)
+
 // The history file is shared by every TUI process, so forgetting removes only this process's entry: a line another
 // process appended after this one loaded the file stays.
 test("forgetting an entry keeps the lines another process appended since", async () => {
@@ -222,7 +309,12 @@ test("forgetting a repeated prompt that added no entry keeps the earlier one", a
   }
 })
 
-async function renderHistory(root: string, persisted?: string, historyLimit?: number) {
+async function renderHistory(
+  root: string,
+  persisted?: string,
+  historyLimit?: number,
+  whileDrawn?: (history: ReturnType<typeof usePromptHistory>) => void,
+) {
   const state = path.join(root, "state")
   await mkdir(state, { recursive: true })
   if (persisted) await Bun.write(path.join(state, "prompt-history.jsonl"), persisted)
@@ -230,6 +322,7 @@ async function renderHistory(root: string, persisted?: string, historyLimit?: nu
 
   function Consumer() {
     history = usePromptHistory()
+    whileDrawn?.(history)
     return <box />
   }
 
@@ -270,6 +363,35 @@ async function savedHistory(root: string, finished: (text: string) => boolean) {
     await Bun.sleep(10)
   }
   return file.text()
+}
+
+// The lock every writer of the history file holds from its read to its replace, held here as another TUI process would.
+function holdHistoryLock(root: string) {
+  return Flock.acquire(path.join(root, "state", "prompt-history.jsonl"), { dir: path.join(root, "state", "locks") })
+}
+
+async function historyLockHeld(root: string) {
+  return Flock.acquire(path.join(root, "state", "prompt-history.jsonl"), {
+    dir: path.join(root, "state", "locks"),
+    timeoutMs: 0,
+  }).then(
+    async (lease) => {
+      await lease.release()
+      return false
+    },
+    () => true,
+  )
+}
+
+// A replace writes its new content to a temporary file next to the history file and then renames it over the file, so a
+// temporary file that is there is a replace that has read the file and not yet renamed.
+async function replacePending(root: string) {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    if ((await readdir(path.join(root, "state"))).some((name) => name.endsWith(".tmp"))) return true
+    await Bun.sleep(10)
+  }
+  return false
 }
 
 async function waitForHistory(history: ReturnType<typeof usePromptHistory>) {
