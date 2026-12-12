@@ -714,7 +714,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `10.yaml` or `10.json.bak` and sub-folders are ignored). Each file's rules, its own and its agents', are stamped as
   managed with that file as their document and keep their syntax before the files merge, so permission rules are not
   deduplicated (only lists of strings lose their repeats); the files then decide deny, then ask, then allow, whatever
-  their order, and inside one file its last matching rule speaks (`PermissionMatch.managedVerdict`, class 8). A later
+  their order, and so do one file's top-level rules, its rules for each agent and its native and legacy rules; the last
+  matching rule speaks only within a file's legacy rules (`PermissionMatch.managedVerdict`, class 8). A later
   file's model, its `command` or `cost` list, or its
   entry of `mcp.servers`, `lsp`, `formatter`, `references` or `commands` replaces an earlier one as a whole, so a later
   `url` never keeps an earlier `headers` or `oauth` and an LSP `env` never reaches another server (`providers` and

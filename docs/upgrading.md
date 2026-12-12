@@ -4119,6 +4119,17 @@ ask that a rule wrote asks over every allow, and only the question nobody wrote 
 list. That question is the one no rule speaks to, every agent's default question for a folder outside the project,
 and Plan's ask before each shell command, which a mode puts on that agent.
 
+Inside a list, the last rule that matches decides only among the rules of one ordered list: Orbit's own rules, and each
+document's legacy rules (its v1 `permission` key, `tools` map and legacy `permissions` array). A deny or an ask that a
+document wrote holds against every other rule of the list: against the same document's native `{ allow, ask, deny }`
+rules, at the top level or in `agents.<id>`, and against another document's `agents.<id>` rules for the same agent. Before,
+a native `allow: ["Read"]` undid the same document's `permission: { read: { "~/.ssh/*": "deny" } }`, `allow: ["Bash"]`
+undid `tools: { bash: false }`, and a project's `agents.build` allow undid your own `agents.build` deny
+(`permission/managed-precedence.test.ts`, "the person's top level" and "the person's agents.build" rows of "a file's
+native allow never lifts its own legacy deny or ask", the generated row "a deny any document wrote wins over every allow
+and ask", and "a deny or an ask a document wrote is a floor in its list"). A document's allow still lifts a deny of
+Orbit's own, such as Explore's.
+
 Before, a later document, a session or a saved approval could lift an earlier deny or ask: a project's
 `Bash * allow` undid your own `Bash git push * deny`, a document's `Read * allow` undid the built-in ask before reading
 a `.env` file, an "Always" for `Bash *` undid your `Bash git push * ask`, and a top-level allow widened what a
@@ -4143,11 +4154,13 @@ tool list is built: only an answer of exactly `true` offers the tool to that ses
 offered to every session as before (`tool-registry.test.ts`, "a tool offered only to the sessions it is available to").
 
 **Affects:** setups whose documents, session rules or saved approvals relied on a later allow to undo a deny or an ask
-of another list, and anyone who answered an `.env` or a configured ask with "Always". An agent that denies what it does not
-name, such as Explore, no longer uses an attached desktop browser.
+of another list, a document's native allow to undo its own legacy deny or ask, or one document's `agents.<id>` allow to
+undo another's; and anyone who answered an `.env` or a configured ask with "Always". An agent that denies what it does
+not name, such as Explore, no longer uses an attached desktop browser.
 
 **What to do:** To allow what one list denies or asks about, change that list: remove or narrow the deny or the ask in
-the document that has it, or for one agent add the allow to its `agents.<id>.permissions`.
+the document that has it, or for one agent add the allow to its `agents.<id>.permissions` (which still lifts a deny
+of Orbit's own for that agent).
 
 ### Rules say where they came from
 
@@ -4696,10 +4709,23 @@ native deny is the person's native deny"; `config/permission-lists.test.ts`, "ma
 The managed files then decide together: a deny from any file wins, then an ask, then an allow, whatever order the files
 are read in. Before, the last managed rule that matched decided, so a drop-in's `Read *` allow undid the base file's
 `Read ~/.ssh/*` deny, and a drop-in's `Bash git *` allow undid a `Bash *` ask (M1 to M4 and M6 in the same test file,
-for agents too). Inside one file written as an array, the last rule that matches still speaks, as in any array ("inside
-one legacy managed file the last rule that matches speaks"). A managed deny of a whole tool now also hides that tool when
-a later file allows it ("a base deny of every Bash call hides the tool against a drop-in's allow"). A drop-in added
-while the server runs applies from the next check (test 13 in the same file).
+for agents too). Every deny is a floor inside one file too:
+- A file's top-level rules and each of its `agents.<id>.permissions` blocks are decided apart, so neither block's allow
+  lifts the other's deny or ask. Before, a file's `agents.build` allow of `Read` undid the same file's top-level deny of
+  `~/.ssh/*` ("one legacy file: its top-level deny of ~/.ssh/* holds against its own agents.build allow of Read", and
+  the native and the reverse rows beside it).
+- A file's native `{ allow, ask, deny }` rules never lift its own legacy rules (the v1 `permission` key and the `tools`
+  map), at the top level or in an agent block. Before, a native `allow: ["Read"]` undid the same file's
+  `permission: { read: { "~/.ssh/*": "deny" } }`, and `allow: ["Bash"]` undid `tools: { bash: false }` ("a file's
+  native allow never lifts its own legacy deny or ask", and the generated row "a deny any document wrote wins over
+  every allow and ask").
+- Only inside a file's legacy rules, which form one ordered list, does the last rule that matches still speak, so a
+  later legacy allow still carves out of the same list's earlier legacy deny ("inside one legacy managed file the last
+  rule that matches speaks").
+
+A managed deny of a whole tool now also hides that tool when a later file allows it ("a base deny of every Bash call
+hides the tool against a drop-in's allow"). A drop-in added while the server runs applies from the next check (test 13
+in the same file).
 
 Other managed settings changes:
 - A drop-in is a name that ends in `.json`, in that case, and does not start with a dot, on every platform. A
@@ -4718,12 +4744,14 @@ Other managed settings changes:
   managed settings" cannot move the cursor, set the window title or reorder text ("M8: the organization name reaches
   the block message written out").
 
-**Affects:** organizations whose managed files allow in a later file what an earlier file denies or asks about, use the
-`{ allow, ask, deny }` form, ship drop-ins named `.JSON` or starting with a dot, or bring back a disabled agent in a
-later file.
+**Affects:** organizations whose managed files allow in a later file what an earlier file denies or asks about, allow
+in a file's `agents.<id>.permissions` or native lists what the same file's top-level or legacy rules deny or ask about,
+use the `{ allow, ask, deny }` form, ship drop-ins named `.JSON` or starting with a dot, or bring back a disabled agent
+in a later file.
 
-**What to do:** Check that no managed file relies on a later allow undoing an earlier deny or ask; remove the deny or
-ask instead. Rename a drop-in to end in `.json`. Give a re-enabled agent every key it needs in the file that enables it.
+**What to do:** Check that no managed file relies on an allow undoing a deny or ask of another file, of the same file's
+other block (top level or `agents.<id>.permissions`) or of the same file's other syntax; remove the deny or ask
+instead. Rename a drop-in to end in `.json`. Give a re-enabled agent every key it needs in the file that enables it.
 
 ### A config document's problems are logged once
 
