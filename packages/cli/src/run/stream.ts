@@ -410,7 +410,7 @@ export async function runStream(input: StreamInput) {
     batches.clear()
     const history = closing.first ? await readPeriod(closing.first, until).catch(() => undefined) : undefined
     const messages = history?.messages ?? []
-    if (current) lastClosed = history?.found ? messages.at(-1)?.id : undefined
+    if (current) lastClosed = messages.at(-1)?.id
     // The figures are the server's count of every turn the period ran, read once it has ended: the turn its first message
     // of this run began, and the turn of the last one, which a wake-up in the period continues up to the next prompt that
     // begins a turn (`SessionTurn.next`). Each adds what it grew since its last result, so the process budget counts every

@@ -2985,6 +2985,45 @@ test.each([
   }
 })
 
+// FU-M4-201, the same rule where a continued reply's text is carried on: the runner's output-escalation notice after a
+// continuation keeps the cut-off text going to the next reply, and a client's steered or queued copy of that notice ends
+// it, as any other client message does. Mutation: let a client's copy carry the text on (the replies join).
+test.each([
+  ["the runner's output-escalation notice", undefined, ["A draftWhole."]],
+  ["a client's steered output-escalation notice", "steer", ["A draft", "Whole."]],
+  ["a client's queued output-escalation notice", "queue", ["A draft", "Whole."]],
+] as const)("after a continuation, %s carries the cut-off text on as the runner's alone", async (_name, delivery, shown) => {
+  const history = [
+    { type: "assistant", id: "msg_d1", content: [{ type: "text", text: "A draft" }], finish: "error", error: failure.error },
+    { type: "synthetic", id: "msg_s0", text: "x" },
+    {
+      type: "synthetic",
+      id: "msg_s1",
+      text: "x",
+      metadata: { notice: "output-escalation", replaces: "msg_gone" },
+      ...(delivery ? { delivery } : {}),
+    },
+    { type: "assistant", id: "msg_w1", content: [{ type: "text", text: "Whole." }], finish: "stop" },
+  ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: history, cursor: {} })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const { controller, texts } = chat(`http://127.0.0.1:${server.port}`)
+    await controller.open("ses_old")
+    expect(texts()).toEqual([...shown])
+  } finally {
+    await server.stop(true)
+  }
+})
+
 // clients-ux-21 part 4 (FU-M3-086): what the chat does when its event stream drops and connects again, on the test's own
 // server. Its first event stream says it connected and ends when the test says so; the next says it connected and stays
 // open. The test answers the read of whether the session runs, and a prompt.

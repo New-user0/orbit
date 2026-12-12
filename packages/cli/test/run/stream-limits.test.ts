@@ -179,6 +179,43 @@ test("a wake-up's result reports what it added to the turn before it", async () 
   expect(h.state.prompts[1]!.turn?.maxCost).toBeCloseTo(0.5, 10)
 }, CLI_STALL_LIMIT)
 
+// A wake-up continues the turn of the latest message, not the first one: after two messages' turns, the wake-up reads the
+// second turn and reports what it added there. Mutation: keep the first message as the turn a wake-up continues (the
+// wake-up reads the first turn, which ended at the second message, and reports nothing).
+test("a wake-up after a later message's turn reads that turn", async () => {
+  const h = harness({ turn: { maxCost: 1, maxSteps: 5 } })
+  const run = async (text: string, index: number, cost: number) => {
+    h.send({ type: "user", text })
+    while (h.state.admitted.length <= index) await Bun.sleep(10)
+    const id = h.state.admitted[index]
+    h.state.usage.set(id, { steps: 1, cost, tokens: 2 })
+    h.state.messages = finished(id, `answer ${index}`)
+    h.emit(delivered(id))
+    h.emit(succeeded)
+    await h.until((line) => line.type === "result" && line.result === `answer ${index}`)
+    return id
+  }
+
+  await run("one", 0, 0.1)
+  const second = await run("two", 1, 0.2)
+  h.state.usage.set(second, { steps: 2, cost: 0.5, tokens: 5 })
+  h.emit(delivered("msg_wakeup"))
+  h.emit(succeeded)
+  await h.until(() => h.lines.filter((line) => line.type === "result").length >= 3)
+  await run("three", 2, 0)
+  h.close()
+  h.idle()
+  await h.settle()
+
+  // The first two periods read the first turn, then both; the wake-up's period reads only the second turn.
+  expect(h.state.usageReads[3]).toEqual({ sessionID, message: second })
+  const results = h.lines.filter((line) => line.type === "result")
+  expect(results[2]).toMatchObject({ steps: 1 })
+  expect(results[2]!.cost).toBeCloseTo(0.3, 10)
+  // The third message gets what both turns and the wake-up left of the budget.
+  expect(h.state.prompts[2]!.turn?.maxCost).toBeCloseTo(0.4, 10)
+}, CLI_STALL_LIMIT)
+
 // Classes 7 and 13: without the turn's figure the process budget cannot be kept, so a read the server refuses (a server
 // from before the route) ends the run with one error and one failed result. Mutation: go on with figures of zero.
 test("a turn usage read that fails ends the run", async () => {
