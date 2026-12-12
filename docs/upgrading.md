@@ -2992,6 +2992,54 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
+### VS Code keeps a run going through a dropped connection, and draws a retried reply once
+
+When the connection to the Orbit service dropped, the VS Code chat used to stop its spinner as if the run had ended, and
+with notifications on it said "Orbit finished" while the run was still going. Now a dropped connection is a line in the
+Orbit output channel ("lost the connection to the server; reconnecting") and a line in the chat ("Lost the connection to
+Orbit. Reconnecting…") until the chat is connected again. The chat stays busy, and once it is connected again it asks
+the service whether the session still runs and updates the spinner from the answer. When that read fails, or answers
+with something that is not a list of running sessions, the output channel gets one line and the spinner stays as it was.
+Only the event that ends a run says "Orbit finished", so a run that ended while the chat was disconnected stops the
+spinner without that notice.
+
+A reply that stopped at the output limit and was asked again with a larger allowance used to show twice: the cut-off draft
+and then the whole reply. The chat now takes the whole draft away when the service's output-escalation notice says the
+new answer replaces it, live and when you open the session again: its text, its reasoning and its tool cards, such as a
+failed card for a tool call whose input the limit cut off. `orb acp` leaves the draft out when a client loads the
+session; while the reply is being written, a client still sees the streamed draft, because text sent over ACP cannot be
+taken back. A `replaces` in the metadata of any other message, such as one added through the synthetic message route or
+by a plugin, hides nothing.
+
+A reply whose stream was cut off and that the service continued in a new message used to show as two pieces of text. The
+chat now draws it as one reply, live and when you open the session again, also when you open it while the service
+is still continuing the reply, and also when that continuation was itself cut off at the output limit and asked again.
+Only a reply whose step failed is continued this way: a message added after a reply that ended starts a new piece of
+text.
+
+When you open a session that is still running, the chat used to draw what the service sent while it loaded the history
+and then draw the history over it. A reply could show as two pieces, a fragment of it could stay behind, and a draft that
+the service replaced meanwhile could stay on screen. Now the chat holds what arrives during the load, draws the history,
+and then draws what it held, leaving out what the history already shows. The chat ends up as it would be if you opened
+the session again: the same replies, notices and thoughts, with the seconds a thought took counted from when it began,
+also when the end of the thought reaches the chat only after the history. A session you leave while it loads draws
+nothing.
+
+Permission questions and forms do not wait for the history. The chat draws them as they arrive, for the session and for
+its subagents, also while the history loads and after it failed to load. It also reads the questions still waiting for
+an answer from the service after every load, whether it succeeded or failed, and after the connection comes back, so a
+question asked before you opened the session, or while the chat was disconnected, shows too. A form is asked once.
+
+Loading the history now has the chat's read time limit (two seconds a request). A history that fails to load, or does
+not come in time, leaves the session unloaded: the mode button shows "Mode not read ↻", which loads it again, and the
+composer says that nothing can be sent until then. A message sent all the same is not sent; the chat shows it in a note
+to send again. What the service sends meanwhile is kept, up to 1,000 events, and drawn on top of the history once it
+loads.
+
+**Affects:** VS Code users, and ACP clients that load a session.
+
+**What to do:** Nothing.
+
 ### Session titles, VS Code notices and the VS Code chat write out control characters
 
 Every session title is now stored on one line, with control and format characters written out as text (`\x1b`,

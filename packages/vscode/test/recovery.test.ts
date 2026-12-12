@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
-import { Controller } from "../src/controller"
+import { Controller, heldEvents, type Update } from "../src/controller"
 import type { FormRequest, Item, ModeView, Todo } from "../src/protocol"
 import { formDescriptionRows } from "./fixture/form-description"
 
@@ -32,6 +32,7 @@ function chat(baseUrl = "http://127.0.0.1:9") {
     "/tmp/none",
     (update) => {
       if (update.type === "item") items.set(update.item.id, update.item)
+      if (update.type === "remove") items.delete(update.id)
       if (update.type === "plan") plans.push(update.todos)
       if (update.type === "form") forms.push(update.form)
     },
@@ -47,7 +48,8 @@ function chat(baseUrl = "http://127.0.0.1:9") {
       data: { sessionID: session, ...data },
     } as unknown as OrbitEvent)
   const notes = () => [...items.values()].filter((item) => item.type === "note")
-  return { controller, send, notes, items, plans, forms }
+  const texts = () => [...items.values()].flatMap((item) => (item.type === "text" ? [item.text] : []))
+  return { controller, send, notes, items, texts, plans, forms }
 }
 
 const failure = { error: { type: "unknown", message: "The provider response ended unexpectedly." } }
@@ -2497,4 +2499,1761 @@ test.each([
     release.resolve()
     await server.stop(true)
   }
+})
+
+// clients-ux-21 part 4 (FU-M2-025): the runner continues a stream that was cut off after some text with a notice that has
+// no metadata, and the next reply carries that text on. The chat draws the two as one reply, across its deltas and its
+// end, and again when the continued reply is cut off in turn. Mutation: draw each attempt in its own item, and the reply
+// is in three.
+test("a continued stream is drawn as one reply", () => {
+  const { send, texts } = chat()
+  send("session.step.started")
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hel" })
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "lo " })
+  send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  send("session.synthetic", { text: "Continue." })
+  send("session.step.started")
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "wor" })
+  expect(texts()).toEqual(["Hello wor"])
+  send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "world." })
+  send("session.step.failed", { assistantMessageID: "msg_2", ...failure })
+  send("session.synthetic", { text: "Continue." })
+  send("session.step.started")
+  send("session.text.ended", { assistantMessageID: "msg_3", ordinal: 0, text: " Bye." })
+  // Only the first text carries the cut text on; the reply's next text is its own.
+  send("session.text.ended", { assistantMessageID: "msg_3", ordinal: 1, text: "A second part." })
+  send("session.execution.succeeded")
+  expect(texts()).toEqual(["Hello world. Bye.", "A second part."])
+})
+
+// clients-ux-21 parts 2 and 4 together (class 9): the reply that continues a cut-off stream is drawn on in the item of the
+// text it continues, written out as that text is, while it streams, when its text ends and when the session is opened. A
+// return held at the end of the cut part is that part's, as one that ends what came so far is, so the continuation does
+// not draw it. Mutations: drop `body` from the ended text of a continuation, or from the first text of a continuing reply
+// in `open`, and the raw characters are drawn; hold the return by the drawn item instead of the streamed part, and the
+// continuation opens with a written-out return.
+test("a continued reply is written out as the text it continues, live and on open", async () => {
+  const { send, texts } = chat()
+  send("session.step.started")
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hel‮" })
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "\r" })
+  send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  send("session.synthetic", { text: "Continue." })
+  send("session.step.started")
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "lo\x9b" })
+  expect(texts()).toEqual(["Hel\\u{202e}lo\\x9b"])
+  send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "lo\x9b world" })
+  expect(texts()).toEqual(["Hel\\u{202e}lo\\x9b world"])
+
+  const history = [
+    { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hel‮" }], finish: "error", ...failure },
+    { type: "synthetic", id: "msg_s", text: "Continue." },
+    { type: "assistant", id: "msg_2", content: [{ type: "text", text: "lo\x9b world" }], finish: "stop" },
+  ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: history, cursor: {} })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const reopened = chat(`http://127.0.0.1:${server.port}`)
+    await reopened.controller.open("ses_old")
+    expect(reopened.texts()).toEqual(["Hel\\u{202e}lo\\x9b world"])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// What does not continue the cut text keeps an item of its own. Mutations: drop the check for metadata, for the failed
+// step, for its message, or the reset when something else is drawn, and that row joins the two.
+test.each<[string, ReadonlyArray<readonly [string, Record<string, unknown>]>]>([
+  [
+    "a notice with metadata",
+    [
+      ["session.step.failed", { assistantMessageID: "msg_1", ...failure }],
+      ["session.synthetic", { text: "Resume.", metadata: { notice: "output-limit" } }],
+    ],
+  ],
+  ["no failed step", [["session.synthetic", { text: "Continue." }]]],
+  [
+    "the failure of another message",
+    [
+      ["session.step.failed", { assistantMessageID: "msg_9", ...failure }],
+      ["session.synthetic", { text: "Continue." }],
+    ],
+  ],
+  [
+    "a tool drawn after the text",
+    [
+      ["session.tool.input.started", { id: "call_1", name: "read" }],
+      ["session.step.failed", { assistantMessageID: "msg_1", ...failure }],
+      ["session.synthetic", { text: "Continue." }],
+    ],
+  ],
+  [
+    "a continuation that opens with reasoning",
+    [
+      ["session.step.failed", { assistantMessageID: "msg_1", ...failure }],
+      ["session.synthetic", { text: "Continue." }],
+      ["session.reasoning.started", { assistantMessageID: "msg_2", ordinal: 0 }],
+      ["session.reasoning.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "Thinking" }],
+    ],
+  ],
+])("a reply after %s is drawn on its own", (_name, between) => {
+  const { send, texts } = chat()
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  for (const [type, data] of between) send(type, data)
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "world." })
+  expect(texts()).toEqual(["Hello ", "world."])
+})
+
+// clients-ux-21 part 4 (FU-M2-024): an output-escalation notice names the attempt it replaces, and what was drawn of that
+// attempt, its text and its reasoning, is taken away; other messages stay. Only that notice replaces anything, as the
+// model's history and the terminal UI read it: the synthetic route and plugins take any metadata, so a `replaces` beside
+// another notice, or beside none, hides nothing. Mutations: forget only the text, and the reasoning stays; take
+// `replaces` from any metadata, and the control rows lose the reply.
+test.each([
+  ["an output-escalation notice", { notice: "output-escalation", replaces: "msg_1" }, ["text:msg_0:0", "text:msg_2:0"]],
+  [
+    "a notice of another kind",
+    { notice: "fallback", replaces: "msg_1" },
+    ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"],
+  ],
+  ["no notice", { replaces: "msg_1" }, ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"]],
+  // A `replaces` that is not a message ID names nothing, even where it would read as one in an item ID. Mutation: drop
+  // the check that it is a string, and the list's one ID takes the attempt away.
+  [
+    "an output-escalation notice whose replaces is a list",
+    { notice: "output-escalation", replaces: ["msg_1"] },
+    ["text:msg_0:0", "reasoning:msg_1:0", "text:msg_1:0", "text:msg_2:0"],
+  ],
+])("a synthetic naming an attempt with %s takes away what it names", (_name, metadata, kept) => {
+  const { send, items } = chat()
+  send("session.text.ended", { assistantMessageID: "msg_0", ordinal: 0, text: "Earlier." })
+  send("session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Thinking" })
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "A draft" })
+  send("session.synthetic", { text: "Again.", metadata })
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "The whole reply." })
+  expect([...items.keys()]).toEqual(kept)
+})
+
+// clients-ux-21 part 4 (FU-M2-024), round 2: the attempt a notice replaces may hold tool cards, such as a call whose
+// input the output limit cut off, which the runner fails without running. Their item IDs name only the call, so the
+// chat writes down which message each card came from, by every event that draws one, and the notice takes them away
+// with the attempt; a card of another message stays. Mutations: leave cards out of the removal, write down the message
+// only when the input starts or only in the other events, or take away every card that has a message, and a row keeps
+// or loses a card.
+const cutCall = { type: "unknown", message: "The response hit its output limit before this tool call was complete." }
+const agent = { sessionID: "ses_a", description: "Look", agent: "explore", status: "running" }
+test.each<[string, ReadonlyArray<readonly [string, Record<string, unknown>]>]>([
+  ["its input starting", [["session.tool.input.started", { id: "call_1", name: "write" }]]],
+  ["its call", [["session.tool.called", { id: "call_1", input: {}, executed: false }]]],
+  ["its progress", [["session.tool.progress", { id: "call_1", metadata: { agents: [agent] } }]]],
+  [
+    "its success",
+    [["session.tool.success", { id: "call_1", content: [{ type: "text", text: "done" }], executed: true }]],
+  ],
+  ["its failure", [["session.tool.failed", { id: "call_1", error: cutCall, executed: false }]]],
+  [
+    "its input starting and failure",
+    [
+      ["session.tool.input.started", { id: "call_1", name: "write" }],
+      ["session.tool.failed", { id: "call_1", error: cutCall, executed: false }],
+    ],
+  ],
+])("a replaced attempt's tool card drawn by %s is taken away", (_name, drawn) => {
+  const { controller, send, items } = chat()
+  send("session.tool.input.started", { assistantMessageID: "msg_0", id: "call_0", name: "read" })
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Let me write it." })
+  for (const [type, data] of drawn) send(type, { assistantMessageID: "msg_1", ...data })
+  expect([...items.keys()]).toEqual(["tool:call_0", "text:msg_1:0", "tool:call_1"])
+  send("session.synthetic", { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_1" } })
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "The whole reply." })
+  expect([...items.keys()]).toEqual(["tool:call_0", "text:msg_2:0"])
+  // What the chat wrote down of a card goes with it, and all of it when the chat starts over. Mutations: keep the entry
+  // of a removed card, or keep the entries when starting over, and the controller still holds them.
+  expect([...controller["calls"].keys()]).toEqual(["tool:call_0"])
+  controller.reset()
+  expect([...controller["calls"].keys()]).toEqual([])
+})
+
+// The same attempt, with its text and a tool call cut off at the output limit, drawn live, opened from its history, and
+// opened while the run goes on, before the notice arrives: each chat ends with only the reply that replaced it.
+// Mutations: leave cards out of the removal, and the live chat keeps the failed card; leave out the message the history
+// gives a card, and the chat opened mid-run keeps it.
+test("a replaced attempt's cut-off tool call is gone live and on open", async () => {
+  const escalation = { notice: "output-escalation", replaces: "msg_1" }
+  const live = chat()
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Let me write it." })
+  live.send("session.tool.input.started", { assistantMessageID: "msg_1", id: "call_1", name: "write" })
+  live.send("session.tool.failed", { assistantMessageID: "msg_1", id: "call_1", error: cutCall, executed: false })
+  live.send("session.synthetic", { text: "Again.", metadata: escalation })
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "The whole reply." })
+  live.send("session.execution.succeeded")
+  expect([...live.items.keys()]).toEqual(["text:msg_2:0"])
+
+  const attempt = {
+    type: "assistant",
+    id: "msg_1",
+    content: [
+      { type: "text", text: "Let me write it." },
+      { type: "tool", id: "call_1", name: "write", state: { status: "error", input: '{"file_path":', error: cutCall } },
+    ],
+    finish: "length",
+  }
+  const notice = { type: "synthetic", id: "msg_s1", text: "Again.", metadata: escalation }
+  const reply = {
+    type: "assistant",
+    id: "msg_2",
+    content: [{ type: "text", text: "The whole reply." }],
+    finish: "stop",
+  }
+  const histories: Record<string, ReadonlyArray<unknown>> = {
+    ses_done: [attempt, notice, reply],
+    ses_running: [attempt],
+  }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const parts = new URL(request.url).pathname.split("/")
+      const id = parts[3] ?? ""
+      if (parts[4] === "message") return Response.json({ data: histories[id], cursor: {} })
+      if (parts[2] === "session" && id in histories) return Response.json({ data: { id, title: "Earlier" } })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const opened = chat(`http://127.0.0.1:${server.port}`)
+    await opened.controller.open("ses_done")
+    expect([...opened.items.keys()]).toEqual(["text:msg_2:0"])
+
+    const running = chat(`http://127.0.0.1:${server.port}`)
+    await running.controller.open("ses_running")
+    expect([...running.items.keys()]).toEqual(["text:msg_1:0", "tool:call_1"])
+    running.controller["session"] = session
+    running.send("session.synthetic", { text: "Again.", metadata: escalation })
+    running.send("session.step.started")
+    running.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "The whole reply." })
+    expect([...running.items.keys()]).toEqual(["text:msg_2:0"])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// clients-ux-21 part 4 (FU-M2-024 with FU-M2-025): a continuation of a cut-off stream is drawn on in the item of the text
+// it continues. When that continuation stops at the output cap and the runner escalates, the notice names the
+// continuation's message: the draft it drew goes, the item is back to the text it continued, and the escalated reply
+// carries that text on, live and when the session is opened, with or without a description on the notice (drawn as a
+// note). The continuation's second text has an item of its own, which goes too. Mutations: forget only the items whose
+// IDs name the message, and the live chat keeps the draft; keep the continuation's entry of what it drew on, and the
+// controller still holds it; leave the carried text unset after the removal, or take the
+// replaced attempt away before the notice's note is drawn, and the escalated reply is drawn on its own; leave the
+// escalation notice out of what keeps the carried text on open, and the opened session draws it on its own.
+test.each([
+  ["without a description", undefined, []],
+  ["with a description", "Asked again with more room.", ["Asked again with more room."]],
+])("an escalation that replaces a continuation, %s, is drawn alike live and on open", async (_, description, notes) => {
+  const escalation = { notice: "output-escalation", replaces: "msg_2" }
+  const live = chat()
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  live.send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  live.send("session.synthetic", { text: "Continue." })
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "DRAFT" })
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "DRAFT-AT-CAP" })
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 1, text: "More draft." })
+  expect(live.texts()).toEqual(["Hello DRAFT-AT-CAP", "More draft."])
+  live.send("session.synthetic", { text: "Again.", description, metadata: escalation })
+  expect(live.texts()).toEqual(["Hello "])
+  // Nothing of the replaced continuation is kept to draw on.
+  expect([...live.controller["joined"].keys()]).toEqual([])
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_3", ordinal: 0, delta: "wor" })
+  expect(live.texts()).toEqual(["Hello wor"])
+  live.send("session.text.ended", { assistantMessageID: "msg_3", ordinal: 0, text: "world." })
+  live.send("session.execution.succeeded")
+  expect(live.texts()).toEqual(["Hello world."])
+  expect(live.notes().map((note) => note.text)).toEqual(notes)
+
+  const history = [
+    { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
+    { type: "synthetic", id: "msg_s1", text: "Continue." },
+    {
+      type: "assistant",
+      id: "msg_2",
+      content: [
+        { type: "text", text: "DRAFT-AT-CAP" },
+        { type: "text", text: "More draft." },
+      ],
+      finish: "length",
+    },
+    { type: "synthetic", id: "msg_s2", text: "Again.", description, metadata: escalation },
+    { type: "assistant", id: "msg_3", content: [{ type: "text", text: "world." }], finish: "stop" },
+  ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: history, cursor: {} })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const opened = chat(`http://127.0.0.1:${server.port}`)
+    await opened.controller.open("ses_old")
+    expect(opened.texts()).toEqual(["Hello world."])
+    expect(opened.notes().map((note) => note.text)).toEqual(notes)
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// An escalation that replaces an attempt which continued nothing leaves alone the text an earlier continuation drew on:
+// only the replaced message's own continuation goes back to the text it continued. Mutation: take back every
+// continuation's text on any escalation, and the earlier reply loses its end while the new answer is drawn on in it.
+test("an escalation after a finished continuation leaves that continuation's text as it was", () => {
+  const live = chat()
+  live.send("session.step.started")
+  live.send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  live.send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  live.send("session.synthetic", { text: "Continue." })
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "world." })
+  expect(live.texts()).toEqual(["Hello world."])
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_3", ordinal: 0, text: "Draft" })
+  live.send("session.synthetic", { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_3" } })
+  live.send("session.step.started")
+  live.send("session.text.ended", { assistantMessageID: "msg_4", ordinal: 0, text: "Whole." })
+  expect(live.texts()).toEqual(["Hello world.", "Whole."])
+})
+
+// Opening a session draws its history as the live chat drew it: an attempt a notice replaced is left out, and a reply
+// that continues a cut-off stream carries on the last text before it, also when that reply is cut off in turn. Only a
+// notice without metadata straight after the text of a reply whose step failed continues it (live, the failure the chat
+// holds), and only a reply that opens with text carries it on. A notice without metadata after a reply that ended comes
+// from another sender (the synthetic route, a plugin, a background task) and continues nothing. Only an output-escalation
+// notice replaces an attempt. Mutations: draw the replaced attempt, take `replaces` from a prompt or from any synthetic,
+// drop the check for metadata or for the failed step, keep the carried text past the reply that took it or past a
+// prompt, or keep the last text past a reasoning part or past a message after it, and the texts change.
+test("opening a session draws replaced and continued attempts as the live chat does", async () => {
+  const text = (value: string) => ({ type: "text", text: value })
+  const reasoning = (value: string) => ({ type: "reasoning", text: value })
+  const assistant = (id: string, ...content: ReadonlyArray<ReturnType<typeof text>>) => ({
+    type: "assistant",
+    id,
+    content,
+    finish: "stop",
+  })
+  // A reply whose step failed, as the step of a cut-off stream does.
+  const cut = (id: string, ...content: ReadonlyArray<ReturnType<typeof text>>) => ({
+    ...assistant(id, ...content),
+    finish: "error",
+    error: failure.error,
+  })
+  const synthetic = (id: string, metadata?: Record<string, unknown>) => ({ type: "synthetic", id, text: "x", metadata })
+  const history = [
+    cut("msg_a1", reasoning("Thinking"), text("Hello ")),
+    synthetic("msg_s1"),
+    cut("msg_a2", text("world.")),
+    synthetic("msg_s2"),
+    assistant("msg_a3", text(" Again.")),
+    assistant("msg_a4", text("Next.")),
+    assistant("msg_d1", text("A draft")),
+    synthetic("msg_s3", { notice: "output-escalation", replaces: "msg_d1" }),
+    assistant("msg_w1", text("Whole.")),
+    synthetic("msg_s4", { notice: "fallback" }),
+    cut("msg_f1", text("Fresh.")),
+    synthetic("msg_s5"),
+    assistant("msg_r1", reasoning("Thinking"), text("Opens with reasoning.")),
+    cut("msg_t1", text("Then"), reasoning("a thought")),
+    synthetic("msg_s6"),
+    assistant("msg_t2", text("After a thought.")),
+    cut("msg_m1", text("Before a reminder.")),
+    synthetic("msg_s7", { reminder: { kind: "todo" } }),
+    synthetic("msg_s8"),
+    assistant("msg_m2", text("After a reminder.")),
+    cut("msg_u1", text("Before a prompt.")),
+    synthetic("msg_s9"),
+    // A prompt's metadata is its client's to choose, so only a notice names a replaced attempt, even when the prompt's
+    // metadata copies the notice's.
+    { type: "user", id: "msg_u", text: "A prompt", metadata: { notice: "output-escalation", replaces: "msg_u2" } },
+    assistant("msg_u2", text("After a prompt.")),
+    // A reply that ended, then a notice without metadata from the synthetic route or a plugin.
+    assistant("msg_n1", text("Done.")),
+    synthetic("msg_s10"),
+    assistant("msg_n2", text("Checked.")),
+    // `replaces` without the output-escalation notice, beside none and beside another kind.
+    assistant("msg_k1", text("Kept.")),
+    synthetic("msg_s11", { replaces: "msg_k1" }),
+    assistant("msg_k2", text("Also kept.")),
+    synthetic("msg_s12", { notice: "fallback", replaces: "msg_k2" }),
+  ]
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: history, cursor: {} })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const { controller, texts } = chat(`http://127.0.0.1:${server.port}`)
+    await controller.open("ses_old")
+    expect(texts()).toEqual([
+      "Hello world. Again.",
+      "Next.",
+      "Whole.",
+      "Fresh.",
+      "Opens with reasoning.",
+      "Then",
+      "After a thought.",
+      "Before a reminder.",
+      "After a reminder.",
+      "Before a prompt.",
+      "After a prompt.",
+      "Done.",
+      "Checked.",
+      "Kept.",
+      "Also kept.",
+    ])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// clients-ux-21 part 4 (FU-M3-086): what the chat does when its event stream drops and connects again, on the test's own
+// server. Its first event stream says it connected and ends when the test says so; the next says it connected and stays
+// open. The test answers the read of whether the session runs, and a prompt.
+async function reconnecting(
+  answer: () => Response | Promise<Response>,
+  session = true,
+  prompt: () => Response | Promise<Response> = () => Response.json({ data: { id: "msg_new" } }),
+) {
+  // The first stream says it connected only once the session is open, so a read made at a first connect would be seen.
+  const ready = Promise.withResolvers<void>()
+  const drop = Promise.withResolvers<void>()
+  const asked: string[] = []
+  const counts = { connections: 0 }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/location/trust")
+        return Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/session/ses_old") return Response.json({ data: { id: "ses_old", title: "Earlier" } })
+      if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      if (url.pathname === "/api/session/ses_old/prompt") return prompt()
+      if (url.pathname === "/api/session/active") {
+        asked.push(url.pathname)
+        return answer()
+      }
+      if (url.pathname !== "/api/event") return new Response("not found", { status: 404 })
+      const connection = ++counts.connections
+      return new Response(
+        new ReadableStream({
+          async start(stream) {
+            await ready.promise
+            stream.enqueue(
+              new TextEncoder().encode(
+                `data: ${JSON.stringify({ id: `evt_${connection}`, type: "server.connected", created: 0, data: {} })}\n\n`,
+              ),
+            )
+            if (connection > 1) return
+            await drop.promise
+            stream.close()
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  })
+  const updates: Update[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => void updates.push(update),
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  const wait = async (done: () => boolean) => {
+    const deadline = Date.now() + 8000
+    while (!done() && Date.now() < deadline) await Bun.sleep(10)
+    expect(done()).toBe(true)
+  }
+  if (session) await controller.open("ses_old")
+  ready.resolve()
+  await wait(() => controller["stream"] === "open")
+  return {
+    controller,
+    updates,
+    asked,
+    wait,
+    drop: () => drop.resolve(),
+    // The stream dropped and connected again.
+    reconnected: () => wait(() => counts.connections > 1 && controller["stream"] === "open"),
+    busy: () => updates.flatMap((update) => (update.type === "busy" ? [update] : [])),
+    [Symbol.asyncDispose]: async () => {
+      controller.dispose()
+      await server.stop(true)
+    },
+  }
+}
+
+const running = () => Response.json({ data: { ses_old: { type: "running" } } })
+
+// A read of whether the session runs is answered after something newer changed busy: the run ended, failed or was
+// stopped, the person sent a prompt, or started over. The answer is older than that change and is dropped. Mutations:
+// apply the answer whenever it comes, or let one of these changes leave the count of changes as it was, and the chat
+// shows the older answer.
+test.each([
+  ["the run ended", (controller: Controller) => controller.handle(event("session.execution.succeeded"))],
+  [
+    "the run failed",
+    (controller: Controller) =>
+      controller.handle(event("session.execution.failed", { error: { type: "unknown", message: "Out of retries." } })),
+  ],
+  [
+    "the run was stopped",
+    (controller: Controller) => controller.handle(event("session.execution.interrupted", { reason: "user" })),
+  ],
+  ["a prompt was sent", (controller: Controller) => controller.send("Again")],
+  ["the chat started over", (controller: Controller) => controller.reset()],
+])("a reconnect read answered after %s is dropped", async (_name, change) => {
+  const asked = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  await using chat = await reconnecting(async () => {
+    asked.resolve()
+    await held.promise
+    return running()
+  })
+  chat.drop()
+  await asked.promise
+  await change(chat.controller)
+  const from = chat.updates.length
+  held.resolve()
+  await chat.reconnected()
+  // The answer is on its way back; a log line or a busy update would follow it within this pause.
+  await Bun.sleep(200)
+  expect(chat.busy().filter((update) => update.read)).toEqual([])
+  expect(
+    chat.updates
+      .slice(from)
+      .filter((update) => update.type === "busy" || (update.type === "log" && update.text.includes("running"))),
+  ).toEqual([])
+})
+
+// A read that fails, or answers with something that is not a map of the running sessions, says nothing about the run:
+// one log line, and busy stays as it was (class 7). Control: a read that answers is applied, marked as a read. Whatever
+// the read answers, the chat is told the connection was lost when the stream dropped, and open again when it connected
+// again. Mutations: take a failed read as idle, and the chat says the run stopped; take any answer as running, and an
+// idle session is busy; drop the check of the answer's shape, and the read of `null` rejects with no log line; drop
+// only the check that it is an object, and the read of a string rejects with no log line; say
+// nothing when the stream connects again, and the chat stays lost.
+test.each([
+  ["fails", () => new Response("down", { status: 500 }), [], 1],
+  ["answers", running, [{ type: "busy", busy: true, read: true }], 0],
+  ["answers that it is idle", () => Response.json({ data: {} }), [{ type: "busy", busy: false, read: true }], 0],
+  ["answers with no map of sessions", () => Response.json({ data: null }), [], 1],
+  ["answers with a list", () => Response.json({ data: ["ses_old"] }), [], 1],
+  ["answers with a string", () => Response.json({ data: "ses_old" }), [], 1],
+] as const)("a reconnect read that %s", async (_name, answer, shown, logged) => {
+  await using chat = await reconnecting(answer)
+  chat.drop()
+  await chat.wait(() =>
+    chat.updates.some((update) => update.type === "busy" || (update.type === "log" && update.text.includes("running"))),
+  )
+  expect(chat.asked).toHaveLength(1)
+  expect(chat.updates.filter((update) => update.type === "connection")).toEqual([
+    { type: "connection", state: "lost" },
+    { type: "connection", state: "open" },
+  ])
+  expect(chat.busy()).toEqual([...shown])
+  const logs = chat.updates.filter((update) => update.type === "log" && update.text.includes("running"))
+  expect(logs).toHaveLength(logged)
+})
+
+// Without a session there is no run to ask about, so a reconnect reads nothing. Mutation: read anyway, and the server is
+// asked.
+test("a reconnect without a session reads nothing", async () => {
+  await using chat = await reconnecting(running, false)
+  chat.drop()
+  await chat.reconnected()
+  await Bun.sleep(200)
+  expect(chat.updates.filter((update) => update.type === "connection")).toEqual([
+    { type: "connection", state: "lost" },
+    { type: "connection", state: "open" },
+  ])
+  expect(chat.asked).toEqual([])
+  expect(chat.busy()).toEqual([])
+})
+
+// A stream that never connected did not drop a connection, so a chat whose server cannot be reached is not told so at
+// every attempt. Mutation: say the connection was lost at every failed attempt, and this chat says it.
+test("a stream that never connected says nothing about the connection", async () => {
+  const updates: Update[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: "http://127.0.0.1:9" }),
+    "/tmp/none",
+    (update) => void updates.push(update),
+    () => Promise.resolve("later"),
+  )
+  opened.push(controller)
+  // Two failed attempts, a second apart.
+  await Bun.sleep(1_500)
+  expect(updates.filter((update) => update.type === "connection" || update.type === "busy")).toEqual([])
+})
+
+// A prompt that fails after the read of whether the session runs was asked is newer than the answer, which is dropped.
+// Mutation: let the failed prompt leave the count of changes as it was, and the chat is busy after the prompt failed.
+test("a reconnect read asked before a prompt failed is dropped", async () => {
+  const asked = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const prompted = Promise.withResolvers<void>()
+  const refused = Promise.withResolvers<void>()
+  await using chat = await reconnecting(
+    async () => {
+      asked.resolve()
+      await held.promise
+      return running()
+    },
+    true,
+    async () => {
+      prompted.resolve()
+      await refused.promise
+      return new Response("down", { status: 500 })
+    },
+  )
+  const sending = chat.controller.send("Again")
+  await prompted.promise
+  chat.drop()
+  await asked.promise
+  refused.resolve()
+  await sending
+  expect(chat.busy().at(-1)).toEqual({ type: "busy", busy: false })
+  const from = chat.updates.length
+  held.resolve()
+  await chat.reconnected()
+  // The answer is on its way back; a busy update would follow it within this pause.
+  await Bun.sleep(200)
+  expect(chat.updates.slice(from).filter((update) => update.type === "busy")).toEqual([])
+})
+
+// Reasoning is drawn as it streams, each delta after the ones before it. Mutation: draw only the latest delta.
+test("reasoning deltas are drawn as one text", () => {
+  const { send, items } = chat()
+  send("session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Think" })
+  send("session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "ing" })
+  expect(items.get("reasoning:msg_1:0")).toMatchObject({ type: "reasoning", text: "Thinking" })
+})
+
+// Starting over forgets a cut-off text that a continuation would have carried on, so the next session's reply is its own.
+// Mutation: keep the carried text, and the new reply is drawn in the old session's item.
+test("starting over forgets the text a continuation would carry on", () => {
+  const { controller, send, items } = chat()
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  send("session.synthetic", { text: "Continue." })
+  controller.reset()
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "world." })
+  expect(items.get("text:msg_1:0")).toMatchObject({ text: "Hello " })
+  expect(items.get("text:msg_2:0")).toMatchObject({ text: "world." })
+})
+
+// Starting over also forgets which reply carried text on: what a reply draws afterwards is its own. Mutation: keep the
+// joined replies when starting over, and the reply's end is drawn in the item of the text it once continued.
+test("starting over forgets the reply that carried text on", () => {
+  const { controller, send, items } = chat()
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Hello " })
+  send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  send("session.synthetic", { text: "Continue." })
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "world." })
+  expect(items.get("text:msg_1:0")).toMatchObject({ text: "Hello world." })
+  controller.reset()
+  send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "world." })
+  expect([...items.values()]).toEqual([
+    { type: "text", id: "text:msg_1:0", text: "Hello world." },
+    { type: "text", id: "text:msg_2:0", text: "world." },
+  ])
+})
+
+// A replaced attempt is gone from the chat for good: a notice that continues a cut-off stream afterwards finds nothing of
+// it to carry on. Mutation: take the attempt away from the view only, and the next reply brings its text back.
+test("a replaced attempt is not carried on", () => {
+  const { send, items } = chat()
+  send("session.text.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "A draft" })
+  send("session.step.failed", { assistantMessageID: "msg_1", ...failure })
+  send("session.synthetic", { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_1" } })
+  send("session.synthetic", { text: "Continue." })
+  send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "Whole." })
+  expect([...items.values()]).toEqual([{ type: "text", id: "text:msg_2:0", text: "Whole." }])
+})
+
+// A session opened while its run goes on is drawn on as the live chat would have drawn it: a step that fails after the
+// history's last text, a notice that continues it, live or in the history after the failed reply, and a reply that is
+// still streaming, empty or begun, carry that text on. Mutations: leave out the last text, the carried text or the
+// reply's joined text that the history drew, let an empty reply take the carried text, or let only a failure held live
+// carry the text on, and the reply is drawn on its own.
+test.each<[string, ReadonlyArray<Record<string, unknown>>, ReadonlyArray<readonly [string, Record<string, unknown>]>]>([
+  [
+    "its last text",
+    [{ type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }] }],
+    [
+      ["session.step.failed", { assistantMessageID: "msg_1", ...failure }],
+      ["session.synthetic", { text: "Continue." }],
+      ["session.step.started", {}],
+    ],
+  ],
+  [
+    "its failed reply, before the notice that continues it",
+    [{ type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error }],
+    [
+      ["session.synthetic", { text: "Continue." }],
+      ["session.step.started", {}],
+    ],
+  ],
+  [
+    "a notice that continues it",
+    [
+      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
+      { type: "synthetic", id: "msg_s", text: "Continue." },
+    ],
+    [],
+  ],
+  [
+    "a reply that has not begun",
+    [
+      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
+      { type: "synthetic", id: "msg_s", text: "Continue." },
+      { type: "assistant", id: "msg_2", content: [] },
+    ],
+    [],
+  ],
+  [
+    "a reply that has begun",
+    [
+      { type: "assistant", id: "msg_1", content: [{ type: "text", text: "Hello " }], error: failure.error },
+      { type: "synthetic", id: "msg_s", text: "Continue." },
+      { type: "assistant", id: "msg_2", content: [{ type: "text", text: "" }] },
+    ],
+    [],
+  ],
+])("a session opened after %s draws the continued reply as one", async (_name, history, live) => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === `/api/session/${session}`) return Response.json({ data: { id: session, title: "Running" } })
+      if (url.pathname === `/api/session/${session}/message`) return Response.json({ data: history, cursor: {} })
+      return new Response("not found", { status: 404 })
+    },
+  })
+  try {
+    const { controller, send, texts } = chat(`http://127.0.0.1:${server.port}`)
+    await controller.open(session)
+    for (const [type, data] of live) send(type, data)
+    send("session.text.delta", { assistantMessageID: "msg_2", ordinal: 0, delta: "wor" })
+    expect(texts()).toEqual(["Hello wor"])
+    send("session.text.ended", { assistantMessageID: "msg_2", ordinal: 0, text: "world." })
+    expect(texts()).toEqual(["Hello world."])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+function event(type: string, data: Record<string, unknown> = {}) {
+  return {
+    id: `evt_${count++}`,
+    type,
+    created: Date.now(),
+    data: { sessionID: "ses_old", ...data },
+  } as unknown as OrbitEvent
+}
+
+// clients-ux-21 part 4, round 5: the events that arrive while `open` loads a running session's history. The test's
+// server holds the history's answer until the events sent meanwhile have reached the chat through its event stream, then
+// answers with the history as it was read, `snapshot`. Each row ends with the same items as opening the session after
+// the run, whose history is `final`. Mutations: fold the events as they arrive instead of holding them; fold the held
+// events that came before the history was read after its state is handed on; draw the held message events the history
+// already shows; name a history part by its place among all parts, not among those of its kind; look a streamed part up
+// among all parts of its message or in the first reply of the history, and a delta still streaming is taken as drawn;
+// seed a thought's start only while it streams, and an end that comes after the history loses its seconds; drop every
+// event of a session whose load failed, and a question asked of it is not shown.
+type Sent = readonly [type: string, data: Record<string, unknown>, id?: string, created?: number]
+const begun = 1_000_000
+const cutText = (id: string, text: string) => ({
+  type: "assistant",
+  id,
+  content: [{ type: "text", text }],
+  finish: "error",
+  error: failure.error,
+})
+const reply = (id: string, ...content: ReadonlyArray<Record<string, unknown>>) => ({
+  type: "assistant",
+  id,
+  content,
+  finish: "stop",
+})
+const spoken = (text: string) => ({ type: "text", text })
+const thought = (text: string, time: Record<string, number>) => ({ type: "reasoning", text, time })
+const go = { type: "synthetic", id: "msg_go", text: "Continue." }
+const going: Sent = ["session.synthetic", { text: "Continue." }, "evt_go"]
+const fallback = { text: "x", description: "Switched model.", metadata: { notice: "fallback" } }
+const escalation = { text: "Again.", metadata: { notice: "output-escalation", replaces: "msg_1" } }
+const step = (id: string): Sent => ["session.step.started", { assistantMessageID: id }]
+const starts = (id: string): Sent => ["session.text.started", { assistantMessageID: id, ordinal: 0 }]
+const piece = (id: string, delta: string): Sent => ["session.text.delta", { assistantMessageID: id, ordinal: 0, delta }]
+const ends = (id: string, text: string): Sent => ["session.text.ended", { assistantMessageID: id, ordinal: 0, text }]
+const fails = (id: string): Sent => ["session.step.failed", { assistantMessageID: id, error: failure.error }]
+const continued = [cutText("msg_1", "Hello "), go, reply("msg_2", spoken("world."))]
+const draft = { ...reply("msg_1", spoken("Draft")), finish: "length" }
+const loadRows: ReadonlyArray<{
+  readonly name: string
+  // The history as `open` reads it, or a failed read.
+  readonly snapshot: ReadonlyArray<unknown> | "fails"
+  readonly during: ReadonlyArray<Sent>
+  readonly after: ReadonlyArray<Sent>
+  readonly final: ReadonlyArray<unknown>
+  readonly expected: ReadonlyArray<string>
+  // The chat leaves the session while its history loads: it opens another, or starts over.
+  readonly left?: "open" | "reset"
+}> = [
+  {
+    name: "a continuation streams during the load, after a history that holds only the failed reply",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [going, step("msg_2"), starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a continuation streams during the load, after a history in which it has begun",
+    snapshot: [cutText("msg_1", "Hello "), go, reply("msg_2", spoken(""))],
+    during: [starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a continuation streams during the load, after a history in which it has not begun",
+    snapshot: [cutText("msg_1", "Hello "), go, reply("msg_2")],
+    during: [starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "an escalation arrives during the load and replaces the draft the history holds",
+    snapshot: [draft],
+    during: [["session.synthetic", escalation, "evt_up"], step("msg_2"), starts("msg_2"), ends("msg_2", "Whole.")],
+    after: [],
+    final: [draft, { type: "synthetic", id: "msg_up", ...escalation }, reply("msg_2", spoken("Whole."))],
+    expected: ["text:Whole."],
+  },
+  {
+    name: "a failure arrives during the load and the continuation carries the text on",
+    snapshot: [reply("msg_1", spoken("Hello "))],
+    during: [fails("msg_1"), going, step("msg_2"), starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "the events the history already holds are drawn once",
+    snapshot: [
+      reply("msg_0", spoken("Hi.")),
+      { type: "synthetic", id: "msg_fb", ...fallback },
+      cutText("msg_1", "Hello "),
+      go,
+      reply("msg_2", spoken("")),
+    ],
+    during: [
+      ["session.synthetic", fallback, "evt_fb"],
+      step("msg_1"),
+      starts("msg_1"),
+      piece("msg_1", "Hello "),
+      ends("msg_1", "Hello "),
+      fails("msg_1"),
+      going,
+      step("msg_2"),
+      starts("msg_2"),
+      piece("msg_2", "wor"),
+    ],
+    after: [piece("msg_2", "ld."), ends("msg_2", "world.")],
+    final: [reply("msg_0", spoken("Hi.")), { type: "synthetic", id: "msg_fb", ...fallback }, ...continued],
+    expected: ["text:Hi.", "note:Switched model.", "text:Hello world."],
+  },
+  {
+    name: "a question asked before the history was read keeps the continuation it came before",
+    snapshot: [cutText("msg_1", "Hello "), go],
+    during: [["permission.asked", { id: "per_1", action: "edit", resources: ["a.ts"] }], fails("msg_1"), going],
+    after: [step("msg_2"), starts("msg_2"), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a reply that opens with a thought streams its text during the load",
+    snapshot: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken(""))],
+    during: [piece("msg_1", "Hel")],
+    after: [piece("msg_1", "lo."), ends("msg_1", "Hello.")],
+    final: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken("Hello."))],
+    expected: ["reasoning:Hmm:0s", "text:Hello."],
+  },
+  {
+    name: "a thought that streams during the load counts its seconds from when the history says it began",
+    snapshot: [reply("msg_1", spoken("Intro."), thought("", { created: begun }))],
+    during: [["session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Thi" }]],
+    after: [
+      ["session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "nking" }],
+      [
+        "session.reasoning.ended",
+        { assistantMessageID: "msg_1", ordinal: 0, text: "Thinking" },
+        undefined,
+        begun + 2000,
+      ],
+    ],
+    final: [reply("msg_1", spoken("Intro."), thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    expected: ["text:Intro.", "reasoning:Thinking:2s"],
+  },
+  {
+    name: "a streamed reply and a notice the history holds are drawn once",
+    snapshot: [reply("msg_0", spoken("Hi.")), { type: "synthetic", id: "msg_fb", ...fallback }],
+    during: [piece("msg_0", "Hi."), ends("msg_0", "Hi."), ["session.synthetic", fallback, "evt_fb"]],
+    after: [],
+    final: [reply("msg_0", spoken("Hi.")), { type: "synthetic", id: "msg_fb", ...fallback }],
+    expected: ["text:Hi.", "note:Switched model."],
+  },
+  {
+    name: "a failure the history holds keeps a question asked before it from ending the text a continuation carries on",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [["permission.asked", { id: "per_1", action: "edit", resources: ["a.ts"] }], fails("msg_1")],
+    after: [going, step("msg_2"), starts("msg_2"), ends("msg_2", "world.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a thought the history holds whole is drawn once, with its seconds",
+    snapshot: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    during: [
+      ["session.reasoning.delta", { assistantMessageID: "msg_1", ordinal: 0, delta: "Thi" }],
+      [
+        "session.reasoning.ended",
+        { assistantMessageID: "msg_1", ordinal: 0, text: "Thinking" },
+        undefined,
+        begun + 2000,
+      ],
+    ],
+    after: [],
+    final: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    expected: ["reasoning:Thinking:2s"],
+  },
+  {
+    name: "a thought's end that the stream brings after the history showed it whole keeps its seconds",
+    snapshot: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    during: [],
+    after: [
+      [
+        "session.reasoning.ended",
+        { assistantMessageID: "msg_1", ordinal: 0, text: "Thinking" },
+        undefined,
+        begun + 2000,
+      ],
+    ],
+    final: [reply("msg_1", thought("Thinking", { created: begun, completed: begun + 2000 }))],
+    expected: ["reasoning:Thinking:2s"],
+  },
+  {
+    name: "a reply that opens with a thought is still streaming its text after the load",
+    snapshot: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken(""))],
+    during: [piece("msg_1", "Hel")],
+    after: [piece("msg_1", "lo.")],
+    final: [reply("msg_1", thought("Hmm", { created: begun, completed: begun }), spoken("Hello."))],
+    expected: ["reasoning:Hmm:0s", "text:Hello."],
+  },
+  {
+    name: "a second reply is still streaming its text after the load",
+    snapshot: [reply("msg_0", spoken("Hi.")), reply("msg_1", spoken(""))],
+    during: [piece("msg_1", "Hel")],
+    after: [piece("msg_1", "lo.")],
+    final: [reply("msg_0", spoken("Hi.")), reply("msg_1", spoken("Hello."))],
+    expected: ["text:Hi.", "text:Hello."],
+  },
+  {
+    name: "a load that fails still shows a question asked after it, and its retry draws the session",
+    snapshot: "fails",
+    during: [],
+    after: [["permission.asked", { id: "per_1", action: "edit", resources: ["a.ts"] }]],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a load that fails draws none of the events, and its retry draws the session",
+    snapshot: "fails",
+    during: [going, step("msg_2"), starts("msg_2"), piece("msg_2", "wor")],
+    after: [piece("msg_2", "ld.")],
+    final: continued,
+    expected: ["text:Hello world."],
+  },
+  {
+    name: "a load that another session's opening replaced draws nothing",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [going, piece("msg_2", "wor")],
+    after: [],
+    final: [reply("msg_9", spoken("Elsewhere."))],
+    expected: ["text:Elsewhere."],
+    left: "open",
+  },
+  {
+    name: "a load that the chat started over during draws nothing",
+    snapshot: [cutText("msg_1", "Hello ")],
+    during: [going, piece("msg_2", "wor")],
+    after: [],
+    final: [],
+    expected: [],
+    left: "reset",
+  },
+]
+test.each(loadRows)("events during a history load: $name", async (row) => {
+  const asked = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const connected = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+  const probes = new Map<string, () => void>()
+  const loads = { count: 0 }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/event")
+        return new Response(new ReadableStream<Uint8Array>({ start: (stream) => connected.resolve(stream) }), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      const probe = probes.get(url.pathname)
+      if (probe) {
+        probe()
+        return new Response("not found", { status: 404 })
+      }
+      const id = url.pathname.split("/")[3]
+      if (url.pathname === `/api/session/${id}`) return Response.json({ data: { id, title: "Running" } })
+      if (url.pathname !== `/api/session/${id}/message`) return new Response("not found", { status: 404 })
+      if (id !== "ses_old" || loads.count++ > 0) return Response.json({ data: row.final, cursor: {} })
+      asked.resolve()
+      await held.promise
+      if (row.snapshot === "fails") return new Response("no", { status: 500 })
+      return Response.json({ data: row.snapshot, cursor: {} })
+    },
+  })
+  const watch = () => {
+    const items = new Map<string, Item>()
+    const controller = new Controller(
+      Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+      "/tmp/none",
+      (update) => {
+        if (update.type === "item") items.set(update.item.id, update.item)
+        if (update.type === "remove") items.delete(update.id)
+      },
+      () => Promise.resolve("later"),
+      // The history read is held while the row's events reach the chat, which its read limit must outlast.
+      { read: 30_000, grant: 30_000 },
+    )
+    opened.push(controller)
+    const drawn = () =>
+      [...items.values()].flatMap((item) => {
+        if (item.type === "text" || item.type === "note") return [`${item.type}:${item.text}`]
+        if (item.type === "reasoning") return [`reasoning:${item.text}:${item.seconds}s`]
+        return []
+      })
+    return { controller, items, drawn }
+  }
+  try {
+    const chat = watch()
+    const stream = await connected.promise
+    const send = (sent: Sent) => {
+      const payload = { id: sent[2] ?? `evt_${count++}`, type: sent[0], created: sent[3] ?? begun }
+      const data = { sessionID: "ses_old", ...sent[1] }
+      stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...payload, data })}\n\n`))
+    }
+    // The chat asks about a session it does not know only once it has taken every event sent before that session's, so
+    // the server's seeing that question marks that the events sent so far have reached the chat.
+    const settle = async () => {
+      const id = `ses_probe${count++}`
+      const reached = Promise.withResolvers<void>()
+      probes.set(`/api/session/${id}`, reached.resolve)
+      send(["session.renamed", { sessionID: id, title: "probe" }])
+      await reached.promise
+    }
+    const opening = chat.controller.open("ses_old").then(
+      () => "opened",
+      () => "failed",
+    )
+    await asked.promise
+    row.during.forEach(send)
+    await settle()
+    if (row.left === "open") await chat.controller.open("ses_new")
+    if (row.left === "reset") chat.controller.reset()
+    held.resolve()
+    expect(await opening).toBe(row.snapshot === "fails" ? "failed" : "opened")
+    row.after.forEach(send)
+    // A chat that started over has no session, so it asks about none.
+    if (row.left !== "reset") await settle()
+    if (row.snapshot === "fails") {
+      expect(chat.drawn()).toEqual([])
+      await chat.controller.retryMode()
+    }
+    const reopen = watch()
+    await reopen.controller.open(row.left === "open" ? "ses_new" : "ses_done")
+    expect(chat.drawn()).toEqual([...row.expected])
+    expect(reopen.drawn()).toEqual([...row.expected])
+    if ([...row.during, ...row.after].some((sent) => sent[0] === "permission.asked"))
+      expect(chat.items.get("per_1")?.type).toBe("permission")
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// clients-ux-21 part 4, round 6 (coordinator decision of 12 Dec): questions come from the server's pending lists and the
+// live stream whatever a history load does, a session whose history did not load is sent nothing, and the load has a
+// time limit. The test's server holds the first history read until the events sent meanwhile have reached the chat,
+// answers it as the row says, and answers every later read with `final`. `ses_child` is a subagent of the opened session
+// and `ses_other` belongs to no session of this chat. The pending lists answer as the row says.
+const none = () => Response.json({ location: { directory: "/tmp/none" }, data: [] })
+const listing =
+  (...data: ReadonlyArray<unknown>) =>
+  () =>
+    Response.json({ location: { directory: "/tmp/none" }, data })
+const broken = () => Response.json({ message: "The list could not be read" }, { status: 500 })
+const ask = (id: string, sessionID = "ses_old") => ({ id, sessionID, action: "edit", resources: ["a.ts"] })
+const form = (id: string, sessionID = "ses_old") => ({ id, sessionID, title: "Pick one", fields: [] })
+const asked = (id: string, sessionID = "ses_old"): Sent => ["permission.asked", ask(id, sessionID)]
+const posed = (id: string, sessionID = "ses_old"): Sent => ["form.created", { sessionID, form: form(id, sessionID) }]
+
+async function asking(options: {
+  // The first history read: answered with these messages, failed, or never answered.
+  readonly history: ReadonlyArray<unknown> | "fails" | "stalls"
+  // The first read of the session itself is never answered, and the first history read is answered at once.
+  readonly session?: "stalls"
+  readonly final?: ReadonlyArray<unknown>
+  readonly requests?: () => Response | Promise<Response>
+  readonly forms?: () => Response | Promise<Response>
+  readonly wait?: { read: number; grant: number }
+  // A server older than workspace trust: its trust route answers 404.
+  readonly trust?: "old"
+  // The read of `ses_child` waits until `child.release` is resolved, and `child.reached` says it came.
+  readonly child?: "held"
+}) {
+  const reached = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const child = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = []
+  const probes = new Map<string, () => void>()
+  const loads = { count: 0, sessions: 0 }
+  const posts: string[] = []
+  // The pending lists the chat read, in order.
+  const listed: string[] = []
+  const lists = { requests: options.requests ?? none, forms: options.forms ?? none }
+  // Resolved on dispose, so that no list read is left waiting.
+  const holds: Array<() => void> = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/event")
+        return new Response(new ReadableStream<Uint8Array>({ start: (stream) => void streams.push(stream) }), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      const probe = probes.get(url.pathname)
+      if (probe) {
+        probe()
+        return new Response("not found", { status: 404 })
+      }
+      if (url.pathname === "/api/location/trust")
+        return options.trust === "old"
+          ? new Response("not found", { status: 404 })
+          : Response.json({ directory: "/tmp/none", trusted: true, persistent: true, withheld: [] })
+      if (url.pathname === "/api/permission/request" || url.pathname === "/api/form") listed.push(url.pathname)
+      if (url.pathname === "/api/permission/request") return lists.requests()
+      if (url.pathname === "/api/form") return lists.forms()
+      if (request.method === "POST") {
+        posts.push(url.pathname)
+        if (url.pathname.endsWith("/prompt")) return Response.json({ data: { id: "msg_new" } })
+        return new Response(null, { status: 204 })
+      }
+      const id = url.pathname.split("/")[3]
+      if (url.pathname === `/api/session/${id}`) {
+        if (id === "ses_old" && options.session === "stalls" && loads.sessions++ === 0) await held.promise
+        if (id === "ses_child" && options.child === "held") {
+          child.reached.resolve()
+          await child.release.promise
+        }
+        return Response.json({ data: { id, title: "Running", ...(id === "ses_child" && { parentID: "ses_old" }) } })
+      }
+      if (url.pathname === `/api/session/${id}/permission-mode`)
+        return Response.json({ data: { mode: "default", allow_bypass: false, available: ["default", "plan"] } })
+      if (url.pathname !== `/api/session/${id}/message`) return new Response("not found", { status: 404 })
+      if (loads.count++ > 0) return Response.json({ data: options.final ?? [], cursor: {} })
+      reached.resolve()
+      if (options.session !== "stalls") await held.promise
+      if (options.history === "fails") return new Response("no", { status: 500 })
+      return Response.json({ data: options.history, cursor: {} })
+    },
+  })
+  const items = new Map<string, Item>()
+  const forms: string[] = []
+  const logs: string[] = []
+  const history: boolean[] = []
+  const views: ModeView[] = []
+  const controller = new Controller(
+    Orbit.make({ baseUrl: `http://127.0.0.1:${server.port}` }),
+    "/tmp/none",
+    (update) => {
+      if (update.type === "item") items.set(update.item.id, update.item)
+      if (update.type === "remove") items.delete(update.id)
+      if (update.type === "form") forms.push(update.form.id)
+      if (update.type === "log") logs.push(update.text)
+      if (update.type === "history") history.push(update.failed)
+      if (update.type === "mode") views.push(update.view)
+    },
+    () => Promise.resolve("later"),
+    options.wait ?? { read: 30_000, grant: 30_000 },
+  )
+  opened.push(controller)
+  const until = async (done: () => boolean) => {
+    const deadline = Date.now() + 8000
+    while (!done() && Date.now() < deadline) await Bun.sleep(10)
+    expect(done()).toBe(true)
+  }
+  await until(() => streams.length > 0)
+  const send = (sent: Sent) => {
+    const payload = { id: sent[2] ?? `evt_${count++}`, type: sent[0], created: sent[3] ?? begun }
+    const data = { sessionID: "ses_old", ...sent[1] }
+    streams.at(-1)?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...payload, data })}\n\n`))
+  }
+  // As in the table above: the chat's question about a session it does not know marks that it took every event before.
+  const settle = async () => {
+    const id = `ses_probe${count++}`
+    const probed = Promise.withResolvers<void>()
+    probes.set(`/api/session/${id}`, probed.resolve)
+    send(["session.renamed", { sessionID: id, title: "probe" }])
+    await probed.promise
+  }
+  return {
+    controller,
+    forms,
+    logs,
+    history,
+    views,
+    posts,
+    lists,
+    listed,
+    child,
+    streams,
+    send,
+    settle,
+    until,
+    drawn: () =>
+      [...items.values()].flatMap((item) =>
+        item.type === "text" || item.type === "note" ? [`${item.type}:${item.text}`] : [],
+      ),
+    cards: () =>
+      Object.fromEntries(
+        [...items.values()].flatMap((item) => (item.type === "permission" ? [[item.id, item.status] as const] : [])),
+      ),
+    // Opens `ses_old`, sends `during` while its first history read is held, then lets that read answer.
+    async open(during: ReadonlyArray<Sent> = []) {
+      const opening = controller.open("ses_old").then(
+        () => "opened",
+        () => "failed",
+      )
+      await reached.promise
+      during.forEach(send)
+      await settle()
+      held.resolve()
+      return opening
+    },
+    // Holds the answers of the next reads of both pending lists until `release` is resolved; `reached` says both were
+    // asked for.
+    holdLists() {
+      const gate = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+      const asked = { count: 0 }
+      holds.push(gate.release.resolve)
+      const hold = (answer: () => Response | Promise<Response>) => async () => {
+        if (++asked.count === 2) gate.reached.resolve()
+        await gate.release.promise
+        return answer()
+      }
+      lists.requests = hold(lists.requests)
+      lists.forms = hold(lists.forms)
+      return gate
+    },
+    [Symbol.asyncDispose]: async () => {
+      controller.dispose()
+      held.resolve()
+      child.release.resolve()
+      holds.forEach((release) => release())
+      await server.stop(true)
+    },
+  }
+}
+
+// Mutations: hold a question while the history loads, as the session's other events are, and rows 1 and 2 draw nothing;
+// read no pending list after a load that fails, or after one that loads, and rows 3 and 4 draw nothing; drop the check
+// that a listed question belongs to this chat, and rows 3 and 4 draw `per_3`; draw a listed question over the card drawn
+// already, and row 5 shows it pending again; ask a listed form again, or one that settled, and rows 6 and 7 ask it; draw
+// a listed ask that settled, and rows 8 and 9 draw it pending; take a list's entries unchecked, and row 10 fails the
+// open; drop any one check of `isRequest` or `isForm` (each entry of row 10 that is not a question fails exactly one),
+// and row 10 draws or asks that entry, or fails the open; refuse a field without options or an option without a
+// description, and row 10 does not ask `form_2`; leave out the log line of a list that is not one, and row 11 logs
+// nothing.
+const questionRows: ReadonlyArray<{
+  readonly name: string
+  readonly history: ReadonlyArray<unknown> | "fails"
+  readonly during: ReadonlyArray<Sent>
+  readonly requests?: () => Response
+  readonly forms?: () => Response
+  readonly cards: Record<string, string>
+  readonly asked: ReadonlyArray<string>
+  readonly logs: number
+}> = [
+  {
+    name: "an ask of the session and one of a subagent during a load that fails are drawn, though both lists fail",
+    history: "fails",
+    during: [asked("per_1"), asked("per_2", "ses_child")],
+    requests: broken,
+    forms: broken,
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: [],
+    logs: 2,
+  },
+  {
+    name: "a subagent's form during a load that fails is asked",
+    history: "fails",
+    during: [posed("form_1", "ses_child")],
+    cards: {},
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "the questions asked before the chat opened are read from the lists after a load that fails",
+    history: "fails",
+    during: [],
+    requests: listing(ask("per_1"), ask("per_2", "ses_child"), ask("per_3", "ses_other")),
+    forms: listing(form("form_1", "ses_child"), form("form_2", "ses_other")),
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "the questions asked before the chat opened are read from the lists after a load",
+    history: [],
+    during: [],
+    requests: listing(ask("per_1"), ask("per_2", "ses_child"), ask("per_3", "ses_other")),
+    forms: listing(form("form_1", "ses_child"), form("form_2", "ses_other")),
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "an ask answered during the load stays answered when a list read before the answer still names it",
+    history: [],
+    during: [asked("per_1"), ["permission.replied", { requestID: "per_1", reply: "once" }]],
+    requests: listing(ask("per_1")),
+    cards: { per_1: "once" },
+    asked: [],
+    logs: 0,
+  },
+  {
+    name: "a form asked live is not asked again when the list names it",
+    history: "fails",
+    during: [posed("form_1")],
+    forms: listing(form("form_1")),
+    cards: {},
+    asked: ["form_1"],
+    logs: 0,
+  },
+  {
+    name: "a form answered elsewhere is not asked when a list read before the answer still names it",
+    history: [],
+    during: [["form.replied", { id: "form_1", answer: {} }]],
+    forms: listing(form("form_1")),
+    cards: {},
+    asked: [],
+    logs: 0,
+  },
+  {
+    name: "an ask answered elsewhere is not drawn when a list read before the answer still names it",
+    history: [],
+    during: [["permission.replied", { requestID: "per_1", reply: "once" }]],
+    requests: listing(ask("per_1")),
+    cards: {},
+    asked: [],
+    logs: 0,
+  },
+  {
+    name: "a subagent's ask closed elsewhere is not drawn when a list read before that still names it",
+    history: [],
+    during: [["permission.replied", { sessionID: "ses_child", requestID: "per_2", reply: "reject" }]],
+    requests: listing(ask("per_2", "ses_child")),
+    cards: {},
+    asked: [],
+    logs: 0,
+  },
+  {
+    name: "an entry of a list that is not a question costs only itself",
+    history: [],
+    during: [],
+    requests: listing(
+      null,
+      "per_10",
+      { id: 7 },
+      { ...ask("per_11"), id: 11 },
+      { ...ask("per_12"), sessionID: ["ses_child"] },
+      { ...ask("per_13"), action: 13 },
+      { ...ask("per_9"), resources: "a.ts" },
+      { ...ask("per_7"), resources: [3] },
+      { ...ask("per_14"), save: "always" },
+      { ...ask("per_8"), metadata: null },
+      { ...ask("per_15"), metadata: "files" },
+      ask("per_1"),
+      { ...ask("per_2"), save: [{ action: "edit" }], metadata: {} },
+    ),
+    forms: listing(
+      null,
+      "form_10",
+      { ...form("form_11"), id: 11 },
+      { ...form("form_12"), sessionID: ["ses_child"] },
+      { ...form("form_7"), title: undefined },
+      { ...form("form_13"), fields: "pick" },
+      { ...form("form_14"), fields: [null] },
+      { ...form("form_9"), fields: [{ key: 1 }] },
+      { ...form("form_15"), fields: [{ key: "pick", title: 15 }] },
+      { ...form("form_16"), fields: [{ key: "pick", description: 16 }] },
+      { ...form("form_17"), fields: [{ key: "pick", options: "a" }] },
+      { ...form("form_6"), fields: [{ key: "pick", options: [null] }] },
+      { ...form("form_8"), fields: [{ key: "pick", options: [{ value: "a" }] }] },
+      { ...form("form_18"), fields: [{ key: "pick", options: [{ value: "a", label: "A", description: 18 }] }] },
+      form("form_1"),
+      {
+        ...form("form_2"),
+        fields: [
+          { key: "note", title: "Note", description: "Anything else" },
+          {
+            key: "pick",
+            options: [
+              { value: "a", label: "A", description: "The first" },
+              { value: "b", label: "B" },
+            ],
+          },
+        ],
+      },
+    ),
+    cards: { per_1: "pending", per_2: "pending" },
+    asked: ["form_1", "form_2"],
+    logs: 0,
+  },
+  {
+    name: "a list that is not a list costs one log line",
+    history: [],
+    during: [],
+    requests: () => Response.json({ data: "per_1" }),
+    forms: () => Response.json({}),
+    cards: {},
+    asked: [],
+    logs: 2,
+  },
+]
+test.each(questionRows)("questions around a history load: $name", async (row) => {
+  await using chat = await asking({ history: row.history, requests: row.requests, forms: row.forms })
+  expect(await chat.open(row.during)).toBe(row.history === "fails" ? "failed" : "opened")
+  expect(chat.cards() as Record<string, string>).toEqual(row.cards)
+  expect(chat.forms).toEqual([...row.asked])
+  expect(chat.logs.filter((line) => line.startsWith("could not read the pending "))).toHaveLength(row.logs)
+})
+
+// clients-ux-21 part 4, round 7 (coordinator addendum of 12 Dec): a question that settles anywhere, asks and forms alike,
+// is not drawn or asked from a pending list that still names it, whichever read hands the list on and wherever the
+// settle lands in that read. The settle comes while the history read is held, before the lists are read (`load`); while
+// both list reads are held (`read`); after they answered, while their entries are matched to the chat, which holds the
+// lookup of `ses_child` (`match`, for the session's own questions: a subagent's settle waits on that same lookup); or
+// after they were drawn (`after`, for asks, whose card the settle then marks). Each list also names a question that did
+// not settle, which is drawn or asked. Mutations: draw a listed ask that settled, and every ask row but the `after` ones
+// draws it pending; the same for forms, and every form row asks it; record a reply only for a card drawn, and every ask
+// row but the `after` ones fails; check what settled before the lookups, and every `match` row draws or asks it.
+const settledKinds: ReadonlyArray<{
+  readonly kind: string
+  readonly question: ReturnType<typeof ask> | ReturnType<typeof form>
+  readonly control: ReturnType<typeof ask> | ReturnType<typeof form>
+  readonly settles: ReadonlyArray<Sent>
+}> = [
+  {
+    kind: "an ask of the session",
+    question: ask("per_1"),
+    control: ask("per_9"),
+    settles: (["once", "always", "reject"] as const).map(
+      (reply): Sent => ["permission.replied", { requestID: "per_1", reply }],
+    ),
+  },
+  {
+    kind: "an ask of a subagent",
+    question: ask("per_1", "ses_child"),
+    control: ask("per_9", "ses_child"),
+    settles: (["reject", "once", "always"] as const).map(
+      (reply): Sent => ["permission.replied", { sessionID: "ses_child", requestID: "per_1", reply }],
+    ),
+  },
+  {
+    kind: "a form of the session",
+    question: form("form_1"),
+    control: form("form_9"),
+    settles: [
+      ["form.replied", { id: "form_1", answer: {} }],
+      ["form.cancelled", { id: "form_1" }],
+    ],
+  },
+  {
+    kind: "a form of a subagent",
+    question: form("form_1", "ses_child"),
+    control: form("form_9", "ses_child"),
+    settles: [
+      ["form.cancelled", { sessionID: "ses_child", id: "form_1" }],
+      ["form.replied", { sessionID: "ses_child", id: "form_1", answer: {} }],
+    ],
+  },
+]
+const settledRows = (["open", "failed", "retry", "reconnect"] as const).flatMap((entry) =>
+  settledKinds.flatMap((kind) =>
+    (["load", "read", "match", "after"] as const)
+      .filter(
+        (when) =>
+          (when !== "load" || entry === "open" || entry === "failed") &&
+          (when !== "match" || kind.question.sessionID === "ses_old") &&
+          (when !== "after" || kind.question.id.startsWith("per_")),
+      )
+      .map((when, index) => {
+        const settle = kind.settles[index % kind.settles.length]!
+        const asks = kind.question.id.startsWith("per_")
+        // A `match` row's other question is a subagent's, whose lookup the row holds.
+        const control = when === "match" ? { ...kind.control, sessionID: "ses_child" } : kind.control
+        return {
+          name: `${kind.kind}, ${settle[0]} ${String(settle[1].reply ?? "")}`.trimEnd(),
+          entry,
+          when,
+          settle,
+          requests: asks ? [kind.question, control] : [],
+          forms: asks ? [] : [kind.question, control],
+          cards: asks
+            ? { ...(when === "after" && { per_1: String(settle[1].reply) }), per_9: "pending" }
+            : ({} as Record<string, string>),
+          asked: asks ? [] : ["form_9"],
+        }
+      }),
+  ),
+)
+test.each(settledRows)("a question settled at $when of the $entry list read is left out: $name", async (row) => {
+  await using chat = await asking({
+    history: row.entry === "failed" || row.entry === "retry" ? "fails" : [],
+    child: row.when === "match" ? "held" : undefined,
+  })
+  const lists = () => {
+    chat.lists.requests = listing(...row.requests)
+    chat.lists.forms = listing(...row.forms)
+    return row.when === "read" ? chat.holdLists() : undefined
+  }
+  const drawn = () => chat.cards().per_9 === "pending" || chat.forms.includes("form_9")
+  // Lands the settle at the row's point of the list read that `reading` makes, and waits until that read drew its lists.
+  const land = async (reading: Promise<unknown>, gate: ReturnType<typeof lists>) => {
+    if (gate) await gate.reached.promise
+    if (row.when === "match") await chat.child.reached.promise
+    if (row.when === "after") await chat.until(drawn)
+    chat.send(row.settle)
+    await chat.settle()
+    gate?.release.resolve()
+    chat.child.release.resolve()
+    await reading
+    await chat.until(drawn)
+    await chat.settle()
+  }
+  if (row.entry === "open" || row.entry === "failed") {
+    const gate = lists()
+    const outcome = row.entry === "open" ? "opened" : "failed"
+    if (row.when === "load") expect(await chat.open([row.settle])).toBe(outcome)
+    if (row.when !== "load") await land(chat.open(), gate)
+  }
+  if (row.entry === "retry") {
+    expect(await chat.open()).toBe("failed")
+    const gate = lists()
+    await land(chat.controller.retryMode(), gate)
+    expect(chat.history).toEqual([true, false])
+  }
+  if (row.entry === "reconnect") {
+    expect(await chat.open()).toBe("opened")
+    chat.send(["server.connected", {}])
+    await chat.until(() => chat.controller["stream"] === "open")
+    const gate = lists()
+    chat.streams[0]?.close()
+    await chat.until(() => chat.streams.length > 1)
+    chat.send(["server.connected", {}])
+    await land(Promise.resolve(), gate)
+  }
+  expect(chat.cards() as Record<string, string>).toEqual(row.cards)
+  expect(chat.forms).toEqual([...row.asked])
+})
+
+// Class 7: a server older than workspace trust has not said it is new enough, so the chat reads no pending list of the
+// folder, as for every call that boots the folder's location, and draws nothing from one. Mutation: read the lists all
+// the same, and `per_1` and `form_1` are drawn.
+test("a server older than workspace trust is read no pending list", async () => {
+  await using chat = await asking({
+    history: [],
+    trust: "old",
+    requests: listing(ask("per_1")),
+    forms: listing(form("form_1")),
+  })
+  expect(await chat.open()).toBe("opened")
+  expect(chat.listed).toEqual([])
+  expect(chat.cards()).toEqual({})
+  expect(chat.forms).toEqual([])
+})
+
+// The lists answer while the chat looks up whether their questions belong to it, and the chat starts over before that
+// answer comes: the questions were the earlier chat's, so none is drawn or asked. Forced: the read of the subagent's
+// session is held until the chat has started over, while the opened session's own ask was already known to be its.
+// Mutation: drop the check that the chat still shows the session, and `per_1` is drawn in the new chat.
+test("pending lists that answer after the chat started over draw nothing", async () => {
+  await using chat = await asking({
+    history: [],
+    child: "held",
+    requests: listing(ask("per_1")),
+    forms: listing(form("form_1", "ses_child")),
+  })
+  const opening = chat.open()
+  await chat.child.reached.promise
+  chat.controller.reset()
+  chat.child.release.resolve()
+  expect(await opening).toBe("opened")
+  expect(chat.listed.toSorted()).toEqual(["/api/form", "/api/permission/request"])
+  expect(chat.cards()).toEqual({})
+  expect(chat.forms).toEqual([])
+})
+
+// The ask a subagent sent during a load that failed is answered from its card, for the subagent's session, and the
+// server's answer marks the card answered. Mutation: hold the ask with the session's other events, and there is no card
+// to answer.
+test("an ask drawn during a load that fails is answered from its card", async () => {
+  await using chat = await asking({ history: "fails" })
+  expect(await chat.open([asked("per_2", "ses_child")])).toBe("failed")
+  expect(await chat.controller.reply("per_2", "once")).toBe("sent")
+  expect(chat.posts).toEqual(["/api/session/ses_child/permission/per_2/reply"])
+  chat.send(["permission.replied", { sessionID: "ses_child", requestID: "per_2", reply: "once" }])
+  await chat.settle()
+  expect(chat.cards()).toEqual({ per_2: "once" })
+})
+
+// Nothing is sent to a session whose history did not load, since its reply could not be drawn: the composer is told,
+// and a message sent all the same is one note with its text, and no prompt goes out. Once the retry loads the session
+// the composer is told again, the message goes, and its reply is drawn. Mutation: drop the check in `send`, and the
+// prompt goes to the session that did not load.
+test("a session whose history did not load is sent nothing until its retry loads it", async () => {
+  await using chat = await asking({ history: "fails", final: [reply("msg_0", spoken("Earlier."))] })
+  expect(await chat.open()).toBe("failed")
+  expect(chat.history).toEqual([true])
+  await chat.controller.send("hello")
+  expect(chat.posts).toEqual([])
+  expect(chat.drawn()).toEqual([
+    `note:This session's history did not load, so the message was not sent: its reply could not be shown. Click “Mode not read ↻” to load the session again, then send it again: "hello"`,
+  ])
+  await chat.controller.retryMode()
+  expect(chat.history).toEqual([true, false])
+  await chat.controller.send("hello")
+  expect(chat.posts).toEqual(["/api/session/ses_old/prompt"])
+  chat.send(["session.text.started", { assistantMessageID: "msg_a", ordinal: 0 }])
+  chat.send(["session.text.ended", { assistantMessageID: "msg_a", ordinal: 0, text: "The reply." }])
+  await chat.settle()
+  expect(chat.drawn().slice(1)).toEqual(["text:Earlier.", "text:The reply."])
+})
+
+// Starting over after a load that failed tells the composer it sends again, to the new session it starts. Mutation: tell
+// the composer only when a load succeeds, and it stays shut.
+test("starting over after a load that failed lets the composer send again", async () => {
+  await using chat = await asking({ history: "fails" })
+  expect(await chat.open()).toBe("failed")
+  chat.controller.reset()
+  expect(chat.history).toEqual([true, false])
+})
+
+// A load whose history, or whose session, does not come in time is a load that failed: the button shows the error and
+// the composer is told. The events that arrived meanwhile wait, and the retry folds them on top of the history it loads.
+// The read limit is short for the held read and long for the retry. Mutations: read either without the limit, and the
+// open does not end; drop the events that waited, and the retry draws only the text that came after it.
+test.each([
+  { name: "history", history: "stalls" as const },
+  { name: "session", history: [reply("msg_1", spoken(""))], session: "stalls" as const },
+])("a $name read that stalls times out to the error, and the retry folds the events that waited", async (row) => {
+  const wait = { read: 300, grant: 30_000 }
+  await using chat = await asking({ ...row, final: [reply("msg_1", spoken(""))], wait })
+  const opening = chat.controller.open("ses_old").then(
+    () => "opened",
+    () => "failed",
+  )
+  expect(await Promise.race([opening, Bun.sleep(8000).then(() => "still loading")])).toBe("failed")
+  expect(chat.history).toEqual([true])
+  expect(chat.views.at(-1)).toBe("failed")
+  chat.send(piece("msg_1", "Hel"))
+  await chat.settle()
+  expect(chat.drawn()).toEqual([])
+  wait.read = 30_000
+  await chat.controller.retryMode()
+  chat.send(piece("msg_1", "lo."))
+  await chat.settle()
+  expect(chat.drawn()).toEqual(["text:Hello."])
+})
+
+// The events that wait for a session's history are kept up to `heldEvents`, the oldest going first, and the next load
+// draws the session from its history, which shows the events that went. Mutation: keep every event, and more than
+// `heldEvents` wait.
+test("past the bound the oldest held events go, and the next load draws the session from its history", async () => {
+  const words = Array.from({ length: heldEvents + 5 }, (_, index) => `w${index} `)
+  await using chat = await asking({ history: "fails", final: [reply("msg_1", spoken(words.join("")))] })
+  expect(await chat.open([step("msg_1"), starts("msg_1")])).toBe("failed")
+  words.forEach((word) => chat.send(piece("msg_1", word)))
+  chat.send(ends("msg_1", words.join("")))
+  await chat.settle()
+  expect(chat.controller["loading"]?.events).toHaveLength(heldEvents)
+  expect(chat.controller["loading"]?.events[0]?.type).toBe("session.text.delta")
+  await chat.controller.retryMode()
+  expect(chat.drawn()).toEqual([`text:${words.join("")}`])
+})
+
+// A question asked while the stream was down is read from the pending lists once it connects again. Mutation: read no
+// list on reconnect, and there is no card and no form.
+test("a question asked while the stream was down is drawn once it connects again", async () => {
+  await using chat = await asking({ history: [] })
+  expect(await chat.open()).toBe("opened")
+  chat.send(["server.connected", {}])
+  await chat.until(() => chat.controller["stream"] === "open")
+  chat.lists.requests = listing(ask("per_1", "ses_child"))
+  chat.lists.forms = listing(form("form_1", "ses_child"))
+  chat.streams[0]?.close()
+  await chat.until(() => chat.streams.length > 1)
+  chat.send(["server.connected", {}])
+  await chat.until(() => chat.cards().per_1 === "pending" && chat.forms.length === 1)
+  expect(chat.forms).toEqual(["form_1"])
 })

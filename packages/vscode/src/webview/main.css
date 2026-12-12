@@ -563,6 +563,12 @@ body.sidebar .starter {
   background: var(--vscode-input-background);
 }
 
+.composer-note {
+  padding: 6px 10px 0;
+  font-size: 12px;
+  color: var(--err);
+}
+
 body.sidebar .composer {
   width: calc(100% - 24px);
 }
