@@ -144,8 +144,13 @@ const refuse = (resource: string, reason: "encrypted" | "corrupt" | "unavailable
  * path the folder the process runs in could supply: in source this is tool/pdf.ts, and the runtime resolves
  * tool/pdf-child.js to the .ts beside it; in the published dist this module is tool/pdf.js or a chunk in chunks/, and
  * tool/pdf-child.js is one folder up from either.
+ *
+ * Bun reads the bunfig.toml of the folder a process starts in, and runs the preload it names. The child starts in the
+ * temporary folder, which on Linux every user of the machine can write to, so under Bun it is given an empty config.
  */
-const childCommand = () =>
-  globalThis.Bun?.isStandaloneExecutable
-    ? [process.execPath]
-    : [process.execPath, fileURLToPath(new URL("../tool/pdf-child.js", import.meta.url))]
+const childCommand = () => {
+  if (globalThis.Bun?.isStandaloneExecutable) return [process.execPath]
+  const entry = fileURLToPath(new URL("../tool/pdf-child.js", import.meta.url))
+  if (globalThis.Bun) return [process.execPath, `--config=${os.devNull}`, entry]
+  return [process.execPath, entry]
+}

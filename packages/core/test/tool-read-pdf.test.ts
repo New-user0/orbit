@@ -144,6 +144,12 @@ describe("ReadTool PDFs", () => {
         // The last page is clamped to the document, and the report says so.
         { page: range(12, 20), widths: [12, 13, 14, 15], reported: { first: 12, last: 15, total: 15 } },
         { page: range(15, 15), widths: [15], reported: { first: 15, last: 15, total: 15 } },
+        // The open `13-`, which reaches the reader as an infinite last page and the child as a range with no last.
+        {
+          page: { pages: { first: PositiveInt.make(13), last: Infinity as typeof PositiveInt.Type } },
+          widths: [13, 14, 15],
+          reported: { first: 13, last: 15, total: 15 },
+        },
       ]
       for (const item of cases) {
         const content = yield* read("fifteen.pdf", item.page)
@@ -1108,6 +1114,33 @@ describe("Read parses a PDF in a child that exits after each read", () => {
       )
     }),
   )
+
+  // Class 10, beside P12: under Bun the child starts in the temporary folder, where a bunfig.toml that anyone could
+  // write names a preload Bun would run. The read goes through fixture/pdf-count.ts with the temporary folder moved to
+  // a folder that holds such a file; the control starts that program in the folder itself, and the preload runs.
+  test("the child runs no preload that a bunfig.toml in the temporary folder names", async () => {
+    const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-pdf-tmp-")))
+    const marker = path.join(folder, "preload.marker")
+    const pdf = path.join(folder, "three.pdf")
+    await Promise.all([
+      Bun.write(path.join(folder, "plant.ts"), `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran")\n`),
+      Bun.write(path.join(folder, "bunfig.toml"), `preload = ["./plant.ts"]\n`),
+      Bun.write(pdf, await makePdf(3)),
+    ])
+    const env = { ...process.env, TMPDIR: folder, TEMP: folder, TMP: folder }
+    const count = (cwd?: string) => runProgram([process.execPath, fixtureFile("pdf-count.ts"), pdf], { cwd, env })
+
+    const read = await count()
+    expect({ code: read.exitCode, answer: read.stdout.toString().trim().split("\n").at(-1) }).toEqual({
+      code: 0,
+      answer: JSON.stringify({ total: 3 }),
+    })
+    expect(await Bun.file(marker).exists()).toBe(false)
+
+    expect((await count(folder)).exitCode).toBe(0)
+    expect(await Bun.file(marker).exists()).toBe(true)
+    await fs.rm(folder, { recursive: true, force: true })
+  }, CORE_STALL_LIMIT)
 })
 
 // P10, row 13: five reads of the doubled-Flate file and the references file leave the reading process's heap where it
