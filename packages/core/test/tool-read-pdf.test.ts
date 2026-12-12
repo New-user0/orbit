@@ -8,7 +8,7 @@ import { PdfChild } from "@orbit/core/tool/pdf-child"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNodePlatform } from "@orbit/util/effect/app-node-platform"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, Sink, Stream, type Scope } from "effect"
+import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, PlatformError, Sink, Stream, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { PDFContext, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib"
@@ -415,14 +415,17 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
     expect(await run(pageRoot)).toEqual({ code: 0, result: { refused: "corrupt" } })
   })
 
-  test("an untyped kid is not counted as a page", async () => {
-    const tree = rawPdf([
-      "<< /Type /Catalog /Pages 2 0 R >>",
-      "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
-      "<< /Parent 2 0 R >>",
-    ])
-    expect(await run(tree)).toEqual({ code: 0, result: { total: 1 } })
+  // The parent walk checks pages only: an untyped kid is no page, so a missing or dangling /Parent on it refuses nothing.
+  test("an untyped kid is not counted as a page, and its parent chain is not checked", async () => {
+    for (const kid of ["<< /Parent 2 0 R >>", "<< /Foo 1 >>", "<< /Parent 9 0 R >>"]) {
+      const tree = rawPdf([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+        kid,
+      ])
+      expect({ kid, ...(await run(tree)) }).toEqual({ kid, code: 0, result: { total: 1 } })
+    }
   })
 })
 
@@ -878,6 +881,39 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
+  // Class 7, beside P5: the child cannot be started at all (its program is gone, or the system refuses the spawn). The
+  // read fails as a reader that stopped, with one log line, and the spawner's own text reaches neither.
+  it.effect("fails with stopped when the child cannot be started", () =>
+    Effect.gen(function* () {
+      for (const pages of [undefined, "1"]) {
+        const refuse: Wrap = (host) => (command) =>
+          isPdfChild(command)
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "NotFound",
+                  module: "ChildProcess",
+                  method: "spawn",
+                  description: "SPAWN-ERROR-MARKER",
+                }),
+              )
+            : host(command)
+        yield* withReadTool(refuse, (tool) =>
+          Effect.gen(function* () {
+            yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+            const result = yield* tool.read("three.pdf", pages)
+
+            expect(result).toMatchObject({
+              status: "error",
+              error: { message: expect.stringContaining("the PDF reader stopped before it finished") },
+            })
+            expect(JSON.stringify(result)).not.toContain("SPAWN-ERROR-MARKER")
+            expect(tool.pdfLogs()).toHaveLength(1)
+          }),
+        )
+      }
+    }),
+  )
+
   // P5 b, row 6: the count arrives, then the child exits 1 before the cut. No total is returned.
   it.effect("fails with stopped when the child exits after its count and before its cut", () =>
     Effect.gen(function* () {
@@ -980,8 +1016,9 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
-  // P7, row 8: a cut line that runs past the stdout bound. The fake child writes the bound and 16 MiB more and then
-  // signals; a reader that checks as the output arrives has refused and stopped reading long before.
+  // P7, row 8: a cut line that runs past the stdout bound, refused with one log line. The fake child writes the bound
+  // and 16 MiB more and then signals; a reader that checks as the output arrives has refused and stopped reading long
+  // before.
   it.effect("refuses an answer longer than the stdout bound as too large, and ends the child", () =>
     Effect.gen(function* () {
       const spawned = yield* Deferred.make<void>()
@@ -1012,6 +1049,7 @@ describe("Read parses a PDF in a child that exits after each read", () => {
             },
           })
           expect(killed(ended)).toBe(true)
+          expect(tool.pdfLogs()).toHaveLength(1)
         }),
       )
     }),
@@ -1223,6 +1261,40 @@ describe("the PDF child's start, its refusals and its request", () => {
     expect(Pdf.childCommand()).toEqual([process.execPath, `--config=${os.devNull}`, "--no-env-file", entry])
   })
 
+  // Class 10: the child is a process entry, so it installs ProgramLookup before it answers, even when the process that
+  // started it did not hand it the variable. A preload reports the variable as the child exits; it is set on Windows,
+  // where install sets it, and on no other platform.
+  test("the child installs ProgramLookup before it answers, though it was not given the variable", async () => {
+    const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-pdf-lookup-")))
+    const probe = path.join(folder, "probe.ts")
+    await Bun.write(
+      probe,
+      `process.on("exit", () => process.stderr.write("lookup=" + (process.env.NoDefaultCurrentDirectoryInExePath ?? "unset")))\n`,
+    )
+    const command = Pdf.childCommand()
+    const child = Bun.spawn([...command.slice(0, -1), "--preload", probe, command.at(-1)!], {
+      cwd: folder,
+      env: { ORBIT_PDF_CHILD: "1" },
+      stdin: Buffer.concat([Buffer.from(`${JSON.stringify({})}\n`), await makePdf(2)]),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const timer = setTimeout(() => child.kill("SIGKILL"), CORE_STALL_LIMIT - 10_000)
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    clearTimeout(timer)
+    await fs.rm(folder, { recursive: true, force: true })
+
+    expect({ code, stdout: stdout.trim(), lookup: stderr.match(/lookup=(\S+)/)?.[1] }).toEqual({
+      code: 0,
+      stdout: JSON.stringify({ total: 2 }),
+      lookup: process.platform === "win32" ? "1" : "unset",
+    })
+  }, CORE_STALL_LIMIT)
+
   test("the child answers a corrupt and an encrypted PDF with the refusal alone, whole and by range", async () => {
     const answer = (bytes: Uint8Array, range?: { first: number; last?: number }) =>
       Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, range, PdfChild.load)))
@@ -1323,6 +1395,18 @@ describe("the PDF child's start, its refusals and its request", () => {
             expect(tool.pdfLogs()).toHaveLength(1)
           }),
         )
+        // The child's own end, started as the reader starts it: no output, and exit code 1.
+        const child = Bun.spawn(Pdf.childCommand(), {
+          cwd: os.tmpdir(),
+          env: { ORBIT_PDF_CHILD: "1" },
+          stdin: request,
+          stdout: "pipe",
+          stderr: "ignore",
+        })
+        const timer = setTimeout(() => child.kill("SIGKILL"), CORE_STALL_LIMIT - 10_000)
+        const [code, stdout] = yield* Effect.promise(() => Promise.all([child.exited, new Response(child.stdout).text()]))
+        clearTimeout(timer)
+        expect({ code, stdout }).toEqual({ code: 1, stdout: "" })
       }
     }),
     CORE_STALL_LIMIT,

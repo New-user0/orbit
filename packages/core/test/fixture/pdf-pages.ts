@@ -28,6 +28,12 @@ ProgramLookup.install()
 const child: { readonly runIfChild: () => unknown } = await import("@orbit/core/tool/pdf-child" as string)
 await child.runIfChild()
 
+// With `--child-command` alone, it prints the program and arguments it would start the PDF child with, and nothing else.
+if (process.argv[2] === "--child-command") {
+  console.log(JSON.stringify(Pdf.childCommand()))
+  process.exit(0)
+}
+
 const [file, first, last] = process.argv.slice(2)
 const source = new Uint8Array(await Bun.file(file).arrayBuffer())
 const program = Effect.gen(function* () {

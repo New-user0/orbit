@@ -85,6 +85,17 @@ test("started as the PDF child, the compiled binary answers its count line and t
   expect(await planted()).toEqual(decoys.map(() => false))
 })
 
+// P12 in the compiled binary: it starts the child as itself, with no argument; the runtime's flags and the entry's path
+// belong to a run from source.
+test("the compiled binary starts the PDF child as itself, with no argument", async () => {
+  const run = await runProgram([binary, "--child-command"], { cwd: repository, deadline: CORE_STALL_LIMIT - 10_000 })
+
+  expect(run.exitCode).toBe(0)
+  const command = JSON.parse(run.stdout.toString().trim().split("\n").at(-1) ?? "") as string[]
+  expect(command.map((part) => path.basename(part))).toEqual([path.basename(binary)])
+  expect(path.isAbsolute(command[0]!)).toBe(true)
+})
+
 test("the bundle leaves nothing for the runtime to resolve", async () => {
   const built = await Bun.build({ entrypoints: [entry], target: "bun", minify: false })
   expect(built.success).toBe(true)

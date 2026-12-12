@@ -1,6 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
+import { NodeFileSystem } from "@effect/platform-node"
 import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { Document, type Entry } from "@orbit/schema/config"
@@ -15,6 +16,7 @@ import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { WellKnown } from "@orbit/core/wellknown"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
@@ -47,7 +49,10 @@ const folders = Effect.gen(function* () {
   }
 })
 
-function loader(input: { readonly home: string; readonly globalConfig: string; readonly repo: string }) {
+function loader(
+  input: { readonly home: string; readonly globalConfig: string; readonly repo: string },
+  files?: Layer.Layer<FSUtil.Service>,
+) {
   return AppNodeBuilder.build(
     LayerNode.group([Config.node, Bus.node, WorkspaceTrust.node, ProjectTrust.node, ConfigPluginSource.node]),
     [
@@ -59,6 +64,7 @@ function loader(input: { readonly home: string; readonly globalConfig: string; r
       Credential.node.replace(emptyCredentialNode),
       WellKnown.node.replace(emptyWellknownNode),
       Watcher.node.replace(Watcher.testLayer),
+      ...(files === undefined ? [] : [FSUtil.node.replace(files)]),
     ],
   )
 }
@@ -172,6 +178,70 @@ describe("the reload a grant makes", () => {
         expect(named(yield* config.entries(), later)).toBeUndefined()
         // Control: the file is there to read, and a reload that is asked for reads it.
         yield* reread
+        expect(named(yield* config.entries(), later)?.info.shell).toBe("later")
+      }).pipe(Effect.provide(loader(layout)))
+    }),
+    CORE_STALL_LIMIT,
+  )
+
+  // The trust event the grant publishes is handled under the reload lock, so it never reads the files beside the
+  // grant's own reload: a reload begun beside it could end after the answer and read what was written since. Each read
+  // of the config begins by resolving the home folder, which is held here for 500 ms in real time, long enough for the
+  // event to be handled while the grant's reload is still reading; the row records how many reads ran at once.
+  it.effect("handles the grant's trust event under the reload lock, never beside the grant's own reload", () =>
+    Effect.gen(function* () {
+      const layout = yield* folders
+      const reads = { now: 0, most: 0, all: 0 }
+      const held = Layer.effect(
+        FSUtil.Service,
+        Effect.gen(function* () {
+          const real = yield* FSUtil.Service
+          return FSUtil.Service.of({
+            ...real,
+            resolve: (file) =>
+              file !== layout.home
+                ? real.resolve(file)
+                : Effect.acquireUseRelease(
+                    Effect.sync(() => {
+                      reads.all++
+                      reads.most = Math.max(reads.most, ++reads.now)
+                    }),
+                    () => Effect.promise(() => Bun.sleep(500)).pipe(Effect.andThen(real.resolve(file))),
+                    () => Effect.sync(() => reads.now--),
+                  ),
+          })
+        }),
+      ).pipe(Layer.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))))
+      yield* Effect.gen(function* () {
+        const project = yield* ProjectTrust.Service
+        yield* TestClock.adjust("10 seconds").pipe(Effect.andThen(Effect.promise(() => Bun.sleep(1_500))))
+        const before = reads.all
+        yield* project.grant({ persist: true, via: "test" })
+        yield* TestClock.adjust("10 seconds").pipe(Effect.andThen(Effect.promise(() => Bun.sleep(1_500))))
+        expect({ grant: reads.all > before, most: reads.most }).toEqual({ grant: true, most: 1 })
+      }).pipe(Effect.provide(loader(layout, held)))
+    }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Trust events arrive for every folder the server knows. One for another folder leaves this config's decisions where
+  // they were, so it reads nothing; one that moves a decision this config was read under reads the files again.
+  it.effect("a trust change for another folder reads nothing, and one for this folder reads the files again", () =>
+    Effect.gen(function* () {
+      const layout = yield* folders
+      const later = path.join(layout.globalConfig, "orbit.json")
+      yield* Effect.gen(function* () {
+        const config = yield* Config.Service
+        const trust = yield* WorkspaceTrust.Service
+        const settle = TestClock.adjust("10 seconds").pipe(Effect.andThen(Effect.promise(() => Bun.sleep(500))))
+        yield* settle
+        yield* Effect.promise(() => write(later, { shell: "later" }))
+        yield* trust.grant(path.join(layout.parent, "elsewhere"), { persist: true, via: "test" })
+        yield* settle
+        expect(named(yield* config.entries(), later)).toBeUndefined()
+
+        yield* trust.grant(layout.repo, { persist: true, via: "test" })
+        yield* settle
         expect(named(yield* config.entries(), later)?.info.shell).toBe("later")
       }).pipe(Effect.provide(loader(layout)))
     }),
