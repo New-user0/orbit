@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
-import { Duration, Effect } from "effect"
+import { Context, Duration, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { WebFetchCache } from "../src/tool/webfetch-cache"
+import { LayerNode } from "@orbit/util/effect/layer-node"
 import { it } from "./lib/effect"
 
 const ttl = Duration.toMillis(Duration.minutes(15))
@@ -66,6 +67,55 @@ describe("WebFetchCache", () => {
       expect(yield* cache.get("a")).toBeDefined()
       yield* TestClock.adjust(Duration.millis(1))
       expect(yield* cache.get("a")).toBeUndefined()
+    }),
+  )
+})
+
+// One cache per server process (FU-M3-135): a global node that every Location's WebFetch shares, built afresh with each
+// layer build, so no test file sees another's pages.
+describe("WebFetchCache.node", () => {
+  const build = () =>
+    Layer.build(LayerNode.compile(WebFetchCache.node)).pipe(
+      Effect.map((context) => Context.getUnsafe(context, WebFetchCache.Service)),
+    )
+
+  it.effect("the node gives one cache per layer build", () =>
+    Effect.gen(function* () {
+      const first = yield* build()
+      yield* first.set("a", page("first"))
+      // Every reader of one build gets the same cache.
+      const context = yield* Layer.build(LayerNode.compile(WebFetchCache.node))
+      expect(Context.getUnsafe(context, WebFetchCache.Service)).toBe(Context.getUnsafe(context, WebFetchCache.Service))
+
+      expect(yield* (yield* build()).get("a")).toBeUndefined()
+      expect((yield* first.get("a"))?.content).toBe("first")
+    }),
+  )
+
+  it.effect("keeps a page on the shared instance for 15 minutes", () =>
+    Effect.gen(function* () {
+      const cache = yield* build()
+      yield* cache.set("a", page("a"))
+      yield* TestClock.adjust(Duration.millis(ttl - 1))
+      expect(yield* cache.get("a")).toBeDefined()
+      yield* TestClock.adjust(Duration.millis(1))
+      expect(yield* cache.get("a")).toBeUndefined()
+    }),
+  )
+
+  it.effect("bounds the shared instance at 50 MiB", () =>
+    Effect.gen(function* () {
+      const cache = yield* build()
+      yield* cache.set("small", page("abc"))
+      yield* cache.set("huge", page("x".repeat(50 * 1024 * 1024 + 1)))
+
+      expect(yield* cache.get("huge")).toBeUndefined()
+      expect((yield* cache.get("small"))?.content).toBe("abc")
+
+      // A page of exactly the bound is kept, and pushes out the rest to fit.
+      yield* cache.set("full", page("x".repeat(50 * 1024 * 1024)))
+      expect((yield* cache.get("full"))?.content.length).toBe(50 * 1024 * 1024)
+      expect(yield* cache.get("small")).toBeUndefined()
     }),
   )
 })
