@@ -301,6 +301,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     // What the catalog resolves the fallback model to.
     fallbackResolved: replacementModel,
     toolsEnabled: true,
+    // Whether the host can start a Worker for a costly structured-output check (SessionOutput.Check.available).
+    workerAvailable: true,
     modelCost: [] as Model.Info["cost"],
     // A price for one model by its ID, in place of `modelCost`: a priced primary beside an unpriced fallback.
     modelCosts: new Map<string, Model.Info["cost"]>(),
@@ -742,6 +744,12 @@ const makeLayer = (persist: boolean, real = false) =>
       PluginSupervisor.node.replace(Layer.empty),
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
       SessionModelTransport.node.replace(modelTransport),
+      SessionOutput.node.replace(
+        Layer.succeed(SessionOutput.Service, {
+          ...SessionOutput.Service.defaultValue(),
+          available: () => state.workerAvailable,
+        }),
+      ),
       SessionTurnEnd.node.replace(SessionTurnEnd.layerWith([{ name: "test", run: (input) => state.turnEnd(input) }])),
       // The real title service, which records the moment the runner decides to start a title for a Session.
       SessionTitle.node.replace(
@@ -10388,6 +10396,59 @@ describe("SessionRunnerLLM", () => {
       expect(yield* failure(s)).toMatchObject({ type: "output.unsupported-model" })
 
       expect(s.requests).toHaveLength(0)
+    })
+
+    // sweep-m6-b-runner-3 (class 7): a schema with `$ref`, `pattern` or `patternProperties` is checked only in a Worker, so
+    // on a host without one (workerd) the turn fails with the reason before the model is asked, and no attempt is spent.
+    // A plain schema is still checked there, inline. The refusal is logged once, naming the Session. Mutations: drop
+    // the refusal (the costly row asks the model), refuse every schema (the plain row fails), or drop its warning (none
+    // is logged).
+    // The coordinator forks the drain when the layer is built, so the logger joins the layer rather than the test body.
+    const workerless: string[] = []
+    const workerlessIt = testEffect(
+      layer.pipe(
+        Layer.provideMerge(
+          Logger.layer([
+            Logger.make((entry) => {
+              if (
+                entry.logLevel === "Warn" &&
+                JSON.stringify(entry.message).includes("no Worker for the structured output check")
+              )
+                workerless.push(JSON.stringify(entry.fiber.getRef(References.CurrentLogAnnotations)))
+            }),
+          ]),
+        ),
+      ),
+    )
+    describe.each([
+      ["a $ref", { type: "object", $defs: { name: { type: "string" } }, properties: { name: { $ref: "#/$defs/name" } } }],
+      ["a pattern", { type: "object", properties: { name: { type: "string", pattern: "^[A-Z]" } } }],
+      ["patternProperties", { type: "object", patternProperties: { "^n": { type: "string" } } }],
+    ])("on a host without a Worker, a schema with %s", (_, schema) => {
+      scenarioOn(workerlessIt)("fails the turn before the model is asked", function* (s) {
+        workerless.length = 0
+        s.workerAvailable = false
+        yield* admitOutput(s, { schema })
+        yield* s.llm.push(handIn(good))
+
+        expect(yield* failure(s)).toEqual({
+          type: SessionOutput.UNSUPPORTED_HOST,
+          message: SessionOutput.UNSUPPORTED_HOST_TEXT,
+        })
+        expect(SessionOutput.UNSUPPORTED_HOST_TEXT).toContain("this host cannot run the schema check in a worker")
+        expect(s.requests).toHaveLength(0)
+        expect(workerless.map((annotations) => annotations.includes(sessionID))).toEqual([true])
+      })
+    })
+
+    scenario("on a host without a Worker, still checks a plain schema inline", function* (s) {
+      s.workerAvailable = false
+      yield* admitOutput(s)
+      yield* s.llm.push(handIn(good), TestLLM.stop())
+
+      yield* s.resume
+
+      expect((yield* handIns(s)).map((call) => call.status)).toEqual(["completed"])
     })
   })
 

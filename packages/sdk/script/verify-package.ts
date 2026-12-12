@@ -204,19 +204,85 @@ for (const module of modules) {
 }
 `,
     ),
+    // A $ref and a pattern hand-in, each wrong then right, are checked in the Worker that the packed core builds beside
+    // its session modules: the web's under Bun, worker_threads under Node, which has no web Worker. Each answer equals
+    // the inline validator's, and each was checked in a Worker that said it had started.
+    Bun.write(
+      join(consumer, "structured-output.mjs"),
+      `import { Effect } from "effect"
+import { SessionOutput } from "@orbit/core/session/output"
+
+const word = { type: "object", properties: { a: { type: "string", pattern: "^[a-z]+$" } }, required: ["a"] }
+const named = { type: "object", $defs: { word: { type: "string" } }, properties: { a: { $ref: "#/$defs/word" } } }
+const started = { count: 0 }
+const handIn = (schema, input) => {
+  const compiled = SessionOutput.compile(schema)
+  if (!compiled.ok) throw new Error(compiled.message)
+  const failures = compiled.validator.validate(input)
+  const inline = failures.length === 0 ? "accepted" : "output.rejected: " + SessionOutput.rejection(failures)
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const check = yield* SessionOutput.Service
+      const counted = {
+        ...check,
+        run: (entry, message, options) =>
+          check.run(entry, message, { ...options, onStarted: () => started.count++ }),
+      }
+      return yield* SessionOutput.execute(counted, compiled.validator, input, "ses_packed")
+    }).pipe(Effect.match({ onSuccess: () => "accepted", onFailure: (error) => error.code + ": " + error.message })),
+  ).then((result) => ({ result, inline }))
+}
+const results = [
+  await handIn(word, { a: "Not a word" }),
+  await handIn(word, { a: "word" }),
+  await handIn(named, { a: 1 }),
+  await handIn(named, { a: "x" }),
+]
+const answers = results.map((item) => item.result)
+const expected = ["rejected", "accepted", "rejected", "accepted"]
+if (
+  started.count !== 4 ||
+  results.some((item) => item.result !== item.inline) ||
+  answers.some((answer, index) => !answer.startsWith(expected[index] === "accepted" ? "accepted" : "output.rejected: "))
+) {
+  throw new Error("Packed structured-output check gave " + JSON.stringify({ started: started.count, results }))
+}
+`,
+    ),
   ])
 
   const sdk = archives.get("@orbit/sdk")
   if (!sdk) throw new Error("Packed SDK archive was not created")
-  await $`npm install --ignore-scripts --no-audit --no-fund --package-lock=false ${sdk} wrangler@4.110.0`.cwd(consumer)
+  // `--bun-and-node` checks the packed packages under Bun and Node only, which CI does on every push
+  // (.github/workflows/check.yml). The workerd rows after them still fail on the Bun globals that the packed core
+  // reaches (`Bun.Glob`, `Bun.stringWidth`, `Bun.isStandaloneExecutable`: FU-M6-020 in docs/follow-ups.md), so they run
+  // only without it.
+  const workerd = !process.argv.includes("--bun-and-node")
+  await $`npm install --ignore-scripts --no-audit --no-fund --package-lock=false ${sdk} ${workerd ? ["wrangler@4.110.0"] : []}`.cwd(
+    consumer,
+  )
   const runtimes = (await $`npm ls effect --all --parseable`.cwd(consumer).text()).trim().split("\n")
   if (runtimes.length !== 1) {
     throw new Error(`Packed SDK consumer resolved multiple Effect runtimes:\n${runtimes.join("\n")}`)
   }
   await $`bun imports.mjs`.cwd(consumer)
+  await $`bun structured-output.mjs`.cwd(consumer)
   await $`node imports.mjs`.cwd(consumer)
+  await $`node structured-output.mjs`.cwd(consumer)
+  if (workerd) await verifyWorkerd(consumer)
+  console.log(workerd ? "packed SDK consumer OK" : "packed SDK consumer OK under Bun and Node")
+} finally {
+  await rm(temporary, { recursive: true, force: true })
+}
+
+/** Bundles the packed consumer for workerd and boots it there. */
+async function verifyWorkerd(consumer: string) {
   await $`bun --conditions=workerd imports.mjs`.cwd(consumer)
-  await $`node_modules/.bin/wrangler deploy --dry-run --config wrangler.jsonc --outdir dist`.cwd(consumer)
+  // Through node, so the same line runs on Windows, where the package manager writes the command as wrangler.cmd, and
+  // with wrangler's own usage reports turned off.
+  await $`node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config wrangler.jsonc --outdir dist`
+    .cwd(consumer)
+    .env({ ...process.env, WRANGLER_SEND_METRICS: "false" })
 
   const transpiler = new Bun.Transpiler({ loader: "js" })
   const bundled = await Bun.file(join(consumer, "dist/worker.js")).text()
@@ -234,9 +300,6 @@ for (const module of modules) {
   // Boot in workerd to catch eager Node initializers; lazy createRequire calls
   // in native-only code are valid and must not fail a bundle-wide text check.
   await $`node boot.mjs`.cwd(consumer)
-  console.log("packed SDK consumer OK")
-} finally {
-  await rm(temporary, { recursive: true, force: true })
 }
 
 function output(name: string, value: string, types = false) {

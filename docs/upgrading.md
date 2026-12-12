@@ -6214,6 +6214,36 @@ session in an ACP editor or VS Code.
 
 **What to do:** Nothing.
 
+### A structured answer whose check runs past 10 seconds is rejected
+
+A turn that asks for a structured answer (`--json-schema`, or `turn.output` on a prompt) checks each hand-in against
+its schema. A schema that holds a `$ref`, a `pattern` or `patternProperties` can make that check very slow: references
+that branch through `anyOf` can be walked an exponential number of times, and a pattern can backtrack for ever. The
+answer to such a schema is now checked in a Worker beside the server, while the server goes on answering other sessions.
+A check that has not finished within 10 seconds is stopped, the hand-in is rejected with "could not be checked against
+the schema within 10 seconds", the server logs one warning naming the session, and the rejection counts as one of the
+turn's attempts. Before, the check had no limit and ran on the server's own thread, which held up every session until
+it ended. A schema without those keywords is checked as before, and `uniqueItems` finds a repeated item in one pass
+however deeply the items nest.
+
+Which host runs the check in a Worker:
+
+- Bun (the `orb` binary and its server, and SDK hosts run by Bun) uses its Worker.
+- Node (SDK hosts run by Node) uses `worker_threads`.
+- workerd (the Durable Object profile of the SDK) has no Worker. A turn there whose schema holds a `$ref`, a `pattern`
+  or `patternProperties` fails before the model is asked, with the error `output.unsupported-host` and the message
+  "The structured answer cannot be checked: this host cannot run the schema check in a worker, ...". It spends no
+  attempt. A schema without those keywords is still checked there.
+- Any other host is treated as workerd unless it has a web `Worker`, or a `process.getBuiltinModule` that gives a
+  `node:worker_threads` with a `Worker`. A host whose `Worker` is there by name but cannot be started rejects each such
+  hand-in with "could not be checked against the schema", and the rejection counts as an attempt.
+
+**Affects:** callers that pass large recursive schemas or patterns that backtrack, people whose sessions share a
+server with them, and SDK hosts on workerd that pass a schema with those keywords.
+
+**What to do:** Nothing for ordinary schemas. If a hand-in is rejected for the 10 seconds, simplify the schema. On
+workerd, write the schema without `$ref`, `pattern` and `patternProperties`, or run the turn on a Bun or Node host.
+
 ### Declining a call or dismissing a question ends the turn as your stop, not a shutdown
 
 A plain "no" to a permission question, or a question form dismissed without a message, used to end the turn as an

@@ -79,6 +79,27 @@ describe("CI is green on every run", () => {
     }
   })
 
+  // sweep-m6-b-runner-3: the packed packages are checked on every run, on Linux and Windows, in the sdk job after its
+  // tests: the published Core checks a $ref and a pattern structured-output hand-in in a Worker under Bun and under Node
+  // (packages/sdk/script/verify-package.ts). Mutation: drop the step from either job.
+  test("the sdk jobs on Linux and Windows verify the packed packages after their tests", async () => {
+    const workflow = Bun.YAML.parse(await read(".github/workflows/check.yml")) as {
+      jobs: Record<string, { steps: { name?: string; if?: string; run?: string; "working-directory"?: string }[] }>
+    }
+    const verify = await read("packages/sdk/script/verify-package.ts")
+    expect(verify).toContain("await $`node structured-output.mjs`")
+    expect(verify).toContain("await $`bun structured-output.mjs`")
+    for (const name of ["test", "windows"]) {
+      const steps = workflow.jobs[name]!.steps
+      const index = steps.findIndex((step) => step.run === "bun run verify:package --bun-and-node")
+      expect({ name, step: steps[index] }).toMatchObject({
+        name,
+        step: { if: "${{ matrix.package == 'sdk' }}", "working-directory": "packages/sdk" },
+      })
+      expect(index).toBeGreaterThan(steps.findIndex((step) => step.name === "Test"))
+    }
+  })
+
   // Run 48622944416: `test (cli 3/3)` passed every test and went red at `Upload coverage` with `Failed to
   // FinalizeArtifact: Unable to make request: ECONNRESET`. Every upload goes through the local retry action, which tries
   // 3 times with a growing pause. Only attempts 1 and 2 carry continue-on-error, so when every attempt fails the last

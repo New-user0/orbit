@@ -143,6 +143,15 @@ jobs:
             echo "::endgroup::"
             exit 1
           }
+      # The packages as a host installs them: each one built and packed, then the SDK imported under Bun and Node, and a
+      # $ref and a pattern structured-output hand-in checked in a Worker under each. The workerd rows of the script are
+      # left out: the packed core still reaches Bun.Glob, Bun.stringWidth and Bun.isStandaloneExecutable there
+      # (FU-M6-020 in docs/follow-ups.md, for the M6 final sweep).
+      - name: Verify the packed SDK
+        if: ${{ matrix.package == 'sdk' }}
+        working-directory: packages/sdk
+        shell: bash
+        run: bun run verify:package --bun-and-node
       # Uploaded even when tests fail: a failure on a known row still leaves the coverage the gate needs.
       - name: Upload coverage
         if: ${{ !cancelled() }}
@@ -532,6 +541,12 @@ jobs:
             echo "::endgroup::"
             exit 1
           }
+      # As on Linux: the packed packages under Bun and Node, here with Windows paths and program lookup.
+      - name: Verify the packed SDK
+        if: ${{ matrix.package == 'sdk' }}
+        working-directory: packages/sdk
+        shell: bash
+        run: bun run verify:package --bun-and-node
       - name: Stop the runner trace
         if: ${{ always() && env.TRACE_PID != '' }}
         shell: pwsh

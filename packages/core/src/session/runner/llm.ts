@@ -136,6 +136,7 @@ const layer = Layer.effect(
     const turnEnd = yield* SessionTurnEnd.Service
     const reminders = yield* SessionReminders.Service
     const toolOutput = yield* ToolOutput.Service
+    const outputCheck = yield* SessionOutput.Service
     // Every context check measures what the request carries: a result the message budget replaced counts as its wrapper.
     const estimate = (loaded: SessionContext.Loaded) =>
       SessionCompaction.estimateContext(loaded, reminders.minimal, toolOutput.root)
@@ -460,6 +461,14 @@ const layer = Layer.effect(
           "output.schema-invalid",
           `The turn's output schema cannot be enforced: ${compiled.message}`,
         )
+      }
+      // A costly schema is checked only in a Worker, so a host without one (workerd) ends the turn here, before the model
+      // is asked for an answer that could never be checked.
+      if (compiled.validator.isolated && !outputCheck.available()) {
+        yield* Effect.logWarning("This host has no Worker for the structured output check, so the turn is stopped").pipe(
+          Effect.annotateLogs({ sessionID: loaded.session.id }),
+        )
+        return yield* failed(SessionOutput.UNSUPPORTED_HOST, SessionOutput.UNSUPPORTED_HOST_TEXT)
       }
       const attempts = output.attempts ?? DEFAULT_OUTPUT_ATTEMPTS
       const progress = yield* SessionOutput.progress(db, loaded.session.id, current.options.seq)
@@ -1399,5 +1408,6 @@ export const node = makeLocationNode({
     ToolOutput.node,
     Database.node,
     FileLedger.node,
+    SessionOutput.node,
   ],
 })
