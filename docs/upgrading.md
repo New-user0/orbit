@@ -4514,10 +4514,11 @@ script starts in.
 
 Where the folder a word is opened from cannot be told, the command is now asked about as the root of the drive it runs
 on (`C:\` or `/`): a relative word after a folder change Orbit cannot place (`cd "$X"`, `cd -`, `popd`, `Pop-Location`,
-`eval cd x`, `Set-Location (Join-Path . x)`), a script handed to a shell that is built as the command runs or encoded
-(`bash -c "$S"`, `pwsh -EncodedCommand`, `pwsh -WorkingDirectory`), and a script Orbit cannot read that changes folder
-itself (`cmd /c "cd x & type y"`). Before, such a command ran with no question. A deny that names a file the command
-still checks refuses it first; an `external_directory` allow of that root, or of every folder, lifts the question.
+`Set-Location $PWD\x`, `eval cd x`, `Set-Location (Join-Path . x)`), a script handed to a shell that is built as the
+command runs or encoded (`bash -c "$S"`, `pwsh -EncodedCommand`, `pwsh -WorkingDirectory`), and a script Orbit cannot
+read that changes folder itself (`cmd /c "cd x & type y"`). Before, such a command ran with no question. A deny that
+names a file the command still checks refuses it first; an `external_directory` allow of that root, or of every folder,
+lifts the question.
 
 PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
 place the shell does not open: the stricter answer is kept.

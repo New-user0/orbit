@@ -773,6 +773,17 @@ describe("ShellGuard.authorize", () => {
     ['command cd "$X"; cat s', true, false],
     ['cd "$X"; cat s', true, false],
     ['bash -c "$S"', true, false],
+    // Each change that leads somewhere unknown in input Orbit cannot read: `popd`, a bare `cd` and `cd -`.
+    ['popd; cat s; echo "$Y"', true, false],
+    ['cd; cat s; echo "$Y"', true, false],
+    ['cd -; cat s; echo "$Y"', true, false],
+    // A script Orbit cannot read that changes folder by `cmd`'s own `cd..`; a word it is handed that is built as it runs: a
+    // `cmd` variable, and another user's home folder.
+    ['cmd /c "cd.. & type s"', true, false],
+    ["cmd /c type %X%", true, false],
+    ["wsl cat ~root/s", true, false],
+    // An absolute word after a change that leads somewhere unknown is still placed where it is, with no question.
+    ["popd; /usr/bin/wsl /bin/cat /etc/hostname", false, false],
   ] as const)
     it.live(`places a word from the folder its script starts in, or asks: ${command}`, () =>
       Effect.gen(function* () {
@@ -780,6 +791,43 @@ describe("ShellGuard.authorize", () => {
         const external = asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources)
         const denied = yield* run(command, subS)
         expect([external.some((resource) => root.test(slash(resource))), Exit.isFailure(denied)]).toEqual([rooted, refused])
+      }),
+    )
+  // PowerShell input Orbit cannot read (no parse host here): `Pop-Location`, `Set-Location -` and `Set-Location +` lead
+  // somewhere unknown, and so does `$PWD`, which is wherever an earlier change led.
+  for (const command of [
+    "Pop-Location; Get-Content s",
+    "Set-Location -; Get-Content s",
+    "Set-Location +; Get-Content s",
+    "Set-Location sub; Set-Location $PWD\\x; Get-Content s",
+  ])
+    it.live(`asks about the root after an unknown PowerShell change in unread input: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false, { shell: "pwsh" })
+        const external = asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources)
+        expect(external.some((resource) => root.test(slash(resource)))).toBe(true)
+      }),
+    )
+  // A null device the script writes to is no file it opens: it adds no question.
+  it.live("places no word for the null device of a script Orbit cannot read", () =>
+    Effect.gen(function* () {
+      yield* run("cmd /c \"type s > /dev/null\"", () => false)
+      expect(asked.filter((input) => input.action === "external_directory")).toEqual([])
+    }),
+  )
+  // The same through PowerShell's own parse: `$PWD` and a target the pipeline gives (even with a stack name) lead somewhere
+  // unknown, while a bare `Set-Location` goes home, which needs no question about the root.
+  for (const [command, rooted] of [
+    ["Set-Location sub; Set-Location $PWD; Get-Content s", true],
+    ["Get-Item sub | Set-Location; Get-Content s", true],
+    ["Get-Item sub | Set-Location -StackName st; Get-Content s", true],
+    ["Set-Location; Get-Content s", false],
+  ] as const)
+    real(`asks about the root only where a PowerShell change leads somewhere unknown: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false, { shell: host!, real: true })
+        const external = asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources)
+        expect(external.some((resource) => root.test(slash(resource)))).toBe(rooted)
       }),
     )
 

@@ -1235,6 +1235,8 @@ function changes(text: string, dialect: Analysis["dialect"], platform: NodeJS.Pl
         return []
       }
       if (ps && word.value === "+") lost.push(true)
+      // `$PWD` is wherever an earlier change led, which the text does not give (as `prepare` reads it for `Context.folder`).
+      if (ps && /\$PWD/i.test(word.value)) lost.push(true)
       if (ps && (word.value === "" || word.value.includes("$"))) {
         const folder = ShellParse.directoryArgument(word.value, true, cwd, shell)
         if (folder !== undefined) return [folder]

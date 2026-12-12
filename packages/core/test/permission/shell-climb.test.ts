@@ -61,6 +61,8 @@ const BASH: ReadonlyArray<Row> = [
   // A script a command starts is in the folders that command starts in (the coordinator's decision of 12 Dec).
   { command: "cd olnk && bash -c 'cat ../secret.txt'", opens: "outside/secret.txt", expect: ["asked", "refused"] },
   { command: "cd ../outside && bash -c 'cat secret.txt'", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+  // A script Orbit cannot read (one that `find -exec` starts): its words are placed where the system opens them too.
+  { command: "find . -maxdepth 0 -exec sh -c 'cat olnk/../secret.txt' \\;", opens: "outside/secret.txt", expect: ["asked", "refused"] },
   // The controls: a real folder, so both placements are the repository's own file.
   { command: "cat plain/../secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
   { command: "cd -P plain/.. && cat secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
