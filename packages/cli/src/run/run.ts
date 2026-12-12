@@ -152,7 +152,15 @@ async function execute(
       fetch(request, { ...init, timeout: false } as BunFetchRequestInit)) as typeof fetch,
   })
   const explicit = parseRunModel(input.model)
-  const fallback = parseSessionTargetModel(input.fallbackModel)
+  const fallback =
+    input.fallbackModel === "default"
+      ? await defaultFallback(client, prepared.directory)
+      : parseSessionTargetModel(input.fallbackModel)
+  // Switching to the model that is overloaded helps nothing, so the run is refused before anything is sent.
+  if (fallback && explicit && fallback.providerID === explicit.model.providerID && fallback.id === explicit.model.modelID)
+    fail(
+      `--fallback-model names the same model as --model (${plain(`${fallback.providerID}/${fallback.id}`)}); choose a different fallback model`,
+    )
   const turn =
     input.maxSteps === undefined &&
     input.maxCost === undefined &&
@@ -491,6 +499,15 @@ function localDirectory(root: string) {
   } catch {
     fail(`Failed to change directory to ${root}`)
   }
+}
+
+/** `--fallback-model default`: the configured default model of the run's folder, which must exist. */
+async function defaultFallback(client: OrbitClient, directory: string | undefined) {
+  const model = await client.model
+    .default(directory === undefined ? {} : { location: { directory } })
+    .then((result) => result.data)
+  if (!model) fail("--fallback-model default names the configured default model, and none is configured")
+  return { providerID: model.providerID, id: model.id }
 }
 
 export function parseRunModel(value?: string) {
