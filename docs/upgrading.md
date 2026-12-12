@@ -4455,6 +4455,22 @@ PowerShell parser is still starting, or bash it does not parse) has each of its 
 file it may read, from the folder it runs in and from every folder it changes to; before, in a trusted project, only the
 folders it changes to were checked. The file tools still open a path by its name, as before.
 
+A script that a command starts (`bash -c`, `sh -c`, `zsh -c`, `dash -c`, `pwsh -c`, `powershell -Command`) now starts in
+the folders of that command, so `cd plain && bash -c 'cat s.txt'`, `pushd plain && bash -c 'cat s.txt'` and
+`Set-Location plain; powershell -Command 'Get-Content s.txt'` are checked at `plain/s.txt`; before, the words of such a
+script were placed from the session folder, and a deny of `plain/s.txt` did not stop them. `builtin cd` and `command cd`
+change folder as `cd` does, a `Set-Location` to `$HOME` or `$env:NAME` moves to the folder it names, and a
+`Set-Location -StackName` alone no longer counts as a move. The words of a script Orbit cannot read, such as
+`cmd /c type s.txt` or a nested script it does not parse, are each checked as a file it may read from the folders that
+script starts in.
+
+Where the folder a word is opened from cannot be told, the command is now asked about as the root of the drive it runs
+on (`C:\` or `/`): a relative word after a folder change Orbit cannot place (`cd "$X"`, `cd -`, `popd`, `Pop-Location`,
+`eval cd x`, `Set-Location (Join-Path . x)`), a script handed to a shell that is built as the command runs or encoded
+(`bash -c "$S"`, `pwsh -EncodedCommand`, `pwsh -WorkingDirectory`), and a script Orbit cannot read that changes folder
+itself (`cmd /c "cd x & type y"`). Before, such a command ran with no question. A deny that names a file the command
+still checks refuses it first; an `external_directory` allow of that root, or of every folder, lifts the question.
+
 PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
 place the shell does not open: the stricter answer is kept.
 

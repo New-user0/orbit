@@ -4880,7 +4880,12 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   allow does not ("permissions-3a test 12", FU-M3-058; `FSUtil.Service.resolve` now gives long names, FU-M3-125); a
   shell word that climbs with `..` after a link is placed both by its name and where the system opens it, the link
   followed first, on every platform and in every shell, and the folder a command changes to is tracked both ways
-  (`FileAccess.opens`, "a link followed by ..", FU-M3-325; `permission/shell-climb.test.ts`);
+  (`FileAccess.opens`, "a link followed by ..", FU-M3-325; `permission/shell-climb.test.ts`), through every spelling
+  of a change (`builtin cd`, `command cd`, FU-M3-237) and into every script a command starts (`bash -c`, `sh -c`,
+  `powershell -Command`), whose words are placed from the folders of the command that starts it; a word whose folder
+  cannot be told (after `cd "$X"`, `popd` or `eval cd`, or in a script that is built as it runs or encoded) asks about
+  the root of the drive (FU-M3-236; `shell-climb.test.ts`, "a script a command starts, and every folder change";
+  `shell-guard.test.ts`, "places a word from the folder its script starts in, or asks");
   and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
