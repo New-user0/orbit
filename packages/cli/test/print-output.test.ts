@@ -20,6 +20,8 @@ import {
   print,
 } from "./fixture/print-harness"
 import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
+import { runProgram } from "../../core/test/fixture/run-program"
+import { isolatedEnv } from "./fixture/environment"
 
 test("--output-format json prints one result object with the outcome, the steps and the tokens", async () => {
   const run = await sent(["-p", ...base, "--output-format", "json", "say ok"])
@@ -559,3 +561,93 @@ test.each(siblingDumps)(
   },
   CLI_STALL_LIMIT,
 )
+
+// sweep-m6-b-runner-3 (FU-M3-216): a schema with a `$ref`, `pattern` or `patternProperties` is checked in a Worker
+// with a 10 s deadline, off the private server's event loop; past the deadline the hand-in is rejected and counts as an
+// attempt. Each run is `orb run` killed at a deadline, because a check that never ends on the server's event loop would
+// hold the child forever.
+
+/** `orb run` against a model of its own, in the environment `orb` gives every run, killed if it never ends. */
+async function orbRun(own: { readonly model: string }, home: string, args: string[]) {
+  const command = [process.execPath, "run", "src/index.ts", "run", "--standalone", "--model", own.model, ...args]
+  const run = await runProgram(command, {
+    cwd: path.join(import.meta.dir, ".."),
+    env: isolatedEnv(home, {
+      USERPROFILE: home,
+      ORBIT_DEV_DIRECTORY: workspace,
+      ORBIT_CONFIG: undefined,
+      ORBIT_CONFIG_CONTENT: undefined,
+      OLLAMA_CONTEXT_LENGTH: undefined,
+    }),
+    deadline: CLI_STALL_LIMIT - 10_000,
+  })
+  return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() }
+}
+
+// A person with friends, who are people: a `$ref` tree, so the check runs in a Worker.
+const people = {
+  type: "object",
+  $defs: {
+    person: {
+      type: "object",
+      properties: { name: { type: "string" }, friends: { type: "array", items: { $ref: "#/$defs/person" } } },
+      required: ["name"],
+    },
+  },
+  properties: { root: { $ref: "#/$defs/person" } },
+  required: ["root"],
+}
+
+// T2, CLI half (R3): through `orb run --json-schema`, a wrong answer to a `$ref` tree is rejected with the failure the
+// validator names, the model is asked again with it, and the right answer is the run's structured output. The Worker
+// runs from the source tree here, as it does under `bun run dev`. Mutation: post an empty failure list from the Worker
+// (the wrong answer is the structured output).
+test("checks a schema with references or patterns in a Worker and gets the same answer", async () => {
+  const right = { root: { name: "Ada", friends: [{ name: "Grace" }] } }
+  await scripted([handIn({ root: { name: "Ada", friends: [{ name: 7 }] } }), handIn(right), ""], async (own, home) => {
+    const file = path.join(home, "people.json")
+    await Bun.write(file, JSON.stringify(people))
+    const run = await orbRun(own, home, ["--json-schema", file, "say ok"])
+
+    const result = JSON.parse(run.stdout)
+    expect({ code: run.code, error: result.error, structured: result.structured_output }).toEqual({
+      code: 0,
+      error: undefined,
+      structured: right,
+    })
+    expect(own.steps).toHaveLength(3)
+    const asked = JSON.stringify(own.steps[1]!.body.messages)
+    expect(asked).toContain("/root/friends/0/name: must be a string, not a number")
+  })
+}, CLI_STALL_LIMIT)
+
+// T8 (R7): the hand-in on the last step `--max-steps 1` allows is rejected at the 10 s deadline (a 40-level `anyOf`
+// chain that `{}` fails, which takes 2^40 walks to check), and the run ends with the step limit: no second request.
+// Mutation: retry past the limit (a second request is sent). Before the check had a deadline, the run never ended.
+test("a hand-in rejected by the deadline on the last allowed step ends the run at the step limit", async () => {
+  const chain = {
+    type: "object",
+    $ref: "#/$defs/level0",
+    $defs: Object.fromEntries([
+      ...Array.from({ length: 40 }, (_, index) => [
+        `level${index}`,
+        { anyOf: [{ $ref: `#/$defs/level${index + 1}` }, { $ref: `#/$defs/level${index + 1}` }] },
+      ]),
+      ["level40", { required: ["done"] }],
+    ]),
+  }
+  await scripted([handIn({}), handIn({ done: true }), ""], async (own, home) => {
+    const file = path.join(home, "chain.json")
+    await Bun.write(file, JSON.stringify(chain))
+    const run = await orbRun(own, home, ["--max-steps", "1", "--json-schema", file, "say ok"])
+
+    const result = JSON.parse(run.stdout)
+    expect({ code: run.code, subtype: result.subtype, steps: result.usage?.steps }).toEqual({
+      code: 1,
+      subtype: "error_max_steps",
+      steps: 1,
+    })
+    expect(result).not.toHaveProperty("structured_output")
+    expect(own.steps).toHaveLength(1)
+  })
+}, CLI_STALL_LIMIT)
