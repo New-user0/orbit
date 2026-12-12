@@ -9,6 +9,7 @@ import { done, requestText, rule, runner, toolNames, type Setup } from "../lib/p
 import { at, bash, decidedEach, denied, logged, script, strings, type Line } from "../lib/native-rules"
 import { build, check, documents, loaded } from "../lib/permission-floor"
 import { inSession, select, until } from "../lib/permission-mode-transform"
+import { Agent } from "@orbit/core/agent"
 import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 import { ToolNames } from "@orbit/schema/tool-names"
@@ -514,6 +515,92 @@ describe("permissions-17: a pending question is decided again with the facts it 
   )
 })
 
+describe("permissions-17: a call asked about as a whole has only its whole-tool ask answered (test gate)", () => {
+  // The answer to the ask before the tool ran (`toolAsked`) answers a native ask of the tool as a whole, never a deny of
+  // it: a deny that meets a question of the call (one the lists gained while the call ran) still refuses. Control: the
+  // ask of Read beside it is answered, so Read's question is allowed. Mutation: let the answer pass a whole-tool deny too
+  // (`rule.effect === "ask"` in match.ts): Write's question is then not refused.
+  it.live("a whole-tool deny still refuses a question of a call that was asked about as a whole", () =>
+    Effect.gen(function* () {
+      const made = yield* documents({ user: { permissions: { ask: ["Read"], deny: ["Write"] } } })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location: made.location })
+        yield* loaded(session.id, ["build"], [{ action: "Write", resource: "*", effect: "deny" }])
+        const decided = (input: Omit<Permission.AssertInput, "sessionID" | "agent" | "toolAsked">) =>
+          check({ ...input, sessionID: session.id, agent: build, toolAsked: true }).pipe(
+            Effect.map((result) => result.effect),
+          )
+        expect({
+          read: yield* decided({ action: "Read", tool: "Read", resources: [path.join(made.root, "note.txt")] }),
+          write: yield* decided({ action: "Edit", tool: "Write", resources: [path.join(made.root, "written.txt")] }),
+        }).toEqual({ read: "allow", write: "deny" })
+      }).pipe(Effect.provide(made.stack))
+    }),
+  )
+
+  // A question of such a call that only a question nobody wrote holds (the Plan agent's ask of every command) is decided
+  // again with the answer it was asked with: an "always" to the same command in another call settles it, since the
+  // whole-tool ask of Bash had its answer and the grant lifts the Plan agent's ask. Mutation: leave `toolAsked` out of the
+  // pending item or out of `asked` (the whole-tool ask then holds it pending).
+  it.live(
+    "an always reply settles a question of a call asked about as a whole that only the Plan agent's ask holds",
+    () =>
+      Effect.gen(function* () {
+        const made = yield* documents({ user: { permissions: { ask: ["Bash"] } } })
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const session = yield* sessions.create({ location: made.location })
+          yield* loaded(session.id, ["plan"], [{ action: "Bash", resource: "*", effect: "ask" }])
+          const plan = Agent.ID.make("plan")
+          const pending = (id: Permission.ID) =>
+            inSession(
+              session.id,
+              Permission.Service.use((permission) => permission.get(id)).pipe(
+                Effect.map((found) => found !== undefined),
+              ),
+            )
+          const reply = (input: Permission.ReplyInput) =>
+            inSession(
+              session.id,
+              Permission.Service.use((permission) => permission.reply(input)),
+            )
+          const command: Permission.AssertInput = {
+            sessionID: session.id,
+            agent: plan,
+            action: "Bash",
+            tool: "Bash",
+            toolAsked: true,
+            resources: ["touch answered.txt"],
+            save: ["touch answered.txt"],
+            traits: { readOnly: false, requiresUserInteraction: false, mcp: false },
+          }
+          // Only the Plan agent's ask, which nobody wrote, asks for it.
+          expect((yield* check(command)).stage).toBe("default")
+          const question = Effect.gen(function* () {
+            const id = Permission.ID.create()
+            const fiber = yield* inSession(
+              session.id,
+              Permission.Service.use((permission) => permission.assert({ ...command, id })),
+            ).pipe(Effect.exit, Effect.forkChild)
+            yield* until(pending(id))
+            return { id, fiber }
+          })
+          const first = yield* question
+          const second = yield* question
+          yield* reply({ requestID: second.id, reply: "always" })
+          expect(Exit.isSuccess(yield* Fiber.join(second.fiber))).toBe(true)
+          const held = yield* pending(first.id)
+          if (held) yield* reply({ requestID: first.id, reply: "reject" }).pipe(Effect.ignore)
+          expect({ held, settled: Exit.isSuccess(yield* Fiber.join(first.fiber)) }).toEqual({
+            held: false,
+            settled: true,
+          })
+        }).pipe(Effect.provide(made.stack))
+      }),
+  )
+})
+
 describe("permissions-17: a managed rule reads the command's shell (test gate)", () => {
   // A managed legacy rule over a command that runs in PowerShell ignores case on every platform, as a configured one
   // does, so the managed deny of `Get-Item *` refuses `get-item secret.txt` in PowerShell. Control: in bash the same
@@ -657,6 +744,24 @@ describe("permissions-17: a whole-tool PowerShell deny hides the shell in a Powe
         legacy: yield* offered(shell, [rule("PowerShell", "*", "deny")]),
       }).toEqual({ none: ["PowerShell"], native: [], legacy: [] })
     }),
+  )
+
+  // A whole-tool PowerShell ask decides every call of the shell in a PowerShell session, one that asks nothing of its own
+  // included (a comment): `Permission.assertTool` names the shell by the session shell. Control: with no rule the same
+  // call runs unasked. Mutation: give `assertTool` no PowerShell fact; the ask row then runs.
+  ;(powershell ? it.live : it.live.skip)(
+    "a whole-tool PowerShell ask asks for a command that asks nothing itself (needs PowerShell)",
+    () =>
+      Effect.gen(function* () {
+        const shell = powershell ?? "pwsh"
+        const note: Call = { id: "note", name: "PowerShell", input: { command: "# note", description: "check" } }
+        const run = (permissions: unknown) =>
+          Effect.scoped(Effect.flatMap(runner({ user: { shell, permissions } }), (s) => decidedEach(s, [note])))
+        expect({ none: yield* run([]), ask: yield* run({ ask: ["PowerShell"] }) }).toEqual({
+          none: { note: "ran" },
+          ask: { note: "asked" },
+        })
+      }),
   )
 
   // Control: in a bash session a native PowerShell rule names no tool, so Bash stays. Mutation: hide for a PowerShell

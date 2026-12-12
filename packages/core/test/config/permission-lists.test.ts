@@ -367,13 +367,15 @@ describe("permissions-17 test 8: the canonical config keeps a Ruleset", () => {
 // plugin's, an MCP server's), or the rule is reported once at its place and decides nothing. A plugin or an MCP server
 // registers its tools after the config is read, so the report waits for the first step's tools. Each door writes four
 // names that resolve to nothing (a typo with content, a typo, a reference name Orbit lacks, and MultiEdit, which the
-// reference's table of renamed tools does not map) beside three that resolve: a Code Mode tool a plugin registers
-// (`orbit_models`), the MCP fixture server's tool (`docs_search`) and a built-in deny, which still refuses. Two steps run,
-// so a report made at each step would show twice. Mutations: report nothing (`Config.reportNames`): the unknown cells find
-// no line; take every name as known (`PermissionRule.known`): the same; report without the registry (an empty `known` in
-// `SessionContext.select`): the plugin and MCP cells find a line.
+// reference's table of renamed tools does not map) beside four that resolve: a Code Mode tool a plugin registers
+// (`orbit_models`), the MCP fixture server's tool (`docs_search`), a built-in deny, which still refuses, and the action
+// the desktop browser's tools ask under (`browser`), which no tool has as its name. Two steps run, so a report made at
+// each step would show twice. Mutations: report nothing (`Config.reportNames`): the unknown cells find no line; take every
+// name as known (`PermissionRule.known`): the same; report without the registry (an empty `known` in
+// `SessionContext.select`): the plugin and MCP cells find a line; leave the tools' actions out of `known`: the browser
+// cell finds a line.
 const UNKNOWN: ReadonlyArray<string> = ["Bassh(rm:*)", "Wrte", "ListMcpResourcesTool", "MultiEdit"]
-const naming = { deny: [...UNKNOWN, "orbit_models", "docs_search", "Bash(echo held)"] }
+const naming = { deny: [...UNKNOWN, "orbit_models", "docs_search", "Bash(echo held)", "browser"] }
 const docs = {
   type: "local",
   command: [process.execPath, path.join(import.meta.dir, "..", "fixture", "mcp-named.ts"), "docs", "search,fetch"],
@@ -453,6 +455,39 @@ describe("permissions-17: a name that resolves to nothing is reported once and d
       files: {
         "repo/.orbit/modes/checker.md": `---\ndescription: checker\npermissions: ${JSON.stringify(naming)}\n---\nCheck.\n`,
       },
+    }),
+  )
+
+  // A document read again holds the names it writes now: one it no longer writes is not reported, and one it newly
+  // writes is, at the next step. The reload comes before the first step, so nothing was reported before it. Mutations
+  // (`Config`): keep the held reports of the load before (`naming` not cleared at a load): Wrte is reported too; keep
+  // what the first load held (`named` not set on a reload): Wrte is reported and Bassh is not.
+  it.live("a reload holds the names the document writes now", () =>
+    Effect.gen(function* () {
+      const lines: Line[] = []
+      const calls = yield* logged(
+        lines,
+        Effect.gen(function* () {
+          const s = yield* runner({ user: { ...shell, permissions: { deny: ["Wrte", "Bash(echo held)"] } } })
+          yield* Effect.promise(() =>
+            fs.writeFile(
+              path.join(s.config, "orbit.json"),
+              JSON.stringify({ ...shell, permissions: { deny: ["Bassh(rm:*)", "Bash(echo held)"] } }),
+            ),
+          )
+          const loaded = yield* s.inLocation(Config.Service.use(Effect.succeed))
+          if (loaded.reload === undefined) return yield* Effect.die(new Error("the Location's config cannot reload"))
+          yield* loaded.reload()
+          yield* holds(s, "Bassh", "rm:*", "deny")
+          return yield* decided(s, held)
+        }),
+      )
+      const named = (name: string) => lines.filter((line) => strings(line).some((text) => text.includes(name))).length
+      expect({ calls, wrte: named("Wrte"), bassh: named("Bassh") }).toEqual({
+        calls: { held: "refused", free: "ran" },
+        wrte: 0,
+        bassh: 1,
+      })
     }),
   )
 })

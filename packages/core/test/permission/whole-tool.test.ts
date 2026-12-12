@@ -5,7 +5,7 @@ import { Form } from "@orbit/core/form"
 import { Tool } from "@orbit/core/tool"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
-import { calls, done, resultOf, runner, toolNames, type Runner } from "../lib/permission-runner"
+import { calls, done, resultOf, rule, runner, toolNames, type Runner } from "../lib/permission-runner"
 
 // permissions-17, the coordinator's decision of 12 December and its addendum after review round 5: a native rule that
 // names a tool as a whole decides every call of that tool, whatever the tool asks itself. A whole-tool deny refuses the
@@ -294,5 +294,72 @@ describe("permissions-17: a whole-tool rule decides every call of every register
       const write: Row = { name: "Write", call: (repo) => ({ name: "Write", input: inputs(repo).Write }) }
       expect(yield* outcome(s, write)).toBe("asked 2 times")
     }),
+  )
+
+  // A person who turns down the ask before a tool runs, with a message, gives the model that message. A Code Mode script
+  // sees the registry gate's error, for a tool that asks for itself (the MCP fixture's tool, asked about as a whole first)
+  // as for one that does not (a plugin's `orbit_models`). Mutation: give the gate's error the refusal's own message
+  // (`Tool.Error` in the registry gate): neither script sees the person's message.
+  it.live("turning a whole-tool ask down with a message gives a Code Mode script the message", () =>
+    Effect.gen(function* () {
+      const value = yield* table
+      const results = yield* Effect.forEach(["orbit_models", "docs_search"], (name) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const row = value.rows.find((item) => item.name === name)!
+            const s = yield* serve({ ask: [name] })
+            const before = (yield* s.requests).length
+            yield* s.llm.serve(() => done(`done-${before}`))
+            yield* s.push(calls({ id: "call", ...row.call(s.repo) }))
+            yield* s.sessions.prompt({ sessionID: s.sessionID, text: "go" })
+            const request = yield* s.asked
+            yield* s.permission.reply({ requestID: request.id, reply: "reject", message: "Use Glob instead." })
+            yield* s.sessions.wait(s.sessionID).pipe(Effect.timeout("60 seconds"), Effect.orDie)
+            return [name, resultOf((yield* s.requests)[before + 1], "call")] as const
+          }),
+        ),
+      )
+      expect(Object.fromEntries(results)).toEqual({
+        orbit_models: "THREW: Use Glob instead.",
+        docs_search: "THREW: Use Glob instead.",
+      })
+    }),
+  )
+
+  // An MCP tool asks for itself under its own name, and a native rule names it in the `mcp__server__tool` form too, or by
+  // its server alone. The ask before the tool runs answers the tool's own question, so the call is asked once. Mutations:
+  // ask before the tool runs without the tool's MCP identity (`Permission.assertTool`): never asked; do not tell the
+  // tool's question that the call was asked (`toolAsked` in `withCall` or `factsOf`, `asked` in the runtime): asked twice.
+  it.live("a whole-tool ask of an MCP tool in the mcp__ form asks once", () =>
+    Effect.gen(function* () {
+      const row = (yield* table).rows.find((item) => item.name === "docs_search")!
+      const decided = (permissions: unknown) =>
+        Effect.scoped(Effect.flatMap(serve(permissions), (s) => outcome(s, row)))
+      expect({
+        tool: yield* decided({ ask: ["mcp__docs__search"] }),
+        server: yield* decided({ ask: ["mcp__docs"] }),
+      }).toEqual({ tool: "asked once", server: "asked once" })
+    }),
+  )
+
+  // Only a native deny or ask of the tool as a whole has the call asked about before the tool runs. A legacy rule of the
+  // whole tool, a native rule with content, a native allow and a native rule of another tool leave the call to the tool's
+  // own question, which asks once (a native rule's content names every file, so the own question asks for it). Mutations
+  // (`Permission.assertTool`): take a legacy rule, a rule with content, an allow or a rule of any tool as naming the tool,
+  // or ask whatever the rules name: Read is then asked twice.
+  it.live(
+    "a legacy rule, a rule with content, an allow and another tool's rule leave the call to its own question",
+    () =>
+      Effect.gen(function* () {
+        const read: Row = { name: "Read", call: (repo) => ({ name: "Read", input: inputs(repo).Read }) }
+        const decided = (permissions: unknown) =>
+          Effect.scoped(Effect.flatMap(serve(permissions), (s) => outcome(s, read)))
+        expect({
+          legacy: yield* decided([rule("Read", "*", "ask")]),
+          content: yield* decided({ ask: ["Read(**)"] }),
+          allow: yield* decided({ allow: ["Read"], ask: ["Read(**)"] }),
+          other: yield* decided({ ask: ["Read(**)"], deny: ["WebFetch"] }),
+        }).toEqual({ legacy: "asked once", content: "asked once", allow: "asked once", other: "asked once" })
+      }),
   )
 })
