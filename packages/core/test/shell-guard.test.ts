@@ -864,6 +864,13 @@ describe("ShellGuard.authorize", () => {
     ['echo "$Y"; . x.sh', true, false],
     ['echo "$Y"; find . -exec cat s \\;', true, false],
     ['echo "$Y"; X=1 cd sub; cat s', true, true],
+    // Test gate on a115baa7: a piece after `&&` and one in a backtick substitution are pieces of their own, and a change
+    // that leads somewhere unknown in input Orbit reads (`popd`, `cd -`) cannot be placed either. Mutations: the split
+    // without `&` or without the backtick, and `unplacedInput` without `lost`, each place one of these rows.
+    ['echo "$Y" && cd sub && cat s', true, true],
+    ['echo "$Y" `eval cat s`', true, false],
+    ["popd; cat s", true, false],
+    ["cd - ; cat s", true, false],
   ]
   const placedRows: ReadonlyArray<readonly [string, boolean]> = [
     ["cat s", false],
@@ -898,6 +905,8 @@ describe("ShellGuard.authorize", () => {
         // The request is the whole text and its fragments, with no "always".
         expect(shell[0]?.save ?? []).toEqual([])
         expect(shell[0]?.resources).toContain(command.trim())
+        // The request says why (mutation: the `unplaced` finding left out).
+        expect(shell[0]?.metadata?.findings).toContainEqual(expect.objectContaining({ reason: "unplaced" }))
       }),
     )
   for (const [command, refused] of placedRows)
@@ -939,6 +948,10 @@ describe("ShellGuard.authorize", () => {
     ["Set-Location sub; Get-Content s", false],
     ["Get-ChildItem | ForEach-Object { Get-Content sub/s }", false],
     ["foreach ($i in 1,2) { Get-Content sub/s }", false],
+    // Test gate on a115baa7: a script by its `.ps1` name alone (found on `PATH`, its `Set-Location` outlives it) and a call
+    // on a variable. Mutations: no `.ps1` rule, no `dynamic` rule.
+    ["x.ps1; Get-Content s", true],
+    ["& $x; Get-Content s", true],
   ] as const)
     real(`places PowerShell only where no block can run after a location change: ${command}`, () =>
       Effect.gen(function* () {
@@ -959,6 +972,11 @@ describe("ShellGuard.authorize", () => {
     ["$ExecutionContext.SessionState.Path.SetLocation('sub'); Get-Content s", true],
     ["Get-Content sub/s", false],
     ["$x = Get-Content s", false],
+    // Test gate on a115baa7: dot-sourcing a script by a path with no `.ps1`, and a line continued with a backtick, whose
+    // next line is a word of the same command, not a command of its own. Mutations: no `.` head rule (the first is
+    // placed); no continuation join (the second asks).
+    [String.raw`. .\env; Get-Content s`, true],
+    ["Write-Output `\ncd", false],
   ] as const)
     it.live(`places unread PowerShell only where nothing in it moves: ${command}`, () =>
       Effect.gen(function* () {
