@@ -212,15 +212,18 @@ export type Run = {
   readonly bodies: string[]
 }
 
+type Rules =
+  | ReadonlyArray<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }>
+  | { readonly allow?: ReadonlyArray<string>; readonly ask?: ReadonlyArray<string>; readonly deny?: ReadonlyArray<string> }
+
 export async function approval(
   input: {
     tool: string
     args: (root: string) => Record<string, unknown> | Promise<Record<string, unknown>>
     rule?: string
-    // The person's own rules, in place of one `ask` rule for `rule`.
-    permissions?:
-      | ReadonlyArray<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }>
-      | ((root: string) => ReadonlyArray<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }>)
+    // The person's own rules, in place of one `ask` rule for `rule`: a list of rules, or an object of `allow`, `ask` and
+    // `deny` lists of rules written as `Tool(pattern)` (permissions-17).
+    permissions?: Rules | ((root: string) => Rules)
     shell?: string
     trusted?: boolean
     reply?: "once" | "reject"

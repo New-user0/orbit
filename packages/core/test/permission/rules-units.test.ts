@@ -825,9 +825,11 @@ describe("PermissionMatch.verdict: legacy rules and case", () => {
     // The request's action decides, not the rule's: a rule for every action meets another case of a path too. Mutation:
     // take the flag from the rule's action; on Linux and macOS the allow then misses `SRC/x`.
     expect(verdict("Read", "SRC/x", { action: "*", resource: "src/*", effect: "allow" })).toBe("allow")
-    expect(verdict("Bash", "LS", { action: "bash", resource: "ls", effect: "allow" })).toBe(
+    expect(verdict("Bash", "LS", { action: "Bash", resource: "ls", effect: "allow" })).toBe(
       process.platform === "win32" ? "allow" : "none",
     )
+    // A legacy allow names its action with its case on every platform (FU-M2-097): `bash` is not `Bash`.
+    expect(verdict("Bash", "ls", { action: "bash", resource: "ls", effect: "allow" })).toBe("none")
     // A folder outside the project is a path too. Mutation: leave `external_directory` out of the path actions; on Linux
     // and macOS the allow then misses `SRC/x`.
     expect(
@@ -990,16 +992,16 @@ describe("PermissionMatch.last: a native rule over the budget", () => {
   })
 
   // Only a native Read or Edit rule is a path rule, so only one can be over the budget: a legacy rule, and a native rule
-  // of another tool, is a wildcard whatever its text. `a\\|*` is a choice as a path pattern, and as a wildcard the text
-  // `a//|` and anything after it. Mutations: drop the `syntax` check in `PathRules.over` ("legacy"); drop the family
-  // check in `PermissionMatch.last` (the Bash deny then asks).
+  // of another tool, is matched by its own family whatever its text. `a\\|*` is a choice as a path pattern, and as a
+  // command pattern (permissions-17) the text `a\|` and anything after it. Mutations: drop the `syntax` check in
+  // `PathRules.over` ("legacy"); drop the family check in `PermissionMatch.last` (the Bash deny then asks).
   test("a legacy rule, and a native rule of another tool, is never over the budget", () => {
     const legacy = { action: "Read", resource: choice, effect: "deny" as const }
     const command = native("Bash", "a\\\\|*", "deny", session)
     expect({
       legacy: PathRules.over(legacy),
       native: PathRules.over(over("deny")),
-      command: PermissionMatch.last("Bash", ["a\\\\|b"], [command], folders)?.effect,
+      command: PermissionMatch.last("Bash", ["a\\|b"], [command], folders)?.effect,
     }).toEqual({ legacy: false, native: true, command: "deny" })
   })
 

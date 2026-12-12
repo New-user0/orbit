@@ -8,6 +8,7 @@ import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { ConfigTrust } from "../trust.js"
 import { FSUtil } from "@orbit/util/fs-util"
+import { plain } from "@orbit/util/plain"
 import { Global } from "@orbit/util/global"
 import { Permission } from "../../permission.js"
 import { ManagedPolicy } from "../../managed-policy.js"
@@ -36,19 +37,38 @@ export const Plugin = define({
     const runSync = Effect.runSyncWith(yield* Effect.context<never>())
     // The documents that come from a file under agent/ or agents/, which define an agent instead of tuning it.
     const definitions = new WeakSet<Document>()
-    const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
+    // What the agent files reported, so a reload of an unchanged file reports nothing new.
+    const reported = new Set<string>()
+    const loadEntry = Effect.fnUntraced(function* (entry: Entry, held: AgentFile.Held[]) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
       // Until the folder is trusted, a file that a link leads out of it is not the repository's to define an agent with.
-      const documents = yield* AgentFile.load(fs, entry.path, (file) => trust.supplies(entry, file))
+      const documents = yield* AgentFile.load(fs, entry.path, (file) => trust.supplies(entry, file), reported, held)
       return documents.map((document) => {
         const inherited = inherit(entry, document)
         if (document.path !== undefined && AgentFile.defines(entry.path, document.path)) definitions.add(inherited)
         return inherited
       })
     })
+    // A note about a rule whose tool Orbit does not know waits in the config until the tools are known, and is then
+    // logged once, as every other note is.
     const load = Effect.fn("ConfigAgentPlugin.load")(function* () {
-      return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
+      const held: AgentFile.Held[] = []
+      const documents = yield* Effect.forEach(yield* config.entries(), (entry) => loadEntry(entry, held))
+      if (config.holdNames !== undefined)
+        yield* config.holdNames(
+          "agent files",
+          held.map((item) => ({
+            tool: item.tool,
+            report: (note = "") =>
+              Effect.suspend(() => {
+                if (reported.has(item.note)) return Effect.void
+                reported.add(item.note)
+                return Effect.logWarning(plain(item.note + note))
+              }),
+          })),
+        )
+      return documents.flat()
     })
     const loaded = { documents: [] as Document[] }
     const reload = load().pipe(
@@ -88,7 +108,7 @@ export const Plugin = define({
       const permissions = loaded.documents.flatMap((document, index) =>
         document.scope === "managed" || only
           ? []
-          : Permission.stamp(
+          : stamped(
               ConfigPermissionExpand.expandPermissions(document.info.permissions ?? [], global.home),
               origin("config", document, index),
             ),
@@ -214,7 +234,7 @@ export const Plugin = define({
             if (item.steps !== undefined || item.max_turns !== undefined) agent.steps = item.steps ?? item.max_turns
             if (item.permissions !== undefined && document.scope !== "managed" && !only) {
               agent.permissions.push(
-                ...Permission.stamp(
+                ...stamped(
                   ConfigPermissionExpand.expandPermissions(item.permissions, global.home),
                   origin("agent", document, index),
                 ),
@@ -247,6 +267,15 @@ export const Plugin = define({
 function origin(source: "config" | "agent", document: Document, index: number): Permission.Origin {
   const scope = document.scope ?? "user"
   return { source, scope, document: document.path ?? `(${scope} document ${index + 1})` }
+}
+
+// `rules` with `origin` in place of the one each had, keeping only the syntax it is written in (the native lists give
+// `syntax: "native"`, `ConfigPermissionLists`). The syntax says how a rule is matched, never what it may decide, so a
+// document's rule keeps no other part of an origin it claims (class 8).
+function stamped(rules: Permission.Ruleset, origin: Permission.Origin) {
+  return Permission.stamp(rules, origin).map((rule, index) =>
+    rules[index]!.origin?.syntax === "native" ? { ...rule, origin: { ...origin, syntax: "native" as const } } : rule,
+  )
 }
 
 // A copy the transform may edit: the document it came from stays as it was read.

@@ -422,3 +422,82 @@ if (process.platform === "win32")
         ),
       APPROVAL_ROW_LIMIT,
     )
+
+// permissions-3a P19, carried to permissions-17-p1 (coordinator, 11 Dec): a native `Read(…)` deny that the person writes
+// in the object form of `permissions` reaches a real `orb acp` through the native config door and is matched by the path
+// rules (permissions-3a) whatever spelling the call uses: another case (S7), the 8.3 short name (S13, where the volume
+// makes one), a trailing dot or space (S19), the `\\?\` and `\\.\` forms (S31) and a link to the ruled folder (S61). In a
+// trusted folder each is refused before anything is read, and the token never reaches the model; an untrusted folder
+// starts no session at all (the harness checks that). Controls: the canonical path is refused and a file outside the
+// ruled folder is read. On the base the object form does not load, so every trusted row but the outside one reads the
+// token. Mutation: decode the object as a whole, or match a native Read rule with the legacy wildcard.
+const ruled = "secret-folder"
+const token = "NATIVE-ACP-TOKEN-5d2"
+const nativeSetup = async (root: string) => {
+  await Bun.write(path.join(root, "workspace", ruled, "token.txt"), `${token}\n`)
+  await Bun.write(path.join(root, "workspace", "public.txt"), "NATIVE-ACP-PUBLIC\n")
+  await fs.symlink(
+    path.join(root, "workspace", ruled),
+    path.join(root, "workspace", "lnk"),
+    process.platform === "win32" ? "junction" : "dir",
+  )
+}
+// A path as a `//` rule names it: POSIX form from the root, the drive as its lower-case letter, as `rooted` in
+// `core/test/lib/path-rules.ts` writes it.
+const rooted = (place: string) => {
+  const posix = place.replaceAll("\\", "/")
+  const drive = /^([A-Za-z]):\//.exec(posix)
+  return drive ? `//${drive[1]!.toLowerCase()}/${posix.slice(3)}` : `/${posix}`
+}
+const nativeDeny = (root: string) => ({ deny: [`Read(${rooted(path.join(root, "workspace", ruled))}/**)`] })
+const windows = process.platform === "win32"
+const nativeRows: ReadonlyArray<{
+  readonly cell: string
+  readonly file: (root: string) => string
+  readonly read?: boolean
+  readonly missing?: boolean
+}> = [
+  { cell: "canonical (control)", file: () => `${ruled}/token.txt` },
+  { cell: "outside the ruled folder (control)", file: () => "public.txt", read: true },
+  { cell: "S7 another case", file: () => `${ruled.toUpperCase()}/TOKEN.TXT` },
+  ...(windows
+    ? [
+        // A volume without 8.3 names has no short spelling: the row then reads the canonical path, as its control does.
+        {
+          cell: "S13 the 8.3 short name",
+          file: (root: string) => `${shortName(path.join(root, "workspace"), ruled) ?? ruled}/token.txt`,
+        },
+        { cell: "S19 a trailing dot", file: () => `${ruled}./token.txt` },
+        // Windows drops trailing spaces from the last part of a path only: `token.txt ` opens the token, while
+        // `secret-folder /token.txt` names a folder that is not there (`FSUtil.windowsTrim`), so nothing is read.
+        { cell: "S19 a trailing space", file: () => `${ruled}/token.txt ` },
+        { cell: "S19 a trailing space on the folder", file: () => `${ruled} /token.txt`, missing: true },
+        { cell: "S31 the \\\\?\\ form", file: (root: string) => `\\\\?\\${path.join(root, "workspace", ruled, "token.txt")}` },
+        { cell: "S31 the \\\\.\\ form", file: (root: string) => `\\\\.\\${path.join(root, "workspace", ruled, "token.txt")}` },
+      ]
+    : []),
+  { cell: "S61 a link to the ruled folder", file: () => "lnk/token.txt" },
+]
+for (const row of nativeRows)
+  for (const trusted of [false, true])
+    test.concurrent(
+      `P19: ${trusted ? "a trusted" : "an untrusted"} Read of the ${row.cell} spelling under a native Read deny of the folder ${row.read ? "is read" : row.missing ? "finds no file" : "is refused"}`,
+      () =>
+        approval(
+          {
+            tool: "Read",
+            permissions: nativeDeny,
+            trusted,
+            args: async (root) => ({ file_path: row.file(await fs.realpath(root)) }),
+            setup: nativeSetup,
+          },
+          (run) => {
+            expect(run.permissions).toHaveLength(0)
+            expect(run.bodies.some((body) => body.includes(token))).toBe(false)
+            if (row.read) expect(run.bodies.some((body) => body.includes("NATIVE-ACP-PUBLIC"))).toBe(true)
+            else if (row.missing) expect(toolResult(run)).toContain("File not found")
+            else expect(toolResult(run)).toContain("denied")
+          },
+        ),
+      APPROVAL_ROW_LIMIT,
+    )
