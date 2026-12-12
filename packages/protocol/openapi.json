@@ -4712,6 +4712,102 @@
         "summary": "Get context usage"
       }
     },
+    "/api/session/{sessionID}/turn/usage": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.turnUsage",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses"
+            },
+            "required": true
+          },
+          {
+            "name": "message",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^msg_",
+              "description": "The user message whose turn to report."
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Turn.Usage"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | MessageNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MessageNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "What the turn a user prompt began has spent, as the turn's limits (`maxSteps`, `maxCost`, `maxTokens`) count it: the main session's logical steps, and the cost and tokens of its responses, its subagents' and the title, compaction, side-query and generation records. Spend counts from the prompt that set the turn's limits, or from the prompt itself when the turn has none, until the person's next turn: the first later prompt that was queued, or the first later prompt delivered after an idle marker (a prompt steered into a wake-up included). A wake-up does not end the turn, so its spend counts in the earlier prompt's figure, as does that of a prompt steered into the running turn. `counted` is the tokens `maxTokens` counts: input, output, reasoning and cache-write tokens; `breakdown` gives the same spend's tokens by kind, those read from the cache included. A message the session does not hold as a user prompt is MessageNotFoundError. It reads stored rows only: it opens no folder and sends nothing to a model.",
+        "summary": "Get turn usage"
+      }
+    },
     "/api/session/{sessionID}/cost": {
       "get": {
         "tags": ["session"],
@@ -20276,6 +20372,10 @@
       "Money.USDPerMillionTokens": {
         "type": "number"
       },
+      "Money.USD_1": {
+        "type": "number",
+        "description": "What `maxCost` counts, in US dollars: the session's responses, its subagents' at any depth, and the title, compaction, side-query and generation spend recorded for them."
+      },
       "PairingCode": {
         "type": "object",
         "properties": {
@@ -23381,6 +23481,30 @@
         "additionalProperties": false,
         "description": "Asks that the turn end with an answer shaped by a JSON Schema, handed in through a tool. `attempts` is how many responses may hand in a non-matching answer before the turn fails; it defaults to 5 and is at most 20."
       },
+      "Session.Turn.Usage": {
+        "type": "object",
+        "properties": {
+          "steps": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The main session's logical steps, which `maxSteps` counts: one per model response that ended, with a retry, a fallback retry and an output-limit continuation counted in the step they continue. A subagent's steps are its own."
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD_1"
+          },
+          "counted": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The counted tokens: what `maxTokens` and `--max-tokens` count, over the same spend as `cost`, as limits have always counted them. It is the sum of `breakdown`'s `input`, `output`, `reasoning` and `cache.write`; tokens read from the cache are not counted."
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/TokenUsage.Info_1"
+          }
+        },
+        "required": ["steps", "cost", "counted", "breakdown"],
+        "additionalProperties": false,
+        "description": "What the turn a prompt began has spent, as its limits count it. Spend is counted from the prompt that set the turn's limits, or from the prompt itself when the turn has none. It ends where the person's next turn begins: at the first later prompt that was queued, or the first later prompt delivered after an idle marker, a prompt steered into a wake-up included. A wake-up does not end it, so what a wake-up spends after the turn went idle counts here, and so does a prompt steered into the running turn, which joins it. A subagent's spend counts until the next turn's prompt was delivered."
+      },
       "SessionActive": {
         "type": "object",
         "properties": {
@@ -24323,6 +24447,36 @@
         },
         "required": ["input", "output", "reasoning", "cache"],
         "additionalProperties": false
+      },
+      "TokenUsage.Info_1": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "number"
+          },
+          "output": {
+            "type": "number"
+          },
+          "reasoning": {
+            "type": "number"
+          },
+          "cache": {
+            "type": "object",
+            "properties": {
+              "read": {
+                "type": "number"
+              },
+              "write": {
+                "type": "number"
+              }
+            },
+            "required": ["read", "write"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["input", "output", "reasoning", "cache"],
+        "additionalProperties": false,
+        "description": "The same spend's tokens by kind, as the records hold them, including `cache.read`, which `counted` does not count."
       },
       "Tool.Content": {
         "anyOf": [

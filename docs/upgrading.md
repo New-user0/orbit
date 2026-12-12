@@ -1277,7 +1277,8 @@ run) and `truncated`. Besides `sessionID`, `is_error`, `result`, `structured_out
 `form_cancelled` (a form such as an MCP elicitation was cancelled), `incomplete`, `interrupted` for Ctrl-C, or the reason the runner stopped it,
 such as `shutdown`, which is an `interrupted` outcome), `steps`, `duration_ms`,
 `cost`, `tokens` and `rejected` (the requests that were rejected because nobody could approve them). The steps, cost and
-tokens include failed steps and the steps of subagents the run started. `--include-partial-messages` (stream-json only)
+tokens include failed steps and the steps of subagents the run started (no longer: see "Run results report what the
+turn's limits counted"). `--include-partial-messages` (stream-json only)
 adds `text_delta`, `reasoning_delta` (with `--thinking`) and `tool_input_delta` lines. `--verbose` (text format only; a usage error otherwise) implies `--thinking`,
 prints what the tools returned and writes one usage line per step to stderr. With the text format, a run that
 auto-rejected requests ends with one summary line on stderr; its exit code does not change.
@@ -3126,6 +3127,43 @@ folder, runs it as before.
 **Affects:** workflows in untrusted folders that set `retry.retryOn`.
 
 **What to do:** Run the workflow with `--trust`, or trust the folder with `orb trust`.
+
+### `/cost` and `orb stats --cost` say when a cost is estimated
+
+A model the catalog lists without a price is now priced by the server at the default model's rate or at a fixed rate
+(see "A model with no price is counted at the default model's rate, and a cost limit no longer refuses it"), so its cost
+is an estimate. `/cost` in the terminal UI and `orb run "/cost"` now add "(estimated)" to the total and to that model's
+row; a model the catalog prices carries no note (`tui/test/component/dialog-cost.test.tsx`, "cost is marked estimated
+for an unpriced model"; `cli/test/run/cost-run.test.ts`, "the cost of a model listed without a price is marked
+estimated"). The text of `orb stats --cost` adds "(estimated: a model has no price in the catalog)" to its cost line,
+or "(may be estimated: the model catalog could not be read)" when the catalog of the folder it runs in cannot be read
+(`cli/test/limits.test.ts`, "cost is marked estimated for an unpriced model in orb stats"; `cli/test/stats.test.ts`,
+"stats cost estimate"). A counted model that the catalog does not list at all (one removed from config, or one listed
+only in another project's config while `orb stats --all` reads this folder's catalog) is an estimate too, in both
+(`tui/test/component/dialog-cost.test.tsx`, "cost is marked estimated for a model the catalog does not list, and may be
+without a catalog"; `cli/test/stats-estimate.test.ts`). `/cost` for a session that is not loaded reads no catalog, so
+it adds "(may be estimated)" to a cost above $0, as `orb stats` does when it cannot read its catalog (the same dialog
+test). The JSON of each gains no field.
+
+`/cost` and `orb run "/cost"` also gain a `Counted tokens` row: the session's tokens as `--max-tokens` counts them, the
+input, output, reasoning and cache-write tokens of every model, without the tokens read from the cache, which the
+per-model lines still show (`tui/test/component/dialog-cost.test.tsx`, "the dialog shows the counted tokens beside the
+breakdown, labelled as what the token limit counts"; `cli/test/run/cost-run.test.ts`, "costText prints every part of a
+full summary, and drops the parts a bare one lacks").
+
+**Affects:** people who read `/cost` or `orb stats --cost`, and scripts that match those lines.
+
+**What to do:** Nothing. Give the model a price in its provider config to have its own rate used.
+
+### An error line written to a pipe has no colour codes
+
+`orb run` and `orb -p` with the text format wrote the `Error:` label of a failure in colour wherever stderr went. The
+colour is now added only when stderr is a terminal, so a pipe or a file gets the words alone, with no escape sequence in
+them (`cli/test/limits.test.ts`, "a fallback model ID with ESC ] 0 BEL is printed escaped").
+
+**Affects:** scripts that read stderr of `orb run` or `orb -p` and stripped the colour codes.
+
+**What to do:** Nothing.
 
 ## Permissions
 
@@ -5032,6 +5070,32 @@ for it" and "a folder below a part this user may not search is untrusted and cov
 
 **What to do:** Catch `SessionNotFoundError`, `InvalidRequestError` and `UntrustedFolderError` instead.
 
+### `GET /api/session/:sessionID/turn/usage` reports what a prompt's turn counted
+
+A new route, `session.turnUsage` in the generated client (`client.session.turnUsage({ sessionID, message })`), answers
+what the turn a user prompt began has spent, as the turn's limits count it: `steps` (the main session's logical steps,
+what `maxSteps` counts: a retry or an output-limit continuation stays in the step it continues, and a subagent's steps
+are its own), `cost` (the session's responses, its subagents' at any depth, and its title, compaction, side-query and
+generation records), `counted` (the counted tokens, what `maxTokens` and `--max-tokens` count, as limits always have:
+the same spend's input, output, reasoning and cache-write tokens) and `breakdown` (the same spend's tokens by kind,
+including the tokens read from the cache, which `counted` does not count). Spend counts from the prompt that set the
+turn's limits, or from the prompt itself when the turn has none, and ends at the person's next turn: the first later
+prompt that was queued, or the first later prompt delivered after an idle marker, including a prompt steered into a
+wake-up. A wake-up does not end the turn, so what it spends counts in the earlier prompt's figure, and so does a prompt
+steered into the running turn, which joins it. A subagent's spend counts until the next turn's prompt was delivered. An
+unknown session is `SessionNotFoundError`, and a message the session does not hold as a user prompt is
+`MessageNotFoundError`. It reads stored rows only (`server/test/session-turn-usage.test.ts`: "turn usage counts
+subagent, title, compaction and side-query spend", "turn usage steps count logical steps", "turn usage reports its
+tokens by kind, and the counted tokens are the sum of the kinds maxTokens counts", "an earlier turn's figure ends at the
+next turn: a prompt after the idle marker", "... a queued prompt with no idle marker", "... a prompt steered into a
+wake-up", "... a prompt steered into the running turn", "... a prompt steered into the running turn after an ended
+turn", "an earlier turn's figure ends at the next turn for subagents and unrecorded responses", "a read right after the
+terminal event includes the last step" and "turn usage refuses an unknown session and an unknown message").
+
+**Affects:** SDK and HTTP callers that want a run's figures.
+
+**What to do:** Nothing.
+
 ## Agent loop
 
 Changes to how a turn runs: what a response may call, and how its failures are told apart.
@@ -5422,7 +5486,8 @@ gains `subtype` (`success`, `error_max_steps`, `error_max_cost`, `error_max_toke
 ends, so a subagent's spend is not in it; a response that failed part way adds its spend but is not a step) and
 `truncated` (the last step stopped at the output limit, even when a limit then ended the run, which also prints a
 warning). `orb -p` has no `usage`: its result carries the flat `steps`, `cost` and `tokens` described in the note on its
-output envelope, which count failed steps and subagents' steps, so `steps` can exceed what `--max-steps` counted. With `--format json` and `stream-json` every `error` line of a printed run carries the same
+output envelope, which count failed steps and subagents' steps, so `steps` can exceed what `--max-steps` counted (no
+longer: see "Run results report what the turn's limits counted"). With `--format json` and `stream-json` every `error` line of a printed run carries the same
 `subtype`. A `--max-cost` that the model's missing price cannot check fails the run with the session error type
 `limit.cost-unknown`, subtype `error`, instead of running without a bound; it is a refusal, so over ACP it fails the
 turn rather than stopping with `max_turn_requests` (no longer: a model with no price is now priced, see "A model with no
@@ -6074,6 +6139,78 @@ first step retries" and "a subagent's turn starts no title (...)").
 
 **Affects:** people who run with `--max-cost`, `--max-tokens` or `--max-steps`, including wake-ups that find the limit
 already spent.
+
+**What to do:** Nothing.
+
+### Run results report what the turn's limits counted
+
+The `steps`, `cost` and `tokens` of a result line (`orb -p` with `json` or `stream-json`, `orb run --format result`
+under `usage`, and each result of a stream-json input run) used to be the client's own sums: `orb -p` added every step
+event of the run's sessions, subagents included, and `orb run --format result` added the root session's own responses
+only. They are now read from the server's turn usage route once the turn has ended, so `steps` are the main session's
+steps, as `--max-steps` counts them (a subagent's are not, and a run that started a subagent now reports fewer), and
+`cost` is what `--max-cost` counted, the subagents', title, compaction and side-query spend included
+(`cli/test/limits.test.ts`, "max_steps after 2 calls" and "the result cost equals what the limit counted";
+`cli/test/print-output.test.ts`, "the steps of a subagent are not the run's, and its tokens are";
+`cli/test/run/noninteractive.test.ts`, "the result reports the turn usage the server counted for its prompt, not the
+events' sums"). `tokens` are the same spend by kind. The shared cost limit of a stream-json input run counts the same
+figure, so a subagent's spend now uses up the budget of later messages, and a period with none of the run's messages
+(a wake-up after a background task) reports what it added to the turn before it (`cli/test/run/stream-limits.test.ts`,
+"the shared cost limit counts subagent spend" and "a wake-up's result reports what it added to the turn before it").
+A server that cannot report the figure (one from before the route, a refusal, an answer that cannot be read, or no
+answer in time) fails a run that prints a result line with one error and exit 1, and ends a stream-json input run,
+instead of printing figures of the client's own (`cli/test/limits.test.ts`, "an older server's 404 on turn usage prints a
+JSON error, exit 1"; `cli/test/run/noninteractive.test.ts`, "a turn usage read that meets ... fails the run";
+`cli/test/run/stream-limits.test.ts`, "a turn usage read that fails ends the run"). In a stream-json input run, an
+earlier turn that a revert changed since its result costs only itself: a turn whose prompt was reverted adds nothing,
+is no longer read and does not stop the run (a refusal of the period's own prompt still does), and a turn whose
+responses were reverted adds nothing instead of taking spend off the next result and the shared budget
+(`cli/test/run/stream-limits.test.ts`, "a reverted prompt costs only itself: ..." and "a turn a revert changed after its
+result costs only itself: ..."). A runner's notice (an output-limit, fallback or restart notice) that a reconnect finds in the gap
+opens no period of its own, as on the live stream ("a runner's notice in a reconnect gap opens no period"). A run that prints no figure reads
+nothing, so such a server does not fail it: `orb run --format json` and `stream-json`, the text format, and `orb -p
+--json-schema` with text output (`cli/test/limits.test.ts`, "a run that prints no figure does not read turn usage, and an
+older server does not fail it"). The `--max-steps` help now says what it
+counts.
+
+**Affects:** scripts that read `steps`, `cost` or `tokens` from `orb run` or `orb -p` results, and runs against a
+server older than the client.
+
+**What to do:** Update the server with the client. Read a subagent's own steps from its session if you need them.
+
+### `--fallback-model` must differ from `--model`, takes `default`, and `--max-budget-usd` is `--max-cost`
+
+`orb run` and `orb -p` now refuse a `--fallback-model` that names the model of `--model` (another variant of it
+included), with exit 1 and nothing sent, since switching to the model that is overloaded helps nothing. `--fallback-model
+default` names the configured default model, and is refused when none is configured. `--max-budget-usd` is accepted as
+another name for `--max-cost` (`cli/test/limits.test.ts`, "--fallback-model equal to --model is refused",
+"--fallback-model default names the default model" and "--max-budget-usd is --max-cost"; `cli/test/run/fallback-flag.test.ts`).
+
+**Affects:** scripts that pass the same model to both flags, which used to run.
+
+**What to do:** Pass a different fallback model, or leave the flag out.
+
+### A client's synthetic message cannot continue or replace a response
+
+A synthetic message that a client admits (through the synthetic route, with a delivery) and whose metadata names an
+`output-escalation` notice and the response it `replaces` used to take that response out of the next request, and a fork
+remapped it to the copied response, as for the runner's own escalation notice. Only the runner's notices, which carry no
+delivery, do that now: the client's message is sent as written and the response stays (`server/test/session-turn-usage.test.ts`,
+"a delivered output-limit notice does not continue a cut-off: the next request keeps the response it names (steer)",
+"... (queue)" and "... a fork keeps the response a client's notice names"). Such a message never continued a cut-off
+response in the step count either ("a delivered output-limit notice does not continue a cut-off (steer, output-limit)"
+and its three other cells). The clients read it the same way. `orb run` and `orb -p` keep the response's text in the
+answer and the result, and print no `notice` line that names it as replaced; a description on the message prints as that
+of any other synthetic message with a `notice` (`cli/test/limits.test.ts`, "a client's output-escalation message does not
+drop the response it names"). The terminal UI no longer labels the response's step "retried", and a client's
+`output-limit` message no longer holds back the step's "truncated" label (`tui/test/cli/tui/assistant-footer-delivery.test.tsx`).
+An editor that reopens the session over ACP (`session/load`) and the VS Code history keep the reply that a client's
+message names, and VS Code no longer carries a cut-off reply's text across a client's message into the reply after it
+(`cli/test/acp/replay.test.ts`, "only a notice names a replaced attempt: a synthetic with ...";
+`vscode/test/recovery.test.ts`, "opening a session after ... draws what the model reads").
+
+**Affects:** SDK and HTTP callers that admit synthetic messages with `notice` metadata, and people who open such a
+session in an ACP editor or VS Code.
 
 **What to do:** Nothing.
 

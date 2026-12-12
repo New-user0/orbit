@@ -1,7 +1,7 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
-import { Effect, Layer, Schema, Context, Stream } from "effect"
+import { DateTime, Effect, Layer, Schema, Context, Stream } from "effect"
 import { LLMClient } from "@orbit/ai"
 import { ListAnchor } from "@orbit/schema/session"
 import { and, desc, eq, gt, gte, sql } from "drizzle-orm"
@@ -250,6 +250,15 @@ export interface Interface {
   readonly contextUsage: (
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<SessionContextUsage.Info, Effect.Error<ReturnType<typeof SessionContextUsage.analyze>>>
+  /**
+   * What the turn a user prompt of the Session began has spent, as its limits count it: counted from the prompt that set
+   * the turn's limits, or from the prompt itself when the turn has none (`SessionTurn.usage`), up to the prompt that
+   * began the person's next turn (`SessionTurn.next`). A wake-up after the turn continues it, so its spend is the turn's.
+   */
+  readonly turnUsage: (input: {
+    sessionID: SessionSchema.ID
+    messageID: SessionMessage.ID
+  }) => Effect.Effect<SessionTurn.Spent, NotFoundError | MessageNotFoundError | MessageDecodeError>
   /** What the session and its subagents have cost, by model, from the stored rows alone. */
   readonly cost: (
     sessionID: SessionSchema.ID,
@@ -580,6 +589,31 @@ const layer = Layer.effect(
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
         ),
+      turnUsage: Effect.fn("Session.turnUsage")(function* (input) {
+        yield* result.get(input.sessionID)
+        const prompt = yield* db
+          .select({ seq: SessionMessageTable.seq, time: SessionMessageTable.time_created })
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.id, input.messageID),
+              eq(SessionMessageTable.type, "user"),
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        if (!prompt) return yield* new MessageNotFoundError({ sessionID: input.sessionID, messageID: input.messageID })
+        // The turn as it stood just after the prompt: a limit counts from the prompt that set it.
+        const turn = yield* SessionTurn.current(db, input.sessionID, { seq: prompt.seq + 1 })
+        // A later turn's spend is not this one's, however late the figure is read.
+        const until = yield* SessionTurn.next(db, input.sessionID, prompt.seq)
+        const spent = yield* SessionTurn.usage(db, input.sessionID, {
+          ...(turn.options ?? { seq: prompt.seq, time: DateTime.makeUnsafe(prompt.time) }),
+          until,
+        })
+        return { steps: spent.steps, cost: spent.cost, counted: spent.tokens, breakdown: spent.breakdown }
+      }),
       cost: (sessionID) => SessionCost.summary(sessionID).pipe(Effect.provideService(Database.Service, database)),
       command: Effect.fn("Session.command")(function* (input) {
         const session = yield* result.get(input.sessionID)

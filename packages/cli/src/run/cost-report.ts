@@ -2,7 +2,7 @@ import type { ModelInfo } from "@orbit/client"
 import type { OrbitClient } from "@orbit/client/promise"
 import { SessionCost } from "@orbit/schema/session-cost"
 import { jsonLine, plain } from "@orbit/flow/plain"
-import { costSummary, lineChanges, money, NO_USAGE, price, usageLine } from "@orbit/tui/util/cost"
+import { costSummary, countedLine, lineChanges, money, NO_USAGE, price, usageLine } from "@orbit/tui/util/cost"
 import { Locale } from "@orbit/tui/util/locale"
 import { errorMessage } from "../util/error"
 import { UI } from "./ui"
@@ -21,12 +21,13 @@ export function costText(info: SessionCost.Info, models?: ReadonlyArray<ModelInf
   const span = (value: number | undefined) => (value === undefined ? "-" : Locale.duration(value))
   const usage = summary.models.map(
     (row) =>
-      `  ${plain(row.providerID)}/${plain(row.modelID)} (${price(row.cost, row.unpriced > 0)}): ${usageLine(row.tokens)}`,
+      `  ${plain(row.providerID)}/${plain(row.modelID)} (${price(row.cost, row.unpriced > 0, row.estimated)}): ${usageLine(row.tokens)}`,
   )
   const row = (label: string, value: string) => `${label.padEnd(16)} ${value}`
   return [
-    row("Spent:", price(summary.cost, summary.partial)),
+    row("Spent:", price(summary.cost, summary.partial, summary.estimated)),
     ...(summary.subagents === undefined ? [] : [row("Subagents:", `${money(summary.subagents)} (included above)`)]),
+    row("Counted tokens:", countedLine(summary.counted)),
     row("Model time:", span(summary.api)),
     row("Elapsed:", span(summary.wall)),
     ...(summary.lines === undefined ? [] : [row("Lines changed:", lineChanges(summary.lines))]),

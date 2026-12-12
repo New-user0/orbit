@@ -444,11 +444,18 @@ describe("acp session replay of a replaced attempt", () => {
   // hides nothing, and neither does a prompt whose metadata copies that notice. Mutations: take the notice from any
   // message, and the prompt hides the reply it names; take `replaces` from any synthetic, and the control rows lose the
   // draft.
+  // FU-M4-201, the runner-notice delivery rule: a client can POST a synthetic message whose metadata copies that notice,
+  // and it reaches history steered or queued, with a delivery. The model still reads the reply it names, so the replay
+  // shows it too: only the runner's notice, recorded with no delivery, replaces anything. Mutation: drop the delivery
+  // check in the replay, and the steer and queue rows lose the draft.
+  const escalation = { notice: "output-escalation", replaces: "msg_draft" }
   test.each([
-    ["an output-escalation notice", { notice: "output-escalation", replaces: "msg_draft" }, "keptwhole"],
-    ["a notice of another kind", { notice: "fallback", replaces: "msg_draft" }, "keptdraftwhole"],
-    ["no notice", { replaces: "msg_draft" }, "keptdraftwhole"],
-  ])("only a notice names a replaced attempt: a synthetic with %s", async (_name, metadata, shown) => {
+    ["an output-escalation notice", escalation, undefined, "keptwhole"],
+    ["a notice of another kind", { notice: "fallback", replaces: "msg_draft" }, undefined, "keptdraftwhole"],
+    ["no notice", { replaces: "msg_draft" }, undefined, "keptdraftwhole"],
+    ["a client's steered output-escalation notice", escalation, "steer", "keptdraftwhole"],
+    ["a client's queued output-escalation notice", escalation, "queue", "keptdraftwhole"],
+  ] as const)("only a notice names a replaced attempt: a synthetic with %s", async (_, metadata, delivery, shown) => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_named", makeSession("ses_named"))
     acp.server.messages.set("ses_named", [
@@ -461,7 +468,7 @@ describe("acp session replay of a replaced attempt", () => {
       },
       assistantMessage("msg_kept", { content: [{ type: "text", text: "kept" }] }),
       assistantMessage("msg_draft", { content: [{ type: "text", text: "draft" }] }),
-      { id: "msg_notice", type: "synthetic", text: "", time: { created: 3 }, metadata },
+      { id: "msg_notice", type: "synthetic", text: "", time: { created: 3 }, metadata, ...(delivery && { delivery }) },
       assistantMessage("msg_whole", { content: [{ type: "text", text: "whole" }] }),
     ])
     await acp.initialize()

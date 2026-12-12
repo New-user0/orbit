@@ -118,6 +118,31 @@ test("the dialog shows the whole session's rows, not the loaded page", async () 
   expect(frame).not.toContain("Subagents")
 })
 
+// clients-ux-26 p3, coordinator decision of 12 Dec (tokens counted and breakdown): beside the per-model breakdown,
+// which keeps the tokens read from the cache, the dialog draws the session's counted tokens, labelled as what
+// --max-tokens counts. Two models: 300 + 200 + 50 + 40 and 100 + 50 + 0 + 10 counted tokens, with 5,000 and 2,000 read
+// from the cache. Mutations: drop the row (no label), count cache reads in it (7.8K), count one model only (590 or 160).
+test("the dialog shows the counted tokens beside the breakdown, labelled as what the token limit counts", async () => {
+  const answer = info({
+    cost: 0.2,
+    own: 0.2,
+    rows: [
+      row("first", { cost: 0.1, tokens: { input: 300, output: 200, reasoning: 50, cache: { read: 5_000, write: 40 } } }),
+      row("second", { cost: 0.1, tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 2_000, write: 10 } } }),
+    ],
+  })
+  const { setup, frame } = await open({
+    answer: () => json({ data: answer }),
+    models: [priced("first"), priced("second")],
+  })
+  await using _ = setup
+  const line = frame.split("\n").find((text) => text.includes("Counted tokens"))
+  expect(line?.replace(/\s+/g, " ").trim()).toBe("Counted tokens 750 (what --max-tokens counts)")
+  // The breakdown still shows the cache reads the counted figure leaves out.
+  expect(flat(frame)).toContain("from cache 5.0K")
+  expect(flat(frame)).toContain("from cache 2.0K")
+})
+
 // PT2: the reference prints cents above $0.50 and four decimals below; a price that is not known reads unknown, never
 // $0 (FU-M2-027); the subagent split stays; names from the catalog and the records are escaped (class 9).
 test("money follows the reference's decimals, unknown prices read unknown, and names are escaped", async () => {
@@ -387,4 +412,73 @@ test("a session that is not loaded draws the cost without a catalog", async () =
   await using _ = setup
   expect(flat(frame)).toContain("Spent")
   expect(flat(frame)).toContain("$1.50")
+})
+
+// clients-ux-26 part 3 (D2, FU-M2-110): a model with no price in the catalog is priced at the default model's rate, or at
+// the fixed tier, so its recorded cost is above $0 and is an estimate. The dialog says so; a priced model's figure
+// carries no such note (the control). Mutation: drop the note.
+test("cost is marked estimated for an unpriced model", async () => {
+  const unpriced = await open({
+    answer: () => json({ data: info({ cost: 0.0005, own: 0.0005, rows: [row("local", { cost: 0.0005 })] }) }),
+    models: [model("local")],
+  })
+  await using _unpriced = unpriced.setup
+  // The total and the model's own row both say so. Mutations: leave the note off the total, or off the row.
+  expect(unpriced.frame.split("\n").find((line) => line.includes("Spent"))).toMatch(/\$0\.0005 \(estimated\)/)
+  expect(unpriced.frame.split("\n").find((line) => line.includes("local ·"))).toMatch(/\$0\.0005 \(estimated\)/)
+
+  // A priced model next to it: the total is still partly an estimate, and the priced model's row is not marked.
+  const mixed = await open({
+    answer: () =>
+      json({
+        data: info({ cost: 0.5005, own: 0.5005, rows: [row("big", { cost: 0.5 }), row("local", { cost: 0.0005 })] }),
+      }),
+    models: [priced("big"), model("local")],
+  })
+  await using _mixed = mixed.setup
+  expect(flat(mixed.frame)).toMatch(/estimated/i)
+  expect(mixed.frame.split("\n").find((line) => line.includes("big"))).not.toMatch(/estimated/i)
+
+  // Control: every model priced, no note.
+  const pricedOnly = await open({
+    answer: () => json({ data: info({ cost: 0.5, own: 0.5, rows: [row("big", { cost: 0.5 })] }) }),
+    models: [priced("big")],
+  })
+  await using _priced = pricedOnly.setup
+  expect(flat(pricedOnly.frame)).toMatch(/Spent \$0\.5000/)
+  expect(flat(pricedOnly.frame)).not.toMatch(/estimated/i)
+})
+
+// Class 7 (an unknown price is not a known one): a counted model the catalog does not list (removed from config, or
+// listed only in another project's) was priced at the default model's rate or a fixed one, so its cost is an estimate
+// too; and with no catalog read (a session that is not loaded) the dialog cannot tell, so it says the cost may be one,
+// as `orb stats` does. Controls: the priced model beside it carries no note, and a model that spent nothing has none.
+// Mutations: count only a model listed without a price; read no catalog as no estimate.
+test("cost is marked estimated for a model the catalog does not list, and may be without a catalog", async () => {
+  const unlisted = await open({
+    answer: () =>
+      json({
+        data: info({
+          cost: 0.5005,
+          own: 0.5005,
+          rows: [row("big", { cost: 0.5 }), row("gone", { cost: 0.0005 }), row("idle", { zero: 1 })],
+        }),
+      }),
+    models: [priced("big")],
+  })
+  await using _unlisted = unlisted.setup
+  const line = (frame: string, text: string) => frame.split("\n").find((drawn) => drawn.includes(text))
+  expect(line(unlisted.frame, "Spent")).toMatch(/\$0\.50 \(estimated\)/)
+  expect(line(unlisted.frame, "gone ·")).toMatch(/\$0\.0005 \(estimated\)/)
+  expect(line(unlisted.frame, "big")).not.toMatch(/estimated/i)
+  expect(line(unlisted.frame, "idle ·")).not.toMatch(/estimated/i)
+
+  const uncatalogued = await open({
+    answer: () => json({ data: info({ cost: 1.5, own: 1.5, rows: [row("m", { cost: 1.5 })] }) }),
+    models: [priced("m")],
+    loaded: false,
+  })
+  await using _uncatalogued = uncatalogued.setup
+  expect(line(uncatalogued.frame, "Spent")).toMatch(/\$1\.50 \(may be estimated\)/)
+  expect(line(uncatalogued.frame, "m ·")).toMatch(/\$1\.50 \(may be estimated\)/)
 })
