@@ -3005,7 +3005,8 @@ run `orb service restart`.
 The Runs view itself asks nothing and starts no connection. Until the chat connects it lists the folder of the file in
 view through `orb flow ls`, as before, and follows you to another folder. Once the chat has connected, it lists no runs
 in a folder that is not trusted and says why in the view, and it does the same when the service cannot say whether the
-folder is trusted or `orb` does not start. It lists again by itself when the folder is trusted or the chat connects.
+folder is trusted or `orb` does not start. It lists again by itself when the folder is trusted, the chat connects or you
+add, remove or reorder the workspace's folders.
 With one folder nothing changes but the trust question.
 
 `orbit.notifications` now counts only in your user settings: a workspace's `.vscode/settings.json` can no longer turn

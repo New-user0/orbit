@@ -514,6 +514,9 @@ class Chat implements vscode.WebviewViewProvider {
         this.listed = undefined
         this.folderChanged.fire()
       }),
+      // The workspace's roots decide the folder the views list before the chat connects (the first root when no file is
+      // in view), and whether another root shares its name, which decides how the views name it.
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.folderChanged.fire()),
       // The file chip's default follows the setting without waiting for the next editor change.
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("orbit.context.includeOpenFile"))

@@ -32,6 +32,8 @@ const documents: Array<{ uri: Uri }> = []
 const switched: Array<(editor: unknown) => void> = []
 // The extension's listeners for a change of the person's settings.
 const configured: Array<(event: { affectsConfiguration(key: string): boolean }) => void> = []
+// The extension's listeners for a change of the workspace's roots.
+const rooted: Array<() => void> = []
 const commands = new Map<string, (...args: unknown[]) => unknown>()
 const executed: unknown[][] = []
 const providers = new Map<string, unknown>()
@@ -142,6 +144,10 @@ const vscode = stub({
       return stub()
     },
     workspaceFolders,
+    onDidChangeWorkspaceFolders: (listener: (typeof rooted)[number]) => {
+      rooted.push(listener)
+      return stub()
+    },
     getWorkspaceFolder: (uri: Uri) =>
       workspaceFolders.find((folder) => uri.fsPath.startsWith(folder.uri.fsPath + path.sep)),
     // The person's own `orbit.executable` names the stand-in `orb`; every other setting is off, the IDE bridge too.
@@ -155,8 +161,9 @@ const vscode = stub({
 
 // The stand-in service: it answers the folder's trust, as the server names it, takes a grant, and answers the config the
 // menu reads; it knows no other route. Every trust read is written down with the folder it asked about. An `old` service
-// is older than workspace trust: it has no trust route.
-const service = { trusted: true, broken: false, old: false }
+// is older than workspace trust: it has no trust route. A `delay` holds the answer to a trust read after the read is
+// written down, as a loaded machine does.
+const service = { trusted: true, broken: false, old: false, delay: 0 }
 const reads: string[] = []
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -166,10 +173,12 @@ const server = Bun.serve({
     if (url.pathname === "/api/location/trust" && request.method === "GET") {
       const directory = url.searchParams.get("location[directory]") ?? ""
       reads.push(directory)
-      // A service that cannot answer the read says nothing about trust.
-      if (service.broken) return new Response("broken", { status: 500 })
-      if (service.old) return new Response("Not Found", { status: 404 })
-      return Response.json({ directory, trusted: service.trusted, persistent: true, withheld: [] })
+      return Bun.sleep(service.delay).then(() => {
+        // A service that cannot answer the read says nothing about trust.
+        if (service.broken) return new Response("broken", { status: 500 })
+        if (service.old) return new Response("Not Found", { status: 404 })
+        return Response.json({ directory, trusted: service.trusted, persistent: true, withheld: [] })
+      })
     }
     if (url.pathname === "/api/location/trust" && request.method === "POST")
       return request.json().then((body: { trust: boolean }) => {
@@ -207,6 +216,7 @@ beforeAll(async () => {
 beforeEach(() => {
   service.broken = false
   service.old = false
+  service.delay = 0
   answer.trust = false
 })
 
@@ -236,7 +246,27 @@ async function connect() {
   await disconnect()
   const painted = executed.length
   await chat().connect()
-  await until(() => executed.slice(painted).some((call) => call[0] === "setContext" && call[1] === "orbit.untrusted"))
+  await until(() => trustPainted(painted))
+}
+
+// The window painted a trust answer after the `from`th command the extension ran. `Chat.trusting` paints after it decides
+// whether the views list again, so once this holds that decision has been made.
+const trustPainted = (from: number) =>
+  executed.slice(from).some((call) => call[0] === "setContext" && call[1] === "orbit.untrusted")
+
+// The controller reads trust again, as after `server.connected` or `trust.updated`, and the test waits for the answer to
+// reach the window, not only for the read to reach the service.
+async function reread(controller: Controller) {
+  const painted = executed.length
+  controller.schedule()
+  await until(() => trustPainted(painted))
+  expect(trustPainted(painted)).toBe(true)
+}
+
+// The workspace's roots change, as VS Code reports when one is added, removed or moved.
+function reroot(roots: ReadonlyArray<string>) {
+  workspace(roots)
+  for (const listener of rooted) listener()
 }
 
 // The chat as it is before its first prompt: not connected.
@@ -698,7 +728,8 @@ test("the Runs view stops saying orb did not start once the chat connects, thoug
 // views are drawn again without a manual refresh or a write to the run store. They list A with no message, and a read
 // with the same answer after that does not draw them again.
 // Mutation: drop `this.unanswered` from `Chat.trusting`'s condition, or the marker from `Controller.workFolder`'s refusal,
-// and the views keep saying the server could not say.
+// and the views keep saying the server could not say; draw the views on every trust answer in `Chat.trusting`, and the
+// read with the same answer, held 150 ms by the service, draws them again.
 test("the Runs view lists again once the service answers after a failed trust read", async () => {
   service.trusted = true
   workspace([chatRoot, editorRoot])
@@ -728,16 +759,16 @@ test("the Runs view lists again once the service answers after a failed trust re
   ])
   await settled()
   const repaints = repaint.count
-  const read = reads.length
-  controller.schedule()
-  await until(() => reads.length > read)
+  service.delay = 150
+  await reread(controller)
   await settled()
   expect(repaint.count).toBe(repaints)
 }, 60_000)
 
 // Class 3, an action's refusal is a message, not what the views show: A is trusted and listed, then an action is refused
 // because the read failed, and the service answers again. The views showed nothing stale, so they are not drawn again.
-// Mutation: record an action's refusal as the views' state too, and the answer draws them again.
+// Mutation: record an action's refusal as the views' state too, or draw the views on every trust answer in
+// `Chat.trusting`, and the answer, held 150 ms by the service, draws them again.
 test("an action refused by a failed trust read does not draw the Runs view again", async () => {
   service.trusted = true
   workspace([chatRoot, editorRoot])
@@ -755,9 +786,8 @@ test("an action refused by a failed trust read does not draw the Runs view again
   const repaints = repaint.count
 
   service.broken = false
-  const read = reads.length
-  ;((await chat().controller) as Controller).schedule()
-  await until(() => reads.length > read)
+  service.delay = 150
+  await reread((await chat().controller) as Controller)
   await settled()
   expect(repaint.count).toBe(repaints)
 }, 60_000)
@@ -899,6 +929,103 @@ test("a listing before the chat connects starts nothing and follows the file in 
   expect(new Set(reads.slice(before.reads).map(same))).toEqual(new Set([same(chatRoot)]))
 }, 60_000)
 
+// Class 3, what is shown goes stale: the workspace's roots change. Before the chat connects, with no file in view, the
+// views list the first root, which an action connects in; after it connects, whether another root has the same name
+// decides how they name the chat's folder. Each change draws the views again, they list and name the new folder, and
+// the terminal opens in the folder they name.
+// Mutation: drop the subscription to `onDidChangeWorkspaceFolders` in `Chat`, and no row draws the views again.
+test("a change of the workspace's roots draws the Runs view again, naming the folder an action acts in", async () => {
+  service.trusted = true
+  const ours = path.join(temporary, "roots-ours", "app")
+  const theirs = path.join(temporary, "roots-theirs", "app")
+  for (const folder of [ours, theirs]) {
+    await fs.mkdir(folder, { recursive: true })
+    await Bun.write(path.join(folder, "a.ts"), "export const a = 1\n")
+  }
+  const rows: Array<{
+    row: string
+    connected: boolean
+    from: ReadonlyArray<string>
+    to: ReadonlyArray<string>
+    before: [string, string]
+    after: [string, string]
+  }> = [
+    {
+      row: "a root removed before the chat connects",
+      connected: false,
+      from: [chatRoot, editorRoot],
+      to: [editorRoot],
+      before: [chatRoot, path.basename(chatRoot)],
+      after: [editorRoot, path.basename(editorRoot)],
+    },
+    {
+      row: "the roots reordered before the chat connects",
+      connected: false,
+      from: [chatRoot, editorRoot],
+      to: [editorRoot, chatRoot],
+      before: [chatRoot, path.basename(chatRoot)],
+      after: [editorRoot, path.basename(editorRoot)],
+    },
+    {
+      row: "a root with the same name added after the chat connects",
+      connected: true,
+      from: [ours],
+      to: [ours, theirs],
+      before: [ours, "app"],
+      after: [ours, plain(ours)],
+    },
+    {
+      row: "the root with the same name removed after the chat connects",
+      connected: true,
+      from: [theirs, ours],
+      to: [ours],
+      before: [ours, plain(ours)],
+      after: [ours, "app"],
+    },
+  ]
+  for (const entry of rows) {
+    await disconnect()
+    workspace(entry.from)
+    documents.splice(0)
+    if (entry.connected) {
+      edit(path.join(ours, "a.ts"))
+      await connect()
+      documents.splice(0)
+    }
+    const listing = async () => {
+      const from = (await flows()).length
+      await runs("orbit.runs").getChildren()
+      return {
+        row: entry.row,
+        listed: (await flows()).slice(from).map((item) => same(item.cwd)),
+        description: same(shown("orbit.runs").description as string),
+      }
+    }
+    expect(await listing()).toEqual({
+      row: entry.row,
+      listed: [same(entry.before[0])],
+      description: same(entry.before[1]),
+    })
+    await settled()
+    const repaints = repaint.count
+
+    reroot(entry.to)
+    await until(() => repaint.count > repaints)
+    expect({ row: entry.row, drawn: repaint.count > repaints }).toEqual({ row: entry.row, drawn: true })
+    expect(await listing()).toEqual({
+      row: entry.row,
+      listed: [same(entry.after[0])],
+      description: same(entry.after[1]),
+    })
+    const terminal = terminals.length
+    await command("orbit.openTerminal")
+    expect({ row: entry.row, opened: terminals.slice(terminal).map((item) => same(item.cwd)) }).toEqual({
+      row: entry.row,
+      opened: [same(entry.after[0])],
+    })
+  }
+}, 120_000)
+
 // Class 3, display: two roots have the same name, `app`. The views name the chat's by its whole path, so it cannot be
 // taken for the other one.
 // Mutation: name the folder by its last part alone, and both roots read `app`.
@@ -981,7 +1108,7 @@ test("a refusal for a folder the service cannot answer for writes out the folder
   const ours = path.join(temporary, "rtl-refusal", `app${override}txt.exe`)
   await fs.mkdir(ours, { recursive: true })
   await Bun.write(path.join(ours, "a.ts"), "export const a = 1\n")
-  const rows: Array<[keyof typeof service, string]> = [
+  const rows: Array<["broken" | "old", string]> = [
     ["broken", `could not say whether ${plain(ours)} is trusted`],
     ["old", `older than workspace trust and cannot say whether ${plain(ours)} is trusted`],
   ]
