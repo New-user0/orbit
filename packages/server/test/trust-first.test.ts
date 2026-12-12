@@ -2,12 +2,17 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { $ } from "bun"
 import { expect, setDefaultTimeout } from "bun:test"
-import { Effect } from "effect"
+import { Deferred, Effect, Layer, Option, type Tracer } from "effect"
 import { CompatNames } from "../../compat/src/names"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { Bus } from "@orbit/core/bus"
+import { KV } from "@orbit/core/kv"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { Session } from "@orbit/schema/session"
+import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { startServer } from "./fixture/server"
 import { runProgram } from "../../core/test/fixture/run-program"
@@ -972,3 +977,173 @@ it.live("a plugin of a trusted folder starts no session work in a folder that is
   }),
   SERVER_STALL_LIMIT,
 )
+
+// sweep-m6-b-trust-2 T4 (§2a "Creating a session"): one order for every create. A Location that is not absolute is a
+// 400 before anything is decided; then the folder's trust, so an untrusted folder answers 403 whatever mode it asks for;
+// then the mode (clients-ux-18's error); then the directories (clients-ux-3-p2's 400). Nothing is stored for any
+// refusal. Mutation: ask the mode before the gate, and the untrusted cell answers with the mode error.
+it.live("a session is created in one order: the Location, the folder's trust, the mode, then the directories", () =>
+  Effect.gen(function* () {
+    const folders = yield* layout
+    const server = yield* startServer(folders.config, untrusted)
+    yield* Effect.promise(async () => {
+      const create = (body: Record<string, unknown>) => request(server, "POST", "/api/session", { body })
+      const cells = [
+        ["relative Location", { location: { directory: path.join("relative", "repo") }, permission_mode: "auto" }],
+        ["untrusted folder, unavailable mode", { location: { directory: folders.repo }, permission_mode: "auto" }],
+        ["trusted folder, unavailable mode", { location: { directory: folders.repo }, permission_mode: "auto" }],
+        [
+          "trusted folder, bad directories",
+          { location: { directory: folders.repo }, directories: [path.join(folders.other, "missing")] },
+        ],
+      ] as const
+      const answers: Record<string, unknown> = {}
+      for (const [name, body] of cells) {
+        if (name === "trusted folder, unavailable mode") expect((await grant(server, folders.repo)).status).toBe(200)
+        const answer = await create(body)
+        answers[name] = { status: answer.status, _tag: answer.body?._tag }
+      }
+      expect(answers).toEqual({
+        "relative Location": { status: 400, _tag: "InvalidRequestError" },
+        "untrusted folder, unavailable mode": { status: 403, _tag: "UntrustedFolderError" },
+        "trusted folder, unavailable mode": { status: 400, _tag: "PermissionModeUnavailableError" },
+        "trusted folder, bad directories": { status: 400, _tag: "InvalidRequestError" },
+      })
+      const listed = await request(server, "GET", "/api/session", { directory: folders.repo })
+      expect(listed.body).toEqual(expect.objectContaining({ data: [] }))
+      // The control: the same folder, no mode and no directories, creates the session.
+      expect((await createSession(server, folders.repo)).status).toBe(200)
+    })
+  }),
+)
+
+// sweep-m6-b-trust-2 T9: a request whose own Location is trusted reaches a session whose folder is not. The session's
+// folder decides (class 3), and the refusal is the typed 403 that names that folder, with no model asked and nothing
+// admitted (class 13).
+it.live("a session's own folder decides its work, though the request names a trusted Location", () =>
+  Effect.gen(function* () {
+    const folders = yield* layout
+    const llm = yield* recordingModel
+    yield* Effect.promise(() =>
+      Bun.write(path.join(folders.config, "orbit.json"), JSON.stringify(modelConfig(llm.server.port))),
+    )
+    const server = yield* startServer(folders.config, untrusted)
+    yield* Effect.promise(async () => {
+      expect((await grant(server, folders.repo)).status).toBe(200)
+      expect((await grant(server, folders.other)).status).toBe(200)
+      const id = (await createSession(server, folders.other)).body?.data?.id
+      expect((await revoke(server, folders.other)).body).toMatchObject({ trusted: false })
+      const asked = llm.bodies.length
+
+      const rows = [
+        ["generate", `/api/session/${id}/generate`, { prompt: "hi" }],
+        ["prompt", `/api/session/${id}/prompt`, { text: "hi", resume: false }],
+      ] as const
+      for (const [name, route, body] of rows)
+        expect({ name, ...(await request(server, "POST", route, { directory: folders.repo, body })) }).toEqual({
+          name,
+          ...refusedFor(folders.other),
+        })
+      expect(llm.bodies.length).toBe(asked)
+      expect((await request(server, "GET", `/api/session/${id}/inbox`)).body).toEqual(
+        expect.objectContaining({ data: [] }),
+      )
+    })
+  }),
+  SERVER_STALL_LIMIT,
+)
+
+// sweep-m6-b-trust-2 T14 and T15, forced (§2a "Work on an existing session"): the core gate reads the folder's trust
+// when the operation runs and caches nothing. A wrapped trust store holds the gate's own status read, the one made
+// inside `SessionTrust.require`, on a Deferred; the route's check for its Location has already passed. In T14 a revoke
+// lands while the read is held, so the released read sees it and the prompt is refused with nothing admitted. T15, the
+// control, releases the read before the revoke, and the prompt is admitted once. Mutation: read the status before the
+// hold (a cached read), and T14 admits.
+const heldGate = () => {
+  const hold = {
+    armed: false,
+    reached: Deferred.makeUnsafe<void>(),
+    release: Deferred.makeUnsafe<void>(),
+  }
+  // Whether this read is the gate's: a span named `SessionTrust.require` (or `requireAt`) encloses it.
+  const inGate = Effect.currentSpan.pipe(
+    Effect.map((span) => {
+      let current: Tracer.AnySpan | undefined = span
+      while (current?._tag === "Span") {
+        if (current.name.startsWith("SessionTrust.require")) return true
+        current = Option.getOrUndefined(current.parent)
+      }
+      return false
+    }),
+    Effect.orElseSucceed(() => false),
+  )
+  const node = makeGlobalNode({
+    service: WorkspaceTrust.Service,
+    layer: Layer.effect(
+      WorkspaceTrust.Service,
+      Effect.map(WorkspaceTrust.Service, (inner) =>
+        WorkspaceTrust.Service.of({
+          ...inner,
+          status: (root) =>
+            Effect.gen(function* () {
+              if (hold.armed && (yield* inGate)) {
+                hold.armed = false
+                yield* Deferred.succeed(hold.reached, undefined)
+                yield* Deferred.await(hold.release)
+              }
+              return yield* inner.status(root)
+            }),
+        }),
+      ),
+    ).pipe(Layer.provide(WorkspaceTrust.layer({ implicit: false }))),
+    deps: [KV.node, Bus.node, FSUtil.node, Global.node],
+  })
+  return { hold, node }
+}
+
+for (const order of ["revoke while the gate's read is held", "release before the revoke (control)"] as const)
+  it.live(`a prompt is decided by the folder's trust when the gate reads it: ${order}`, () =>
+    Effect.gen(function* () {
+      const folders = yield* layout
+      const gate = heldGate()
+      const handler = yield* ServerFetch.make(
+        {
+          app: { version: "test-version" },
+          database: { path: ":memory:" },
+          config: { directory: folders.config },
+          managed: { directory: path.join(folders.config, "managed-missing") },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+          trust: { implicit: false },
+        },
+        { overrides: [WorkspaceTrust.node.replace(gate.node)] },
+      )
+      const server: Server = { base: "http://orbit.local", headers: {}, fetch: handler }
+      const reached = Effect.runPromise(Deferred.await(gate.hold.reached)).then(() => "the gate's read" as const)
+      const release = () => Effect.runPromise(Deferred.succeed(gate.hold.release, undefined))
+      yield* Effect.promise(async () => {
+        expect((await grant(server, folders.repo)).status).toBe(200)
+        const id = (await createSession(server, folders.repo)).body?.data?.id
+        gate.hold.armed = true
+        const prompted = request(server, "POST", `/api/session/${id}/prompt`, { body: { text: "hi", resume: false } })
+        // The gate's read is held now; an answer first means the prompt was decided without the gate reading.
+        expect(await Promise.race([reached, prompted.then(() => "an answer" as const)])).toBe("the gate's read")
+        if (order === "revoke while the gate's read is held") {
+          expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+          await release()
+          expect(await prompted).toEqual(refusedFor(folders.repo))
+          expect((await request(server, "GET", `/api/session/${id}/inbox`)).body).toEqual(
+            expect.objectContaining({ data: [] }),
+          )
+          return
+        }
+        await release()
+        expect((await prompted).status).toBe(200)
+        expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+        const inbox = (await request(server, "GET", `/api/session/${id}/inbox`)).body as unknown as {
+          readonly data: readonly unknown[]
+        }
+        expect(inbox.data).toHaveLength(1)
+      })
+    }),
+  )

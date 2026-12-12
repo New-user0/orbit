@@ -17505,7 +17505,15 @@ const trustStack = (trusted: boolean) =>
   Layer.merge(
     trustLLM,
     AppNodeBuilder.build(
-      LayerNode.group([Database.node, Bus.node, Session.node, SessionRecap.node, LocationServiceMap.node, Global.node]),
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        Session.node,
+        SessionRecap.node,
+        LocationServiceMap.node,
+        Global.node,
+        WorkspaceTrust.node,
+      ]),
       [
         Global.node.replace(tempGlobalLayer),
         offlineModels,
@@ -17613,6 +17621,69 @@ describe("clients-ux-26 part 2 untrusted config", () => {
           ])
           expect(requests.slice(0, 4).map((request) => request.generation?.maxTokens)).toEqual(Array(4).fill(folder.cap))
           expect(recapped?.text).toBe("Recap of the work")
+        }),
+      CORE_STALL_LIMIT,
+    )
+})
+
+// sweep-m6-b-trust-2 T3 (FU-M4-373, class 12, class 13): the subagent tool creates its child through core `Session`, so
+// a child started after the folder's trust ended meets the core gate. The model asks for the Agent tool; the folder is
+// revoked while that request is in flight, so the parent's turn is already running and the call comes after the revoke.
+// The call ends as a tool error naming the refusal, no child session is stored and no child request reaches the model;
+// the parent's turn goes on with the error. The control is the same turn in a folder never revoked: the child runs.
+// Mutation: drop `require(parent)` from `Session.create`, and the child is created.
+describe("sweep-m6-b-trust-2 subagent after a revoke", () => {
+  for (const revoked of [true, false])
+    testEffect(trustStack(false)).live(
+      `a subagent started after a revoke gets a typed tool error (${revoked ? "revoked mid-turn" : "never revoked, control"})`,
+      () =>
+        Effect.gen(function* () {
+          const trust = yield* WorkspaceTrust.Service
+          const sessions = yield* Session.Service
+          const llm = yield* TestLLM.Test
+          const tmp = yield* tmpdirScoped()
+          const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+          yield* trust.grant(directory, { persist: false, via: "test" })
+          const session = yield* sessions.create({
+            location: { directory },
+            title: "Delegating session",
+            agent: Agent.ID.make("build"),
+            model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
+          })
+          const brief = "Inspect the module"
+          // The child answers its brief; the parent calls the Agent tool once, then answers whatever the call returned.
+          yield* llm.serve((request) => {
+            if (userTexts(request).some((text) => text.includes(brief))) return TestLLM.text("Child done", "child-done")
+            if (JSON.stringify(request.messages).includes("call-agent")) return TestLLM.text("Parent done", "parent-done")
+            return TestLLM.tool("call-agent", "Agent", { agent: "general", description: "Child task", prompt: brief })
+          })
+          const gate = yield* llm.gate()
+          yield* sessions.prompt({ sessionID: session.id, text: "Delegate" })
+          yield* gate.started
+          if (revoked) yield* trust.revoke(directory)
+          yield* gate.release
+          // Bounded, so a child that waits in a folder no longer trusted fails the rows below rather than the runner.
+          yield* llm.wait(2)
+          yield* sessions.wait(session.id).pipe(Effect.timeoutOption("30 seconds"))
+
+          const children = (yield* sessions.list({ parentID: session.id })).data
+          const childRequests = (yield* llm.requests()).filter((request) =>
+            userTexts(request).some((text) => text.includes(brief)),
+          )
+          const call = (yield* sessions.messages({ sessionID: session.id }))
+            .flatMap((message) => (message.type === "assistant" ? message.content : []))
+            .find((part) => part.type === "tool" && part.id === "call-agent")
+          if (!revoked) {
+            expect(children).toHaveLength(1)
+            expect(childRequests.length).toBeGreaterThan(0)
+            return expect(call?.type === "tool" ? call.state.status : undefined).toBe("completed")
+          }
+          expect(children).toEqual([])
+          expect(childRequests).toEqual([])
+          expect(call?.type === "tool" ? call.state.status : undefined).toBe("error")
+          expect(call?.type === "tool" && call.state.status === "error" ? call.state.error.message : "").toContain(
+            "not trusted",
+          )
         }),
       CORE_STALL_LIMIT,
     )
