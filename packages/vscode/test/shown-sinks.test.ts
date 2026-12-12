@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
 import path from "node:path"
 import ts from "typescript"
+import { noticeText, shown, shownMessage } from "../src/notify"
 
 // Class 9, by construction (clients-ux-21 part 5, coordinator decision of 12 December after review round 6). Every
 // string the extension hands VS Code goes through one escape, `shown` (src/notify.ts), and `noticeText` and
@@ -25,6 +26,13 @@ import ts from "typescript"
 //   untyped    a call of a value typed `any`, which no type says is not VS Code's
 // Only the text VS Code does not show is left out, in `hidden`, each with its reason. The webview's own code
 // (src/webview) runs in the page and draws only what the posts give it, through `textContent`.
+//
+// In `src/ui.ts` itself (coordinator addendum of 12 December, after review round 8) the `whole` rule fails on a value
+// whose type is not one ui.ts built (a caller's object, a generic value, `any`) that is handed to a function ui.ts does
+// not declare (VS Code's above all), spread, asserted to a type ui.ts would build, or assigned or answered where its
+// type becomes one. Such an object carries every property it has beyond its type, and VS Code reads the ones it shows
+// (a quick pick item's `detail`, a terminal's `message`). So each function of ui.ts builds what VS Code gets, field by
+// field, and a run-time row checks every value a stand-in VS Code is handed.
 
 const root = path.join(import.meta.dir, "..").replaceAll("\\", "/")
 const ui = `${root}/src/ui.ts`
@@ -91,6 +99,9 @@ const uiHidden = new Set([
   "terminal(options).cwd",
   "terminal(options).env",
   "statusItem(command)",
+  // A quick pick button's icon, by a theme icon's ID.
+  "pick(items)[].buttons[].icon",
+  "pickMany(items)[].buttons[].icon",
   "reviewFiles(scheme)",
   "trees(ids)[]",
   "trees(source).item().id",
@@ -359,11 +370,14 @@ const rows: ReadonlyArray<{ name: string; source: string; found: ReadonlyArray<s
       "fail(noticeText(text))",
       'dialog(shown(text), shown(text, "lines"), { title: shown(a), isCloseAffordance: true })',
       "pick(items.map((i) => ({ label: shown(i.label), id: i.id })), { title: shown(text), placeHolder: shown(a) })",
+      'pick([{ label: shown(a), detail: shown(text), buttons: [{ icon: "gear", tooltip: shown(text) }] }], {})',
       "pickMany(items.map((i) => ({ label: shown(i.label), description: shown(a), id: i.id })), {})",
       'choose([shown("Yes"), shown("No")], { title: shown(text) })',
       'input({ title: shown(text), prompt: shown(a), validateInput: (typed) => (typed ? undefined : shown("Enter a value")) })',
+      "input({ value: shown(text) })",
       'document(shown(text, "lines"), "markdown")',
       "terminal({ name: shown(text), shellPath: program, cwd: a, env: { PWD: a } }).show()",
+      "terminal({ name: shown(text), shellPath: program, cwd: a, env: {}, message: shown(text) })",
       "line(outputChannel(shown(text)), shown(text))",
       'const made = statusItem(100, shown("Orbit"), "orbit.open")',
       "statusText(made, shown(text))",
@@ -493,6 +507,34 @@ const fixtures: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = 
   { file: "forge-require.ts", found: ["untyped:loaded.window.showWarningMessage"] },
 ]
 
+// Compiled files whose every line after a `@ts-expect-error` must fail the typecheck: review round 8's probe of the
+// properties VS Code shows that a function of ui.ts did not name (a quick pick item's `detail` and its button's
+// `tooltip`, a terminal's `message`, an input box's `value`). Each file compiles clean, which TypeScript allows only
+// while every directive in it holds an error, and the same file without its directives fails at each of those lines.
+const refused: ReadonlyArray<{ file: string; lines: number }> = [{ file: "probe-8-extra.ts", lines: 5 }]
+
+// The `whole` rule's rows: a file of its own, read as ui.ts is, and what the rule finds in it.
+const wholes: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = [
+  {
+    file: "whole.ts",
+    found: [
+      "whole:items",
+      "whole:options",
+      "whole:[...items]",
+      "whole:...items",
+      "whole:...one",
+      "whole:Promise.resolve(items)",
+      "whole:items",
+      "whole:pending",
+      "whole:one as vscode.QuickPickItem",
+      "whole:items",
+      "whole:items",
+      "whole:one",
+      "whole:entry",
+    ],
+  },
+]
+
 const program = build()
 const checker = program.getTypeChecker()
 
@@ -507,6 +549,14 @@ function build() {
   const virtual = new Map([
     ...rows.map((row, index) => [rowFile(index), prelude + row.source] as const),
     ...typecheck.map((row, index) => [typecheckFile(index), prelude + row.source] as const),
+    // Each directive written as a plain comment, so the lines keep their numbers.
+    ...refused.map(
+      (row) =>
+        [
+          strippedFile(row.file),
+          ts.sys.readFile(fixtureFile(row.file))!.replaceAll("@ts-expect-error", "expected error:"),
+        ] as const,
+    ),
   ])
   const host = ts.createCompilerHost(options)
   const read = host.getSourceFile
@@ -517,10 +567,18 @@ function build() {
   const exists = host.fileExists
   host.fileExists = (name) => virtual.has(name.replaceAll("\\", "/")) || exists(name)
   return ts.createProgram(
-    [...extensionFiles(config.fileNames), ...virtual.keys(), ...fixtures.map((fixture) => fixtureFile(fixture.file))],
+    [
+      ...extensionFiles(config.fileNames),
+      ...virtual.keys(),
+      ...[...fixtures, ...refused, ...wholes].map((fixture) => fixtureFile(fixture.file)),
+    ],
     options,
     host,
   )
+}
+
+function strippedFile(name: string) {
+  return fixtureFile(name).replace(/\.ts$/, ".stripped.ts")
 }
 
 function rowFile(index: number) {
@@ -1074,6 +1132,90 @@ function surface() {
   })
 }
 
+// whole (ui.ts): a value whose type is not one ui.ts built, handed where the properties it carries beyond its type
+// would go on: to a function the file does not declare (VS Code's, the library's), in a spread, through an assertion to
+// a type the file would build, or into a variable, a property or an answer of such a type.
+function whole(file: ts.SourceFile): string[] {
+  const found: string[] = []
+  const here = fileOf(file)
+  const loose = (node: ts.Expression) => !built(checker.getTypeAtLocation(node))
+  const note = (node: ts.Node) => found.push(`whole:${node.getText(file).replace(/\s+/g, " ")}`)
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const declaration = checker.getResolvedSignature(node)?.declaration
+      const own = declaration !== undefined && !ts.isJSDocSignature(declaration) && fileOf(declaration) === here
+      if (!own)
+        for (const argument of node.arguments ?? [])
+          if (loose(ts.isSpreadElement(argument) ? argument.expression : argument)) note(argument)
+    }
+    if (
+      (ts.isSpreadAssignment(node) || (ts.isSpreadElement(node) && ts.isArrayLiteralExpression(node.parent))) &&
+      loose(node.expression)
+    )
+      note(node)
+    if (
+      (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) &&
+      built(checker.getTypeFromTypeNode(node.type)) &&
+      loose(node.expression)
+    )
+      note(node)
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.type &&
+      node.initializer &&
+      built(checker.getTypeFromTypeNode(node.type)) &&
+      loose(node.initializer)
+    )
+      note(node.initializer)
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      built(checker.getTypeAtLocation(node.left)) &&
+      loose(node.right)
+    )
+      note(node.right)
+    if (ts.isReturnStatement(node) && node.expression) {
+      const container = ts.findAncestor(node.parent, ts.isFunctionLike)
+      const signature = container && checker.getSignatureFromDeclaration(container)
+      if (signature && built(signature.getReturnType()) && loose(node.expression)) note(node.expression)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return found
+}
+
+// Whether a value of this type carries only what it was built of: text and other values, a brand, a function, VS Code's
+// own objects (a tree's entries are VS Code's to hand back, not to show), and lists, promises, library objects and
+// object literals made of such values. A type of the extension's own, a generic one and `any` are a caller's.
+function built(type: ts.Type, seen = new Set<ts.Type>()): boolean {
+  if (seen.has(type)) return true
+  seen.add(type)
+  if (brandedHere(type)) return true
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Instantiable)) return false
+  if (type.isUnionOrIntersection()) return type.types.every((part) => built(part, seen))
+  if (!(type.flags & ts.TypeFlags.Object)) return true
+  if (checker.isArrayType(type) || checker.isTupleType(type))
+    return checker.getTypeArguments(type as ts.TypeReference).every((part) => built(part, seen))
+  if (type.getCallSignatures().length > 0) return true
+  const symbol = type.getSymbol()
+  const declarations = symbol?.declarations ?? []
+  // VS Code's own promise holds what it is given.
+  if (declarations.some(fromVscode) && symbol?.name === "Thenable")
+    return checker.getTypeArguments(type as ts.TypeReference).every((part) => built(part, seen))
+  if (declarations.some(fromVscode)) return true
+  if (declarations.some(fromLibrary)) {
+    const parts =
+      (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+        ? checker.getTypeArguments(type as ts.TypeReference)
+        : []
+    const index = type.getStringIndexType()
+    return parts.every((part) => built(part, seen)) && (index === undefined || built(index, seen))
+  }
+  if (!symbol || !(symbol.flags & ts.SymbolFlags.ObjectLiteral)) return false
+  return type.getProperties().every((property) => built(checker.getTypeOfSymbol(property), seen))
+}
+
 function diagnostics(file: string) {
   return program
     .getSemanticDiagnostics(program.getSourceFile(file)!)
@@ -1100,6 +1242,39 @@ test.each(fixtures)("the guard finds the probe file $file", (fixture) => {
   // Each is a file the extension's own typecheck compiles, so a shape that stops compiling is not read as found.
   expect(diagnostics(file)).toEqual([])
   expect(guard(program.getSourceFile(file)!)).toEqual([...fixture.found])
+})
+
+test.each(refused)("the typecheck refuses each shape of the probe file $file", (row) => {
+  // The file compiles clean only while each of its directives holds an error.
+  expect(diagnostics(fixtureFile(row.file))).toEqual([])
+  const source = program.getSourceFile(strippedFile(row.file))!
+  const failed = program.getSemanticDiagnostics(source).map((diagnostic) => ({
+    line: source.getLineAndCharacterOfPosition(diagnostic.start!).line,
+    said: ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
+  }))
+  const expected = source.text.split("\n").flatMap((text, line) => (text.includes("expected error:") ? [line + 1] : []))
+  expect(expected).toHaveLength(row.lines)
+  expect([...new Set(failed.map((item) => item.line))]).toEqual(expected)
+  // Each is refused for the brand: raw text is not a `Shown`.
+  for (const line of expected)
+    expect(
+      failed
+        .filter((item) => item.line === line)
+        .map((item) => item.said)
+        .join("\n"),
+    ).toMatch(/Shown/)
+})
+
+// Addendum mutation: spread the caller's item into the quick pick (`choice` answers `{ ...item, label: item.label, … }`),
+// or hand VS Code the caller's items or options again (`showQuickPick(items, options)`), and this row names it.
+test("ui.ts hands VS Code no object but those it builds", () => {
+  expect(whole(program.getSourceFile(ui)!)).toEqual([])
+})
+
+test.each(wholes)("the whole rule finds the shapes of $file", (row) => {
+  const file = fixtureFile(row.file)
+  expect(diagnostics(file)).toEqual([])
+  expect(whole(program.getSourceFile(file)!)).toEqual([...row.found])
 })
 
 // Decision mutation: export a raw-string overload from ui.ts (`export function warn(message: string)` before the
@@ -1153,4 +1328,180 @@ test("the guard finds every sink ui.ts wraps", () => {
       "write:tooltip",
     ].sort(),
   )
+})
+
+// Every value ui.ts hands VS Code, at run time (coordinator addendum of 12 December, after review round 8). Each function
+// of ui.ts is given written-out text where its type names a field, in objects made before the call that also carry, as
+// raw text, properties VS Code reads that the type does not name (a quick pick item's `iconPath`, `kind`, `picked` and
+// `alwaysShow`, a quick pick's `matchOnDetail`, an input box's `password`, a terminal's `color`, `iconPath` and
+// `hideFromUser`, a button's own key). A stand-in VS Code records every value it is called with or has written into
+// it, and every string in them must be one the escape leaves as it is. Mutations: spread the caller's item into the
+// quick pick, or hand VS Code the caller's items, options, buttons or terminal options as they are, and the raw text
+// reaches it; drop a named field (`detail`, a button's `tooltip`, `value`, `message`), and it is missing.
+test("ui.ts hands VS Code only the fields its types name, each written out", async () => {
+  const handed: unknown[] = []
+  const stand = (named: Record<string, unknown> = {}): unknown =>
+    new Proxy(function () {}, {
+      get: (_, key) => {
+        if (typeof key === "symbol" || key === "then") return undefined
+        return Object.hasOwn(named, key) ? named[key] : stand()
+      },
+      set: (_, __, value) => (handed.push(value), true),
+      apply: (_, __, args) => (handed.push(args), stand()),
+      construct: (_, args) => (handed.push(args), stand() as object),
+    })
+  const providers: Array<{ getTreeItem?(entry: string): unknown; stat?(uri: unknown): unknown }> = []
+  // What the quick picks, input boxes and terminals were made with.
+  const made: unknown[] = []
+  // VS Code answers a quick pick and a dialog with an item it was given: the second item, and the last button.
+  const window = stand({
+    showQuickPick: async (items: unknown[], options: { canPickMany?: boolean }) => {
+      handed.push(items, options)
+      made.push(items, options)
+      return options.canPickMany ? [items[1]] : items[1]
+    },
+    showInputBox: async (options: unknown) => (handed.push(options), made.push(options), undefined),
+    createTerminal: (options: unknown) => (handed.push(options), made.push(options), stand()),
+    showWarningMessage: async (...args: unknown[]) => (handed.push(args), args.at(-1)),
+    createTreeView: (id: string, options: { treeDataProvider: (typeof providers)[number] }) => {
+      handed.push(id, options)
+      providers.push(options.treeDataProvider)
+      return stand()
+    },
+  })
+  const workspace = stand({
+    registerFileSystemProvider: (scheme: string, provider: (typeof providers)[number]) => {
+      handed.push(scheme)
+      providers.push(provider)
+      return stand()
+    },
+  })
+  mock.module("vscode", () => ({ default: stand({ window, workspace }) }))
+  const wrappers = await import("../src/ui")
+  const raw = "raw\u001b]0;x\u0007‮"
+  const said = (text: string) => shown(`${text}\u001b[2K\u009b`)
+  const some = () => stand() as never
+
+  const item = (label: string) => ({
+    label: said(label),
+    description: said("description"),
+    detail: said("detail"),
+    buttons: [{ icon: "gear", tooltip: said("button tooltip") }],
+    id: label,
+    iconPath: raw,
+    kind: raw,
+    picked: raw,
+    alwaysShow: raw,
+  })
+  const items = [item("one"), item("two")]
+  const picking = { title: said("title"), placeHolder: said("placeholder"), ignoreFocusOut: true, matchOnDetail: raw }
+  expect(await wrappers.pick(items, picking)).toBe(items[1])
+  const many = await wrappers.pickMany(items, picking)
+  expect(many).toHaveLength(1)
+  expect(many?.[0]).toBe(items[1])
+  expect(await wrappers.choose([said("Yes"), said("No")], picking)).toBe(said("No"))
+  const restore = { title: said("Restore"), isCloseAffordance: false, own: raw }
+  const later = { title: said("Not now"), isCloseAffordance: true, own: raw }
+  expect(await wrappers.dialog(said("question"), shown(`detail\n${raw}`, "lines"), restore, later)).toBe(later)
+  await wrappers.warn(noticeText(raw), said("Open"))
+  await wrappers.inform(noticeText(raw), said("Open"))
+  await wrappers.fail(noticeText(raw))
+  const box = {
+    title: said("title"),
+    prompt: said("prompt"),
+    placeHolder: said("placeholder"),
+    value: said("value"),
+    ignoreFocusOut: true,
+    validateInput: () => said("invalid"),
+    password: raw,
+    valueSelection: raw,
+  }
+  await wrappers.input(box)
+  const opening = {
+    name: said("name"),
+    shellPath: "/bin/orb",
+    shellArgs: ["flow", "watch"],
+    cwd: "/folder",
+    env: { PWD: "/folder" },
+    location: 2,
+    message: said("terminal message"),
+    color: raw,
+    iconPath: raw,
+    hideFromUser: raw,
+  }
+  wrappers.terminal(opening)
+  await wrappers.document(shown(`document\n${raw}`, "lines"), "markdown")
+  wrappers.line(wrappers.outputChannel(said("channel")), shown(`line\n${raw}`, "lines"))
+  const status = wrappers.statusItem(100, said("status"), "orbit.open")
+  wrappers.statusText(status, said("text"))
+  wrappers.statusTooltip(status, said("tooltip"))
+  wrappers.keep(some(), status)
+  wrappers.panelTitle(wrappers.panel(said("panel"), some()), said("retitled"))
+  wrappers.viewDescription(some(), said("view"))
+  wrappers.attach(stand({ cspSource: "csp", asWebviewUri: () => "resource" }) as never, some(), "editor")
+  wrappers.blank(some())
+  await wrappers.post(some(), shownMessage({ type: "title", title: raw }))
+  await wrappers.diff(some(), some(), said("diff"), 1)
+  await wrappers.changes(said("changes"), [])
+  await wrappers.run("orbit.chat.focus")
+  await wrappers.setContext("orbit.untrusted", true)
+  wrappers.environment(some(), said("environment"))
+  const entry = {
+    label: said("entry"),
+    expandable: true,
+    id: "run",
+    description: said("description"),
+    tooltip: said("tooltip"),
+    context: "run-waiting",
+    icon: "gear",
+    own: raw,
+  }
+  wrappers.trees(some(), ["orbit.runs"], { onDidChange: some(), item: () => entry, children: async () => [] })
+  providers[0].getTreeItem!("run")
+  wrappers.treeText(some(), said("description"), said("message"))
+  wrappers.reviewFiles("orbit-review", { readFile: () => undefined, folder: () => false, writeFile: async () => {} })
+  expect(() => providers[1].stat!({ path: "/missing", toString: () => raw })).toThrow()
+
+  const strings: string[] = []
+  const walk = (value: unknown): void => {
+    if (typeof value === "string") return void strings.push(value)
+    if (Array.isArray(value)) return value.forEach(walk)
+    if (typeof value === "object" && value !== null) Object.values(value).forEach(walk)
+  }
+  handed.forEach(walk)
+  // Every string VS Code got is one the escape leaves as it is, so nothing raw got through.
+  expect(strings.filter((text) => shown(text, "lines") !== text)).toEqual([])
+  // The quick picks, the input box and the terminal got each field their types name, and nothing more.
+  const asked = { title: said("title"), placeHolder: said("placeholder"), ignoreFocusOut: true }
+  const choices = items.map((entry) => ({
+    label: entry.label,
+    description: said("description"),
+    detail: said("detail"),
+    buttons: [{ iconPath: expect.anything(), tooltip: said("button tooltip") }],
+  }))
+  expect(made).toEqual([
+    choices,
+    asked,
+    choices,
+    { ...asked, canPickMany: true },
+    [said("Yes"), said("No")],
+    asked,
+    {
+      title: said("title"),
+      prompt: said("prompt"),
+      placeHolder: said("placeholder"),
+      value: said("value"),
+      ignoreFocusOut: true,
+      validateInput: box.validateInput,
+    },
+    {
+      name: said("name"),
+      shellPath: "/bin/orb",
+      shellArgs: ["flow", "watch"],
+      cwd: "/folder",
+      env: { PWD: "/folder" },
+      location: 2,
+      message: said("terminal message"),
+    },
+  ])
 })

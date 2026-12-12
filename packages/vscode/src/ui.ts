@@ -3,8 +3,12 @@ import { shown, type Notice, type Posted, type Shown } from "./notify.js"
 
 // The only file of the extension that hands text to VS Code (class 9). Every function here that VS Code shows text from
 // takes it as `Shown`, `Notice` or `Posted`, which only the escapes in `notify.ts` make, so the typecheck refuses a raw
-// string at each of them. `packages/vscode/test/shown-sinks.test.ts` fails when any other file of the extension calls,
-// sets, implements or widens a VS Code member that can carry text, and when a function here takes text some other way.
+// string at each of them. A function that takes an object (an item, options, a button) builds the object VS Code gets
+// itself, from the fields it names, and never hands VS Code the caller's object, a spread of it or a generic value: a
+// property the caller's object carries beyond its type would otherwise reach VS Code unread, and VS Code shows some
+// (a quick pick item's `detail`, a terminal's `message`). `packages/vscode/test/shown-sinks.test.ts` fails when any
+// other file of the extension calls, sets, implements or widens a VS Code member that can carry text, when a function
+// here takes text some other way, and when one hands VS Code an object it did not build here.
 
 /** A notification. It draws links, so its message is `noticeText`'s; its buttons are drawn as buttons. */
 export function inform(message: Notice, ...buttons: Shown[]): Thenable<string | undefined> {
@@ -19,40 +23,86 @@ export function fail(message: Notice, ...buttons: Shown[]): Thenable<string | un
   return vscode.window.showErrorMessage(message, ...buttons)
 }
 
-/** A modal question. A dialog draws no link, so its text needs only `shown`; closing it answers undefined. */
-export function dialog<T extends { readonly title: Shown; readonly isCloseAffordance?: boolean }>(
-  message: Shown,
-  detail: Shown,
-  ...buttons: T[]
-) {
-  return vscode.window.showWarningMessage(message, { modal: true, detail }, ...buttons)
+/**
+ * A modal question. A dialog draws no link, so its text needs only `shown`; closing it answers undefined. VS Code gets
+ * buttons made of each one's title and close affordance, and the answer is the caller's button.
+ */
+export async function dialog<T extends Button>(message: Shown, detail: Shown, ...buttons: T[]) {
+  const made = buttons.map((button) => ({ title: button.title, isCloseAffordance: button.isCloseAffordance }))
+  const picked = await vscode.window.showWarningMessage(message, { modal: true, detail }, ...made)
+  return picked && buttons[made.indexOf(picked)]
 }
 
-type Choice = { readonly label: Shown; readonly description?: Shown }
+type Button = { readonly title: Shown; readonly isCloseAffordance?: boolean }
+
+/** What a quick pick shows of an item: its label, the text beside and under it, and buttons named by an icon. */
+type Choice = {
+  readonly label: Shown
+  readonly description?: Shown
+  readonly detail?: Shown
+  readonly buttons?: ReadonlyArray<{ readonly icon: string; readonly tooltip: Shown }>
+}
 type Picking = { readonly title?: Shown; readonly placeHolder?: Shown; readonly ignoreFocusOut?: boolean }
 
-/** A quick pick of items. What the person picks comes back as it was given, with the values beside its label. */
-export function pick<T extends Choice>(items: readonly T[], options: Picking) {
-  return vscode.window.showQuickPick(items, options)
+/**
+ * A quick pick of items. VS Code gets items made of the fields `Choice` names, and what the person picks comes back as
+ * the caller's own item, with the values beside its label.
+ */
+export async function pick<T extends Choice>(items: readonly T[], options: Picking) {
+  const made = items.map(choice)
+  const picked = await vscode.window.showQuickPick(made, {
+    title: options.title,
+    placeHolder: options.placeHolder,
+    ignoreFocusOut: options.ignoreFocusOut,
+  })
+  return picked && items[made.indexOf(picked)]
 }
 
-export function pickMany<T extends Choice>(items: readonly T[], options: Picking) {
-  return vscode.window.showQuickPick(items, { ...options, canPickMany: true })
+export async function pickMany<T extends Choice>(items: readonly T[], options: Picking) {
+  const made = items.map(choice)
+  const picked = await vscode.window.showQuickPick(made, {
+    title: options.title,
+    placeHolder: options.placeHolder,
+    ignoreFocusOut: options.ignoreFocusOut,
+    canPickMany: true,
+  })
+  return picked?.map((item) => items[made.indexOf(item)])
+}
+
+function choice(item: Choice) {
+  return {
+    label: item.label,
+    description: item.description,
+    detail: item.detail,
+    buttons: item.buttons?.map((button) => ({ iconPath: new vscode.ThemeIcon(button.icon), tooltip: button.tooltip })),
+  }
 }
 
 /** A quick pick of words, answered with the word picked. */
 export function choose(items: readonly Shown[], options: Picking): Thenable<string | undefined> {
-  return vscode.window.showQuickPick(items, options)
+  return vscode.window.showQuickPick(items, {
+    title: options.title,
+    placeHolder: options.placeHolder,
+    ignoreFocusOut: options.ignoreFocusOut,
+  })
 }
 
 export function input(options: {
   readonly title?: Shown
   readonly prompt?: Shown
   readonly placeHolder?: Shown
+  readonly value?: Shown
   readonly ignoreFocusOut?: boolean
   readonly validateInput?: (text: string) => Shown | undefined
 }) {
-  return vscode.window.showInputBox(options)
+  return vscode.window.showInputBox({
+    title: options.title,
+    prompt: options.prompt,
+    placeHolder: options.placeHolder,
+    value: options.value,
+    ignoreFocusOut: options.ignoreFocusOut,
+    validateInput: options.validateInput,
+  })
 }
 
 /** An untitled document VS Code opens to show text, such as a form's long description. */
@@ -60,7 +110,10 @@ export function document(content: Shown, language: string) {
   return vscode.workspace.openTextDocument({ content, language })
 }
 
-/** A terminal named by `name`, which runs `shellPath` itself in `cwd`. */
+/**
+ * A terminal named by `name`, which runs `shellPath` itself in `cwd`. A `message` is written to the terminal before it
+ * starts, where an escape sequence would act, so it is `shown`'s, which writes ESC out.
+ */
 export function terminal(options: {
   readonly name: Shown
   readonly shellPath: string
@@ -68,8 +121,17 @@ export function terminal(options: {
   readonly cwd: string
   readonly env: Record<string, string>
   readonly location?: vscode.TerminalLocation
+  readonly message?: Shown
 }) {
-  return vscode.window.createTerminal(options)
+  return vscode.window.createTerminal({
+    name: options.name,
+    shellPath: options.shellPath,
+    shellArgs: options.shellArgs,
+    cwd: options.cwd,
+    env: options.env,
+    location: options.location,
+    message: options.message,
+  })
 }
 
 export function outputChannel(name: Shown) {

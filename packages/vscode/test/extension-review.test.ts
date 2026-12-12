@@ -53,6 +53,8 @@ const program: {
   bridge?: boolean
   // What VS Code reports for `orbit.allowDangerouslySkipPermissions`, by settings level.
   allow?: { globalValue?: boolean; workspaceValue?: boolean; workspaceFolderValue?: boolean }
+  // `orbit.placement`, once a test sets it.
+  placement?: "editor" | "sidebar"
 } = {}
 const configured: Array<(event: { affectsConfiguration(key: string): boolean }) => void> = []
 // The file editors the person switches to, which the chat reads its editor field from.
@@ -160,7 +162,14 @@ const vscode = stub({
     createTerminal: (options: unknown) => (terminals.push(options), { show() {} }),
     // The chat's editor tab, made when none is open.
     createWebviewPanel: (...made: unknown[]) => {
-      const panel = { made, title: "", iconPath: undefined as unknown, webview: page(), reveal() {}, onDidDispose: () => stub() }
+      const panel = {
+        made,
+        title: "",
+        iconPath: undefined as unknown,
+        webview: page(),
+        reveal() {},
+        onDidDispose: () => stub(),
+      }
       panels.push(panel)
       return panel
     },
@@ -187,13 +196,14 @@ const vscode = stub({
     showErrorMessage: async (...args: unknown[]) => void errors.push(args),
     // The question Ask Orbit about the selection puts to the person, or a form's field asks.
     showInputBox: async (...args: unknown[]) => (inputs.push(args), typed.question),
-    // A form's yes-or-no field is answered Yes; the history list's first session is the one picked; a form's options
-    // are answered with their first item once a test asks for that.
+    // A form's yes-or-no field is answered Yes; a list of items (the history list's sessions, the output styles) is
+    // answered with its first item, as VS Code answers, with the item it was given; a form's options are answered with
+    // their first item once a test asks for that.
     showQuickPick: async (...args: unknown[]) => {
       picks.push(args)
       const first = Array.isArray(args[0]) ? args[0][0] : undefined
       if (typed.first) return (args[1] as { canPickMany?: boolean }).canPickMany ? [first] : first
-      return typeof first === "object" && first !== null && "id" in first ? first : "Yes"
+      return typeof first === "object" && first !== null ? first : "Yes"
     },
     tabGroups: stub({
       get all() {
@@ -269,7 +279,7 @@ const vscode = stub({
             : {
                 globalValue: key === "executable" ? program.path : key === "ideBridge.enabled" ? program.bridge : false,
               },
-        get: (_: string, fallback: unknown) => fallback,
+        get: (key: string, fallback: unknown) => (key === "placement" ? program.placement : undefined) ?? fallback,
       }),
     onDidChangeConfiguration: (listener: (typeof configured)[number]) => {
       configured.push(listener)
@@ -647,8 +657,8 @@ test.each([
       picks: [
         [
           [
-            { label: injectedShown, description: injectedShown, value: injected },
-            { label: "Type your own answer…", description: undefined, value: "Type your own answer…" },
+            { label: injectedShown, description: injectedShown },
+            { label: "Type your own answer…", description: undefined },
           ],
           { title: "Questions", placeHolder: injectedShown, ignoreFocusOut: true },
         ],
@@ -675,7 +685,7 @@ test.each([
     {
       picks: [
         [
-          [{ label: `Approve ${injectedShown}`, description: undefined, value: "Approve" }],
+          [{ label: `Approve ${injectedShown}`, description: undefined }],
           {
             title: `Review ${injectedShown}`,
             placeHolder: `Plan ${injectedShown} (shown beside)`,
@@ -701,7 +711,7 @@ test.each([
     {
       picks: [
         [
-          [{ label: injectedShown, description: undefined, value: "t" }],
+          [{ label: injectedShown, description: undefined }],
           { title: injectedShown, placeHolder: injectedShown, canPickMany: true, ignoreFocusOut: true },
         ],
       ],
@@ -723,10 +733,7 @@ test.each([
     },
     {
       picks: [
-        [
-          [{ label: "A", description: "First", value: "a" }],
-          { title: "Questions", placeHolder: "Pick", ignoreFocusOut: true },
-        ],
+        [[{ label: "A", description: "First" }], { title: "Questions", placeHolder: "Pick", ignoreFocusOut: true }],
       ],
       inputs: [],
       beside: [],
@@ -1862,9 +1869,26 @@ test("the chat's tab and side bar view get the page made of the extension's own 
   for (const webview of [made.webview, view.webview]) {
     expect(webview.options).toMatchObject({ enableScripts: true })
     expect(webview.html).toContain('<body class="editor">')
-    expect(webview.html).toMatch(/script-src 'nonce-([0-9a-f]{32})';.*<script nonce="\1" src="vscode-resource:\/media">/s)
+    expect(webview.html).toMatch(
+      /script-src 'nonce-([0-9a-f]{32})';.*<script nonce="\1" src="vscode-resource:\/media">/s,
+    )
     expect(webview.html).toContain("style-src vscode-csp;")
   }
+})
+
+// In the side bar placement the chat's view lays its page out for the side bar. Mutation: lay every page out for the
+// editor, and the row fails.
+test("the chat's side bar view, in the side bar placement, gets the side bar's page", () => {
+  const previous = window().view
+  const view = { description: "", webview: page(), onDidDispose: () => stub() }
+  program.placement = "sidebar"
+  try {
+    ;(chat() as unknown as { resolveWebviewView(view: unknown): void }).resolveWebviewView(view)
+  } finally {
+    program.placement = undefined
+    window().view = previous
+  }
+  expect(view.webview.html).toContain('<body class="sidebar">')
 })
 
 // The side bar's Orbit view, in the editor placement, holds an empty page and opens the chat's tab and the Explorer; a
