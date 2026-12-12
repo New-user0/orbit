@@ -1873,6 +1873,29 @@ test("post hands the webview every kind of message as Posted wrote it out", asyn
   expect(sent).toHaveLength(Object.keys(messages).length + 2)
 })
 
+// What the copy keeps as it is, and when it is made. The row above compares what `post` sends with what `sent()`
+// answers, both made by the same copy, so it cannot see a value the copy loses. A tool's input is the model's JSON, so it
+// holds numbers, booleans and null, and each reaches the webview as it is. A `Posted` holds the message as
+// `shownMessage` wrote it, so a change the caller makes to its own object afterwards reaches nothing. Mutations: drop
+// `typeof value === "number"` from `deep`, and the numbers are lost; drop `value === null`, and the null throws; let
+// the static block hand the constructor the message itself (`new Posted(message)`), and the later change is sent.
+test("a Posted keeps numbers, booleans and null, and sends the message as shownMessage wrote it", async () => {
+  mock.module("vscode", () => ({ default: { window: {} } }))
+  const ui = await import("../src/ui")
+  const sent: unknown[] = []
+  const webview = { postMessage: async (message: unknown) => (sent.push(message), true) } as never
+  const input = { offset: 0, limit: 2.5, all: false, filter: null, list: [1, true, null] }
+  const tool = { type: "tool", id: "t", name: "read", status: "completed", input, exit: 0 } as const
+  await ui.post(webview, shownMessage({ type: "item", item: tool }))
+  expect(sent).toStrictEqual([{ type: "item", item: tool }])
+
+  const title = { type: "title" as const, title: "first" }
+  const posted = shownMessage(title)
+  title.title = "second"
+  await ui.post(webview, posted)
+  expect(sent.at(-1)).toStrictEqual({ type: "title", title: "first" })
+})
+
 // Review round 10's three shapes (fixture/shown-sinks/probe-10-sent.ts), which compile clean and which the round-9 guard
 // read as clean (its `sent` rule finds them now), at run time (coordinator decision of 12 December, after review round
 // 10). Each throws, since `sent()` answers a frozen copy and its prototype is frozen, and the post after it sends what
