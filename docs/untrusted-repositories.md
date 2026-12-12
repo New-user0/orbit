@@ -3733,17 +3733,30 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   construction (clients-ux-21 part 5, coordinator decision of 12 December). The three escapes alone make the branded
   types `Shown`, `Notice` and `Posted`, whose keys are symbols only `notify.ts` declares. One file,
   `packages/vscode/src/ui.ts`, hands text to VS Code, and each of its functions takes only a brand where VS Code shows
-  the text: notifications and their buttons, modal dialogs (message, detail and buttons), quick picks (items, title,
-  placeholder), input boxes (title, prompt, placeholder and a validation's answer), the document beside the chat,
-  terminal names, the output channel's name and lines, the status bar items' name, text and tooltip, the chat tab's
-  title and the side bar's description, the webview's page (made in `ui.ts` from the extension's own files) and every
-  post to it, editor tab titles (`vscode.diff`, `vscode.changes`) and every other command, the Runs views' description
-  and message and their tree items, the review's file system with its errors (`FileSystemError`) and the reason a save
-  was refused, which VS Code shows when the save fails, and the bridge's environment description. So the typecheck
-  refuses raw text at each of them, and also a compound assignment, a reassignment and a returned object that would
-  carry it. `packages/vscode/test/shown-sinks.test.ts` pins this in four parts. Its typecheck rows pass raw text to
-  each function of `ui.ts` and expect the typecheck to refuse it, with a control that passes written-out text to every
-  one. Its surface row reads every parameter of every `ui.ts` export (and each property and callback answer in it) and
+  the text: notifications and their buttons, modal dialogs (message, detail and buttons), quick picks (each item's
+  label, description, detail and buttons' tooltips, the title and placeholder), input boxes (title, prompt,
+  placeholder, value and a validation's answer), the document beside the chat, terminal names and messages, the output
+  channel's name and lines, the status bar items' name, text and tooltip, the chat tab's title and the side bar's
+  description, the webview's page (made in `ui.ts` from the extension's own files) and every post to it, editor tab
+  titles (`vscode.diff`, `vscode.changes`) and every other command, the Runs views' description and message and their
+  tree items, the review's file system with its errors (`FileSystemError`) and the reason a save was refused, which VS
+  Code shows when the save fails, and the bridge's environment description. So the typecheck refuses raw text in each
+  of those fields, and also a compound assignment, a reassignment and a returned object that would carry it. A type
+  does not stop an object from carrying properties it does not name (an object made before the call, or a generic
+  item), so a function of `ui.ts` that takes an object never hands VS Code that object, a spread of it or a generic
+  value: it builds what VS Code gets from the fields its type names (quick pick items and options, input box options,
+  dialog buttons, terminal options, tree items), and answers a pick with the caller's own item. A property beyond the
+  type never reaches VS Code (review round 8 of part 5 found a quick pick item's `detail`, a button's `tooltip`, a
+  terminal's `message` and an input box's `value` handed over that way). `packages/vscode/test/shown-sinks.test.ts`
+  pins each part. Its typecheck rows pass raw text to each function of `ui.ts` and expect the typecheck to
+  refuse it, with a control that passes written-out text to every one, and round 8's probe file
+  (`fixture/shown-sinks/probe-8-extra.ts`) compiles only while each of its five shapes fails the typecheck. Its
+  run-time row hands each function of `ui.ts` objects that also carry raw text in properties VS Code reads but the type
+  does not name, and checks that every string a stand-in VS Code is handed is one the escape leaves as it is. Its
+  `whole` rule reads `ui.ts` and fails on a value whose type is not one `ui.ts` built (a type of the extension's own, a
+  generic one, `any`) that is handed to a function `ui.ts` does not declare, spread, asserted to a type `ui.ts` would
+  build, or assigned or answered where its type becomes one, with a row per shape in `fixture/shown-sinks/whole.ts`.
+  Its surface row reads every parameter of every `ui.ts` export (and each property and callback answer in it) and
   fails on one that takes text that is not a brand, unless it is a value VS Code does not show: an ID, a path, a
   language or an icon, each listed. So a raw-string overload exported from `ui.ts` fails it. Its guard reads every
   other file of the extension host with TypeScript's type checker, by symbol and by type, never by a name, and fails
@@ -3759,8 +3772,8 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   Only text VS Code does not show (IDs, schemes, a terminal's program, folder and environment, icons and colours, URIs,
   what a disposal answers, and a document's own text that a content provider answers, which the editor draws with its
   control characters made visible) is left out, each named with its reason. Each rule is a row, the reviewers' probe
-  shapes of rounds 6 and 7 are compiled files in `packages/vscode/test/fixture/shown-sinks`, the extension's own files
-  but `ui.ts` give no finding, and the guard finds every sink `ui.ts` wraps. A row per sink in
+  shapes of rounds 6, 7 and 8 are compiled files in `packages/vscode/test/fixture/shown-sinks`, the extension's own
+  files but `ui.ts` give no finding, and the guard finds every sink `ui.ts` wraps. A row per sink in
   `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out', 'a
   refused save fails with the server's reason written out') hands it ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command
   link. Ask, Explain and Fix write the file name and a
