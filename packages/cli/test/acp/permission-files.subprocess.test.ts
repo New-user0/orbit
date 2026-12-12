@@ -501,3 +501,57 @@ for (const row of nativeRows)
         ),
       APPROVAL_ROW_LIMIT,
     )
+
+// sweep-m6-b-grep T13, row 20 (D9, class 9): a Grep of a binary file named as its path, over a real `orb acp` in a
+// trusted folder, shows one "binary file matches" line. No control character of the file and none of its text reaches
+// what the client is told (the tool call updates) or what the model is sent (the tool result). The file holds a NUL, an
+// escape, a bell and a right-to-left override. Mutation: ignore `binary_offset`.
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‮]/
+const strings = (value: unknown): string[] =>
+  typeof value === "string"
+    ? [value]
+    : Array.isArray(value)
+      ? value.flatMap(strings)
+      : typeof value === "object" && value !== null
+        ? Object.values(value).flatMap(strings)
+        : []
+if (Bun.which("rg"))
+  test.concurrent(
+    "a trusted Grep of a binary file shows one line and none of its bytes",
+    () =>
+      approval(
+        {
+          tool: "Grep",
+          trusted: true,
+          permissions: [{ action: "*", resource: "*", effect: "allow" }],
+          args: () => ({ pattern: "needle", path: "bin.dat", outputMode: "content" }),
+          setup: (root) =>
+            Bun.write(
+              path.join(root, "workspace", "bin.dat"),
+              new Uint8Array([
+                ...new TextEncoder().encode("needle one\u001b[31m\u0007\n"),
+                0,
+                ...new TextEncoder().encode("‮ BINLINE needle two\n"),
+              ]),
+            ),
+        },
+        (run) => {
+          const shown = strings(
+            run.updates.filter((item) => item.sessionUpdate === "tool_call" || item.sessionUpdate === "tool_call_update"),
+          )
+          const sent = strings(JSON.parse(toolResult(run)))
+          for (const [where, values] of [
+            ["shown", shown],
+            ["sent", sent],
+          ] as const) {
+            expect({ where, controls: values.filter((value) => CONTROL.test(value)) }).toEqual({ where, controls: [] })
+            expect({ where, text: values.some((value) => value.includes("BINLINE")) }).toEqual({ where, text: false })
+            expect({ where, line: values.some((value) => value.includes("bin.dat: binary file matches")) }).toEqual({
+              where,
+              line: true,
+            })
+          }
+        },
+      ),
+    APPROVAL_ROW_LIMIT,
+  )

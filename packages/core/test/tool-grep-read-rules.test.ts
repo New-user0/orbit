@@ -906,3 +906,50 @@ describe("permissions-3-p2: a folder searched through a link", () => {
     }),
   )
 })
+
+// sweep-m6-b-grep T15, row 23 (row 27 of m6-ownership; classes 8 and 9): the line that stands for a binary file goes
+// through the same Read rules as every other row. Named as the path, a binary file under a Read deny is refused as a Read
+// of it is, and nothing about it is shown. Found in a searched folder (a match, then NUL bytes past ripgrep's first
+// buffer, so ripgrep reports the file and its `end` record names the binary offset), it shows one "binary file matches"
+// line and none of its text with no deny (the control), and nothing at all under one. Mutation: skip the filter for the
+// binary entry (the denied file's line is then shown).
+describe("sweep-m6-b-grep T15: the binary-file line under a Read deny", () => {
+  const blob = new Uint8Array([
+    ...new TextEncoder().encode(`${TOKEN} BINLINE\n${"filler line\n".repeat(30_000)}`),
+    0,
+    0,
+    0,
+    0,
+  ])
+
+  it.live("a binary file named as the path under a Read deny is refused", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({ files: { "repo/blob.bin": blob }, user: { permissions: [rule("Read", "*.bin", "deny")] } })
+      const result = yield* grepOne(s, "named", { path: "blob.bin", outputMode: "content" })
+      expect(result).toMatch(/"type":"permission\.rejected"/)
+      expect(result).not.toContain("binary file matches")
+      expect(result).not.toContain("BINLINE")
+    }),
+  )
+
+  for (const denied of [false, true])
+    it.live(
+      `a binary file found in a searched folder ${denied ? "under a Read deny shows nothing" : "shows one line (control)"}`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* runner({
+            files: { "repo/blob.bin": blob, "repo/readable.txt": `${TOKEN} readable\n` },
+            user: { permissions: denied ? [rule("Read", "*.bin", "deny")] : [] },
+          })
+          const result = yield* grepOne(s, "folder", { outputMode: "content" })
+          expect(result).toContain(`${TOKEN} readable`)
+          expect(result).not.toContain("BINLINE")
+          if (denied) {
+            expect(result).not.toContain("blob.bin")
+            expect(result).not.toContain("binary file matches")
+            return
+          }
+          expect(result).toContain("blob.bin: binary file matches")
+        }),
+    )
+})

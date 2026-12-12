@@ -1,14 +1,17 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, Exit, Layer, Sink, Stream } from "effect"
+import { ChildProcessSpawner } from "effect/unstable/process"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { Environment } from "@orbit/core/environment/index"
 import { Location } from "@orbit/core/location"
 import { Ripgrep } from "@orbit/core/ripgrep"
 import { RelativePath } from "@orbit/core/schema"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { tempLocationLayer } from "./fixture/location"
+import { hostEnvironmentLayer } from "./fixture/environment"
 
 const it = testEffect(AppNodeBuilder.build(Ripgrep.node, [Location.node.replace(tempLocationLayer)]))
 
@@ -394,4 +397,76 @@ describe("Ripgrep", () => {
       expect(rows).toHaveLength(2)
     }),
   )
+})
+
+// sweep-m6-b-grep T9, the supporting adapter row (D6); the Grep row is in tool-search.test.ts. A ripgrep that cannot
+// start its threads says so on stderr and exits; it is run once more with one thread, and only once. The spawner is
+// wrapped: the starts it is told to fail answer with that failure, and every later start runs the real ripgrep, so a
+// retry that never stops still succeeds and is caught by the count of starts. Mutations: no retry; retry forever.
+describe("Ripgrep: a thread failure", () => {
+  const live = testEffect(Layer.empty)
+  const oneThread = (args: ReadonlyArray<string>) =>
+    args.some((arg, index) => (arg === "-j" || arg === "--threads") && args[index + 1] === "1") ||
+    args.includes("-j1") ||
+    args.includes("--threads=1")
+  for (const failures of [1, 2])
+    live.live(`${failures === 1 ? "is retried once with one thread" : "twice fails the search"}`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "a.txt"), "needle a\n"))
+        const starts: string[][] = []
+        const environment = Layer.effect(
+          Environment.Service,
+          Effect.gen(function* () {
+            const host = yield* Environment.Service
+            return Environment.Service.of({
+              ...host,
+              spawner: ChildProcessSpawner.make((command) =>
+                Effect.gen(function* () {
+                  if (command._tag !== "StandardCommand") return yield* host.spawner.spawn(command)
+                  starts.push([...command.args])
+                  if (starts.length > failures) return yield* host.spawner.spawn(command)
+                  return ChildProcessSpawner.makeHandle({
+                    pid: ChildProcessSpawner.ProcessId(1),
+                    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(2)),
+                    isRunning: Effect.succeed(false),
+                    kill: () => Effect.void,
+                    stdin: Sink.drain,
+                    stdout: Stream.empty,
+                    stderr: Stream.make(
+                      new TextEncoder().encode(
+                        "rg: failed to spawn thread: Resource temporarily unavailable (os error 11) EAGAIN\n",
+                      ),
+                    ),
+                    all: Stream.empty,
+                    getInputFd: () => Sink.drain,
+                    getOutputFd: () => Stream.empty,
+                    unref: Effect.succeed(Effect.void),
+                  })
+                }),
+              ),
+            })
+          }),
+        ).pipe(Layer.provide(hostEnvironmentLayer))
+        const exit = yield* Ripgrep.Service.use((ripgrep) =>
+          ripgrep.grep({ cwd: tmp.path, pattern: "needle", limit: 10 }),
+        ).pipe(
+          Effect.provide(
+            AppNodeBuilder.build(Ripgrep.node, [
+              Location.node.replace(tempLocationLayer),
+              Environment.node.replace(environment),
+            ]),
+          ),
+          Effect.exit,
+        )
+        expect(starts.map(oneThread)).toEqual([false, true])
+        if (failures === 1) {
+          expect(Exit.isSuccess(exit) ? exit.value.map((row) => row.entry.path) : exit).toEqual([
+            RelativePath.make("a.txt"),
+          ])
+          return
+        }
+        expect(Exit.isFailure(exit)).toBe(true)
+      }),
+    )
 })

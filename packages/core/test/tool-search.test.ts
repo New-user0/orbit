@@ -1,7 +1,11 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Fiber, Layer, PlatformError, type Scope, Sink, Stream } from "effect"
+import { TestClock } from "effect/testing"
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
+import { SandboxPlatform } from "@orbit/util/sandbox-platform"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -25,8 +29,9 @@ import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { calls, done, rule, runner, slashed } from "./lib/permission-runner"
-import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
+import { executeTool, registerToolPlugin, toolIdentity, toolTraits, type ToolExecution } from "./lib/tool"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+import { hostEnvironmentLayer } from "./fixture/environment"
 
 const globToolNode = makeLocationNode({
   name: "test/glob-tool-plugin",
@@ -47,6 +52,8 @@ const withTools = <A, E, R>(
   trusted = true,
   // The person's rules, decided as Permission decides them: a deny refuses the call, and anything else lets it through.
   rules: Permission.Ruleset = [],
+  // More replacements, such as an Environment whose spawner or files a forced row wraps.
+  replace: LayerNode.Replacements = [],
 ) =>
   Effect.gen(function* () {
     const registry = yield* Tool.Service
@@ -95,6 +102,7 @@ const withTools = <A, E, R>(
           }),
         ),
         ...(trusted ? [] : untrustedProjectNodes),
+        ...replace,
       ]),
     ),
   )
@@ -1095,4 +1103,639 @@ describe("permissions-3-p2: Glob's question names the resolved folder", () => {
       }),
     CORE_STALL_LIMIT,
   )
+})
+
+// sweep-m6-b-grep (FU-M3-073, FU-M3-072, FU-M3-075): Grep follows the reference's defaults, runs ripgrep in parallel and
+// sorts in process, and never reads an incomplete or unreadable search as "no matches". Every row is a Grep call through
+// the tool registry with the real ripgrep binary. A forced row wraps the Environment's spawner (or its files): it passes
+// ripgrep's real output and then holds the stream open, or answers with a failure, and the deadline is reached with
+// `TestClock`, so no row waits for real time or load to hit the moment it tests (class 7).
+describe("sweep-m6-b-grep", () => {
+  const text = (result: ToolExecution) =>
+    result.status === "completed"
+      ? result.content?.[0]?.type === "text"
+        ? result.content[0].text
+        : ""
+      : (result.error?.message ?? "")
+  /** Every string in a value, however deep. */
+  const strings = (value: unknown): string[] =>
+    typeof value === "string"
+      ? [value]
+      : Array.isArray(value)
+        ? value.flatMap(strings)
+        : typeof value === "object" && value !== null
+          ? Object.values(value).flatMap(strings)
+          : []
+  // C0 controls but tab and line breaks, DEL and the right-to-left override: what a binary file can carry to a terminal.
+  const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‮]/
+  const isRipgrep = (command: ChildProcess.Command) =>
+    command._tag === "StandardCommand" && /^rg(\.exe)?$/i.test(path.basename(command.command))
+
+  /** The host environment with its spawner, its files or both wrapped for a forced row. */
+  const environmentWith = (wrap: {
+    readonly spawn?: (
+      command: ChildProcess.Command,
+      host: Environment.Interface,
+    ) => Effect.Effect<ChildProcessSpawner.ChildProcessHandle, PlatformError.PlatformError, Scope.Scope>
+    readonly files?: (files: Environment.Files) => Partial<Environment.Files>
+  }) =>
+    Environment.node.replace(
+      Layer.effect(
+        Environment.Service,
+        Effect.gen(function* () {
+          const host = yield* Environment.Service
+          return Environment.Service.of({
+            ...host,
+            files: { ...host.files, ...wrap.files?.(host.files) },
+            spawner: wrap.spawn
+              ? ChildProcessSpawner.make((command) => wrap.spawn!(command, host))
+              : host.spawner,
+          })
+        }),
+      ).pipe(Layer.provide(hostEnvironmentLayer)),
+    )
+
+  const fakeHandle = (input: {
+    readonly stdout: Stream.Stream<Uint8Array>
+    readonly stderr?: Stream.Stream<Uint8Array>
+    readonly exitCode: Effect.Effect<ChildProcessSpawner.ExitCode>
+  }) =>
+    ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(1),
+      exitCode: input.exitCode,
+      isRunning: Effect.succeed(false),
+      kill: () => Effect.void,
+      stdin: Sink.drain,
+      stdout: input.stdout,
+      stderr: input.stderr ?? Stream.empty,
+      all: input.stdout,
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+      unref: Effect.succeed(Effect.void),
+    })
+
+  /**
+   * Ripgrep really runs, and every line it writes is passed on; then its output stays open and it never exits, as a
+   * search of a large tree does at its deadline. `ended` is done once the last real line was passed on, and `killed` once
+   * the call let go of the process.
+   */
+  const heldOpen = (ended: Deferred.Deferred<void>, killed: Deferred.Deferred<void>) =>
+    environmentWith({
+      spawn: (command, host) =>
+        Effect.gen(function* () {
+          const handle = yield* host.spawner.spawn(command)
+          if (!isRipgrep(command)) return handle
+          yield* Effect.addFinalizer(() => Deferred.succeed(killed, undefined))
+          return ChildProcessSpawner.makeHandle({
+            ...handle,
+            stdout: handle.stdout.pipe(
+              Stream.concat(Stream.fromEffect(Deferred.succeed(ended, undefined)).pipe(Stream.drain)),
+              Stream.concat(Stream.never),
+            ),
+            exitCode: Effect.never,
+          })
+        }),
+    })
+
+  /** A ripgrep that writes nothing and never exits; `spawned` is done once it was started. */
+  const silent = (spawned: Deferred.Deferred<void>) =>
+    environmentWith({
+      spawn: (command, host) =>
+        isRipgrep(command)
+          ? Deferred.succeed(spawned, undefined).pipe(
+              Effect.as(fakeHandle({ stdout: Stream.never, exitCode: Effect.never })),
+            )
+          : host.spawner.spawn(command),
+    })
+
+  /** Ripgrep really runs, and each JSON line it writes is passed through `edit` first. */
+  const rewritten = (edit: (record: { type: string; data: Record<string, unknown> }) => unknown) =>
+    environmentWith({
+      spawn: (command, host) =>
+        Effect.gen(function* () {
+          const handle = yield* host.spawner.spawn(command)
+          if (!isRipgrep(command)) return handle
+          const stdout = handle.stdout.pipe(
+            Stream.decodeText,
+            Stream.splitLines,
+            Stream.map((line) => `${line.trim() === "" ? line : JSON.stringify(edit(JSON.parse(line)))}\n`),
+            Stream.encodeText,
+          )
+          return ChildProcessSpawner.makeHandle({ ...handle, stdout, all: stdout })
+        }),
+    })
+
+  // The deadline Grep keeps on this machine: 60 s where the WSL check says WSL, 20 s elsewhere.
+  const kind = SandboxPlatform.platform({ platform: process.platform, release: os.release(), env: process.env })
+  const deadline = kind === "wsl1" || kind === "wsl2" ? 60 : 20
+  // A real pause, for the fibers a clock move woke to finish their work.
+  const settle = (ms: number) => Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+
+  const write = (root: string, files: Record<string, string | Uint8Array>) =>
+    Effect.promise(async () => {
+      for (const [file, body] of Object.entries(files)) {
+        await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true })
+        await Bun.write(path.join(root, file), body)
+      }
+    })
+  const touch = (root: string, times: ReadonlyArray<readonly [string, number]>) =>
+    Effect.promise(async () => {
+      for (const [file, seconds] of times)
+        await fs.utimes(path.join(root, file), new Date(seconds * 1_000), new Date(seconds * 1_000))
+    })
+
+  // T1, rows 1 and 2 (D1): a call that names no mode lists the matching files, as the reference's default does. The
+  // control names content and gets the lines. Mutation: default back to content.
+  it.live("T1: a Grep call with no outputMode lists the matching files", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "a.txt": "needle a\n", "b.txt": "needle b\n", "c.txt": "haystack\n" })
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const files = yield* executeTool(registry, call("Grep", { pattern: "needle" }))
+          expect(files.status).toBe("completed")
+          expect((files.output as { files?: string[] }).files?.toSorted()).toEqual(["a.txt", "b.txt"])
+          expect(text(files)).toStartWith("Found 2 files")
+
+          const content = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+          expect(content.status).toBe("completed")
+          expect(content.output).toHaveLength(2)
+          expect(text(content)).toStartWith("Found 2 matches")
+          expect(text(content)).toContain("Line 1: needle a")
+        }),
+      )
+    }),
+  )
+
+  // T2, row 3 (D2): count counts matching lines, as ripgrep's `--count` does, not every occurrence. Mutation:
+  // `--count-matches`.
+  it.live("T2: count counts matching lines, not occurrences", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "count.txt": "needle needle\nneedle\nhaystack\n" })
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "count" }))
+          expect(result.output).toEqual({ counts: [{ path: "count.txt", count: 2 }] })
+          expect(text(result)).toMatch(/\b2 matching lines in 1 file\b/)
+        }),
+      )
+    }),
+  )
+
+  // T3, rows 4 to 7 (D3): `limit: 0` lifts the cap in every mode; content still pages by its token budget. The omitted
+  // limit stays 250 and a negative one is refused at decode. Mutation: treat 0 as the default.
+  it.live(
+    "T3: limit 0 returns every result from the offset on",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, {
+          ...Object.fromEntries(
+            Array.from({ length: 300 }, (_, index) => [`files/f${String(index).padStart(3, "0")}.txt`, "needle\n"]),
+          ),
+          "many.txt": "needle\n".repeat(300),
+        })
+        yield* withTools(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const grep = (input: Record<string, unknown>) =>
+              executeTool(registry, call("Grep", { pattern: "needle", ...input }))
+            const listed = (result: ToolExecution) => {
+              const output = result.output as { files?: string[]; counts?: unknown[] } | undefined
+              return output?.files ?? output?.counts ?? []
+            }
+            for (const outputMode of ["files_with_matches", "count"] as const) {
+              const all = yield* grep({ path: "files", outputMode, limit: 0 })
+              expect({ outputMode, status: all.status, found: listed(all).length }).toEqual({
+                outputMode,
+                status: "completed",
+                found: 300,
+              })
+              expect(all.metadata).toMatchObject({ truncated: false })
+              expect(text(all)).not.toContain("Results are truncated")
+              const rest = yield* grep({ path: "files", outputMode, offset: 10, limit: 0 })
+              expect({ outputMode, found: listed(rest).length }).toEqual({ outputMode, found: 290 })
+              expect(text(rest)).not.toContain("Results are truncated")
+            }
+
+            const content = yield* grep({ path: "many.txt", outputMode: "content", limit: 0 })
+            expect(content.status).toBe("completed")
+            expect(content.metadata).toMatchObject({ matches: 300, truncated: false })
+            expect(text(content)).toStartWith("Found 300 matches")
+            expect(text(content)).not.toContain("Results are truncated")
+
+            // Controls: the omitted limit is 250, and a negative one is refused at decode.
+            const omitted = yield* grep({ path: "files", outputMode: "files_with_matches" })
+            expect(listed(omitted)).toHaveLength(250)
+            expect(omitted.metadata).toMatchObject({ truncated: true })
+            const negative = yield* grep({ limit: -1 })
+            expect(negative.status).toBe("error")
+            expect(negative.error?.type).toBe("tool.input-invalid")
+          }),
+        )
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // T4, rows 8 and 9 (D4): `context` wins over `before` and `after`. The control gives `before` alone. Mutation: restore
+  // `before ?? context`.
+  it.live("T4: context wins over before and after", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "ctx.txt": "l1\nl2\nl3\nl4\nneedle\nl6\nl7\nl8\nl9\n" })
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const lines = (input: Record<string, unknown>) =>
+            executeTool(
+              registry,
+              call("Grep", { pattern: "needle", path: "ctx.txt", outputMode: "content", ...input }),
+            ).pipe(Effect.map((result) => (result.output as { line: number }[]).map((row) => row.line)))
+          expect(yield* lines({ context: 1, before: 3 })).toEqual([4, 5, 6])
+          expect(yield* lines({ context: 1, after: 3 })).toEqual([4, 5, 6])
+          expect(yield* lines({ before: 2 })).toEqual([3, 4, 5])
+        }),
+      )
+    }),
+  )
+
+  // T6, row 11 (D5): files mode stats each found file through the Environment's files and lists the newest first, by
+  // path on a tie, and a file whose stat fails as time 0. Ripgrep's lines are handed on in descending path order, so
+  // neither its own order nor the folder's can put the tied files in place. Mutations: drop the tie-break; fail the batch
+  // on a stat error.
+  it.live("T6: files mode lists the newest first, ties by path, a failed stat last", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]
+      yield* write(tmp.path, Object.fromEntries(names.map((name) => [name, "needle\n"])))
+      yield* touch(tmp.path, [
+        ["a.txt", 3_000],
+        ["b.txt", 3_000],
+        ["c.txt", 3_000],
+        ["d.txt", 1_000],
+        ["e.txt", 5_000],
+      ])
+      const reversed = environmentWith({
+        spawn: (command, host) =>
+          Effect.gen(function* () {
+            const handle = yield* host.spawner.spawn(command)
+            if (!isRipgrep(command)) return handle
+            const lines = yield* handle.stdout.pipe(Stream.decodeText, Stream.splitLines, Stream.runCollect)
+            const stdout = Stream.make(
+              new TextEncoder().encode(
+                lines
+                  .filter((line) => line !== "")
+                  .toSorted()
+                  .toReversed()
+                  .map((line) => `${line}\n`)
+                  .join(""),
+              ),
+            )
+            return ChildProcessSpawner.makeHandle({ ...handle, stdout, all: stdout })
+          }),
+        // The newest file's stat fails, so it sorts as time 0, after the oldest.
+        files: (files) => ({
+          stat: (file) =>
+            path.basename(file) === "e.txt"
+              ? Effect.fail(new Environment.Failed({ path: file, cause: new Error("stat refused") }))
+              : files.stat(file),
+        }),
+      })
+      yield* withTools(
+        tmp.path,
+        (registry) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(
+              registry,
+              call("Grep", { pattern: "needle", outputMode: "files_with_matches" }),
+            )
+            expect(result.status).toBe("completed")
+            expect(result.output).toEqual({ files: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] })
+          }),
+        undefined,
+        true,
+        [],
+        [reversed],
+      )
+    }),
+  )
+
+  // T7, row 13 (D7), forced: every row has arrived and ripgrep is still running when the deadline passes. The call
+  // returns those rows, says the search may be incomplete, and lets ripgrep go. Mutation: restore fail-on-timeout.
+  for (const outputMode of ["content", "files_with_matches", "count"] as const)
+    it.effect(`T7: ${outputMode}: a search that reaches its deadline returns the rows that arrived`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { "a.txt": "needle a\n", "b.txt": "needle b\n", "c.txt": "needle c\n" })
+        const ended = yield* Deferred.make<void>()
+        const killed = yield* Deferred.make<void>()
+        yield* withTools(
+          tmp.path,
+          (registry) =>
+            Effect.gen(function* () {
+              const fiber = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode })).pipe(
+                Effect.forkChild,
+              )
+              yield* Deferred.await(ended)
+              // Past this deadline, and past every deadline Grep has had.
+              yield* TestClock.adjust("61 seconds")
+              const result = yield* Fiber.join(fiber)
+              expect({ outputMode, status: result.status, text: text(result) }).toMatchObject({
+                outputMode,
+                status: "completed",
+              })
+              for (const file of ["a.txt", "b.txt", "c.txt"]) expect(text(result)).toContain(file)
+              expect(text(result)).toMatch(
+                /\(The search stopped after \d+ seconds and may be incomplete\. Narrow the path or pattern\.\)/,
+              )
+              expect(result.metadata).toMatchObject({ truncated: true, incomplete: true })
+              expect(yield* Deferred.isDone(killed)).toBe(true)
+            }),
+          undefined,
+          true,
+          [],
+          [heldOpen(ended, killed)],
+        )
+      }),
+    )
+
+  // T8, row 14 (D7), forced: nothing has arrived when the deadline passes. The call fails with the typed timeout and
+  // never reads as "No matches found". Mutation: return `[]` on timeout.
+  for (const outputMode of ["content", "files_with_matches", "count"] as const)
+    it.effect(`T8: ${outputMode}: a search with nothing found by its deadline fails`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { "a.txt": "needle a\n" })
+        const spawned = yield* Deferred.make<void>()
+        yield* withTools(
+          tmp.path,
+          (registry) =>
+            Effect.gen(function* () {
+              const fiber = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode })).pipe(
+                Effect.forkChild,
+              )
+              yield* Deferred.await(spawned)
+              yield* TestClock.adjust("61 seconds")
+              const result = yield* Fiber.join(fiber)
+              expect({ outputMode, status: result.status }).toEqual({ outputMode, status: "error" })
+              expect(text(result)).toMatch(/timed out after \d+ seconds/)
+              expect(JSON.stringify(result)).not.toContain("No matches found")
+            }),
+          undefined,
+          true,
+          [],
+          [silent(spawned)],
+        )
+      }),
+    )
+
+  // T14, row 21 (D8), forced: Grep's deadline is 20 s (60 s where the WSL check says WSL), counted on the clock the call
+  // runs on. One second short of it the call is still waiting; at it, the call fails with the timeout. Mutation: 30 s.
+  it.effect("T14: Grep's deadline is 20 seconds, 60 under WSL", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "a.txt": "needle a\n" })
+      const spawned = yield* Deferred.make<void>()
+      yield* withTools(
+        tmp.path,
+        (registry) =>
+          Effect.gen(function* () {
+            const fiber = yield* executeTool(
+              registry,
+              call("Grep", { pattern: "needle", outputMode: "content" }),
+            ).pipe(Effect.forkChild)
+            yield* Deferred.await(spawned)
+            yield* TestClock.adjust(`${deadline - 1} seconds`)
+            yield* settle(200)
+            expect(fiber.pollUnsafe()).toBeUndefined()
+            yield* TestClock.adjust("1 second")
+            // Once the deadline fired the call has only its error left to map; the real bound turns a call that is still
+            // waiting into a readable failure rather than a hang.
+            const result = yield* Fiber.join(fiber).pipe(
+              Effect.raceFirst(settle(10_000).pipe(Effect.as("still waiting" as const))),
+            )
+            expect(result === "still waiting" ? result : result.status).toBe("error")
+            if (result !== "still waiting") expect(text(result)).toContain(`timed out after ${deadline} seconds`)
+          }),
+        undefined,
+        true,
+        [],
+        [silent(spawned)],
+      )
+    }),
+  )
+
+  // T14, the duration choice on its own (D8): 60 s on WSL 1 and WSL 2, 20 s on every other kind of system. Glob keeps its
+  // 30 s. The builder exports the choice as `FileSystem.grepTimeoutMs`. Mutation: 30 s.
+  it.live("T14: the deadline for each kind of system", () =>
+    Effect.sync(() => {
+      const grepTimeoutMs = (
+        FileSystem as unknown as { grepTimeoutMs?: (kind: SandboxPlatform.Kind | undefined) => number }
+      ).grepTimeoutMs
+      expect(typeof grepTimeoutMs).toBe("function")
+      expect(
+        (["linux", "darwin", "win32", "wsl1", "wsl2", undefined] as const).map((each) => [each, grepTimeoutMs?.(each)]),
+      ).toEqual([
+        ["linux", 20_000],
+        ["darwin", 20_000],
+        ["win32", 20_000],
+        ["wsl1", 60_000],
+        ["wsl2", 60_000],
+        [undefined, 20_000],
+      ])
+      expect(FileSystem.DEFAULT_SEARCH_TIMEOUT_MS).toBe(30_000)
+    }),
+  )
+
+  // T9, row 12 (D6): a ripgrep that cannot start its threads is run once more with one thread, for this call only; a
+  // second failure fails the call. Each start after the failures it is given runs the real ripgrep, so a retry that
+  // never stops would succeed on its third start and still fail the row. Mutations: no retry; retry forever.
+  const EAGAIN = "rg: failed to spawn thread: Resource temporarily unavailable (os error 11) EAGAIN\n"
+  const oneThread = (args: ReadonlyArray<string>) =>
+    args.some((arg, index) => (arg === "-j" || arg === "--threads") && args[index + 1] === "1") ||
+    args.includes("-j1") ||
+    args.includes("--threads=1")
+  for (const failures of [1, 2])
+    it.live(
+      `T9: ${failures === 1 ? "a ripgrep that cannot start its threads is run again with one" : "a second thread failure fails the call"}`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          yield* write(tmp.path, { "a.txt": "needle a\n" })
+          const starts: string[][] = []
+          const failing = environmentWith({
+            spawn: (command, host) =>
+              Effect.gen(function* () {
+                if (!isRipgrep(command) || command._tag !== "StandardCommand") return yield* host.spawner.spawn(command)
+                starts.push([...command.args])
+                if (starts.length > failures) return yield* host.spawner.spawn(command)
+                return fakeHandle({
+                  stdout: Stream.empty,
+                  stderr: Stream.make(new TextEncoder().encode(EAGAIN)),
+                  exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(2)),
+                })
+              }),
+          })
+          yield* withTools(
+            tmp.path,
+            (registry) =>
+              Effect.gen(function* () {
+                const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+                expect(starts.map(oneThread)).toEqual([false, true])
+                if (failures === 1) {
+                  expect(result.status).toBe("completed")
+                  expect(text(result)).toContain("Line 1: needle a")
+                  return
+                }
+                expect(result.status).toBe("error")
+                expect(JSON.stringify(result)).not.toContain("No matches found")
+              }),
+            undefined,
+            true,
+            [],
+            [failing],
+          )
+        }),
+    )
+
+  // T10, row 15 (D10): when every match and context record ripgrep writes fails to decode, the call fails and says the
+  // output could not be read; it never says "No matches found". Mutation: return `[]`.
+  it.live("T10: a search whose every record fails to decode fails", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "a.txt": "l1\nneedle a\nl3\n", "b.txt": "needle b\n" })
+      const broken = rewritten((record) =>
+        record.type === "match" || record.type === "context"
+          ? { ...record, data: { ...record.data, line_number: 0 } }
+          : record,
+      )
+      yield* withTools(
+        tmp.path,
+        (registry) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(
+              registry,
+              call("Grep", { pattern: "needle", outputMode: "content", context: 1 }),
+            )
+            expect(result.status).toBe("error")
+            expect(text(result)).toMatch(/could not be read/)
+            expect(JSON.stringify(result)).not.toContain("No matches found")
+          }),
+        undefined,
+        true,
+        [],
+        [broken],
+      )
+    }),
+  )
+
+  // T11, row 16 (D10): a record that fails to decode costs only itself, and the page says how many were left out.
+  // Mutation: drop the count.
+  it.live("T11: records that fail to decode are counted under the page", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      yield* write(tmp.path, { "a.txt": "needle one\nneedle two\nneedle three\n" })
+      const broken = rewritten((record) =>
+        record.type === "match" && record.data.line_number !== 1
+          ? { ...record, data: { ...record.data, line_number: 0 } }
+          : record,
+      )
+      yield* withTools(
+        tmp.path,
+        (registry) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+            expect(result.status).toBe("completed")
+            expect(text(result)).toContain("Line 1: needle one")
+            expect(text(result)).not.toContain("needle two")
+            expect(text(result)).toContain("(2 results could not be read and are not shown.)")
+          }),
+        undefined,
+        true,
+        [],
+        [broken],
+      )
+    }),
+  )
+
+  // T12, rows 17 to 19 (D9, class 9): a binary file named as the path shows one line and none of its bytes. The control
+  // is a text file with an escape and no NUL, whose lines are kept; a binary file in a searched folder is skipped, as
+  // ripgrep skips it. Mutation: ignore `binary_offset`.
+  it.live("T12: a binary file named as the path shows one line and none of its bytes", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const encode = (value: string) => new TextEncoder().encode(value)
+      yield* write(tmp.path, {
+        "bin.dat": new Uint8Array([...encode("needle one\u001b[31m\u0007\n"), 0, ...encode("‮ BINLINE needle two\n")]),
+        "text.txt": "needle \u001b[1mESCLINE\n",
+        "folder/skipped.dat": new Uint8Array([0, 0, ...encode("needle BINSKIP\n")]),
+        "folder/ok.txt": "needle OKLINE\n",
+      })
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const grep = (target: string) =>
+            executeTool(registry, call("Grep", { pattern: "needle", path: target, outputMode: "content" }))
+          const named = yield* grep("bin.dat")
+          expect(named.status).toBe("completed")
+          expect(text(named)).toContain(`${path.join(tmp.path, "bin.dat")}: binary file matches`)
+          expect(strings(named).filter((value) => CONTROL.test(value))).toEqual([])
+          expect(JSON.stringify(named)).not.toContain("BINLINE")
+          expect(JSON.stringify(named)).not.toContain("needle one")
+
+          const plain = yield* grep("text.txt")
+          expect(text(plain)).toContain("ESCLINE")
+          expect(text(plain)).not.toContain("binary file matches")
+
+          const folder = yield* grep("folder")
+          expect(text(folder)).toContain("OKLINE")
+          expect(JSON.stringify(folder)).not.toContain("skipped.dat")
+          expect(JSON.stringify(folder)).not.toContain("BINSKIP")
+        }),
+      )
+    }),
+  )
+
+  // T15, row 22 (row 27 of m6-ownership, class 8), forced: the rows a deadline keeps go through the Read-deny filter
+  // before they are sorted and paged, so the denied file's rows are absent and the page of 2 holds the 2 readable files.
+  // The denied file sorts first in every mode. Mutation: filter after the sort and the page (the page then holds 1).
+  for (const outputMode of ["content", "files_with_matches", "count"] as const)
+    it.effect(`T15: ${outputMode}: the rows a deadline keeps leave out a file under a Read deny`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { "a.s1": "needle a\n", "b.txt": "needle b\n", "c.txt": "needle c\n" })
+        yield* touch(tmp.path, [
+          ["a.s1", 3_000],
+          ["b.txt", 2_000],
+          ["c.txt", 1_000],
+        ])
+        const ended = yield* Deferred.make<void>()
+        const killed = yield* Deferred.make<void>()
+        yield* withTools(
+          tmp.path,
+          (registry) =>
+            Effect.gen(function* () {
+              const fiber = yield* executeTool(
+                registry,
+                call("Grep", { pattern: "needle", outputMode, limit: 2 }),
+              ).pipe(Effect.forkChild)
+              yield* Deferred.await(ended)
+              yield* TestClock.adjust("61 seconds")
+              const result = yield* Fiber.join(fiber)
+              expect({ outputMode, status: result.status, text: text(result) }).toMatchObject({
+                outputMode,
+                status: "completed",
+              })
+              expect({
+                outputMode,
+                shown: ["a.s1", "b.txt", "c.txt"].filter((file) => JSON.stringify(result.output).includes(file)),
+              }).toEqual({ outputMode, shown: ["b.txt", "c.txt"] })
+              expect(result.metadata).toMatchObject({ incomplete: true })
+              expect(text(result)).toContain("may be incomplete")
+            }),
+          undefined,
+          true,
+          readRuleForGlob("*.s1", "deny"),
+          [heldOpen(ended, killed)],
+        )
+      }),
+    )
 })
