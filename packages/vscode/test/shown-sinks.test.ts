@@ -11,11 +11,15 @@ import ts from "typescript"
 // Code's types and not by a list of names (clients-ux-21 part 5, round 5): every call and constructor whose signature is
 // VS Code's, every property of a VS Code object that is set, and every property of an object written where VS Code
 // takes one, is a sink when its declared type can carry text (a string, `any`, or a VS Code object with such a
-// property). Only the text VS Code does not show is left out, in `hidden`, each with its reason. A sink is read where
-// it is handed over: a literal, Orbit's own; a call of one of those escapes; a template, a condition or a list whose
-// every written part is one of those, or a constant of the same file made of them. Anything else fails, so a new sink,
-// a raw value, a value the guard cannot read and a VS Code function taken off its call all fail here. The webview's own
-// code (src/webview) runs in the page and draws only what the posts give it, through `textContent`.
+// property). So are a compound assignment (`+=`, `||=`, `??=`) of such a property, `Object.assign` onto a VS Code
+// object, and what a function returns where its declared return type, or the VS Code interface its class implements,
+// is a VS Code object (clients-ux-21 part 5, round 6). Only the text VS Code does not show is left out, in `hidden`,
+// each with its reason. A sink is read where it is handed over: a literal, Orbit's own; a call of one of those escapes;
+// a VS Code object made by `new`, whose constructor is a sink of its own; a template, a condition or a list whose every
+// written part is one of those, or a `const` made of them, found by its symbol, so a name of another scope, a `let`, a
+// parameter or a later assignment does not count. A dialog draws no link only when `modal` is the literal `true`. The
+// rows below and the files in fixture/shown-sinks pin each of these. The webview's own code (src/webview) runs in the
+// page and draws only what the posts give it, through `textContent`.
 
 const root = path.join(import.meta.dir, "..").replaceAll("\\", "/")
 
@@ -253,10 +257,67 @@ const rows: ReadonlyArray<{ name: string; source: string; ok: ReadonlyArray<bool
     ok: [false],
   },
   {
+    name: "a constant written with shown, named by a shorthand property",
+    source: "const placeHolder = shown(t)\nvscode.window.showQuickPick(list, { placeHolder })",
+    ok: [false, true],
+  },
+  {
+    name: "a provider's arrow that returns a raw tree item",
+    source:
+      "export const provider: vscode.TreeDataProvider<string> = { getTreeItem: (label) => ({ label }), getChildren: () => [] }",
+    ok: [false],
+  },
+  {
+    name: "a provider's method that returns a raw tree item",
+    source:
+      "export const provider: vscode.TreeDataProvider<string> = { getTreeItem(label) { return { label } }, getChildren() { return [] } }",
+    ok: [false],
+  },
+  {
+    name: "an async function that returns a raw tree item",
+    source: "export async function item(): Promise<vscode.TreeItem> { return { label: text } }",
+    ok: [false],
+  },
+  {
+    name: "a function that returns raw tree items",
+    source: "export function children(): vscode.TreeItem[] { return [{ label: text }] }",
+    ok: [false],
+  },
+  {
+    name: "text a VS Code function returns",
+    source: "vscode.window.showInformationMessage(vscode.workspace.asRelativePath(text))",
+    ok: [false, false],
+  },
+  {
+    name: "a command's callback, whose return VS Code hands back",
+    source: 'vscode.commands.registerCommand("orbit.x", () => text)',
+    ok: [],
+  },
+  {
     name: "progress reported raw",
     source: "vscode.window.withProgress({ location: 15, title: text }, async () => {})",
     ok: [false],
   },
+]
+
+// The reviewer's probe shapes of round 6, as files compiled with the extension's types: each raw sink fails and each
+// control passes.
+const fixtures: ReadonlyArray<{ file: string; ok: ReadonlyArray<boolean> }> = [
+  // A literal `label` of another function does not vouch for a parameter `label`.
+  { file: "scope.ts", ok: [false] },
+  // `const s = text` in one function and `const s = noticeText(text)` in another.
+  { file: "overwritten.ts", ok: [false, true] },
+  // `let x = "ok"; x = text`.
+  { file: "reassigned.ts", ok: [false] },
+  // `+=`, `||=` and `??=` of a status bar item's text, tooltip and name.
+  { file: "compound.ts", ok: [false, false, false] },
+  { file: "object-assign.ts", ok: [false] },
+  // A method annotated with VS Code's type, a method of a class that implements VS Code's provider, and a control that
+  // returns a tree item made with `shown` (its return and its constructor).
+  { file: "provider.ts", ok: [false, false, true, true] },
+  // `modal: false` with `shown`, then with `noticeText`, then `modal: true` with `shown`; the options object is a sink
+  // of its own, with no text in it.
+  { file: "modal-false.ts", ok: [false, true, true, true, true, true] },
 ]
 
 const program = build()
@@ -281,11 +342,19 @@ function build() {
   }
   const exists = host.fileExists
   host.fileExists = (name) => virtual.has(name.replaceAll("\\", "/")) || exists(name)
-  return ts.createProgram([...extensionFiles(config.fileNames), ...virtual.keys()], options, host)
+  return ts.createProgram(
+    [...extensionFiles(config.fileNames), ...virtual.keys(), ...fixtures.map((fixture) => fixtureFile(fixture.file))],
+    options,
+    host,
+  )
 }
 
 function rowFile(index: number) {
   return `${root}/test/shown-sinks-row-${index}.ts`
+}
+
+function fixtureFile(name: string) {
+  return `${root}/test/fixture/shown-sinks/${name}`
 }
 
 function extensionFiles(names: ReadonlyArray<string>) {
@@ -349,6 +418,47 @@ function textual(type: ts.Type | undefined, seen = new Set<ts.Type>()): boolean 
   })
 }
 
+// Whether a type is, or holds in a union, a list or a promise, a VS Code object that can carry text: what a provider
+// returns and what `Object.assign` writes onto. A bare string or `any` is not, so a command's callback, whose return
+// VS Code hands back to its caller, and a tree provider's children, Orbit's own values, are not read.
+function vscodeObject(type: ts.Type | undefined): boolean {
+  if (type === undefined) return false
+  if (type.isUnionOrIntersection()) return type.types.some(vscodeObject)
+  if (checker.isArrayType(type)) return vscodeObject(checker.getTypeArguments(type as ts.TypeReference)[0])
+  const symbol = type.getSymbol()
+  if (!symbol?.declarations?.some(fromVscode)) return false
+  if (symbol.name === "Thenable") return checker.getTypeArguments(type as ts.TypeReference).some(vscodeObject)
+  return textual(type)
+}
+
+// The type a function's return is handed over as: its own annotation, the type it is written where (a callback, or a
+// method of an object literal), or the method of the VS Code interface its class implements. An async function's is
+// what its promise holds.
+function returnType(fn: ts.SignatureDeclaration) {
+  const declared = fn.type
+    ? checker.getTypeFromTypeNode(fn.type)
+    : signatureOf(fn)?.getNonNullableType().getCallSignatures()[0]?.getReturnType()
+  if (declared === undefined) return undefined
+  return ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Async ? checker.getAwaitedType(declared) : declared
+}
+
+function signatureOf(fn: ts.SignatureDeclaration) {
+  if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) return checker.getContextualType(fn)
+  if (!ts.isMethodDeclaration(fn)) return undefined
+  const name = fn.name.getText()
+  if (ts.isObjectLiteralExpression(fn.parent)) {
+    const property = propertyOf(checker.getContextualType(fn.parent), name)
+    return property && checker.getTypeOfSymbol(property)
+  }
+  if (!ts.isClassLike(fn.parent)) return undefined
+  const property = (fn.parent.heritageClauses ?? [])
+    .filter((clause) => clause.token === ts.SyntaxKind.ImplementsKeyword)
+    .flatMap((clause) => clause.types)
+    .map((implemented) => checker.getTypeAtLocation(implemented).getProperty(name))
+    .find((symbol) => symbol?.declarations?.some(fromVscode))
+  return property && checker.getTypeOfSymbol(property)
+}
+
 // The property of that name of a type, through a bound and a union.
 function propertyOf(type: ts.Type | undefined, name: string): ts.Symbol | undefined {
   if (type === undefined) return undefined
@@ -368,13 +478,6 @@ function elementOf(type: ts.Type | undefined): ts.Type | undefined {
 
 function sinks(file: ts.SourceFile): Sink[] {
   const found: Sink[] = []
-  const constants = new Map<string, ts.Expression>()
-  const collect = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer)
-      constants.set(node.name.text, node.initializer)
-    ts.forEachChild(node, collect)
-  }
-  collect(file)
   const text = (node: ts.Node) => node.getText(file).replace(/\s+/g, " ")
   const add = (sink: string, node: ts.Node | undefined, ok: boolean) =>
     found.push({ sink, value: node === undefined ? "" : text(node), ok })
@@ -385,7 +488,7 @@ function sinks(file: ts.SourceFile): Sink[] {
     node: ts.Expression,
     escapes: ReadonlySet<string>,
     expected: ts.Type | undefined,
-    seen = new Set<string>(),
+    seen = new Set<ts.Symbol>(),
   ): boolean => {
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node))
       return written(node.expression, escapes, expected, seen)
@@ -393,6 +496,18 @@ function sinks(file: ts.SourceFile): Sink[] {
     if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) return true
     if (ts.isIdentifier(node) && node.text === "undefined") return true
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) return escapes.has(node.expression.text)
+    // A VS Code object that VS Code makes (`new vscode.TreeItem(...)`, `createTreeView(...)`): that call is a sink of
+    // its own, and so is every property set on what it returns. Text a VS Code function returns is not.
+    if (ts.isNewExpression(node) || ts.isCallExpression(node)) {
+      const declaration = checker.getResolvedSignature(node)?.declaration
+      if (
+        declaration !== undefined &&
+        !ts.isJSDocSignature(declaration) &&
+        fromVscode(declaration) &&
+        vscodeObject(checker.getTypeAtLocation(node))
+      )
+        return true
+    }
     if (ts.isTemplateExpression(node))
       return node.templateSpans.every((span) => written(span.expression, escapes, undefined, seen))
     if (ts.isConditionalExpression(node))
@@ -413,7 +528,8 @@ function sinks(file: ts.SourceFile): Sink[] {
         if (!target || !declaration || hidden.has(member(declaration))) return true
         const type = checker.getTypeOfSymbol(target)
         if (!textual(type)) return true
-        if (ts.isShorthandPropertyAssignment(property)) return written(property.name, escapes, type, seen)
+        if (ts.isShorthandPropertyAssignment(property))
+          return constant(checker.getShorthandAssignmentValueSymbol(property), escapes, type, seen)
         if (ts.isPropertyAssignment(property)) return written(property.initializer, escapes, type, seen)
         return false
       })
@@ -428,12 +544,30 @@ function sinks(file: ts.SourceFile): Sink[] {
       if (!ts.isArrowFunction(callback) || ts.isBlock(callback.body)) return false
       return written(callback.body, escapes, elementOf(expected), seen)
     }
-    // A constant of the same file, read where it is made.
-    if (ts.isIdentifier(node) && !seen.has(node.text)) {
-      const initializer = constants.get(node.text)
-      return initializer !== undefined && written(initializer, escapes, expected, new Set([...seen, node.text]))
-    }
+    if (ts.isIdentifier(node)) return constant(checker.getSymbolAtLocation(node), escapes, expected, seen)
     return false
+  }
+
+  // A name is read where it is bound, found by its symbol: only a `const` with an initializer holds what it was made
+  // of. A parameter, a `let` or `var` (which a later assignment changes), a destructured name and an import fail.
+  const constant = (
+    symbol: ts.Symbol | undefined,
+    escapes: ReadonlySet<string>,
+    expected: ts.Type | undefined,
+    seen: ReadonlySet<ts.Symbol>,
+  ) => {
+    const declaration = symbol?.declarations?.length === 1 ? symbol.declarations[0] : undefined
+    if (
+      symbol === undefined ||
+      seen.has(symbol) ||
+      declaration === undefined ||
+      !ts.isVariableDeclaration(declaration) ||
+      !ts.isIdentifier(declaration.name) ||
+      declaration.initializer === undefined ||
+      !(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const)
+    )
+      return false
+    return written(declaration.initializer, escapes, expected, new Set([...seen, symbol]))
   }
 
   // The name a sink is reported by: a call by its method, a constructor by its class, a property by `.name`.
@@ -453,11 +587,17 @@ function sinks(file: ts.SourceFile): Sink[] {
         add("vscode.changes", args[1], args[1] !== undefined && written(args[1], any, undefined))
       return
     }
-    // A modal dialog draws no link, so its message needs only `shown`.
+    // A modal dialog draws no link, so its message needs only `shown`. It is modal only when `modal` is the literal
+    // `true`: `modal: false` or a value is a notification, which does.
     const modal = args.some(
       (arg) =>
         ts.isObjectLiteralExpression(arg) &&
-        arg.properties.some((property) => property.name?.getText(file) === "modal"),
+        arg.properties.some(
+          (property) =>
+            ts.isPropertyAssignment(property) &&
+            property.name.getText(file) === "modal" &&
+            property.initializer.kind === ts.SyntaxKind.TrueKeyword,
+        ),
     )
     args.forEach((arg, index) => {
       const parameter = declaration.parameters[Math.min(index, declaration.parameters.length - 1)]
@@ -471,11 +611,29 @@ function sinks(file: ts.SourceFile): Sink[] {
     })
   }
 
+  // What a function returns where VS Code takes it: a provider's tree item, or a callback's.
+  const returned = (value: ts.Expression, fn: ts.SignatureDeclaration | undefined) => {
+    const expected = fn && returnType(fn)
+    if (vscodeObject(expected)) add("return", value, written(value, any, expected))
+  }
+
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const declaration = checker.getResolvedSignature(node)?.declaration
       if (declaration && !ts.isJSDocSignature(declaration) && fromVscode(declaration)) call(node, declaration)
+      // `Object.assign` onto a VS Code object sets its properties where no assignment shows them.
+      if (
+        declaration &&
+        !ts.isJSDocSignature(declaration) &&
+        member(declaration) === "ObjectConstructor.assign" &&
+        node.arguments?.[0] !== undefined &&
+        vscodeObject(checker.getTypeAtLocation(node.arguments[0]))
+      )
+        add("Object.assign", node, false)
     }
+    if (ts.isReturnStatement(node) && node.expression)
+      returned(node.expression, ts.findAncestor(node.parent, ts.isFunctionLike))
+    if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) returned(node.body, node)
     // A VS Code function taken off its call, which the guard cannot follow.
     if (ts.isPropertyAccessExpression(node)) {
       const declaration = checker.getSymbolAtLocation(node.name)?.declarations?.[0]
@@ -495,8 +653,13 @@ function sinks(file: ts.SourceFile): Sink[] {
       )
         add(name(declaration), node, false)
     }
-    // A VS Code object's property, set.
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    // A VS Code object's property, set, or changed by a compound assignment (`+=`, `||=`, `??=`), which hands VS Code
+    // its right side.
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    ) {
       const left = node.left
       if (ts.isPropertyAccessExpression(left)) {
         const declaration = checker.getSymbolAtLocation(left.name)?.declarations?.[0]
@@ -521,6 +684,13 @@ function sinks(file: ts.SourceFile): Sink[] {
 
 test.each(rows.map((row, index) => ({ ...row, index })))("the guard reads $name", (row) => {
   expect(sinks(program.getSourceFile(rowFile(row.index))!).map((sink) => sink.ok)).toEqual([...row.ok])
+})
+
+test.each(fixtures)("the guard reads the probe file $file", (fixture) => {
+  const source = program.getSourceFile(fixtureFile(fixture.file))!
+  // Each is a file the extension's own typecheck compiles, so a shape that stops compiling is not read as passing.
+  expect(program.getSemanticDiagnostics(source).map((diagnostic) => diagnostic.messageText)).toEqual([])
+  expect(sinks(source).map((sink) => sink.ok)).toEqual([...fixture.ok])
 })
 
 test("every string the extension hands to VS Code or the webview goes through shown", () => {
@@ -548,6 +718,7 @@ test("every string the extension hands to VS Code or the webview goes through sh
       "openTextDocument",
       "postMessage",
       "registerFileSystemProvider",
+      "return",
       "showErrorMessage",
       "showInformationMessage",
       "showInputBox",

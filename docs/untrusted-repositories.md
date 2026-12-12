@@ -3734,9 +3734,16 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   TypeScript's type checker, so VS Code's own types decide what is a sink, not a list of names: every call and
   constructor VS Code declares, every property of a VS Code object that is set, and every property of an object
   written where VS Code takes one, whose declared type can carry text. Only text VS Code does not show (IDs, schemes,
-  a terminal's program, folder and environment, icons, and URIs) is left out, each named with its reason. It fails
-  when the text a sink is given does not come from `shown`, `noticeText` or `shownMessage`, when a VS Code function is
-  taken off its call, or when a property is set through its name; a row per sink
+  a terminal's program, folder and environment, icons, and URIs) is left out, each named with its reason. It also
+  reads a compound assignment (`+=`, `||=`, `??=`) of such a property, `Object.assign` onto a VS Code object, and what
+  a function returns where its annotation, the callback or object it is written in, or the VS Code interface its
+  class implements says VS Code takes a VS Code object. It fails when the text a sink is given does not come from
+  `shown`, `noticeText` or `shownMessage`, a VS Code object VS Code made, or a `const` made of them, which it finds by
+  its symbol, so a name of another scope, a `let`, a parameter or a later assignment fails; when a VS Code function is
+  taken off its call; when a property is set through its name; and when a notification passes only `shown`, which
+  counts as a dialog only when `modal` is the literal `true`. Each of these is a row of the test, and the reviewer's
+  seven probe shapes of round 6 are compiled files in `packages/vscode/test/fixture/shown-sinks`. A plain string a
+  function returns where VS Code takes text (a document's content from a content provider) is not read; a row per sink
   in `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out')
   hands it ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command link. Ask, Explain and Fix write the file name and a
   diagnostic's message and source through `plain`. Core stores every session title through one escape,
