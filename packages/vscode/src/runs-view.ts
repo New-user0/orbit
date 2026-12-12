@@ -21,6 +21,8 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
   private readonly items = new Map<string, Item>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private views: vscode.TreeView<Entry>[] = []
+  // The folder the last root listing listed in, or undefined when it listed nothing.
+  private directory: string | undefined
 
   constructor(
     private readonly executable: () => string,
@@ -81,29 +83,33 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
   }
 
   async getChildren(entry?: Entry): Promise<Entry[]> {
+    // A run's nodes are listed in the folder the last root listing decided, whose trust that refresh read once. A node
+    // listing reads no trust of its own and leaves the views' description and message as the root listing set them, so
+    // the views never name one folder while listing in another (class 3).
+    if (entry) {
+      if (entry.kind !== "run" || !this.directory) return []
+      const list = await nodes(this.executable(), this.directory, entry.run).catch((error: Error) =>
+        this.fail(`Could not read ${entry.run}`, error),
+      )
+      return (list ?? []).map((node) => {
+        this.items.set(`${entry.run}\u0000${node.id}`, nodeItem(node))
+        return { kind: "node" as const, run: entry.run, node: node.id }
+      })
+    }
     const folder = await this.folder(false)
+    this.directory = "directory" in folder ? folder.directory : undefined
     // Each view names the folder it lists, or says why it lists nothing.
     for (const view of this.views) {
       view.description = "directory" in folder ? shown(named(folder.directory)) : undefined
       view.message = "refusal" in folder ? shown(folder.refusal) : undefined
     }
     if ("refusal" in folder) return []
-    const executable = this.executable()
-    const directory = folder.directory
-    if (!entry) {
-      const list = await runs(executable, directory).catch((error: Error) => this.fail("Could not list runs", error))
-      return (list ?? []).map((run) => {
-        this.items.set(run.id, runItem(run))
-        return { kind: "run" as const, run: run.id }
-      })
-    }
-    if (entry.kind !== "run") return []
-    const list = await nodes(executable, directory, entry.run).catch((error: Error) =>
-      this.fail(`Could not read ${entry.run}`, error),
+    const list = await runs(this.executable(), folder.directory).catch((error: Error) =>
+      this.fail("Could not list runs", error),
     )
-    return (list ?? []).map((node) => {
-      this.items.set(`${entry.run}\u0000${node.id}`, nodeItem(node))
-      return { kind: "node" as const, run: entry.run, node: node.id }
+    return (list ?? []).map((run) => {
+      this.items.set(run.id, runItem(run))
+      return { kind: "run" as const, run: run.id }
     })
   }
 

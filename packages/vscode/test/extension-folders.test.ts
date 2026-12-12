@@ -197,7 +197,12 @@ const server = Bun.serve({
 })
 
 // The chat's private parts the test goes through, and the read the controller schedules after an event about trust.
-type Chat = { controller: Promise<unknown> | undefined; items: Item[]; connect(): Promise<unknown> }
+type Chat = {
+  controller: Promise<unknown> | undefined
+  items: Item[]
+  unanswered: boolean
+  connect(): Promise<unknown>
+}
 type Controller = { schedule(): void }
 const chat = () => providers.get("orbit.chat") as Chat
 type Provider = {
@@ -451,6 +456,7 @@ test("every Runs view action acts in the chat's folder in a multi-root workspace
   edit(path.join(editorRoot, "b.ts"))
   const before = { terminals: terminals.length, flows: (await flows()).length, questions: questions.length }
 
+  await runs("orbit.runs").getChildren()
   await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })
   await command("orbit.runs.clean")
   await command("orbit.runs.approve", { kind: "node", run: "run_folders", node: "gate_one" })
@@ -459,6 +465,7 @@ test("every Runs view action acts in the chat's folder in a multi-root workspace
   await until(() => terminals.length > before.terminals)
 
   expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+    [["flow", "ls"], same(chatRoot)],
     [["flow", "show"], same(chatRoot)],
     [["flow", "clean"], same(chatRoot)],
     [["flow", "approve"], same(chatRoot)],
@@ -569,6 +576,47 @@ test("a trust read that fails after an earlier answer lists and starts nothing",
     flows: before.flows,
     terminals: before.terminals,
   })
+}, 60_000)
+
+// Class 3, one trust read per refresh: a refresh lists the root, which reads A's trust once and names A, and then the
+// runs the person expanded, whose nodes are listed in A with no trust read of their own. A read that would fail by then
+// is not made, so the views keep naming A with no message, the chat does not take the views to list a refusal, and
+// nothing says the service could not answer. Once a later root listing is refused, an expanded run lists no nodes in A.
+// Mutation: read the folder for a node listing again, and the reads count 3, the views lose A's name and say the service
+// could not answer; keep the root's folder after a refusal, and the last node listing runs `orb flow show` in A.
+test("a refresh of the Runs view reads trust once, and its expanded runs list their nodes in the folder it names", async () => {
+  service.trusted = true
+  workspace([chatRoot, editorRoot])
+  edit(path.join(chatRoot, "a.ts"))
+  await connect()
+  edit(path.join(editorRoot, "b.ts"))
+  const before = { reads: reads.length, flows: (await flows()).length, messages: messages.length }
+
+  await runs("orbit.runs").getChildren()
+  service.broken = true
+  await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })
+  await runs("orbit.runs").getChildren({ kind: "run", run: "run_other" })
+
+  expect(reads.length - before.reads).toBe(1)
+  for (const id of ["orbit.runs", "orbit.runs.explorer"])
+    expect({ id, description: shown(id).description, message: shown(id).message }).toEqual({
+      id,
+      description: path.basename(chatRoot),
+      message: undefined,
+    })
+  expect(chat().unanswered).toBe(false)
+  expect(messages.slice(before.messages)).toEqual([])
+  expect((await flows()).slice(before.flows).map((entry) => [entry.args.slice(0, 3), same(entry.cwd)])).toEqual([
+    [["flow", "ls", "--format"], same(chatRoot)],
+    [["flow", "show", "run_folders"], same(chatRoot)],
+    [["flow", "show", "run_other"], same(chatRoot)],
+  ])
+
+  const refused = (await flows()).length
+  expect(await runs("orbit.runs").getChildren()).toEqual([])
+  expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+  expect(await runs("orbit.runs").getChildren({ kind: "run", run: "run_folders" })).toEqual([])
+  expect(await flows()).toHaveLength(refused)
 }, 60_000)
 
 // Class 7, an old server: a service older than workspace trust never answers the read, so trying again does not help.
