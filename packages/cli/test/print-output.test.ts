@@ -40,9 +40,11 @@ test("--output-format json prints one result object with the outcome, the steps 
   expect(result.sessionID).toStartWith("ses_")
 }, CLI_STALL_LIMIT)
 
+// The result's tokens are the turn's, which count a title request too; a titled session sends none, so the figure is the
+// step's alone (clients-ux-26 part 3).
 test("a failed step is counted in the steps and the tokens", async () => {
   await scripted([{ chunks: ["blocked"], finish: "content_filter" }], async (own, home) => {
-    const run = await print(own, home, ["say ok"])
+    const run = await print(own, home, ["--title", "Fixed title", "say ok"])
 
     const result = JSON.parse(run.stdout)
     expect(result.steps).toBe(1)
@@ -53,15 +55,19 @@ test("a failed step is counted in the steps and the tokens", async () => {
   })
 }, CLI_STALL_LIMIT)
 
-test("the steps of a subagent are counted with the steps of the run", async () => {
+// clients-ux-26 part 3 (D11, FU-M2-076): `steps` counts the main session's steps, as --max-steps does, so the subagent's
+// response is not one of them; its spend is still in the tokens. This expected 3 steps while the client counted the
+// subagent's steps with the run's.
+test("the steps of a subagent are not the run's, and its tokens are", async () => {
   const call = { name: "Agent", input: { agent: "general", description: "child work", prompt: "answer" } }
   await scripted([{ tool: call }, "from the child", "done"], async (own, home) => {
-    const run = await print(own, home, ["say ok"])
+    // A titled session sends no title request, so the tokens are the three responses' alone.
+    const run = await print(own, home, ["--title", "Fixed title", "say ok"])
 
     expect(own.steps).toHaveLength(3)
     const result = JSON.parse(run.stdout)
     expect({ code: run.code, error: result.error }).toEqual({ code: 0, error: undefined })
-    expect(result.steps).toBe(3)
+    expect(result.steps).toBe(2)
     expect(result.tokens.input).toBe(30)
   })
 }, CLI_STALL_LIMIT)

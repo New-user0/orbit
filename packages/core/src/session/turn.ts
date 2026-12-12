@@ -5,6 +5,7 @@ import type { SQL } from "drizzle-orm"
 import { DateTime, Effect, Option, Schema } from "effect"
 import { Model } from "@orbit/schema/model"
 import { Options } from "@orbit/schema/session-turn"
+import { TokenUsage } from "@orbit/schema/token-usage"
 import { Database } from "../database/database.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionHistory } from "./history.js"
@@ -271,8 +272,19 @@ export interface Usage {
    */
   readonly steps: number
   readonly cost: number
-  /** Input, cache write, output and reasoning tokens. */
+  /** What `maxTokens` counts: input, cache write, output and reasoning tokens, never those read from the cache. */
   readonly tokens: number
+}
+
+/**
+ * What the turn usage route reports (`Session.turnUsage`): the figures `usage` reads, with the counted tokens named
+ * `counted` (`TokenUsage.counted` of the breakdown), and the same spend's tokens by kind, cache reads included.
+ */
+export interface Spent {
+  readonly steps: number
+  readonly cost: number
+  readonly counted: number
+  readonly breakdown: TokenUsage.Info
 }
 
 /**
@@ -296,6 +308,37 @@ export const settleStep = (sessionID: SessionSchema.ID, messageID: string) => {
   open.delete(`${sessionID}/${messageID}`)
 }
 
+/** Where a turn ends: the prompt that began the next one, by its sequence and the time it was delivered. */
+export interface End {
+  readonly seq: number
+  readonly time: number
+}
+
+/**
+ * The user prompt after `seq` that began the person's next turn: the first one that was queued, which waits for the
+ * work before it, or the first one promoted after an idle marker. A wake-up (a turn of synthetic input only) continues
+ * the turn before it, so it ends nothing, but a prompt steered into a wake-up is the person's next turn, as `current`
+ * reads it. Undefined while no later prompt has begun a turn.
+ */
+export const next = Effect.fn("SessionTurn.next")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  seq: number,
+) {
+  return yield* db
+    .get<End | undefined>(
+      sql`SELECT u.seq AS seq, u.time_created AS time FROM session_message AS u
+        WHERE u.session_id = ${sessionID} AND u.type = 'user' AND u.seq > ${seq}
+          AND (json_extract(u.data, '$.delivery') = 'queue'
+            OR EXISTS (
+              SELECT 1 FROM session_message AS i
+              WHERE i.session_id = u.session_id AND i.type = 'idle' AND i.seq > ${seq} AND i.seq < u.seq))
+        ORDER BY u.seq
+        LIMIT 1`,
+    )
+    .pipe(Effect.orDie)
+})
+
 /**
  * What the turn spent since `since`: the Session's own responses and usage records after `since.seq`, plus those of
  * every descendant Session (a subagent, however deep) written at or after `since.time`. Pre-output retries leave no
@@ -303,23 +346,28 @@ export const settleStep = (sessionID: SessionSchema.ID, messageID: string) => {
  * though its spend still counts. Usage records carry the compaction, title, side-query and generation spend, which a
  * crash can leave without a row on the message. A response that reported its usage but is not yet recorded counts
  * through `reportStep`, until its row carries a cost.
+ *
+ * `since.until`, when set, is where the turn ended (`next`): the Session's rows from its sequence on and descendants'
+ * rows from its time on belong to the later turn, so an earlier turn read after a later one ran reports only its own.
  */
 export const usage = Effect.fn("SessionTurn.usage")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   /** `stepsAfter`, when set, moves the start of the step count (a wake-up's own boundary) but not that of the spend. */
-  since: { readonly seq: number; readonly time: DateTime.Utc; readonly stepsAfter?: number },
+  since: { readonly seq: number; readonly time: DateTime.Utc; readonly stepsAfter?: number; readonly until?: End },
   /** A response the runner is about to continue in the same logical step, which is not a step yet. */
   continuing?: string,
 ) {
   const time = DateTime.toEpochMillis(since.time)
+  const endSeq = since.until?.seq ?? Number.MAX_SAFE_INTEGER
+  const endTime = since.until?.time ?? Number.MAX_SAFE_INTEGER
   const descendants = sql`WITH RECURSIVE descendants(id) AS (
     SELECT id FROM session_v2 WHERE parent_id = ${sessionID}
     UNION
     SELECT child.id FROM session_v2 AS child JOIN descendants ON child.parent_id = descendants.id
   )`
   const ended = sql`json_extract(m.data, '$.finish') IN ('stop', 'length', 'tool-calls', 'content-filter')`
-  const tokens = sql`coalesce(json_extract(m.data, '$.tokens.input'), 0) + coalesce(json_extract(m.data, '$.tokens.cache.write'), 0) + coalesce(json_extract(m.data, '$.tokens.output'), 0) + coalesce(json_extract(m.data, '$.tokens.reasoning'), 0)`
+  const kind = (path: string) => sql.raw(`coalesce(json_extract(m.data, '$.tokens.${path}'), 0)`)
   // A text-only reply that was cut off is continued, in the same logical step, by the escalation or resume notice
   // recorded after it and before the Session's next response. A cut-off that holds a tool part (a call, an input the cap
   // cut off, or a hosted call) is a step of its own.
@@ -336,43 +384,90 @@ export const usage = Effect.fn("SessionTurn.usage")(function* (
           (SELECT min(a.seq) FROM session_message AS a WHERE a.session_id = m.session_id AND a.type = 'assistant' AND a.seq > m.seq),
           9223372036854775807))`
   const messages = yield* db
-    .get<{ steps: number | null; cost: number | null; tokens: number | null }>(
+    .get<{ steps: number | null; cost: number | null } & Sums>(
       sql`${descendants}
         SELECT
           sum(CASE WHEN m.session_id = ${sessionID} AND m.seq > ${since.stepsAfter ?? since.seq} AND ${ended} AND NOT (${continued}) AND NOT (m.id IS ${continuing ?? null} AND ${textOnly}) THEN 1 ELSE 0 END) AS steps,
           sum(coalesce(json_extract(m.data, '$.cost'), 0)) AS cost,
-          sum(${tokens}) AS tokens
+          sum(${kind("input")}) AS input,
+          sum(${kind("output")}) AS output,
+          sum(${kind("reasoning")}) AS reasoning,
+          sum(${kind("cache.read")}) AS cache_read,
+          sum(${kind("cache.write")}) AS cache_write
         FROM session_message AS m
         WHERE m.type = 'assistant'
-          AND ((m.session_id = ${sessionID} AND m.seq > ${since.seq})
-            OR (m.session_id IN (SELECT id FROM descendants) AND m.time_created >= ${time}))`,
+          AND ((m.session_id = ${sessionID} AND m.seq > ${since.seq} AND m.seq < ${endSeq})
+            OR (m.session_id IN (SELECT id FROM descendants) AND m.time_created >= ${time} AND m.time_created < ${endTime}))`,
     )
     .pipe(Effect.orDie)
   // Read from the projected table: the event log is empty unless the Bus persists, which CLI servers do not. Every
   // kind counts: the retried attempts, side queries and generations that billed this Session are recorded beside the
   // compaction and title spend.
   const recorded = yield* db
-    .get<{ cost: number | null; tokens: number | null }>(
+    .get<{ cost: number | null } & Sums>(
       sql`${descendants}
         SELECT
           sum(cost) AS cost,
-          sum(tokens_input + tokens_cache_write + tokens_output + tokens_reasoning) AS tokens
+          sum(tokens_input) AS input,
+          sum(tokens_output) AS output,
+          sum(tokens_reasoning) AS reasoning,
+          sum(tokens_cache_read) AS cache_read,
+          sum(tokens_cache_write) AS cache_write
         FROM session_usage
-        WHERE (session_id = ${sessionID} AND seq > ${since.seq})
-          OR (session_id IN (SELECT id FROM descendants) AND time_created >= ${time})`,
+        WHERE (session_id = ${sessionID} AND seq > ${since.seq} AND seq < ${endSeq})
+          OR (session_id IN (SELECT id FROM descendants) AND time_created >= ${time} AND time_created < ${endTime})`,
     )
     .pipe(Effect.orDie)
-  const pending = yield* openUsage(db, sessionID, descendants)
+  const pending = yield* openUsage(db, sessionID, descendants, {
+    seq: since.seq,
+    time,
+    endSeq,
+    endTime,
+    ended: since.until !== undefined,
+  })
+  const sum = (key: keyof Sums) => (messages?.[key] ?? 0) + (recorded?.[key] ?? 0) + pending.tokens[key]
+  const breakdown = {
+    input: sum("input"),
+    output: sum("output"),
+    reasoning: sum("reasoning"),
+    cache: { read: sum("cache_read"), write: sum("cache_write") },
+  }
   return {
     steps: messages?.steps ?? 0,
     cost: (messages?.cost ?? 0) + (recorded?.cost ?? 0) + pending.cost,
-    tokens: (messages?.tokens ?? 0) + (recorded?.tokens ?? 0) + pending.tokens,
-  } satisfies Usage
+    tokens: TokenUsage.counted(breakdown),
+    breakdown,
+  } satisfies Usage & { readonly breakdown: TokenUsage.Info }
 })
 
-/** The reported-but-unrecorded responses of the Session and its descendants whose row carries no cost yet. */
-const openUsage = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID, descendants: SQL) {
-  const sum = { cost: 0, tokens: 0 }
+/** The token sums by kind that the queries in `usage` read. */
+type Sums = {
+  readonly input: number | null
+  readonly output: number | null
+  readonly reasoning: number | null
+  readonly cache_read: number | null
+  readonly cache_write: number | null
+}
+
+/**
+ * The reported-but-unrecorded responses of the Session and its descendants whose row carries no cost yet, placed by
+ * their row as the recorded rows are: the Session's by sequence, a descendant's by time. So once a response is recorded
+ * it stays in the figure it counted in. A response with no row yet is in flight now, so it counts only in a turn that
+ * has not ended (`until` unset).
+ */
+const openUsage = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  descendants: SQL,
+  window: {
+    readonly seq: number
+    readonly time: number
+    readonly endSeq: number
+    readonly endTime: number
+    readonly ended: boolean
+  },
+) {
+  const sum = { cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 } }
   if (open.size === 0) return sum
   const family = new Set<string>([
     sessionID,
@@ -382,15 +477,25 @@ const openUsage = Effect.fnUntraced(function* (db: DatabaseService, sessionID: S
   ])
   for (const entry of [...open.values()].filter((entry) => family.has(entry.sessionID))) {
     const row = yield* db
-      .get<{ cost: number | null }>(
-        sql`SELECT json_extract(data, '$.cost') AS cost FROM session_message WHERE session_id = ${entry.sessionID} AND id = ${entry.messageID}`,
+      .get<{ cost: number | null; seq: number; time: number }>(
+        sql`SELECT json_extract(data, '$.cost') AS cost, seq, time_created AS time FROM session_message WHERE session_id = ${entry.sessionID} AND id = ${entry.messageID}`,
       )
       .pipe(Effect.orDie)
     // Once the step has ended the row holds the usage, and counting it here as well would count it twice.
     if (row && row.cost !== null) continue
+    const inside = !row
+      ? !window.ended
+      : entry.sessionID === sessionID
+        ? row.seq > window.seq && row.seq < window.endSeq
+        : row.time >= window.time && row.time < window.endTime
+    if (!inside) continue
     const tokens = entry.spent.tokens
     sum.cost += entry.spent.cost
-    sum.tokens += tokens.input + tokens.cache.write + tokens.output + tokens.reasoning
+    sum.tokens.input += tokens.input
+    sum.tokens.output += tokens.output
+    sum.tokens.reasoning += tokens.reasoning
+    sum.tokens.cache_read += tokens.cache.read
+    sum.tokens.cache_write += tokens.cache.write
   }
   return sum
 })

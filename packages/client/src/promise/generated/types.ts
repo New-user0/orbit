@@ -886,6 +886,8 @@ export type SessionContextUsageBreakdown = {
   attachmentKinds: Array<SessionContextUsageNamed>
 }
 
+export type SessionTurnUsage = { steps: number; cost: MoneyUSD; counted: number; breakdown: TokenUsageInfo }
+
 export type InstructionStatus = {
   files: Array<InstructionStatusFile>
   warnings: Array<InstructionStatusWarning>
@@ -6138,6 +6140,13 @@ export type SessionContextOutput = { data: Array<SessionMessageInfo> }["data"]
 export type SessionContextUsageInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
 export type SessionContextUsageOutput = { data: SessionContextUsageInfo }["data"]
+
+export type SessionTurnUsageInput = {
+  readonly sessionID: { readonly sessionID: string }["sessionID"]
+  readonly message: { readonly message: string }["message"]
+}
+
+export type SessionTurnUsageOutput = { data: SessionTurnUsage }["data"]
 
 export type SessionCostInput = { readonly sessionID: { readonly sessionID: string }["sessionID"] }
 
