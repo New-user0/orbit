@@ -11,8 +11,8 @@ export class Exited extends Data.TaggedError("WorkerDeadline.Exited")<{ readonly
 /** The Worker's reply did not decode. */
 export class Malformed extends Data.TaggedError("WorkerDeadline.Malformed")<{ readonly message: string }> {}
 
-/** The host has no Worker of any kind to start (workerd). */
-export class Unavailable extends Data.TaggedError("WorkerDeadline.Unavailable")<{}> {}
+/** The host has no Worker of any kind to start (workerd), or the one it has could not be constructed. */
+export class Unavailable extends Data.TaggedError("WorkerDeadline.Unavailable")<{ readonly message: string }> {}
 
 /** What a started Worker tells its host: each message, a failure, and that it has stopped. */
 export interface Events {
@@ -41,23 +41,39 @@ export const web: Host = (entry, events) => {
 
 /**
  * The Worker this host can start: the web's where it has one (Bun), Node's `worker_threads` where it has that instead
- * (Node, which has no web Worker), and none elsewhere (workerd).
+ * (Node, which has no web Worker), and none elsewhere (workerd). Whether a Worker that exists by name can be constructed
+ * only a start can tell, so `run` fails as `Unavailable` when it cannot.
  */
 export function host(): Host | undefined {
   if (typeof Worker === "function") return web
   return threads()
 }
 
-/** Node's `worker_threads`, where the host has it. */
+/** Node's `worker_threads`, where the host has it with a Worker to construct. */
 export function threads(): Host | undefined {
-  if (typeof process === "undefined" || typeof process.getBuiltinModule !== "function") return undefined
-  const threads = process.getBuiltinModule("node:worker_threads")
+  const threads = threadsModule()
+  if (!threads) return undefined
   return (entry, events) => {
     const worker = new threads.Worker(entry)
     worker.on("message", (data: unknown) => events.message(data))
     worker.on("error", (error: Error) => events.error(error.message))
     worker.on("exit", () => events.close())
     return { post: (message) => worker.postMessage(message), terminate: () => void worker.terminate() }
+  }
+}
+
+/**
+ * `worker_threads`, or undefined unless the host's module lookup gives one whose Worker is a function. A host may have
+ * no `process` or no lookup (workerd), whose call then throws, a lookup that throws, one that gives undefined for a
+ * module it does not know (Node's contract), or a module without a Worker: each is no host, so nothing offers a Worker
+ * that is not there.
+ */
+function threadsModule() {
+  try {
+    const threads = process.getBuiltinModule("node:worker_threads")
+    return typeof threads?.Worker === "function" ? threads : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -79,23 +95,24 @@ export interface Options<A> {
 
 /**
  * Starts one Worker from `entry` on `options.host` or the host's own (`host()`), posts it `message` and yields the first
- * reply that decodes. Every other outcome is a typed failure: `Exited` when the Worker ends or fails first, `Malformed`
- * when its reply does not decode, `Timeout` when a deadline passes, and `Unavailable` when the host has no Worker to
- * start. The Worker is terminated however the wait ends, an interrupt included, so no work outlives it.
+ * reply that decodes. Every other outcome is a typed failure: `Exited` when the Worker ends or fails first or cannot be
+ * sent `message`, `Malformed` when its reply does not decode, `Timeout` when a deadline passes, and `Unavailable` when
+ * the host has no Worker or its Worker cannot be constructed. Nothing the host throws leaves `run` as a defect. The
+ * Worker is terminated however the wait ends, an interrupt included, so no work outlives it.
  */
 export const run = <A>(entry: string | URL, message: unknown, options: Options<A>) =>
   Effect.gen(function* () {
     const start = options.host ?? host()
-    if (!start) return yield* new Unavailable()
+    if (!start) return yield* new Unavailable({ message: "this host has no Worker to start" })
     const worker: { started?: Started } = {}
-    return yield* Effect.callback<A, Timeout | Exited | Malformed>((resume) => {
+    return yield* Effect.callback<A, Timeout | Exited | Malformed | Unavailable>((resume) => {
       const late = () => resume(Effect.fail(new Timeout({ deadline: options.deadline })))
       const timer = { current: setTimeout(late, options.deadline) }
-      const settle = (effect: Effect.Effect<A, Exited | Malformed>) => {
+      const settle = (effect: Effect.Effect<A, Exited | Malformed | Unavailable>) => {
         clearTimeout(timer.current)
         resume(effect)
       }
-      worker.started = start(entry, {
+      const events: Events = {
         message: (data) => {
           if (data !== "started") {
             const reply = options.decode(data)
@@ -114,8 +131,22 @@ export const run = <A>(entry: string | URL, message: unknown, options: Options<A
           options.onTerminated?.()
           settle(Effect.fail(new Exited({ message: "the Worker ended before it replied" })))
         },
-      })
-      worker.started.post(message)
+      }
+      // A host's Worker can throw when it is constructed (a name with nothing behind it) and when it is sent a message
+      // that does not clone. Each is settled here as a typed failure; a Worker that started is still terminated by the
+      // release, since `worker.started` is set before the send.
+      try {
+        worker.started = start(entry, events)
+      } catch (cause) {
+        return settle(Effect.fail(new Unavailable({ message: reason(cause) })))
+      }
+      try {
+        worker.started.post(message)
+      } catch (cause) {
+        settle(Effect.fail(new Exited({ message: reason(cause) })))
+      }
       return Effect.sync(() => clearTimeout(timer.current))
     }).pipe(Effect.ensuring(Effect.sync(() => worker.started?.terminate())))
   })
+
+const reason = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))

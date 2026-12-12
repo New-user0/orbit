@@ -36,17 +36,13 @@ describe.each(hosts)("on %s", (_, host) => {
     const heard = { started: 0 }
     const terminated = Promise.withResolvers<"terminated">()
     const exit = await Effect.runPromiseExit(
-      WorkerDeadline.run(
-        fixture(name),
-        message,
-        {
-          deadline,
-          decode: Schema.decodeUnknownOption(Reply),
-          onStarted: () => heard.started++,
-          onTerminated: () => terminated.resolve("terminated"),
-          host,
-        },
-      ),
+      WorkerDeadline.run(fixture(name), message, {
+        deadline,
+        decode: Schema.decodeUnknownOption(Reply),
+        onStarted: () => heard.started++,
+        onTerminated: () => terminated.resolve("terminated"),
+        host,
+      }),
     )
     // The release has run once the Effect has ended; a Worker it stopped closes soon after.
     const stopped = await Promise.race([terminated.promise, Bun.sleep(5_000).then(() => "still running" as const)])
@@ -178,8 +174,8 @@ const lookup = (found: () => unknown) => {
   remove(globalThis, "Worker")
   process.getBuiltinModule = found as typeof process.getBuiltinModule
 }
-test.each([
-  ["Bun", () => undefined, "web", "accepted"],
+const shapes = [
+  ["Bun", () => true, "web", "accepted"],
   ["Node", () => remove(globalThis, "Worker"), "threads", "accepted"],
   ["workerd", () => remove(globalThis, "Worker") && remove(process, "getBuiltinModule"), "none", NONE],
   ["a host with no process", () => remove(globalThis, "Worker") && remove(globalThis, "process"), "none", NONE],
@@ -206,28 +202,33 @@ test.each([
     "web",
     "unavailable: Worker is not implemented",
   ],
-] as const)("picks the Worker of a host like %s", async (_, install, picked, outcome) => {
-  const worker = globalThis.Worker
-  const node = globalThis.process
-  const builtin = process.getBuiltinModule
-  install()
-  try {
-    const host = WorkerDeadline.host()
-    const exit = await Effect.runPromiseExit(
-      WorkerDeadline.run(fixture("answer"), {}, { deadline: 10_000, decode: Schema.decodeUnknownOption(Reply) }),
-    )
-    const error = Exit.findErrorOption(exit)
-    expect({
-      picked: host === undefined ? "none" : host === WorkerDeadline.web ? "web" : "threads",
-      outcome: Exit.isSuccess(exit)
-        ? "accepted"
-        : Option.isSome(error) && error.value instanceof WorkerDeadline.Unavailable
-          ? `unavailable: ${error.value.message}`
-          : exit,
-    }).toEqual({ picked, outcome })
-  } finally {
-    globalThis.process = node
-    globalThis.Worker = worker
-    process.getBuiltinModule = builtin
-  }
-}, 60_000)
+] as const
+test.each(shapes)(
+  "picks the Worker of a host like %s",
+  async (_, install, picked, outcome) => {
+    const worker = globalThis.Worker
+    const node = globalThis.process
+    const builtin = process.getBuiltinModule
+    install()
+    try {
+      const host = WorkerDeadline.host()
+      const exit = await Effect.runPromiseExit(
+        WorkerDeadline.run(fixture("answer"), {}, { deadline: 10_000, decode: Schema.decodeUnknownOption(Reply) }),
+      )
+      const error = Exit.findErrorOption(exit)
+      expect({
+        picked: host === undefined ? "none" : host === WorkerDeadline.web ? "web" : "threads",
+        outcome: Exit.isSuccess(exit)
+          ? "accepted"
+          : Option.isSome(error) && error.value instanceof WorkerDeadline.Unavailable
+            ? `unavailable: ${error.value.message}`
+            : exit,
+      }).toEqual({ picked, outcome })
+    } finally {
+      globalThis.process = node
+      globalThis.Worker = worker
+      process.getBuiltinModule = builtin
+    }
+  },
+  60_000,
+)

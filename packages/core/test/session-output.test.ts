@@ -1012,8 +1012,8 @@ describe("SessionOutput.execute", () => {
     remove(globalThis, "Worker")
     process.getBuiltinModule = found as typeof process.getBuiltinModule
   }
-  test.each([
-    ["Bun", () => undefined, true, "checked"],
+  const shapes = [
+    ["Bun", () => true, true, "checked"],
     ["Node", () => remove(globalThis, "Worker"), true, "checked"],
     ["workerd", () => remove(globalThis, "Worker") && remove(process, "getBuiltinModule"), false, "unchecked"],
     ["a host whose module lookup gives no worker_threads", () => lookup(() => undefined), false, "unchecked"],
@@ -1040,46 +1040,50 @@ describe("SessionOutput.execute", () => {
       true,
       "unchecked",
     ],
-  ] as const)("checks a costly schema on a host like %s by what the host has", async (_, install, available, checked) => {
-    const named = compiled({
-      type: "object",
-      $defs: { word: { type: "string", minLength: 2 } },
-      properties: { a: { $ref: "#/$defs/word" } },
-    })
-    const words = compiled({ type: "object", properties: { a: { type: "string", pattern: "^[a-z]+$" } } })
-    const worker = globalThis.Worker
-    const builtin = process.getBuiltinModule
-    install()
-    try {
-      const answers = await Promise.all(
-        [
-          [named, { a: "x" }],
-          [named, { a: "xy" }],
-          [words, { a: "Not a word" }],
-          [words, { a: "word" }],
-        ].map(async ([validator, input]) => {
-          const exit = await run(validator as SessionOutput.Validator, input)
-          return Exit.isSuccess(exit) ? "accepted" : (rejected(exit)?.message ?? exit)
-        }),
-      )
-      const unchecked = SessionOutput.rejection([{ pointer: "", reason: "could not be checked against the schema" }])
-      expect({ available: SessionOutput.Service.defaultValue().available(), answers }).toEqual({
-        available,
-        answers:
-          checked === "checked"
-            ? [
-                SessionOutput.rejection(named.validate({ a: "x" })),
-                "accepted",
-                SessionOutput.rejection(words.validate({ a: "Not a word" })),
-                "accepted",
-              ]
-            : [unchecked, unchecked, unchecked, unchecked],
+  ] as const
+  test.each(shapes)(
+    "checks a costly schema on a host like %s by what the host has",
+    async (_, install, available, checked) => {
+      const named = compiled({
+        type: "object",
+        $defs: { word: { type: "string", minLength: 2 } },
+        properties: { a: { $ref: "#/$defs/word" } },
       })
-    } finally {
-      globalThis.Worker = worker
-      process.getBuiltinModule = builtin
-    }
-  })
+      const words = compiled({ type: "object", properties: { a: { type: "string", pattern: "^[a-z]+$" } } })
+      const worker = globalThis.Worker
+      const builtin = process.getBuiltinModule
+      install()
+      try {
+        const answers = await Promise.all(
+          [
+            [named, { a: "x" }],
+            [named, { a: "xy" }],
+            [words, { a: "Not a word" }],
+            [words, { a: "word" }],
+          ].map(async ([validator, input]) => {
+            const exit = await run(validator as SessionOutput.Validator, input)
+            return Exit.isSuccess(exit) ? "accepted" : (rejected(exit)?.message ?? exit)
+          }),
+        )
+        const unchecked = SessionOutput.rejection([{ pointer: "", reason: "could not be checked against the schema" }])
+        expect({ available: SessionOutput.Service.defaultValue().available(), answers }).toEqual({
+          available,
+          answers:
+            checked === "checked"
+              ? [
+                  SessionOutput.rejection(named.validate({ a: "x" })),
+                  "accepted",
+                  SessionOutput.rejection(words.validate({ a: "Not a word" })),
+                  "accepted",
+                ]
+              : [unchecked, unchecked, unchecked, unchecked],
+        })
+      } finally {
+        globalThis.Worker = worker
+        process.getBuiltinModule = builtin
+      }
+    },
+  )
 
   // Limit for the two hosts below after their child has loaded. With Bun 1.4.5 on a Windows desktop, two at a time beside
   // two busy loops, the published build's row took at most 0.90 s in 20 runs (the build included), and the Node host's
