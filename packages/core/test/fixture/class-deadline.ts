@@ -3,7 +3,7 @@
 // of 197 characters that no check before met, in a process of its own, so the first check starts from nothing its
 // patterns kept. In the mode `cap` each rule holds as many classes as the caps of 256 characters and 8 wildcards take;
 // in the mode `over` it holds the many classes of the shape as reviews found it, which puts it over the caps. Each check
-// runs once, with its work counted (`Gitignore.work`) and the work of the deny of `*` alone beside it, and the heap is
+// runs once, with its work counted (`Gitignore.work`) and the work of the deny of `**` alone beside it, and the heap is
 // weighed after the list is linted and after the six checks. It writes one line of JSON.
 import path from "path"
 import type { Permission } from "@orbit/schema/permission"
@@ -107,7 +107,7 @@ const shapes: Record<
 
 const shape = shapes[process.argv[2]!]!
 const count = shape.counts[process.argv[3] === "over" ? "over" : "cap"]
-const rules = [native("*"), ...Array.from({ length: 1_000 }, (_, n) => native(`*${shape.rule(n, count)}x${n}`))]
+const rules = [native("**"), ...Array.from({ length: 1_000 }, (_, n) => native(`*${shape.rule(n, count)}x${n}`))]
 const alone = rules.slice(0, 1)
 const heap = () => {
   Bun.gc(true)
@@ -128,7 +128,7 @@ const kept = Gitignore.cached()
 // other rules of the shape's own kind run first, against four other names of its kind. The shape's own patterns keep
 // nothing from them.
 const warm = [
-  native("*"),
+  native("**"),
   ...Array.from({ length: 300 }, (_, n) => native(`*${shape.rule(1_000 + n, count)}x${1_000 + n}`)),
 ]
 Array.from({ length: 4 }, (_, check) =>
@@ -136,7 +136,7 @@ Array.from({ length: 4 }, (_, check) =>
 )
 const before = heap()
 // Each check once, with the heap collected just before it, so it is not charged for the garbage of the work before it.
-// The deny of `*` alone runs before and after it: before, so it has kept its states for the subject, and after, for the
+// The deny of `**` alone runs before and after it: before, so it has kept its states for the subject, and after, for the
 // work the list's other rules added (`extra`).
 const checks = Array.from({ length: 6 }, (_, check) => {
   const subject = path.join(folders.directory, shape.subject(check))

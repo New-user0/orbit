@@ -21,6 +21,7 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { ConfigMigrateV1 } from "@orbit/core/v1/config/migrate"
 import { ConfigAgentV1 } from "@orbit/core/v1/config/agent"
 import { advance, drain } from "../lib/clock"
+import { logged, strings, type Line } from "../lib/native-rules"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { trustedProject, untrustedProject } from "../fixture/project-trust"
 import { testEffect } from "../lib/effect"
@@ -687,6 +688,50 @@ Use native v2 fields.`,
           yield* advance(() => reloads >= 2)
           expect(reloads).toBe(2)
           expect(yield* agents.get(Agent.ID.make("reviewer"))).toMatchObject({ system: "Review twice" })
+        }).pipe(Effect.provide(Config.testLayer([directoryEntry(tmp.path)]))),
+      ),
+    ),
+  )
+
+  // permissions-17 (test gate): what an agent file reports is logged once per plugin, so a reload that reads the file
+  // again unchanged logs nothing new, while a note that is new is logged. The second file sorts after the first, so once
+  // its note is logged the reload has logged whatever it would of the first. Mutation: give each read of the files a
+  // record of its own (the reload logs the first file's note again).
+  it.effect("a reload of an unchanged agent file reports its notes once", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const directory = path.join(tmp.path, "agents")
+          yield* Effect.promise(() => fs.mkdir(directory, { recursive: true }))
+          yield* Effect.promise(() =>
+            fs.writeFile(path.join(directory, "a.md"), "---\ndescription: x\ntemperature: maybe\n---\nBody."),
+          )
+          const agents = yield* Agent.Service
+          const configTest = yield* Config.Test
+          const lines: Line[] = []
+          const count = (file: string) =>
+            lines.filter((line) => strings(line).some((text) => text.includes(path.join(directory, file)))).length
+          yield* logged(
+            lines,
+            Effect.gen(function* () {
+              let reloads = 0
+              yield* ConfigAgentPlugin.Plugin.effect(
+                host({
+                  agent: {
+                    ...agentHost(agents),
+                    reload: () => agents.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+                  },
+                }),
+              )
+              expect(count("a.md")).toBe(1)
+              yield* Effect.promise(() =>
+                fs.writeFile(path.join(directory, "b.md"), "---\ndescription: x\ntemperature: maybe\n---\nBody."),
+              )
+              yield* configTest.emitChange({ type: "create", path: path.join(directory, "b.md") })
+              yield* advance(() => reloads >= 1)
+            }),
+          )
+          expect({ a: count("a.md"), b: count("b.md") }).toEqual({ a: 1, b: 1 })
         }).pipe(Effect.provide(Config.testLayer([directoryEntry(tmp.path)]))),
       ),
     ),

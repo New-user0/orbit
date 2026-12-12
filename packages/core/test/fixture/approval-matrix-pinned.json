@@ -160,5 +160,37 @@
     "input": { "id": "DECOY-skill" },
     "request": { "action": "Skill", "resources": ["release-notes"], "metadata": {} },
     "truth": {}
+  },
+  {
+    "id": "Read/whole-tool ask",
+    "tool": "Read",
+    "pinnedBy": "permission/whole-tool.test.ts",
+    "input": { "file_path": "{project}/note.txt" },
+    "request": { "action": "Read", "resources": ["note.txt"], "metadata": { "paths": ["{project}/note.txt"] } },
+    "truth": { "places": ["{project}/note.txt"] }
+  },
+  {
+    "id": "Edit/whole-tool ask",
+    "tool": "Edit",
+    "pinnedBy": "permission/whole-tool.test.ts",
+    "input": { "file_path": "{project}/note.txt", "old_string": "note", "new_string": "edited" },
+    "request": {
+      "action": "Edit",
+      "resources": ["note.txt"],
+      "metadata": {
+        "paths": ["{project}/note.txt"],
+        "files": [
+          {
+            "file": "note.txt",
+            "patch": "Index: note.txt\n===================================================================\n--- note.txt\n+++ note.txt\n@@ -1,1 +1,1 @@\n-note\n+edited\n",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "place": "{project}/note.txt"
+          }
+        ]
+      }
+    },
+    "truth": { "places": ["{project}/note.txt"] }
   }
 ]
