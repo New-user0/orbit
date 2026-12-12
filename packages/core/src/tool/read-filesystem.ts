@@ -2,6 +2,7 @@ export * as ReadToolFileSystem from "./read-filesystem.js"
 
 import path from "path"
 import { pathToFileURL } from "url"
+import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
 import { lookup } from "mime-types"
@@ -574,15 +575,18 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const environment = yield* Environment.Service
+    // The PDF child runs on this host, never where the Location is placed: it is this process's own runtime, started
+    // from this host's paths, and it is given bytes, never a path of the Location. A Location placed on a workspace
+    // reads the bytes through its own files and has them parsed here.
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     return Service.of({
       list: environment.files.list,
-      // The PDF child starts through the Environment's spawner, the one every process of this Location uses.
       read: (path, resource, page) =>
         read(environment.files, path, resource, page).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, environment.spawner),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         ),
     })
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Environment.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [Environment.node, CrossSpawnSpawner.node] })

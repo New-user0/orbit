@@ -11,7 +11,7 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, PlatformError, Sink, Stream, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
-import { PDFContext, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib"
+import { PDFArray, PDFContext, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib"
 import { Config } from "@orbit/core/config"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
@@ -20,6 +20,8 @@ import { Image } from "@orbit/core/image"
 import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
 import { InstructionTriggers } from "@orbit/core/instruction-triggers"
 import { Location } from "@orbit/core/location"
+import { Workspace } from "@orbit/core/workspace"
+import { EnvironmentUnavailable } from "@orbit/core/environment/unavailable"
 import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 import { SessionInstructions } from "@orbit/core/session/instructions"
@@ -43,7 +45,6 @@ import {
   strayInvalidObjectPdf,
   widths,
 } from "./lib/pdf"
-import { hostEnvironmentLayer } from "./fixture/environment"
 import { location } from "./fixture/location"
 import { runProgram } from "./fixture/run-program"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
@@ -447,7 +448,7 @@ describe("what the strict parse refuses", () => {
 // must arrive within 10 s of the spawn and the cut line within 120 s of the count; a deadline, a child that stops without
 // the line it owes, an answer past the stdout bound and an interrupted Read each end the child and fail the Read with a
 // typed refusal and one log line (spec §2a). Each row drives a Read tool call through the tool registry with the real
-// reader, and wraps the Environment spawner the reader starts the child through. The forced rows (P3 to P7) hold the
+// reader, and wraps the host's spawner the reader starts the child through. The forced rows (P3 to P7) hold the
 // child's answer with a fake or a wrapped handle and move the TestClock, so no deadline depends on load.
 type Spawn = ChildProcessSpawner.ChildProcessSpawner["Service"]["spawn"]
 type Wrap = (host: Spawn) => Spawn
@@ -480,22 +481,46 @@ const isPdfChild = (command: ChildProcess.Command): command is ChildProcess.Stan
   ([command.command, ...command.args].some((part) => part.includes("pdf-child")) ||
     command.options.env?.ORBIT_PDF_CHILD !== undefined)
 
-const toolLayer = (directory: string, wrap: Wrap) => {
-  const environment = Layer.effect(
-    Environment.Service,
+/**
+ * The Read tool's layer for one project folder. The host's own spawner, which the PDF child starts through, is wrapped
+ * by `wrap`; the Environment is the real one. With `workspace`, the Location is placed on that memory-driver workspace,
+ * as a Location on a workspace provider is: its files are the driver's, and its spawner refuses every spawn.
+ */
+const toolLayer = (directory: string, wrap: Wrap, workspace?: Environment.MemoryDriver) => {
+  const spawner = Layer.effect(
+    ChildProcessSpawner.ChildProcessSpawner,
     Effect.gen(function* () {
-      const host = yield* Environment.Service
-      return Environment.Service.of({ ...host, spawner: ChildProcessSpawner.make(wrap(host.spawner.spawn)) })
+      const host = yield* ChildProcessSpawner.ChildProcessSpawner
+      return ChildProcessSpawner.make(wrap(host.spawn))
     }),
-  ).pipe(Layer.provide(hostEnvironmentLayer))
+  ).pipe(Layer.provide(LayerNode.compile(CrossSpawnSpawner.node)))
   const config = Config.testLayer()
   return Layer.mergeAll(
     AppNodeBuilder.build(LayerNode.group([Tool.node, readToolNode]), [
-      Environment.node.replace(environment),
+      CrossSpawnSpawner.node.replace(spawner),
+      Workspace.node.replace(
+        Layer.succeed(
+          Workspace.Service,
+          Workspace.Service.of({
+            create: () => Effect.die("not used"),
+            provision: () => Effect.die("not used"),
+            connect: () => (workspace === undefined ? Effect.die("no workspace") : Effect.succeed(workspace)),
+            destroy: () => Effect.die("not used"),
+          }),
+        ),
+      ),
       Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
       Config.node.replace(config),
       Location.node.replace(
-        Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
+        Layer.succeed(
+          Location.Service,
+          Location.Service.of(
+            location({
+              directory: AbsolutePath.make(directory),
+              workspaceID: workspace === undefined ? undefined : Workspace.ID.make("wrk_read_pdf"),
+            }),
+          ),
+        ),
       ),
       Global.node.replace(Global.layerWith({ data: Global.Path.data })),
     ]),
@@ -506,7 +531,8 @@ const toolLayer = (directory: string, wrap: Wrap) => {
 /**
  * Runs `body` with a Read tool whose PDF child is started through `wrap`, in a project folder of its own. The tool's
  * layer lives as long as `body`, so a child that only a layer's end would stop is still running when a Read returns.
- * `read` executes one Read call and records every log line it writes; `pdfLogs` lists the ones that name a PDF.
+ * `read` executes one Read call and records every log line it writes; `pdfLogs` lists the ones that name a PDF. With
+ * `workspace`, the Location is placed on that memory-driver workspace, and `put` writes into it.
  */
 const withReadTool = <A, E>(
   wrap: Wrap,
@@ -516,10 +542,13 @@ const withReadTool = <A, E>(
     readonly read: (name: string, pages?: string) => ReturnType<typeof executeTool>
     readonly pdfLogs: () => string[]
   }) => Effect.Effect<A, E, Scope.Scope | Tool.Service>,
+  workspace?: Environment.MemoryDriver,
 ) =>
   Effect.gen(function* () {
     const files = yield* FileSystem.FileSystem
     const directory = yield* files.makeTempDirectoryScoped()
+    const placed = workspace === undefined ? undefined : Environment.makeFiles(workspace)
+    if (placed !== undefined) yield* placed.mkdir(directory)
     const lines: string[] = []
     const logger = Logger.make((entry) => {
       lines.push(Array.isArray(entry.message) ? entry.message.map(String).join(" ") : String(entry.message))
@@ -529,7 +558,10 @@ const withReadTool = <A, E>(
       const registry = yield* Tool.Service
       return yield* body({
         directory,
-        put: (name, bytes) => files.writeFile(path.join(directory, name), bytes),
+        put: (name, bytes) =>
+          placed === undefined
+            ? files.writeFile(path.join(directory, name), bytes)
+            : placed.write(path.join(directory, name), bytes),
         read: (name, pages) =>
           executeTool(registry, {
             sessionID,
@@ -543,7 +575,7 @@ const withReadTool = <A, E>(
           }).pipe(Effect.provide(Logger.layer([logger]))),
         pdfLogs: () => lines.filter((line) => /pdf/i.test(line)),
       })
-    }).pipe(Effect.provide(toolLayer(directory, wrap)))
+    }).pipe(Effect.provide(toolLayer(directory, wrap, workspace)))
   })
 
 const passThrough: Wrap = (host) => host
@@ -734,9 +766,11 @@ describe("Read parses a PDF in a child that exits after each read", () => {
       [3, 4].map(pageWidth),
     )
 
-    // A document the library counted but cannot copy from: the cut line is a refusal, not a child that dies.
+    // A document whose counted pages cannot be copied: the cut line is a refusal, not a child that dies.
     const uncopyable: typeof PdfChild.load = (source, resource) =>
-      PdfChild.load(source, resource).pipe(Effect.map((loaded) => ({ ...loaded, document: {} as never })))
+      PdfChild.load(source, resource).pipe(
+        Effect.map((loaded) => ({ ...loaded, pages: loaded.pages.map((page) => ({ ...page, node: {} as never })) })),
+      )
     expect(
       await Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 2 }, uncopyable))),
     ).toEqual([{ total: 4 }, { refused: "corrupt" }])
@@ -881,12 +915,14 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
-  // Class 7, beside P5: the child cannot be started at all (its program is gone, or the system refuses the spawn). The
-  // read fails as a reader that stopped, with one log line, and the spawner's own text reaches neither.
-  it.effect("fails with stopped when the child cannot be started", () =>
+  // Class 7, beside P5: the child cannot be started at all, because the system refuses the spawn or because the host
+  // has no process spawner (the workerd profile puts EnvironmentUnavailable in the place of CrossSpawnSpawner). The
+  // read fails as a reader that could not be started, not as one that stopped, with one log line, and the spawner's own
+  // text reaches neither.
+  it.effect("fails with unstarted when the child cannot be started, or the host can start no process", () =>
     Effect.gen(function* () {
-      for (const pages of [undefined, "1"]) {
-        const refuse: Wrap = (host) => (command) =>
+      const hosts: Record<string, Wrap> = {
+        refused: (host) => (command) =>
           isPdfChild(command)
             ? Effect.fail(
                 PlatformError.systemError({
@@ -896,19 +932,63 @@ describe("Read parses a PDF in a child that exits after each read", () => {
                   description: "SPAWN-ERROR-MARKER",
                 }),
               )
-            : host(command)
-        yield* withReadTool(refuse, (tool) =>
-          Effect.gen(function* () {
-            yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
-            const result = yield* tool.read("three.pdf", pages)
+            : host(command),
+        "no spawner": () => EnvironmentUnavailable.spawner.spawn,
+      }
+      for (const [host, wrap] of Object.entries(hosts)) {
+        for (const pages of [undefined, "1"]) {
+          yield* withReadTool(wrap, (tool) =>
+            Effect.gen(function* () {
+              yield* tool.put("three.pdf", yield* Effect.promise(() => makePdf(3)))
+              const result = yield* tool.read("three.pdf", pages)
 
-            expect(result).toMatchObject({
-              status: "error",
-              error: { message: expect.stringContaining("the PDF reader stopped before it finished") },
-            })
-            expect(JSON.stringify(result)).not.toContain("SPAWN-ERROR-MARKER")
-            expect(tool.pdfLogs()).toHaveLength(1)
-          }),
+              expect({ host, pages, result }).toMatchObject({
+                result: {
+                  status: "error",
+                  error: { message: expect.stringContaining("the PDF reader could not be started on this host") },
+                },
+              })
+              expect(JSON.stringify(result)).not.toContain("SPAWN-ERROR-MARKER")
+              expect(JSON.stringify(result)).not.toContain("execution plane")
+              expect({ host, pages, logs: tool.pdfLogs() }).toEqual({
+                host,
+                pages,
+                logs: ["The PDF reader could not be started"],
+              })
+            }),
+          )
+        }
+      }
+    }),
+  )
+
+  // Coordinator decision (13 Dec): the PDF child is a process of this host, never of the Location's placement. A
+  // Location placed on a memory-driver workspace reads the PDF's bytes through the driver, whose spawner refuses every
+  // spawn, and the child that parses them starts through the host's spawner; the same PDF read by a local Location is
+  // the control. Mutation: start the child through the Environment's spawner again, and the workspace rows fail.
+  it.effect("a Location on a workspace reads a PDF whole and by range, as a local Location does", () =>
+    Effect.gen(function* () {
+      const bytes = yield* Effect.promise(() => makePdf(3))
+      for (const placement of ["workspace", "local"]) {
+        const spawns: ChildProcess.StandardCommand[] = []
+        yield* withReadTool(
+          recording(spawns),
+          (tool) =>
+            Effect.gen(function* () {
+              yield* tool.put("doc.pdf", bytes)
+              const whole = yield* tool.read("doc.pdf")
+              expect({ placement, whole }).toMatchObject({ whole: { status: "completed", output: { type: "file" } } })
+              if (whole.status === "completed") expect(decode(whole.output as never)).toEqual(bytes)
+
+              const part = yield* tool.read("doc.pdf", "2-3")
+              expect({ placement, part }).toMatchObject({
+                part: { status: "completed", output: { pages: { first: 2, last: 3, total: 3 } } },
+              })
+              if (part.status === "completed")
+                expect(yield* Effect.promise(() => widths(decode(part.output as never)))).toEqual([2, 3].map(pageWidth))
+              expect({ placement, spawns: spawns.length }).toEqual({ placement, spawns: 2 })
+            }),
+          placement === "workspace" ? Environment.makeMemoryDriver() : undefined,
         )
       }
     }),
@@ -1083,11 +1163,13 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
-  // P9, row 12: a page whose /Parent chain loops, or never reaches the root, is refused in the count line, before any
-  // cut, whole and by range. Each step of the chain must be a page-tree node: the library cuts a page by following the
-  // chain, so one it counts through a loop, a plain dictionary, a node outside the tree, a missing or a dangling parent
-  // would count and then fail the cut (FU-M3-188). The control is the same page whose parent is the root.
-  it.effect("refuses a page whose parent chain loops or never reaches the root at count time, before any cut", () =>
+  // P9, row 12, and the coordinator decision of 13 Dec: every page and page-tree node must name as its /Parent the node
+  // that lists it, and the root must name none. A page or a root whose chain loops, passes through a plain dictionary
+  // or a node outside the tree, is missing or names a missing object is refused in the count line, before any cut,
+  // whole and by range (FU-M3-188: each of these used to count and then fail the cut, or leave a page uncounted). The
+  // control is the same page whose parent is the root. Mutations: drop the parent check (every refused row but the
+  // plain-dictionary root is read); drop the root's (the three root rows are read).
+  it.effect("refuses a page or a root whose parent is not the node that lists it at count time, before any cut", () =>
     Effect.gen(function* () {
       const tree = (page: string, ...rest: string[]) =>
         rawPdf([
@@ -1096,9 +1178,41 @@ describe("Read parses a PDF in a child that exits after each read", () => {
           `<< /Type /Page ${page} /MediaBox [0 0 10 10] >>`,
           ...rest,
         ])
+      const rooted = (root: string, ...rest: string[]) =>
+        rawPdf([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          `<< ${root} /Kids [3 0 R] /Count 1 >>`,
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+          ...rest,
+        ])
+      // `length` page-tree nodes outside the tree from object 4 on, each the parent of the one before; the last one's
+      // parent is the root.
+      const detachedChain = (length: number) =>
+        Array.from(
+          { length },
+          (_, step) => `<< /Type /Pages /Kids [] /Count 0 /Parent ${step + 1 === length ? 2 : 5 + step} 0 R >>`,
+        )
       const refused = {
+        // The root is its own parent; its parent is a plain dictionary, or a page-tree node outside the tree.
+        "root-self.pdf": rooted("/Type /Pages /Parent 2 0 R"),
+        "root-plain.pdf": rooted("/Type /Pages /Parent 4 0 R", "<< /Foo 1 >>"),
+        "root-detached.pdf": rooted("/Type /Pages /Parent 4 0 R", "<< /Type /Pages /Kids [] /Count 0 >>"),
+        // The root is a plain dictionary, or a page with no parent.
+        "plain-root.pdf": rooted(""),
+        "page-root.pdf": rawPdf(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Page /MediaBox [0 0 10 10] >>"]),
+        // The page's parent is a page-tree node outside the tree whose own parent is the root, and the same at the end
+        // of 100,000 such nodes (about 9 MB): the library's climb up that chain overflowed its stack.
+        "detached-up.pdf": tree("/Parent 4 0 R", ...detachedChain(1)),
+        "detached-chain.pdf": tree("/Parent 4 0 R", ...detachedChain(100_000)),
         // The page is its own parent.
         "self.pdf": tree("/Parent 3 0 R"),
+        // The page's parent is the root, but it is listed by a node below the root.
+        "skips.pdf": rawPdf([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+          "<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 >>",
+        ]),
         // A page and a node that are each other's parent.
         "pair.pdf": tree("/Parent 4 0 R", "<< /Type /Pages /Kids [3 0 R] /Count 1 /Parent 3 0 R >>"),
         // Two page-tree nodes that are each other's parent.
@@ -1144,6 +1258,77 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
     CORE_STALL_LIMIT,
   )
+
+  // Coordinator decision (13 Dec): the walk stops at a depth of its own. A page MAX_PAGE_TREE_DEPTH levels below the
+  // root is read by range; one level further is refused, and the cut never runs. Mutation: drop the depth bound.
+  it.effect("reads a page tree as deep as the walk goes, and refuses one level deeper", () =>
+    Effect.gen(function* () {
+      for (const depth of [PdfChild.MAX_PAGE_TREE_DEPTH, PdfChild.MAX_PAGE_TREE_DEPTH + 1]) {
+        const written: Uint8Array[] = []
+        yield* withReadTool(teeing([], written), (tool) =>
+          Effect.gen(function* () {
+            yield* tool.put("deep.pdf", pageTreePdf(depth, false))
+            const result = yield* tool.read("deep.pdf", "1")
+            if (depth === PdfChild.MAX_PAGE_TREE_DEPTH) {
+              expect({ depth, result }).toMatchObject({ result: { status: "completed", output: { pages: { total: depth } } } })
+              return
+            }
+            expect({ depth, lines: answerLines(written) }).toEqual({ depth, lines: [{ refused: "corrupt" }] })
+          }),
+        )
+      }
+    }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Coordinator decision (13 Dec): the count and the cut share one walk. 2,000 page trees from a fixed seed, with loops,
+  // nodes outside the tree, wrong parents and chains of up to 20,000 nodes, go through the child's own answer whole and
+  // for every page range, in a child process with a deadline: a counted tree is cut, for every range, into exactly the
+  // pages of that range in order (inherited sizes included), and a refused tree is refused for a range too. Both kinds
+  // must be common, and so must the counted trees that name a page outside the tree or a long chain from a page: those
+  // are the ones the library's own copy of a page cannot cut. Mutation: cut the pages the library's walk finds, with
+  // its copy (fixture's mismatches name the annotation and chain cases); copy each reference where it is met (the
+  // 20,000-node chains overflow the stack).
+  test("for 2,000 generated page trees the count is the number of pages every range can cut", async () => {
+    const result = await runProgram([process.execPath, fixtureFile("pdf-trees.ts"), "20261213", "2000"])
+    expect(result.exitCode).toBe(0)
+    const report = JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!)
+    expect(report.mismatches).toEqual([])
+    expect(report.cases).toBe(2000)
+    expect(Math.min(report.counted, report.refused)).toBeGreaterThan(500)
+    expect(report.ranges).toBeGreaterThan(2000)
+    for (const kind of ["annotation-to-detached-page", "referenced-chain"])
+      expect({ kind, counted: report.kinds[kind].counted > 50 }).toEqual({ kind, counted: true })
+    expect(report.slowestMs).toBeLessThan(10_000)
+  }, CORE_STALL_LIMIT)
+
+  // Supporting, for the cut's copy: a page keeps what it inherits from the node above it; an annotation that names
+  // another page of the range names that page's copy; and a cut page brings no other page of the source along, as its
+  // /Parent would. Mutations: drop the inherited entries; leave the pages' own references unmapped; keep a page's
+  // /Parent when it is copied.
+  test("a cut page keeps what it inherits, links to the cut's own pages, and leaves the rest of the source behind", async () => {
+    // Random bytes, so that the object streams of the cut cannot compress them away.
+    const heavy = Buffer.from(crypto.getRandomValues(new Uint8Array(100_000))).toString("hex")
+    const bytes = rawPdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 150 200] >>",
+      "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 200] >>",
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 130 200] /Heavy <${heavy}> >>`,
+      "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Dest [4 0 R /Fit] >>",
+    ])
+    const [count, line] = await Effect.runPromise(
+      Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 2 }, PdfChild.load)),
+    )
+    expect(count).toEqual({ total: 3 })
+    const cut = new Uint8Array(Buffer.from((line as { cut: string }).cut, "base64"))
+    expect(await widths(cut)).toEqual([150, 120])
+    expect(cut.length).toBeLessThan(10_000)
+    const document = await PDFDocument.load(cut, { updateMetadata: false })
+    const [first, second] = document.getPages()
+    const annotation = first.node.Annots()!.lookup(0, PDFDict)
+    expect(annotation.lookup(PDFName.of("Dest"), PDFArray).get(0)).toBe(second.ref)
+  })
 
   // P12, row 15: the child starts from an absolute program, in the temporary folder, and is given bytes, never a path.
   it.effect("starts the child from an absolute program in the temporary folder, with no project path", () =>
@@ -1326,7 +1511,7 @@ describe("the PDF child's start, its refusals and its request", () => {
     ])
     const lookups = spyOn(PDFContext.prototype, "lookup")
     try {
-      expect((await Effect.runPromise(PdfChild.load(bytes, "deep.pdf"))).pages).toBe(width)
+      expect((await Effect.runPromise(PdfChild.load(bytes, "deep.pdf"))).pages.length).toBe(width)
       // The library makes some lookups of its own while it loads; the bound is linear in the nodes and pages.
       expect(lookups.mock.calls.length).toBeLessThan(10 * (depth + width))
     } finally {

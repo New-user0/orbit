@@ -17,7 +17,7 @@ export const MAX_ANSWER_BYTES = Math.ceil((Mime.MAX_INGEST_BYTES * 4) / 3) + 102
 
 export class Error extends Schema.TaggedError<Error>()("Pdf.Error", {
   resource: Schema.String,
-  reason: Schema.Literals(["encrypted", "corrupt", "unavailable", "timeout", "stopped"]),
+  reason: Schema.Literals(["encrypted", "corrupt", "unavailable", "timeout", "stopped", "unstarted"]),
 }) {
   // Written here on purpose: the library's own text can echo bytes from the file.
   override get message() {
@@ -26,6 +26,7 @@ export class Error extends Schema.TaggedError<Error>()("Pdf.Error", {
     if (this.reason === "corrupt") return `Cannot read ${this.resource}: the file is not a well-formed PDF.`
     if (this.reason === "timeout") return `Cannot read ${this.resource}: the PDF took too long to read.`
     if (this.reason === "stopped") return `Cannot read ${this.resource}: the PDF reader stopped before it finished.`
+    if (this.reason === "unstarted") return `Cannot read ${this.resource}: the PDF reader could not be started on this host.`
     return `Cannot read ${this.resource}: PDF support is missing from this build.`
   }
 }
@@ -84,7 +85,14 @@ export const read = Effect.fn("Pdf.read")(
         stdin: Stream.make(new TextEncoder().encode(`${JSON.stringify(header)}\n`), bytes),
         stderr: "ignore",
       }),
-    ).pipe(Effect.catch(() => stopped(resource)))
+    ).pipe(
+      // A host that cannot start processes at all (one built without a process spawner) refuses every read here too.
+      Effect.catch(() =>
+        Effect.logWarning("The PDF reader could not be started").pipe(
+          Effect.andThen(Effect.fail(new Error({ resource, reason: "unstarted" }))),
+        ),
+      ),
+    )
     const lines = yield* Queue.unbounded<string, AnswerTooLarge | PlatformError.PlatformError | Cause.Done>()
     let received = 0
     yield* handle.stdout.pipe(

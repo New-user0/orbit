@@ -2,6 +2,7 @@ export * as PdfChild from "./pdf-child.js"
 
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { Effect, Option, Schema, Stream } from "effect"
+import type { PDFName, PDFObject, PDFPageLeaf, PDFRef } from "pdf-lib"
 import { Pdf } from "./pdf.js"
 
 // The PDF child that Pdf.read starts once per read. It takes a header line ({ first?, last? }) and the PDF's bytes on
@@ -24,9 +25,10 @@ export const answer = (
   Stream.unwrap(
     read(bytes, "the PDF").pipe(
       Effect.map((loaded) => {
-        const count = Stream.make({ total: loaded.pages })
-        if (range === undefined || range.first > loaded.pages) return count
-        const last = Math.min(range.last ?? loaded.pages, loaded.pages)
+        const total = loaded.pages.length
+        const count = Stream.make({ total })
+        if (range === undefined || range.first > total) return count
+        const last = Math.min(range.last ?? total, total)
         return count.pipe(
           Stream.concat(
             Stream.fromEffect(
@@ -42,9 +44,12 @@ export const answer = (
     ),
   )
 
+/** The deepest page tree the walk follows: a node further down is refused. Real files are a few levels deep. */
+export const MAX_PAGE_TREE_DEPTH = 1_000
+
 export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: string) {
   // The library is heavy and rarely needed, so it loads on first use. A failed import is a build defect, reported as an error.
-  const { PDFDocument, PDFName, PDFPageTree, PDFPageLeaf, PDFDict } = yield* Effect.tryPromise({
+  const library = yield* Effect.tryPromise({
     try: () => import("pdf-lib"),
     catch: () => new Pdf.Error({ resource, reason: "unavailable" }),
   })
@@ -52,7 +57,8 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
     // Encryption detection stays on: the library cannot decrypt, and copying encrypted streams yields a broken file.
     // An invalid object anywhere in the file, even an unreferenced one, makes the file unreadable: a PDF the library
     // only half understands is refused instead of passed to a provider that may reject it for the whole session.
-    try: () => PDFDocument.load(bytes, { ignoreEncryption: false, updateMetadata: false, throwOnInvalidObject: true }),
+    try: () =>
+      library.PDFDocument.load(bytes, { ignoreEncryption: false, updateMetadata: false, throwOnInvalidObject: true }),
     // The library's error classes compile to a prototype chain that `instanceof` cannot see, so its fixed wording
     // identifies encryption. Only the reason is kept; its text never reaches the model.
     catch: (cause) =>
@@ -61,57 +67,124 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
         reason: cause instanceof globalThis.Error && cause.message.includes("is encrypted") ? "encrypted" : "corrupt",
       }),
   })
-  // The walk is a guard only; the count comes from the library so that it counts what the library can cut. It runs before the library's recursive one can: that one visits a node once per time it is
-  // listed, so a few KB of nodes that each list the same child twice make it visit 2^depth leaves and block the server.
+  // The count and the cut share this one walk of the page tree: the pages it finds are the pages counted and the only
+  // ones a range can cut (`cut` copies them itself, with no walk of its own), and a tree it refuses is refused whole.
+  // It goes down from the root through /Kids on a stack of its own, so a deep tree costs no call stack, and it stops
+  // at MAX_PAGE_TREE_DEPTH. Each node may be reached once: the library's own walk visits a node once per time it is
+  // listed, so a few KB of nodes that each list the same child twice would make it visit 2^depth leaves.
   const pages = yield* Effect.try({
     try: () => {
+      const { PDFName, PDFPageTree, PDFPageLeaf, PDFDict } = library
+      const inheritable = PDFPageLeaf.InheritableEntries.map((key) => PDFName.of(key))
       const visited = new Set<unknown>()
-      const leaves: unknown[] = []
-      const parentOf = (node: unknown) =>
-        node instanceof PDFDict ? document.context.lookup(node.get(PDFName.of("Parent")) as never) : undefined
-      const pending: unknown[] = [document.catalog.get(PDFName.of("Pages"))]
-      while (pending.length > 0) {
-        const entry = pending.pop()
-        if (visited.has(entry)) throw new globalThis.Error("page tree node reached twice")
-        visited.add(entry)
-        const node = document.context.lookup(entry as never)
-        if (node instanceof PDFPageTree) pending.push(...node.Kids().asArray())
-        else if (!(node instanceof PDFDict)) throw new globalThis.Error("page tree entry is not a dictionary")
-        // The library counts no page under a node it does not know as a page tree, and a viewer counts them all.
-        else if (node.has(PDFName.of("Kids"))) throw new globalThis.Error("page tree node without its type")
-        else if (node instanceof PDFPageLeaf) leaves.push(node)
-      }
-      // The library follows a page's /Parent chain when it copies the page: it never ends on a chain that loops, and it
-      // fails on one that leaves the tree, so it would count a page it cannot cut. Each page's chain must therefore be
-      // page-tree nodes up to the root, without coming back to itself. Each node is followed once: a node known to
-      // reach the root ends every later chain that meets it.
-      const reaches = new Set<unknown>([document.context.lookup(document.catalog.get(PDFName.of("Pages")))])
-      leaves.forEach((leaf) => {
-        const chain = new Set<unknown>()
-        for (let node = parentOf(leaf); !reaches.has(node); node = parentOf(node)) {
-          if (!(node instanceof PDFPageTree)) throw new globalThis.Error("page parent chain leaves the tree")
-          if (chain.has(node)) throw new globalThis.Error("page parent chain loops")
-          chain.add(node)
+      const found: { entry: unknown; node: PDFPageLeaf; inherited: Inherited }[] = []
+      const pending: { entry: unknown; parent: unknown; depth: number; inherited: Inherited }[] = [
+        { entry: document.catalog.get(PDFName.of("Pages")), parent: undefined, depth: 0, inherited: new Map() },
+      ]
+      for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+        if (visited.has(item.entry)) throw new globalThis.Error("page tree node reached twice")
+        visited.add(item.entry)
+        if (item.depth > MAX_PAGE_TREE_DEPTH) throw new globalThis.Error("page tree too deep")
+        const node = document.context.lookup(item.entry as never)
+        if (item.depth === 0 && !(node instanceof PDFPageTree)) throw new globalThis.Error("root is not a page tree")
+        if (!(node instanceof PDFDict)) throw new globalThis.Error("page tree entry is not a dictionary")
+        // Each node and page names as its /Parent the node that lists it, and the root names none. A chain that loops,
+        // passes through a plain dictionary or a node outside the tree, or is missing, is refused, so the tree read
+        // here is also the one a reader that follows /Parent up from a page finds.
+        const parent = node.get(PDFName.of("Parent"))
+        const listed = item.depth === 0 ? parent === undefined : document.context.lookup(parent) === item.parent
+        if ((node instanceof PDFPageTree || node instanceof PDFPageLeaf) && !listed)
+          throw new globalThis.Error("page tree parent is not the node that lists it")
+        if (node instanceof PDFPageTree) {
+          const inherited = new Map(item.inherited)
+          inheritable.forEach((key) => {
+            const value = node.get(key)
+            if (value !== undefined) inherited.set(key, value)
+          })
+          const depth = item.depth + 1
+          // Pushed last kid first, so that the stack gives the kids back in their order.
+          node
+            .Kids()
+            .asArray()
+            .toReversed()
+            .forEach((kid) => pending.push({ entry: kid, parent: node, depth, inherited }))
+          continue
         }
-        chain.forEach((node) => reaches.add(node))
-      })
-      return document.getPageCount()
+        // The library counts no page under a node it does not know as a page tree, and a viewer counts them all.
+        if (node.has(PDFName.of("Kids"))) throw new globalThis.Error("page tree node without its type")
+        if (node instanceof PDFPageLeaf) found.push({ entry: item.entry, node, inherited: item.inherited })
+      }
+      return found
     },
     catch: () => new Pdf.Error({ resource, reason: "corrupt" }),
   })
-  return { PDFDocument, document, pages }
+  return { library, document, pages }
 })
 
-/** Copies pages `first` to `last` (1-based, inclusive, already within the document) into a new PDF. */
+/** What a page takes from the page-tree nodes above it, the nearest first, as the walk carried it down. */
+type Inherited = Map<PDFName, PDFObject>
+
+/**
+ * Copies pages `first` to `last` (1-based, inclusive, already within the document) of the walk into a new PDF. A page
+ * is copied with what it inherits and without its /Parent, as the library copies one. Every object a copy refers to is
+ * copied once, later, by the loop below rather than inside the copy that met it, so a long chain of references costs
+ * no call stack, and no page that a copied object names is ever followed up its /Parent.
+ */
 const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, last: number) =>
   Effect.tryPromise({
     try: async () => {
+      const { PDFDocument, PDFPage, PDFRef, PDFDict, PDFPageLeaf, PDFArray, PDFStream, PDFName } = loaded.library
       // No producer or date stamp: the library's name would reach the model and the bytes would differ per run.
-      const target = await loaded.PDFDocument.create({ updateMetadata: false })
-      const pages = await target.copyPages(
-        loaded.document,
-        Array.from({ length: last - first + 1 }, (_, index) => first - 1 + index),
-      )
+      const target = await PDFDocument.create({ updateMetadata: false })
+      const copies = new Map<PDFRef, PDFRef>()
+      const pending: PDFRef[] = []
+      const copy = (value: PDFObject): PDFObject => {
+        if (value instanceof PDFRef) {
+          const known = copies.get(value)
+          if (known !== undefined) return known
+          const ref = target.context.nextRef()
+          copies.set(value, ref)
+          pending.push(value)
+          return ref
+        }
+        if (value instanceof PDFDict) {
+          const dict = value.clone(target.context)
+          if (value instanceof PDFPageLeaf) dict.delete(PDFName.of("Parent"))
+          dict.entries().forEach(([key, item]) => dict.set(key, copy(item)))
+          return dict
+        }
+        if (value instanceof PDFArray) {
+          const array = value.clone(target.context)
+          array.asArray().forEach((item, index) => array.set(index, copy(item)))
+          return array
+        }
+        if (value instanceof PDFStream) {
+          const stream = value.clone(target.context)
+          stream.dict.entries().forEach(([key, item]) => stream.dict.set(key, copy(item)))
+          return stream
+        }
+        return value.clone()
+      }
+      // The pages' own references are given out first, so an object that names one of them names its copy.
+      const pages = loaded.pages
+        .slice(first - 1, last)
+        .map((page) => {
+          const ref = target.context.nextRef()
+          if (page.entry instanceof PDFRef) copies.set(page.entry, ref)
+          return { page, ref }
+        })
+        .map(({ page, ref }) => {
+          const node = copy(page.node) as typeof page.node
+          page.inherited.forEach((value, key) => {
+            if (!node.has(key)) node.set(key, copy(value))
+          })
+          target.context.assign(ref, node)
+          return PDFPage.of(node, ref, target)
+        })
+      for (let ref = pending.pop(); ref !== undefined; ref = pending.pop()) {
+        const object = loaded.document.context.lookup(ref)
+        if (object !== undefined) target.context.assign(copies.get(ref)!, copy(object))
+      }
       pages.forEach((page) => target.addPage(page))
       return await target.save()
     },
