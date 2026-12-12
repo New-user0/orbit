@@ -533,18 +533,23 @@ test("the Runs view lists nothing when the trust read fails", async () => {
 }, 60_000)
 
 // Class 7: an earlier answer is not this one. A was trusted when the chat connected; then a read fails, and the view
-// lists nothing and the terminal does not open, as when the first read failed.
-// Mutation: let `Controller.workFolder` fall back to the answer it read before, and A is listed and the terminal opens.
+// lists nothing and the terminal does not open, as when the first read failed. The view no longer names A either, so it
+// does not read as listing A with nothing in it.
+// Mutation: let `Controller.workFolder` fall back to the answer it read before, and A is listed and the terminal opens;
+// keep the view's description on a refusal, and it still names A.
 test("a trust read that fails after an earlier answer lists and starts nothing", async () => {
   service.trusted = true
   workspace([chatRoot, editorRoot])
   edit(path.join(chatRoot, "a.ts"))
   await connect()
+  await runs("orbit.runs").getChildren()
+  expect(shown("orbit.runs").description).toBe(path.basename(chatRoot))
   const before = { flows: (await flows()).length, terminals: terminals.length, messages: messages.length }
 
   service.broken = true
   expect(await runs("orbit.runs").getChildren()).toEqual([])
   expect(shown("orbit.runs").message).toContain(`could not say whether ${plain(chatRoot)} is trusted`)
+  expect(shown("orbit.runs").description).toBeUndefined()
   await command("orbit.openTerminal")
   expect(messages.slice(before.messages)).toEqual([
     expect.stringContaining(`could not say whether ${plain(chatRoot)} is trusted`),
