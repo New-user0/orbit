@@ -12,8 +12,30 @@ declare const post: unique symbol
 export type Shown = string & { readonly [line]: true }
 /** Text `noticeText` wrote out, which no notification draws as a link. */
 export type Notice = Shown & { readonly [link]: true }
-/** A message for the chat webview whose every string `shownMessage` wrote out. */
-export type Posted = ToView & { readonly [post]: true }
+
+// Set once, by `Posted`'s static block, the only code that can call its constructor; declared first, since the block runs
+// as the class is defined.
+let written: (message: ToView) => Posted
+
+/**
+ * A message for the chat webview whose every string `shownMessage` wrote out. It is an instance, not a marked object:
+ * its constructor is private, so only `shownMessage` makes one, and the message is a `#` field, which a spread, a
+ * literal or `Object.assign` neither copies nor changes. So `{ ...posted, title }` is a plain object the typecheck
+ * refuses where a `Posted` is taken, and `post` in ui.ts hands VS Code only what `sent()` answers.
+ */
+export class Posted {
+  readonly #message: ToView
+  private constructor(message: ToView) {
+    this.#message = message
+  }
+  static {
+    written = (message) => new Posted(deep(message) as ToView)
+  }
+  /** The message as the webview gets it. It is marked, so ui.ts may hand it on whole; no function takes it. */
+  sent() {
+    return this.#message as ToView & { readonly [post]: true }
+  }
+}
 
 /**
  * The one escape for text the extension hands to VS Code or to the chat webview (class 9). A server, a model, a tool
@@ -36,7 +58,7 @@ export function shown(text: string | undefined, shape: "line" | "lines" = "line"
  * whatever builds the message. Keys, numbers and booleans pass as they are.
  */
 export function shownMessage(message: ToView) {
-  return deep(message) as Posted
+  return written(message)
 }
 
 function deep(value: unknown): unknown {

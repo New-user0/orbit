@@ -2,10 +2,13 @@ import { expect, mock, test } from "bun:test"
 import path from "node:path"
 import ts from "typescript"
 import { noticeText, shown, shownMessage } from "../src/notify"
+import type { ToView } from "../src/protocol"
 
 // Class 9, by construction (clients-ux-21 part 5, coordinator decision of 12 December after review round 6). Every
 // string the extension hands VS Code goes through one escape, `shown` (src/notify.ts), and `noticeText` and
-// `shownMessage` built on it, which alone make the branded types `Shown`, `Notice` and `Posted`. One file, `src/ui.ts`,
+// `shownMessage` built on it, which alone make the branded types `Shown` and `Notice` and an instance of the class
+// `Posted` (review round 9: a class whose constructor is private and whose message is a `#` field, so a spread of one
+// is a plain object, not a `Posted`, and the guard reads that field as its brand). One file, `src/ui.ts`,
 // hands text to VS Code, and each of its functions takes only those types where VS Code shows the text, so the
 // typecheck refuses a raw string there (the typecheck rows below). The guard here makes sure nothing goes around it. It
 // reads the extension host's files with TypeScript's own type checker, by symbol and by type, never by a name, and in
@@ -82,14 +85,30 @@ const hidden = new Set([
   // characters made visible (the review's proposed side).
   "TextDocumentContentProvider.provideTextDocumentContent",
   // Types whose text VS Code uses to find or name a thing, not to show it: a resource's URI, and the documents, tabs,
-  // terminals, icons and colours it made and Orbit hands back.
+  // icons and colours it made and Orbit hands back. Each of their members that takes text is in `exempt` below, with its
+  // reason, and a row fails when VS Code declares another. A terminal is not one of them: what `sendText` types into it
+  // reaches the shell and the screen, so only ui.ts's `send` calls it (review round 9).
   "Uri",
   "TextDocument",
   "Tab",
-  "Terminal",
   "ThemeIcon",
   "ThemeColor",
 ])
+
+// Every member of a type `hidden` leaves out whole that takes text, as VS Code declares it, and why VS Code does not
+// show that text as given.
+const exempt: Record<string, string> = {
+  // A resource by its path or URI, which VS Code looks up: writing the text out would name another resource, and where
+  // VS Code names the resource it names it as its own explorer does.
+  "Uri.parse(value)": "a resource VS Code looks up",
+  "Uri.file(path)": "a resource VS Code looks up",
+  "Uri.joinPath(pathSegments)": "a resource VS Code looks up",
+  "Uri.from(components)": "a resource VS Code looks up",
+  "Uri.with(change)": "a resource VS Code looks up",
+  // An icon or a colour by its ID in VS Code's theme, which draws nothing for an ID it does not know.
+  "ThemeIcon.constructor(id)": "an icon VS Code looks up",
+  "ThemeColor.constructor(id)": "a colour VS Code looks up",
+}
 
 // What a function of ui.ts takes that VS Code does not show: the same kinds as `hidden`, by the path to the value.
 const uiHidden = new Set([
@@ -112,7 +131,7 @@ const uiHidden = new Set([
 // Each row is a file of its own beside the extension's, read with the same types.
 const prelude = `import vscode from "vscode"
 import { noticeText, shown, shownMessage } from "../src/notify.js"
-import { changes, choose, diff, dialog, document, environment, fail, inform, input, keep, line, outputChannel, panel, panelTitle, pick, pickMany, post, run, setContext, statusItem, statusText, statusTooltip, terminal, trees, treeText, viewDescription, warn } from "../src/ui.js"
+import { changes, choose, diff, dialog, document, environment, fail, inform, input, keep, line, outputChannel, panel, panelTitle, pick, pickMany, post, run, send, setContext, statusItem, statusText, statusTooltip, terminal, trees, treeText, viewDescription, warn } from "../src/ui.js"
 declare const text: string, a: string, id: string, program: string
 declare const status: vscode.StatusBarItem
 declare const item: vscode.TreeItem
@@ -120,6 +139,7 @@ declare const view: vscode.TreeView<unknown>
 declare const panelled: vscode.WebviewPanel
 declare const sidebar: vscode.WebviewView
 declare const log: vscode.OutputChannel
+declare const typing: vscode.Terminal
 declare const uri: vscode.Uri
 declare const context: vscode.ExtensionContext
 declare const collection: vscode.EnvironmentVariableCollection
@@ -378,6 +398,7 @@ const rows: ReadonlyArray<{ name: string; source: string; found: ReadonlyArray<s
       'document(shown(text, "lines"), "markdown")',
       "terminal({ name: shown(text), shellPath: program, cwd: a, env: { PWD: a } }).show()",
       "terminal({ name: shown(text), shellPath: program, cwd: a, env: {}, message: shown(text) })",
+      "send(typing, shown(text))",
       "line(outputChannel(shown(text)), shown(text))",
       'const made = statusItem(100, shown("Orbit"), "orbit.open")',
       "statusText(made, shown(text))",
@@ -437,6 +458,12 @@ const typecheck: ReadonlyArray<{ name: string; source: string; refused: boolean 
   { name: "a raw retitle", source: "panelTitle(panelled, text)", refused: true },
   { name: "a raw side bar description", source: "viewDescription(sidebar, text)", refused: true },
   { name: "a raw post", source: 'post(panelled.webview, { type: "reset" })', refused: true },
+  {
+    name: "a post spread with raw text",
+    source: 'const said = shownMessage({ type: "title", title: a })\npost(panelled.webview, { ...said, title: text })',
+    refused: true,
+  },
+  { name: "raw text typed into a terminal", source: "send(typing, text)", refused: true },
   { name: "a diff's raw title", source: "diff(uri, uri, text, 1)", refused: true },
   { name: "a changes view's raw title", source: "changes(text, [])", refused: true },
   { name: "a command named by a value", source: "run(id)", refused: true },
@@ -505,13 +532,27 @@ const fixtures: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = 
   { file: "forge-generic.ts", found: ["forge:cast(text)"] },
   { file: "forge-apply.ts", found: ["detached:inform"] },
   { file: "forge-require.ts", found: ["untyped:loaded.window.showWarningMessage"] },
+  // Round 9: a message merged with raw text, assigned onto, cast and parsed, and text typed into a terminal.
+  {
+    file: "probe-9-assign.ts",
+    found: ["widen:posted", "widen:posted", "brand:Parameters<typeof post>[1]", "any:JSON.parse(text)"],
+  },
+  {
+    file: "probe-9-terminal.ts",
+    found: ["call:sendText", "call:sendText", "call:sendText", "reference:sendText"],
+  },
 ]
 
 // Compiled files whose every line after a `@ts-expect-error` must fail the typecheck: review round 8's probe of the
 // properties VS Code shows that a function of ui.ts did not name (a quick pick item's `detail` and its button's
 // `tooltip`, a terminal's `message`, an input box's `value`). Each file compiles clean, which TypeScript allows only
 // while every directive in it holds an error, and the same file without its directives fails at each of those lines.
-const refused: ReadonlyArray<{ file: string; lines: number }> = [{ file: "probe-8-extra.ts", lines: 5 }]
+const refused: ReadonlyArray<{ file: string; lines: number }> = [
+  { file: "probe-8-extra.ts", lines: 5 },
+  // Review round 9: a Posted spread with raw text over a field, flat or nested, a spread alone, a look-alike, and a
+  // Posted made or extended outside notify.ts.
+  { file: "probe-9-spread.ts", lines: 6 },
+]
 
 // The `whole` rule's rows: a file of its own, read as ui.ts is, and what the rule finds in it.
 const wholes: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = [
@@ -732,7 +773,8 @@ function computeDisplay(type: ts.Type): boolean {
   })
 }
 
-// A brand's key is a symbol notify.ts declares, written as a computed key of its type.
+// A brand's key is a symbol notify.ts declares, written as a computed key of its type, or the `#` field of a class
+// notify.ts declares (`Posted`), which only an instance that class made holds.
 const brandedHere = (type: ts.Type) =>
   type
     .getProperties()
@@ -740,8 +782,8 @@ const brandedHere = (type: ts.Type) =>
       property.declarations?.some(
         (declaration) =>
           fileOf(declaration) === notify &&
-          ts.isPropertySignature(declaration) &&
-          ts.isComputedPropertyName(declaration.name),
+          ((ts.isPropertySignature(declaration) && ts.isComputedPropertyName(declaration.name)) ||
+            (ts.isPropertyDeclaration(declaration) && ts.isPrivateIdentifier(declaration.name))),
       ),
     )
 
@@ -1255,14 +1297,14 @@ test.each(refused)("the typecheck refuses each shape of the probe file $file", (
   const expected = source.text.split("\n").flatMap((text, line) => (text.includes("expected error:") ? [line + 1] : []))
   expect(expected).toHaveLength(row.lines)
   expect([...new Set(failed.map((item) => item.line))]).toEqual(expected)
-  // Each is refused for the brand: raw text is not a `Shown`.
+  // Each is refused for the brand: raw text is not a `Shown`, and nothing but `shownMessage`'s answer is a `Posted`.
   for (const line of expected)
     expect(
       failed
         .filter((item) => item.line === line)
         .map((item) => item.said)
         .join("\n"),
-    ).toMatch(/Shown/)
+    ).toMatch(/Shown|Posted/)
 })
 
 // Addendum mutation: spread the caller's item into the quick pick (`choice` answers `{ ...item, label: item.label, … }`),
@@ -1312,6 +1354,7 @@ test("the guard finds every sink ui.ts wraps", () => {
       "call:openTextDocument",
       "call:postMessage",
       "call:registerFileSystemProvider",
+      "call:sendText",
       "call:showErrorMessage",
       "call:showInformationMessage",
       "call:showInputBox",
@@ -1328,6 +1371,38 @@ test("the guard finds every sink ui.ts wraps", () => {
       "write:tooltip",
     ].sort(),
   )
+})
+
+// The sweep of review round 9: every member of a type `hidden` leaves out whole that takes text, read from VS Code's own
+// declarations, is one `exempt` gives a reason for. Mutation: put `Terminal` back in `hidden`, and this row names
+// `Terminal.sendText(text)`; a VS Code update that adds such a member fails it too.
+test("each type the guard leaves out whole takes text only where it names a thing VS Code looks up", () => {
+  const entire = new Set([...hidden].filter((entry) => /^\w+$/.test(entry)))
+  const declared: Array<ts.ClassDeclaration | ts.InterfaceDeclaration> = []
+  const visit = (node: ts.Node) => {
+    if ((ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) && node.name && entire.has(node.name.text))
+      declared.push(node)
+    ts.forEachChild(node, visit)
+  }
+  program.getSourceFiles().filter(fromVscode).forEach(visit)
+  // Each whole type is one VS Code declares, so the list cannot go stale.
+  expect(new Set(declared.map((declaration) => declaration.name!.text))).toEqual(entire)
+  const found = declared.flatMap((declaration) =>
+    declaration.members
+      .filter((entry) => !(ts.getCombinedModifierFlags(entry) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)))
+      .flatMap((entry) => {
+        const name = `${declaration.name!.text}.${ts.isConstructorDeclaration(entry) ? "constructor" : entry.name?.getText()}`
+        if (isCallable(entry))
+          return entry.parameters
+            .filter((parameter) => {
+              const type = checker.getTypeAtLocation(parameter)
+              return takes(parameter.dotDotDotToken ? elementOf(type) : type)
+            })
+            .map((parameter) => `${name}(${parameter.name.getText()})`)
+        return writable(entry) && takes(checker.getTypeAtLocation(entry)) ? [name] : []
+      }),
+  )
+  expect([...new Set(found)].sort()).toEqual(Object.keys(exempt).sort())
 })
 
 // Every value ui.ts hands VS Code, at run time (coordinator addendum of 12 December, after review round 8). Each function
@@ -1437,6 +1512,7 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
     hideFromUser: raw,
   }
   wrappers.terminal(opening)
+  wrappers.send(some(), said("typed"))
   await wrappers.document(shown(`document\n${raw}`, "lines"), "markdown")
   wrappers.line(wrappers.outputChannel(said("channel")), shown(`line\n${raw}`, "lines"))
   const status = wrappers.statusItem(100, said("status"), "orbit.open")
@@ -1511,4 +1587,61 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
       message: said("terminal message"),
     },
   ])
+})
+
+// Every kind of message the chat webview gets, at run time (coordinator addendum of 12 December, after review round 9).
+// `post` hands VS Code what the `Posted`'s own `sent()` answers: the message `shownMessage` wrote out, which nothing
+// outside the instance can change. The table has one message of each kind, with raw text in every string it holds, and
+// the typecheck fails when a kind is added without one. Mutations: post the instance itself (`postMessage(message)`),
+// and VS Code gets an object without the message; let `shownMessage` keep a string as it is, and raw text reaches it;
+// keep the message in a public field, and the assignment onto it reaches VS Code.
+test("post hands the webview every kind of message as Posted wrote it out", async () => {
+  mock.module("vscode", () => ({ default: {} }))
+  const wrappers = await import("../src/ui")
+  const raw = "raw\u001b]0;x\u0007\u009b‮"
+  const messages: { [K in ToView["type"]]: Extract<ToView, { type: K }> } = {
+    item: {
+      type: "item",
+      item: { type: "tool", id: raw, name: raw, status: "error", input: { command: raw, list: [raw] }, error: raw },
+    },
+    remove: { type: "remove", id: raw },
+    busy: { type: "busy", busy: true },
+    connection: { type: "connection", state: "lost" },
+    history: { type: "history", failed: true },
+    reset: { type: "reset" },
+    models: { type: "models", models: [{ providerID: raw, id: raw, name: raw }], selected: raw },
+    status: { type: "status", text: raw },
+    setup: { type: "setup", checks: [{ ok: false, text: raw }] },
+    workspace: { type: "workspace", workspace: { folder: raw, file: raw, problems: { file: raw, count: 1 } } },
+    mode: { type: "mode", view: { mode: "plan", available: ["default", "plan"], allowBypass: false } },
+    title: { type: "title", title: raw },
+    plan: { type: "plan", todos: [{ content: raw, status: "pending" }] },
+    trust: {
+      type: "trust",
+      trust: { directory: raw, opened: raw, persistent: false, summary: raw, held: [{ name: raw, kinds: raw }] },
+    },
+  }
+  const sent: unknown[] = []
+  const webview = { postMessage: async (message: unknown) => (sent.push(message), true) } as never
+  const posted = Object.values(messages).map((message) => shownMessage(message))
+  await Promise.all(posted.map((message) => wrappers.post(webview, message)))
+  expect(sent).toStrictEqual(posted.map((message) => message.sent()))
+  expect(sent.map((message) => (message as { type: string }).type)).toEqual(Object.keys(messages))
+  const strings: string[] = []
+  const walk = (value: unknown): void => {
+    if (typeof value === "string") return void strings.push(value)
+    if (Array.isArray(value)) return value.forEach(walk)
+    if (typeof value === "object" && value !== null) Object.values(value).forEach(walk)
+  }
+  sent.forEach(walk)
+  expect(strings.filter((text) => text.includes("raw"))).toHaveLength(22)
+  expect(strings.filter((text) => shown(text, "lines") !== text || /[\u001b\u009b‮]/.test(text))).toEqual([])
+
+  // Past the typecheck, a raw field assigned onto a Posted is not what it sends, and a spread of one sends nothing.
+  const title = posted[Object.keys(messages).indexOf("title")]
+  Object.assign(title, { title: raw })
+  await wrappers.post(webview, title)
+  expect(sent.at(-1)).toStrictEqual({ type: "title", title: shown(raw, "lines") })
+  expect(() => wrappers.post(webview, { ...title } as never)).toThrow(TypeError)
+  expect(sent).toHaveLength(Object.keys(messages).length + 1)
 })

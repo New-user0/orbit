@@ -3730,12 +3730,17 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   notification's text is `noticeText`'s, which is `shown` with a backslash before every bracket, parenthesis and
   backtick; a modal dialog draws no link, so its text is `shown`'s alone and the trust question shows the folder exactly
   (class 3). A post to the webview is `shownMessage`'s, which writes out its strings one by one. This holds by
-  construction (clients-ux-21 part 5, coordinator decision of 12 December). The three escapes alone make the branded
-  types `Shown`, `Notice` and `Posted`, whose keys are symbols only `notify.ts` declares. One file,
+  construction (clients-ux-21 part 5, coordinator decision of 12 December). The escapes alone make the branded types
+  `Shown` and `Notice`, whose keys are symbols only `notify.ts` declares, and a `Posted`: an instance of a class whose
+  constructor is private and whose message is a `#` field, so only `shownMessage` makes one, and a spread, a literal
+  or `Object.assign` gives a plain object that is not a `Posted` and changes nothing in one. `post` in `ui.ts` takes
+  only a `Posted` and hands VS Code what its own `sent()` answers (review round 9 of part 5 found that a spread of the
+  earlier branded object, with raw text over one of its fields, kept the brand). One file,
   `packages/vscode/src/ui.ts`, hands text to VS Code, and each of its functions takes only a brand where VS Code shows
   the text: notifications and their buttons, modal dialogs (message, detail and buttons), quick picks (each item's
   label, description, detail and buttons' tooltips, the title and placeholder), input boxes (title, prompt,
-  placeholder, value and a validation's answer), the document beside the chat, terminal names and messages, the output
+  placeholder, value and a validation's answer), the document beside the chat, terminal names and messages and text
+  typed into a terminal (`send`, the only caller of `Terminal.sendText`), the output
   channel's name and lines, the status bar items' name, text and tooltip, the chat tab's title and the side bar's
   description, the webview's page (made in `ui.ts` from the extension's own files) and every post to it, editor tab
   titles (`vscode.diff`, `vscode.changes`) and every other command, the Runs views' description and message and their
@@ -3749,10 +3754,15 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   type never reaches VS Code (review round 8 of part 5 found a quick pick item's `detail`, a button's `tooltip`, a
   terminal's `message` and an input box's `value` handed over that way). `packages/vscode/test/shown-sinks.test.ts`
   pins each part. Its typecheck rows pass raw text to each function of `ui.ts` and expect the typecheck to
-  refuse it, with a control that passes written-out text to every one, and round 8's probe file
-  (`fixture/shown-sinks/probe-8-extra.ts`) compiles only while each of its five shapes fails the typecheck. Its
-  run-time row hands each function of `ui.ts` objects that also carry raw text in properties VS Code reads but the type
-  does not name, and checks that every string a stand-in VS Code is handed is one the escape leaves as it is. Its
+  refuse it, with a control that passes written-out text to every one, and the probe files of rounds 8 and 9
+  (`fixture/shown-sinks/probe-8-extra.ts`, `probe-9-spread.ts`) compile only while each of their shapes fails the
+  typecheck: round 9's are a `Posted` spread with raw text over a field, flat or nested, a spread alone, a copy with its
+  own `sent`, and a `Posted` constructed or extended outside `notify.ts`. Its run-time rows hand each function of
+  `ui.ts` objects that also carry raw text in properties VS Code reads but the type does not name, and check that every
+  string a stand-in VS Code is handed is one the escape leaves as it is; and they post one message of every kind the
+  webview takes (the typecheck fails when a kind has none) and check that the webview gets exactly what each
+  `Posted`'s `sent()` answers, that a field assigned onto a `Posted` is not sent, and that a spread of one sends
+  nothing. Its
   `whole` rule reads `ui.ts` and fails on a value whose type is not one `ui.ts` built (a type of the extension's own, a
   generic one, `any`) that is handed to a function `ui.ts` does not declare, spread, asserted to a type `ui.ts` would
   build, or assigned or answered where its type becomes one, with a row per shape in `fixture/shown-sinks/whole.ts`.
@@ -3771,8 +3781,12 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   function named where it is not called; a comment that turns the typecheck off; and a call of a value typed `any`.
   Only text VS Code does not show (IDs, schemes, a terminal's program, folder and environment, icons and colours, URIs,
   what a disposal answers, and a document's own text that a content provider answers, which the editor draws with its
-  control characters made visible) is left out, each named with its reason. Each rule is a row, the reviewers' probe
-  shapes of rounds 6, 7 and 8 are compiled files in `packages/vscode/test/fixture/shown-sinks`, the extension's own
+  control characters made visible) is left out, each named with its reason. A type left out whole (`Uri`,
+  `TextDocument`, `Tab`, `ThemeIcon`, `ThemeColor`) has each member that takes text, read from VS Code's own
+  declarations, listed with its reason (a resource, an icon or a colour VS Code looks up), and a row fails when VS
+  Code declares another; a terminal is not left out, since `sendText` types into the shell. Each rule is a row, the
+  reviewers' probe shapes of rounds 6 to 9 are compiled files in `packages/vscode/test/fixture/shown-sinks`, the
+  extension's own
   files but `ui.ts` give no finding, and the guard finds every sink `ui.ts` wraps. A row per sink in
   `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out', 'a
   refused save fails with the server's reason written out') hands it ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command

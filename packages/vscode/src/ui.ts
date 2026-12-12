@@ -134,6 +134,14 @@ export function terminal(options: {
   })
 }
 
+/**
+ * Text typed into a terminal, as if the person typed it and pressed Enter. The shell and the terminal's screen read it,
+ * where an escape sequence would act, so it is `shown`'s, which writes ESC out and puts it on one line.
+ */
+export function send(terminal: vscode.Terminal, text: Shown) {
+  terminal.sendText(text)
+}
+
 export function outputChannel(name: Shown) {
   return vscode.window.createOutputChannel(name)
 }
@@ -210,8 +218,9 @@ export function blank(webview: vscode.Webview) {
   webview.html = "<!doctype html><html><body></body></html>"
 }
 
+/** A message for the chat webview: the one `Posted` holds, which `shownMessage` wrote out and nothing else can change. */
 export function post(webview: vscode.Webview | undefined, message: Posted) {
-  return webview?.postMessage(message)
+  return webview?.postMessage(message.sent())
 }
 
 /** A diff in an editor tab named `title`. Opening the same two sides again brings that tab forward. */
