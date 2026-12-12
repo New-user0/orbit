@@ -1208,6 +1208,48 @@ describe("ShellTool ordinary shell syntax", () => {
       { timeout: CORE_STALL_LIMIT },
     )
   }
+
+  // permissions-17 test 15 (§2.3, §2.5, D8, FU-M3-241): a PowerShell rule's content ignores case on every platform, in
+  // the legacy syntax (a `Bash` rule of a command that runs in PowerShell) and in the native one (a `PowerShell` rule as
+  // a config document's loader stamps it). Each row allows every command and then denies `Write-Output HELLO`, so the
+  // lower-case spelling is refused only when the deny ignores case. Control: the spelling the rule was written in. On
+  // Windows the legacy rows already fold case; the Linux job (whose image has `pwsh`) is where they fail on the base.
+  // Mutation: make PowerShell content case-sensitive (the lower-case rows then run off Windows).
+  for (const syntax of ["legacy", "native"] as const)
+    for (const command of ["Write-Output HELLO", "write-output hello"])
+      test(
+        `permissions-17 test 15: a ${syntax} PowerShell deny of Write-Output HELLO refuses ${command}`,
+        () =>
+          withScanner(
+            true,
+            (registry, directory) =>
+              Effect.gen(function* () {
+                const agents = yield* Agent.Service
+                yield* agents.transform((editor) =>
+                  editor.update(toolIdentity.agent, (agent) => {
+                    agent.permissions = [
+                      { action: "Bash", resource: "*", effect: "allow" },
+                      syntax === "legacy"
+                        ? { action: "Bash", resource: "Write-Output HELLO", effect: "deny" }
+                        : {
+                            action: "PowerShell",
+                            resource: "Write-Output HELLO",
+                            effect: "deny",
+                            origin: { source: "config", scope: "user", syntax: "native" },
+                          },
+                    ]
+                  }),
+                )
+                const denied = yield* runPermissionCommand(registry, command, path.join(directory.active, "marker"), [])
+                expect(denied.exit).toMatchObject({
+                  _tag: "Success",
+                  value: { status: "error", error: { message: expect.stringContaining("Permission denied") } },
+                })
+              }),
+            pwsh ?? "pwsh",
+          ),
+        { timeout: CORE_STALL_LIMIT },
+      )
 })
 
 describe("ShellTool", () => {

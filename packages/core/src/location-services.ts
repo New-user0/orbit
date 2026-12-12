@@ -20,13 +20,19 @@ export function buildLocationServiceMap(
     Effect.gen(function* () {
       const owner = yield* Effect.scope
       const builds = MutableHashMap.empty<Location.Ref, { close?: Effect.Effect<void> }>()
+      // What the configs of these Locations have reported, so each document is reported once (`Config.Reports`).
+      const seen = new Set<string>()
       const inner: LayerMap.LayerMap<Location.Ref, LocationServices> = yield* LayerMap.make(
         (ref: Location.Ref) => {
           const build: { close?: Effect.Effect<void> } = {}
           MutableHashMap.set(builds, ref, build)
           return Layer.fromBuild((memoMap, scope) =>
             Effect.suspend(() =>
-              Layer.buildWithMemoMap(Instance.layer(ref, { replacements: bindings }), memoMap, scope),
+              Layer.buildWithMemoMap(
+                Instance.layer(ref, { replacements: bindings }).pipe(Layer.provide(Layer.succeed(Config.Reports, { seen }))),
+                memoMap,
+                scope,
+              ),
             ).pipe(
               Effect.onExit((exit) => {
                 const finish = Effect.suspend(() => {
@@ -71,7 +77,7 @@ export function buildLocationServiceMap(
                   Watcher.node.replace(unwatched),
                 ],
                 shared: Node.tags.values.global,
-              }).pipe(Layer.orDie),
+              }).pipe(Layer.provide(Layer.succeed(Config.Reports, { seen, preview: true })), Layer.orDie),
               memoMap,
               scope,
             ),

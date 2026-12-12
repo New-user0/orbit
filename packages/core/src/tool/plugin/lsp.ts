@@ -77,7 +77,7 @@ export const Plugin = {
       .transform((editor) =>
         editor.add({
           name,
-          options: { authorizes: true, codemode: false },
+          options: { authorizes: true, codemode: false, asks: "Read" },
           traits: { readOnly: true, concurrencySafe: true, interruptBehavior: "cancel" },
           description:
             "Ask the project's language server about code. Actions: definition, implementation and references (where the symbol at a position is defined, implemented or used), hover (its type and docs), symbols (the file's outline), workspace_symbols (search every symbol in the project by `query`; `path` only chooses the server), prepare_call_hierarchy (the function at a position), incoming_calls (what calls it), outgoing_calls (what it calls; the listed call positions are in the inspected file) and diagnostics (the file's errors and warnings). Call actions take the position of a function's name and use the first item found there. Results in git-ignored files are left out. Only works for languages with a language server installed. Lines and columns are 1-based, as in read output.",

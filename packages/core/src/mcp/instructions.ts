@@ -94,7 +94,8 @@ export const layer = Layer.effect(
             const owned = tools.filter((tool) => tool.server === item.server)
             const codemode = owned[0]?.codemode !== false
             if (codemode && !canExecute) return []
-            if (!owned.some((tool) => !hidden(McpTool.name(tool.server, tool.name)))) return []
+            if (!owned.some((tool) => !hidden(McpTool.name(tool.server, tool.name), undefined, McpTool.identity(tool))))
+              return []
             return [
               codemode
                 ? { server: item.server, instructions: item.instructions }

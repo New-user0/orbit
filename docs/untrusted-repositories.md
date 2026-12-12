@@ -2989,7 +2989,10 @@ against a service that was started before the upgrade (#18, #22). The pattern re
 **How to comply:**
 
 - Decode entry by entry, and report what is skipped at its path: `HookConfig.decode` in
-  `packages/schema/src/config/hook-config.ts`, called by `normalizeHooks` in `packages/core/src/config/normalize.ts`.
+  `packages/schema/src/config/hook-config.ts`, called by `normalizeHooks` in `packages/core/src/config/normalize.ts`,
+  and `ConfigPermissionLists.rules` (`packages/core/src/config/permission-lists.ts`), which reads the `allow`, `ask`
+  and `deny` lists of rule strings at every config door and in agent files, so a bad entry beside a deny costs only
+  itself and is reported once, written out through `plain` (`config/permission-lists.test.ts`, test 7).
 - Write the matrix before the gate: 404, 401, 5xx, a timeout, an undecodable answer, a server older than the feature,
   and a malformed entry beside a guard. Each row gets a result, and the result is to refuse or stay off.
 - For a command that checks trust, the older-server row is explicit. A command that only checks held-back config goes
@@ -3174,7 +3177,8 @@ runs" is a permission.
 
 - Classify each new field in `ConfigTrust.classification` (`info`, `agent` and `command`). Ask of every field: does it
   choose which rules, agent or mode apply? Then it is a permission, `withhold("permissions")`, and a permission list
-  keeps deny rules only (`denyRules`). `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
+  keeps deny rules only (`denyRules`); the `allow`, `ask` and `deny` lists of the native form are read into the same
+  list first, so only their denies survive (an agent file: `config/agent-entry-denies.test.ts`, test 10). `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.
@@ -4573,11 +4577,6 @@ The program-wide register of every follow-up, these gaps included, with each one
   the session-deleted toast (`app.tsx`), the toast of `plugin/api.tsx` and the notification title (`notifications.ts`).
   The window title passes `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText`
   when `clients-ux-27` lands.
-- **A leading wildcard in a host allow.** A rule whose pattern starts with a wildcard, such as `*example.com/*` or
-  `*://example.com/*`, also matches the `METHOD url` resource of a write, so it allows `POST https://example.com/x`. The
-  upgrade note for Code Mode `fetch` says that a rule written for a URL, an origin or a host never allows a write, which
-  holds only without a leading wildcard. The review of #3 left it to the owner: change what such a pattern matches, or
-  say so in the note.
 - **The `webfetch` tool and a proxy (the owner's exception, 2026-10-19, FU-M1-008).** `webfetch` asks per hop and, for a
   request that goes direct, passes `AddressGuard.check` and connects to the checked address, as Code Mode `fetch` does.
   The proxy is the first of `https_proxy`, `HTTPS_PROXY`, `http_proxy` and `HTTP_PROXY` that holds an `http:` or `https:`

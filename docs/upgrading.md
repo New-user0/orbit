@@ -4522,6 +4522,203 @@ empty or not a policy, and organizations whose managed settings turn bypass off.
 change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
 take the run's default. Otherwise nothing.
 
+### Rules can be written as `Tool(pattern)` in allow, ask and deny lists
+
+`permissions` in a config document, in `agents.<id>.permissions` and in an agent file's front matter may now be an
+object of three lists of rule strings instead of the array of `{ action, resource, effect }` objects:
+
+```json
+{ "permissions": { "allow": ["Bash(npm run *)"], "ask": ["Bash(git push:*)"], "deny": ["Bash(npm run danger)"] } }
+```
+
+A rule is `Tool` (the whole tool) or `Tool(pattern)`; inside the parentheses `\(`, `\)` and `\\` stand for a
+parenthesis and a backslash. In one document a deny wins over an ask and an ask over an allow, whatever the order of the
+lists (`config/permission-lists.test.ts`, "N1" and "N2"). The entries of an agent's own list join that agent's rules
+after Orbit's built-in ones, so an allow there can lift a built-in ask, as a legacy entry can ("N16"). The array form
+keeps working as it did.
+
+Each family reads its pattern its own way (`permission/native.test.ts`, test 4, and `permission/web-rules.test.ts`):
+
+| Rule | Matches |
+|---|---|
+| `Bash(npm run build)` | that exact command |
+| `Bash(npm:*)` | `npm` alone, or `npm` followed by a space and more; not `npmx` |
+| `Bash(git * main)`, `Bash(ls *)` | `*` is any text, `\*` a star; a single trailing ` *` also matches the command without it |
+| `PowerShell(Remove-Item *)` | a command that runs in PowerShell, with case ignored |
+| `WebFetch(domain:example.com)`, `WebFetch(domain:*.example.com)` | the host of the URL, however it is spelled (case, a trailing dot, an IDN, an address spelling); `*.` covers the subdomains and not the domain itself; never a write |
+| `WebSearch(query)`, `Agent(explore)`, `Grep(TODO*)` | that exact query, agent or text |
+| `Skill(review)`, `Skill(review:*)` | that skill, or every skill whose name starts with `review`; a leading `/` is ignored |
+| `Read(…)`, `Edit(…)` | the path rules of the earlier note "On Windows, every spelling of a file meets the rules written for it" |
+| `mcp__docs`, `mcp__docs__*`, `mcp__docs__search` | every tool of the MCP server `docs`, or its tool `search` |
+
+A rule names its tool exactly, case included: `READ(x)` and `bash` match nothing and are reported with the name they
+mean, while an old Orbit name such as `read(x)` is read as `Read(x)` (`permission/native.test.ts`, "N4"). So are the
+reference's old names: `Task` is `Agent`, `KillShell` is `TaskStop`, and `AgentOutputTool` and `BashOutputTool` are
+`TaskOutput`, so `Task(explore)` refuses the explore agent and lets general run ("Task(explore) refuses the explore
+agent and lets general run"). A deny of the whole tool (`Glob`) leaves that tool, and the tools that ask under it, out
+of the step and no other tool, for every built-in tool the step offers and every old name ("a whole-tool deny of every tool name and every old name hides that tool").
+
+Write, Patch and NotebookEdit ask as Edit, and Workflow asks as Agent. A rule that names one of them decides that tool's
+own calls beside every Edit or Agent rule: `deny: ["Write"]` leaves Write out of the step while Edit is still offered,
+and `ask: ["Write"]` asks for Write's calls even where `allow: ["Edit"]` lets Edit run ("a deny of Write hides Write and
+leaves Edit", "an ask of Write asks for Write's call, which an allow of Edit lets run without it"). A deny of Edit or
+Agent still covers the tools that ask under it. Such a rule decides only the tool's own question, not another question
+its call asks: `allow: ["Bash"]` does not lift the question a command asks for a folder outside the project ("an allow
+of Bash does not lift the folder question its command asks"). The files a tool writes are named by an Edit rule, so
+`Write(secrets/**)`, `Patch(…)` and `NotebookEdit(…)` are reported at their path with what to write instead and decide
+nothing ("Write(secrets/**) is reported with what to write and decides nothing").
+
+In a session whose shell is PowerShell, a native deny of `PowerShell` leaves the shell tool out of the step, as a legacy
+one does; in a bash session it names no tool, and Bash stays ("native and legacy PowerShell denies hide the shell" and
+"a native PowerShell deny leaves Bash in a bash session").
+
+A rule that names a whole tool decides every call of that tool, whatever the tool asks itself, for every tool the
+registry holds and every tool of an MCP server (`permission/whole-tool.test.ts`, "every registered tool"). A whole-tool
+ask is the tool's own question, so it shows what the call does, as a rule naming everything the call does would: the
+file Read opens, the diff an Edit, Write or NotebookEdit makes (which a person may still revise), the pattern Glob or
+Grep searches for, the URL and method WebFetch fetches, and the command Bash runs. LSP asks as Read, so `ask: ["LSP"]`
+asks with the file LSP reads. A shell command that asks nothing of its own, such as an assignment, a comment or `cd`
+into a folder of the project, is asked about as a whole with the command when a native deny or ask of the shell meets
+it ("the approval of a whole-tool ask shows the file, the diff, the pattern, the URL and the command"): `ask: ["Bash"]`
+and `ask: ["Bash(x=1)"]` ask before `x=1` runs, and `deny: ["Bash(cd:*)"]` refuses `cd sub`, under the Plan agent as
+under build. A native rule the command does not meet (`deny: ["Bash(rm:*)"]`) and a native allow put no question to it,
+so neither the Plan agent's ask nor a legacy `Bash * ask` beside them asks about `cd sub` or `x=1`, as they did not
+without the native rule ("a native rule that does not meet a call that asks nothing puts no question to it, in Plan mode
+too"; for PowerShell, "a whole-tool PowerShell ask asks for a command that asks nothing itself"). Execute, the Code Mode
+tool, puts no question of its own, so a native deny or ask of `Execute` is asked about before the script runs, as the
+registry asks about a tool that does not ask for itself; a legacy rule of `Execute`, a rule with content the call does
+not meet, a native allow (also under an agent that asks about everything) and another tool's rule leave it unasked
+("only a native rule naming its tool asks about a call that puts no question of its own"). No allow rule, grant or mode answers a whole-tool ask without a person: an
+allow in the project's document, an "always" given to the same call before and bypass each still ask, and a deny
+beside the ask refuses ("an allow, a grant or a mode does not answer a whole-tool ask, and a deny beside it refuses").
+
+A rule's tool name must name something: a built-in tool, an old name of one, Orbit's `external_directory`, an
+`mcp__` form, or a tool a plugin or an MCP server registers. A plugin or an MCP server registers its tools after the
+config is read, so a name none of those has is reported once, at the first step after every configured MCP server has
+connected or failed, at the rule's path (`$.permissions.deny.0`, or the agent file and its path), with the rule and the
+name written out. Such a rule decides nothing: `Bassh(rm:*)`, `Wrte`, `MultiEdit` and `ListMcpResourcesTool` are each
+reported, while a plugin's `orbit_models` and an MCP server's `docs_search` are not (`config/permission-lists.test.ts`,
+"a name that resolves to nothing is reported once and decides nothing", at the `permissions`, `agents.<id>`,
+`agent.<id>` and `mode.<id>` keys and in agent and mode files). A step that runs while a server is still starting
+reports nothing, so a name that server registers later is never reported ("a step that runs before a server registers
+its tools reports nothing, and its tool is never reported"), and a server's tools count as soon as it has connected ("a
+connected server's tools count before the registry reads them"). A name that a server which failed to start would have
+given its tool (`gone_search` for the server `gone`) is reported once, saying that server did not start ("a name of a
+server that did not start is reported once, naming the server").
+
+Each entry is checked on its own. One that is not a string, does not parse (an unclosed parenthesis), names a tool in
+the wrong case, gives an MCP rule a pattern, or puts a URL in a WebFetch rule or a wildcard in a WebSearch rule, is
+reported once at its path, such as `$.permissions.deny.1`, with its value
+written out and the characters that act on a terminal escaped, and is left out; the rules beside it, and the other
+lists, still load. The same holds in an agent file, whose report names the file and the path
+(`config/permission-lists.test.ts`, test 7, at the person's and the project's documents, `ORBIT_CONFIG_CONTENT`, a
+`--settings` file and an agent file). `defaultMode`, `additionalDirectories` and `disableBypassPermissionsMode` in the
+object are reported once each, naming the keys Orbit reads instead: `permission_mode`, `additional_directories` and
+`managed.disable_bypass_permissions` ("N14"). An agent file in a folder that is not trusted keeps only the deny list of
+the object (`config/agent-entry-denies.test.ts`, test 10).
+
+**Affects:** anyone who writes permission rules in a config document or an agent file.
+
+**What to do:** Nothing; the array form is unchanged. To use the new form, move rules into `allow`, `ask` and `deny`
+lists and read `orb doctor` or the server log for entries it reports. Write a path rule for Write, Patch or NotebookEdit
+as `Edit(…)`. Fix a rule reported for a name that resolves to nothing, or write an MCP tool's rule as
+`mcp__<server>__<tool>`.
+
+### Host and URL rules no longer allow a write, and a URL deny meets other spellings of its path
+
+A legacy WebFetch pattern now meets the `METHOD url` resource of a write (a POST from Code Mode `fetch`) only when it
+is `*` or starts with a method and a space (`POST https://example.com/*`, `* https://example.com/*`). Before, a pattern
+that started with a wildcard, such as `*example.com/*` or `*://example.com/*`, also allowed a POST
+(`permission/web-rules.test.ts`, "none of *example.com/*, *://example.com/*, http://example.com/* and example.com allows
+the POST"). A deny written for a host or a URL still blocks a write, through the write's URL resource.
+
+A legacy WebFetch deny or ask now also meets the path of the URL with every percent escape decoded, each run of `/`
+made one, the `;` parameters cut from each part and the letters in lower case, so a deny of
+`https://example.com/admin/*` refuses `/%61dmin/x`, `//admin/x`, `/admin;x/y` and `/ADMIN/x`. An allow never meets
+those spellings, and a legacy WebFetch allow now names its URL with its case on Windows too
+(`permission/web-rules.test.ts`, "a legacy deny refuses every spelling", "a legacy ask asks for every spelling" and "a
+legacy allow of /admin/* never sees the other spellings").
+
+**Affects:** people whose WebFetch allows start with a wildcard and who relied on them for a POST, and Windows users
+whose WebFetch allows differ in case from the URLs they meet.
+
+**What to do:** Add an allow that starts with the method (`POST https://example.com/*`) for each write you want to allow
+without a question, and write allows in the case of the URL.
+
+### Tool names in rules are matched with their case
+
+A legacy allow names its action with its case on every platform: on Windows an allow of `GLOB` or `task*` no longer
+covers `Glob` or `TaskOutput`. A legacy deny or ask still matches when only the case differs, so it can cover more than
+was meant but never less, and the first such match is reported once, naming the rule's action and the name it met, such
+as `Shell` and `shell` (`permission/native.test.ts`, "N5: a legacy allow is matched with its case on every platform"
+and "N5: a legacy Shell deny still refuses, with one report"). Native rules always name their tool exactly.
+
+**Affects:** Windows users whose allows spell a tool in another case.
+
+**What to do:** Write each tool name in an allow as the tool is named (`Glob`, `Bash`, `Read`).
+
+### PowerShell rules ignore case on every platform
+
+Every rule for a command that runs in PowerShell, a legacy `Bash` rule or a native `PowerShell` or `Bash` rule, now
+matches with case ignored on Linux and macOS too, as PowerShell reads its commands. Before, a deny of `Remove-Item`
+missed `remove-item` under `pwsh` off Windows (`tool-shell.test.ts`, "permissions-17 test 15", and
+`permission/native.test.ts`, "N9", both needing `pwsh`).
+
+**Affects:** people who run PowerShell on Linux or macOS.
+
+**What to do:** Nothing.
+
+### MCP rules by server and tool
+
+A native `mcp__<server>`, `mcp__<server>__*` or `mcp__<server>__<tool>` rule names the server and the tool apart, so
+server `a` with tool `b_c` and server `a_b` with tool `c` are two tools: `mcp__a` covers the first only and
+`mcp__a_b__c` the second only (`permission/native.test.ts`, test 5). A deny of a whole server leaves its tools out of the
+step and its instructions out of the prompt ("N7"). A legacy rule still matches the joined `<server>_<tool>` action, so a
+legacy `a_*` covers both servers ("N6 control"); the action name itself has not changed, so saved approvals keep
+working.
+
+**Affects:** people with MCP servers whose names share a prefix.
+
+**What to do:** Write MCP rules in the native form to name one server exactly.
+
+### A deny of a whole tool hides it even when a deny with content follows
+
+A deny of a whole tool now leaves the tool out of the step wherever it stands in its list, in either syntax: a deny with
+content after it (`["Bash", "Bash(rm:*)"]` in a `deny` list, or `{ action: "Bash", resource: "*", effect: "deny" }`
+followed by `{ action: "Bash", resource: "rm *", effect: "deny" }` in an array) no longer brings the tool back. Before,
+the legacy array offered Bash to the model, although a rule refused each of its commands
+(`permission/native.test.ts`, test 4, "a whole-tool deny before a deny with content hides the tool" and "a whole-tool
+deny after a deny with content hides the tool", and `permission/legacy-hidden.test.ts`, the same rows for arrays). A deny
+with content alone still hides nothing ("control: a deny with content alone hides nothing" in both files).
+
+**Affects:** people whose arrays deny a whole tool and then deny some of its uses; the model no longer sees that tool.
+
+**What to do:** Nothing; every call of the tool was already refused.
+
+### An `agents.<id>` entry with a v1 `permission` key keeps its rules
+
+An `agents.<id>` entry in a config document that has a v1 `permission` key is now read as a legacy entry whether or not
+it has a `tools` map, as an agent file already was, and its `permission` key is migrated entry by entry: its denies
+hold, and a bad value beside them costs only itself. Before, without a `tools` map, the key was dropped with its denies
+(`config/agent-entry-denies.test.ts`, test 11). Beside a `tools` map the key is laid over the map as before: a key both
+name keeps the map's place and takes the `permission` value, and the other keys follow in their written order, so every
+call is decided as it was (the generated differential and round 3's rows in test 11).
+
+**Affects:** documents that kept a v1 `permission` object inside the v2 `agents` map.
+
+**What to do:** Nothing; consider moving the rules to `permissions`.
+
+### A config document's problems are logged once
+
+Each problem the config loader finds in a document is now logged once while the server runs, not again at each reload or
+when a session's creation reads the folder's config before its services start (`config/permission-lists.test.ts`, test
+7, which counts one line per entry). Every key and name in a problem's path, such as an agent id, is written out with
+the characters that act on a terminal escaped ("user document: agents.<id> with U+202E and U+2066").
+
+**Affects:** people who read the server log for config problems.
+
+**What to do:** Nothing.
+
 ### Flow and eval runs cancel forms at once, and the web search consent form waits for its answer
 
 A form that a node of `orb flow run`, `orb flow resume` or `orb eval` opens, or that one of the node's subagents opens,
