@@ -890,12 +890,13 @@ const TAKERS_CHILD = CORE_STALL_LIMIT - 10_000
 
 // The steps `PathRules.list` takes around the engine (class 7; review round 10). The counter counts every step a check of
 // a native path rule takes (`Gitignore.work`), including those of the list: one for each rule it is asked about, one for
-// each rule read for the `!` rules, each character of a key it builds (the anchor's short name and the subject, a group,
-// a group and its place), each character of an anchor's folder it compares a subject with (a drive's root, on Windows),
-// each level of a subject it reads (twice for a rule that matches, once for each `!` rule tested) and each halving of
-// the search for the first `!` rule after a match. The rows use literals and a `!` allow over the
-// caps, whose counts are the same on every run however much the engine keeps, so the count is exact; the Location is met
-// once before them, so its folders are already worked out. Mutations, each changing a count: drop any one
+// each rule read for the `!` rules, each character of a key it builds (the anchor's short name and the subject, a group
+// with its document block's short name, a group and its place), each character of an anchor's folder it compares a
+// subject with (a drive's root, on Windows), each level of a subject it reads (twice for a rule that matches, once for
+// each `!` rule tested) and each halving of the search for the first `!` rule after a match. The rows use literals and a
+// `!` allow over the caps, whose counts are the same on every run however much the engine keeps, so the count is exact;
+// the Location is met once before them, so its folders are already worked out. The short name of a document block is of
+// one width, so the count does not depend on the blocks named before. Mutations, each changing a count: drop any one
 // `Gitignore.spend` of `PathRules.list`, `after`, `takenFrom` or `takersOf`; find the first `!` rule with `findIndex`
 // again (no halving counted).
 describe("PathRules.list: the steps of a check around the engine (class 7)", () => {
@@ -927,7 +928,7 @@ describe("PathRules.list: the steps of a check around the engine (class 7)", () 
         rule(literal, "allow"),
         rule(`!${windows ? `//${literal[2]}/` : "//"}${"a".repeat(300)}`, "allow"),
       ]),
-    }).toEqual({ deny: { found: null, work: windows ? 162 : 131 }, allow: { found: null, work: windows ? 135 : 104 } })
+    }).toEqual({ deny: { found: null, work: windows ? 172 : 141 }, allow: { found: null, work: windows ? 138 : 107 } })
   })
 
   // Coordinator decision of 9 Dec (after review round 2): a list's `!` rules must not multiply the cost of a check. In
@@ -1330,7 +1331,7 @@ describe("PathRules.list: a check's budget in the subject as given and as resolv
   })
 
   // A rule's document is read once, when the rule is compiled: a step a character, beside what compiling its pattern
-  // costs, and nothing in a check. Mutation: count nothing for it (`originOf`); compiling a rule recompiled for each check
+  // costs, and nothing in a check. Mutation: count nothing for it (`documentOf`); compiling a rule recompiled for each check
   // then counts nothing a check would show, and this row fails.
   test("a rule's document is read once, when it is compiled, a step a character", () => {
     const document = project(1_000).document
@@ -1351,7 +1352,7 @@ describe("PathRules.list: a check's budget in the subject as given and as resolv
   // states pass `HELD` lets every pattern's states go, a step for each (thousands of one-rule lists of `*` against `a`).
   // Each row counts the first check and the same check again, which takes none of them, and pins that the difference is
   // that step exactly and the check again stays within `bound`. Mutations: work the Location out for each check (no
-  // `locations` WeakMap in `PathRules`), count nothing for a document (`Gitignore.spend` in `originOf`), count nothing
+  // `locations` WeakMap in `PathRules`), count nothing for a document (`Gitignore.spend` in `documentOf`), count nothing
   // for the patterns let go (`room.work += held.caches.length` in `hold`); each fails its row.
   describe("the steps a check takes once, beyond the budget of its subject (review round 14)", () => {
     const counted = (subject: string, rules: ReadonlyArray<Permission.Rule>, folders: PathRules.Folders) => {

@@ -706,14 +706,23 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   device spelling is refused too, and elsewhere a path that starts with `//` (class 4). Each file and each entry decodes
   on its own (class 7): a file or folder that exists but cannot be read or listed, an unknown key in `managed` or its
   sections, an unknown key at any depth of the other settings (one walk of the config schema: struct fields, record
-  values, union members and list items; the legacy top-level spellings are not walked, and a key that a sibling union
-  member knows is not reported), a listed file that is a link
-  to nothing (the base file in any case on Windows and macOS), an unresolvable variable and a drop-in named `*.jsonc`
-  or with `.json` in another case are reported, never dropped silently (other names such as `10.yaml` or
-  `10.json.bak` and sub-folders are ignored), and a later file's model, its `command` or `cost` list, or its
+  values, union members and list items, and the legacy top-level spellings and legacy `mcp.<name>` servers through
+  the V1 shapes the normalizer reads them with; a value whose `type` names one union member is walked by that member
+  alone, so a key only a sibling member knows is reported), a file that is a link to nothing (asked of the file system
+  by its exact name, so no platform is guessed to ignore case), an unresolvable variable and a drop-in named `*.jsonc`,
+  with `.json` in another case or starting with a dot are reported, never dropped silently (other names such as
+  `10.yaml` or `10.json.bak` and sub-folders are ignored). Each file's rules, its own and its agents', are stamped as
+  managed with that file as their document and keep their syntax before the files merge, so permission rules are not
+  deduplicated (only lists of strings lose their repeats); the files then decide deny, then ask, then allow, whatever
+  their order, and so do one file's top-level rules, its rules for each agent and its native and legacy rules; the last
+  matching rule speaks only within a file's legacy rules (`PermissionMatch.managedVerdict`, class 8). A later
+  file's model, its `command` or `cost` list, or its
   entry of `mcp.servers`, `lsp`, `formatter`, `references` or `commands` replaces an earlier one as a whole, so a later
   `url` never keeps an earlier `headers` or `oauth` and an LSP `env` never reaches another server (`providers` and
-  `agents` merge by key; a later agent entry without `disabled` is enabled again). The Windows default is the literal
+  `agents` merge by key; a later agent entry without `disabled` replaces a disabled one whole). `managed.organization`
+  is stored through `plain` (class 9). Proof for the drop-in names, the walk, the re-enabled agent and the organization:
+  `core/test/managed-settings.test.ts` (test 14 rows of permissions-17); for the rules:
+  `core/test/permission/managed-precedence.test.ts`. The Windows default is the literal
   `C:\Program Files\Orbit`, as the reference names it: `ProgramFiles` is not read, so no environment moves it. Proof: `core/test/managed-settings.test.ts`,
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
@@ -3175,7 +3184,15 @@ runs" is a permission.
 - Classify each new field in `ConfigTrust.classification` (`info`, `agent` and `command`). Ask of every field: does it
   choose which rules, agent or mode apply? Then it is a permission, `withhold("permissions")`, and a permission list
   keeps deny rules only (`denyRules`); the `allow`, `ask` and `deny` lists of the native form are read into the same
-  list first, so only their denies survive (an agent file: `config/agent-entry-denies.test.ts`, test 10). `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
+  list first, so only their denies survive (an agent file: `config/agent-entry-denies.test.ts`, test 10). A native `!`
+  deny of a path (`Read(!x)`, `Edit(!x)`) only takes back what a deny matched, so `denyRules` withholds it too and the
+  document lists `permissions` as withheld (`permission/managed-precedence.test.ts`, "ConfigTrust.sanitize keeps an
+  untrusted document's plain denies and withholds its negated ones"). That is the second gate: an untrusted folder's
+  documents are not read at all, with one "config source skipped" log line each ("the person's agents.build deny of
+  ~/.ssh/* holds against an untrusted project's deny of !~/.ssh/*"). In a trusted folder a `!` rule takes back only
+  what the rules of its own document block matched (`PathRules.list`; "A `!` path rule takes back only what its own
+  document matched" in `docs/upgrading.md`).
+  `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.
