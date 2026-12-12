@@ -415,12 +415,17 @@ export async function runStream(input: StreamInput) {
     // of this run began, and the turn of the last one, which a wake-up in the period continues up to the next prompt that
     // begins a turn (`SessionTurn.next`). Each adds what it grew since its last result, so the process budget counts every
     // response once. A period that never ran (no delivery) has none to read.
-    const turns = current ? [...new Set([lastTurn, [...closing.ids][0]])].filter((turn) => turn !== undefined) : []
+    const own = current ? [...closing.ids][0] : undefined
+    const turns = current ? [...new Set([lastTurn, own])].filter((turn) => turn !== undefined) : []
     const usages = await Promise.all(
       turns.map(async (turn) => ({ turn, usage: await readTurnUsage(input.client, sessionID, turn) })),
     )
-    // Without the figures the process budget cannot be kept, so the run stops (classes 7 and 13).
-    const refused = usages.find((entry) => "error" in entry.usage)?.usage
+    // An earlier turn whose prompt a revert removed since its result has nothing more to report: it adds nothing and is
+    // forgotten, so one undone turn costs only itself (class 7). Without the figures of the period's own turn, or after
+    // any other refusal, the process budget cannot be kept, so the run stops (classes 7 and 13).
+    const undone = (entry: (typeof usages)[number]) =>
+      entry.turn !== own && "error" in entry.usage && entry.usage.gone === true
+    const refused = usages.find((entry) => "error" in entry.usage && !undone(entry))?.usage
     if (refused && "error" in refused) return fatal(refused.error, "turn-usage")
     const read = usages.flatMap((entry) => ("error" in entry.usage ? [] : [{ turn: entry.turn, usage: entry.usage }]))
     const figures = read.reduce((total, entry) => grown(total, entry.usage, reported.get(entry.turn)), {
@@ -429,7 +434,7 @@ export async function runStream(input: StreamInput) {
       tokens: NO_TOKENS,
     })
     read.forEach((entry) => reported.set(entry.turn, entry.usage))
-    if (current) lastTurn = [...closing.ids][0] ?? lastTurn
+    if (current) lastTurn = own ?? (usages.some(undone) ? undefined : lastTurn)
     const text = answerText(messages)
     const lastAssistant = messages.findLast((message) => message.type === "assistant")
     const idleOutcome = messages.findLast((message) => message.type === "idle")?.outcome
@@ -573,7 +578,10 @@ export async function runStream(input: StreamInput) {
     }
     if (event.type === "session.execution.succeeded") return closePeriod({ kind: "succeeded" }, time)
     if (event.type === "session.execution.failed") return closePeriod({ kind: "failed", error: event.data.error }, time)
-    if (event.type === "session.execution.interrupted")
+    // A shutdown does not end the busy period: the server keeps its claim, and the next start continues the turn and
+    // publishes its terminal (§2a), so the period's one result follows that terminal. The projector records no idle
+    // marker for it either.
+    if (event.type === "session.execution.interrupted" && event.data.reason !== "shutdown")
       return closePeriod({ kind: "interrupted", reason: event.data.reason }, time)
     if (!period) return
 
@@ -872,7 +880,8 @@ export async function runStream(input: StreamInput) {
           current.ids.add(message.id)
         }
         // Input the inbox delivered with none of this run's messages (a background task's completion) is a wake-up,
-        // which opens a period of its own as its delivery does on the live path. A runner's notice has no delivery.
+        // which opens a period of its own as its delivery does on the live path. A runner's notice (an output-limit,
+        // fallback or restart notice) has no delivery and no delivery event, so it opens nothing here either.
         if (!current && message.type === "synthetic" && message.delivery !== undefined)
           current = { first: message.id, startedAt: Date.now(), ids: new Set() }
         if (message.type !== "idle" || !current) continue
@@ -1208,10 +1217,12 @@ function fallbackTool(event: { id: string; created: number }): ToolState {
   }
 }
 
-// `total` plus what a turn's figures grew since `before`, the figures its last result reported.
+// `total` plus what a turn's figures grew since `before`, the figures its last result reported. A figure that shrank
+// (a revert removed some of the turn's responses since) adds nothing: what was spent stays counted, and the next result
+// counts from the smaller figure.
 function grown(total: TurnFigures, usage: TurnFigures, before: TurnFigures | undefined): TurnFigures {
   const added = (figure: (figures: TurnFigures) => number) =>
-    figure(total) + figure(usage) - (before ? figure(before) : 0)
+    figure(total) + Math.max(0, figure(usage) - (before ? figure(before) : 0))
   return {
     steps: added((figures) => figures.steps),
     cost: added((figures) => figures.cost),

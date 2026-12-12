@@ -71,13 +71,15 @@ export function harness(
       {
         steps: number
         cost: number
-        tokens: number
+        counted: number
         breakdown?: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
       }
     >(),
     usageReads: [] as Array<{ sessionID: string; message: string }>,
     // What the turn usage route fails with instead of answering, as a server from before it does.
     usageError: undefined as Error | undefined,
+    // The prompts the session no longer holds (a revert removed them): the route refuses them as the server does.
+    usageGone: new Set<string>(),
   }
   const pending = <A>(list: Array<Pending<A>>, input: unknown, request?: { signal?: AbortSignal }) => {
     const answer = Promise.withResolvers<A>()
@@ -133,10 +135,17 @@ export function harness(
       turnUsage: async (input: { sessionID: string; message: string }) => {
         state.usageReads.push({ sessionID: input.sessionID, message: input.message })
         if (state.usageError) throw state.usageError
+        if (state.usageGone.has(input.message))
+          throw {
+            _tag: "MessageNotFoundError",
+            sessionID: input.sessionID,
+            messageID: input.message,
+            message: `Message not found: ${input.message}`,
+          }
         // The breakdown by kind is the route's too; a test that states only the counted figures gets no tokens by kind.
         return {
           breakdown: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-          ...(state.usage.get(input.message) ?? { steps: 0, cost: 0, tokens: 0 }),
+          ...(state.usage.get(input.message) ?? { steps: 0, cost: 0, counted: 0 }),
         }
       },
       prompt: async (input: { id: string; turn?: SessionTurnOptions }) => {

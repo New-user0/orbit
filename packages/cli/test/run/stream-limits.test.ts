@@ -5,11 +5,12 @@ import path from "node:path"
 import { Orbit } from "@orbit/client/promise"
 import { SessionMessage } from "@orbit/schema/session-message"
 import { Deferred, Effect, Stream } from "effect"
+import { LLMEvent } from "../../../ai/src"
 import { TestLLM } from "../../../ai/src/testing"
 import { it } from "../../../core/test/lib/effect"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
 import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-import { scriptedSession } from "../../../server/test/fixture/scripted-session"
+import { restartableSession, scriptedSession } from "../../../server/test/fixture/scripted-session"
 import { runStream } from "../../src/run/stream"
 import { delivered, finished, harness, sessionID, succeeded, type Event } from "../fixture/stream-harness"
 
@@ -43,7 +44,7 @@ test("each message gets what the earlier ones left of the cost limit, and none r
     h.send({ type: "user", text })
     while (h.state.admitted.length <= index) await Bun.sleep(10)
     const id = h.state.admitted[index]
-    h.state.usage.set(id, { steps: 1, cost, tokens: 2 })
+    h.state.usage.set(id, { steps: 1, cost, counted: 2 })
     h.state.messages = finished(id, `answer ${index}`)
     h.emit(delivered(id))
     h.emit(stepStarted)
@@ -98,7 +99,7 @@ test("the shared cost limit counts subagent spend", async () => {
   h.send({ type: "user", text: "one" })
   while (h.state.admitted.length === 0) await Bun.sleep(10)
   const id = h.state.admitted[0]
-  h.state.usage.set(id, { steps: 1, cost: 1.1, tokens: 60 })
+  h.state.usage.set(id, { steps: 1, cost: 1.1, counted: 60 })
   h.state.messages = finished(id, "answer 0")
   h.emit(delivered(id))
   h.emit(stepStarted)
@@ -132,7 +133,7 @@ test("a wake-up's result reports what it added to the turn before it", async () 
   h.state.usage.set(id, {
     steps: 1,
     cost: 0.3,
-    tokens: 10,
+    counted: 10,
     breakdown: { input: 4, output: 3, reasoning: 2, cache: { read: 50, write: 1 } },
   })
   h.state.messages = finished(id, "answer 0")
@@ -143,7 +144,7 @@ test("a wake-up's result reports what it added to the turn before it", async () 
   h.state.usage.set(id, {
     steps: 2,
     cost: 0.5,
-    tokens: 16,
+    counted: 16,
     breakdown: { input: 6, output: 5, reasoning: 3, cache: { read: 80, write: 2 } },
   })
   h.emit(delivered("msg_wakeup"))
@@ -188,7 +189,7 @@ test("a wake-up after a later message's turn reads that turn", async () => {
     h.send({ type: "user", text })
     while (h.state.admitted.length <= index) await Bun.sleep(10)
     const id = h.state.admitted[index]
-    h.state.usage.set(id, { steps: 1, cost, tokens: 2 })
+    h.state.usage.set(id, { steps: 1, cost, counted: 2 })
     h.state.messages = finished(id, `answer ${index}`)
     h.emit(delivered(id))
     h.emit(succeeded)
@@ -198,7 +199,7 @@ test("a wake-up after a later message's turn reads that turn", async () => {
 
   await run("one", 0, 0.1)
   const second = await run("two", 1, 0.2)
-  h.state.usage.set(second, { steps: 2, cost: 0.5, tokens: 5 })
+  h.state.usage.set(second, { steps: 2, cost: 0.5, counted: 5 })
   h.emit(delivered("msg_wakeup"))
   h.emit(succeeded)
   await h.until(() => h.lines.filter((line) => line.type === "result").length >= 3)
@@ -240,6 +241,59 @@ test("a turn usage read that fails ends the run", async () => {
   ])
 }, CLI_STALL_LIMIT)
 
+// clients-ux-26 p3 review round 3 (class 7, one bad entry costs only itself): a period re-reads the turn of the last
+// message as well as its own, and the route refuses a prompt the session no longer holds (a committed revert removed it)
+// with MessageNotFoundError. Cells:
+// - an earlier turn is gone: the wake-ups after it add nothing, the run goes on, and the gone turn is read only once;
+// - the period's own prompt is gone: the run stops, as for any other refusal of its own figure.
+// Mutations: fail on any refused read (the first cell stops the run); take a refusal of the period's own prompt for an
+// undone earlier turn (the second cell goes on); keep reading the gone turn (a third read of it).
+test.each([
+  { name: "an earlier turn the next periods re-read", own: false, exit: 0 },
+  { name: "the period's own turn", own: true, exit: 1 },
+] as const)("a reverted prompt costs only itself: $name", async (cell) => {
+  const h = harness({ turn: { maxCost: 1 } })
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  const id = h.state.admitted[0]!
+  h.state.usage.set(id, { steps: 1, cost: 0.3, counted: 2 })
+  h.state.messages = finished(id, "answer 0")
+  if (cell.own) h.state.usageGone.add(id)
+  h.emit(delivered(id))
+  h.emit(succeeded)
+  await h.until((line) => line.type === "result")
+  if (!cell.own) {
+    h.state.usageGone.add(id)
+    for (const wake of ["msg_wake_1", "msg_wake_2"]) {
+      const before = h.lines.filter((line) => line.type === "result").length
+      h.emit(delivered(wake))
+      h.emit(succeeded)
+      await h.until(() => h.lines.filter((line) => line.type === "result").length > before)
+    }
+  }
+  h.close()
+  h.idle()
+  expect(await h.settle()).toBe(cell.exit)
+
+  const results = h.lines.filter((line) => line.type === "result")
+  if (cell.own) {
+    expect(h.lines.filter((line) => line.type === "error")).toEqual([
+      expect.objectContaining({ error: expect.objectContaining({ type: "turn-usage" }) }),
+    ])
+    expect(results).toEqual([expect.objectContaining({ is_error: true, outcome: "failed" })])
+    return
+  }
+  expect(results).toEqual([
+    expect.objectContaining({ is_error: false, steps: 1, cost: 0.3 }),
+    expect.objectContaining({ is_error: false, steps: 0, cost: 0 }),
+    expect.objectContaining({ is_error: false, steps: 0, cost: 0 }),
+  ])
+  expect(h.state.usageReads).toEqual([
+    { sessionID, message: id },
+    { sessionID, message: id },
+  ])
+}, CLI_STALL_LIMIT)
+
 // A message that the server failed before delivering it never began a turn, so its failed result has no figures to read
 // and reports none. Control: the delivered message of the same run reads its turn. Mutation: read the turn of a period
 // that never ran.
@@ -261,7 +315,7 @@ test("a message that failed before its delivery reads no turn usage", async () =
   h.close()
   h.idle()
   const second = h.state.admitted[1]!
-  h.state.usage.set(second, { steps: 1, cost: 0.25, tokens: 2 })
+  h.state.usage.set(second, { steps: 1, cost: 0.25, counted: 2 })
   h.state.messages = finished(second, "answer 1")
   h.emit(delivered(second))
   h.emit(succeeded)
@@ -367,6 +421,17 @@ const turnBound = (steps: (gate: Deferred.Deferred<void>) => TestLLM.Response[])
         }),
       ),
     ).pipe(Effect.map((response) => response.status)),
+    // A request another client sends to the server, past the driver and its proxy.
+    post: (route: string, body: Record<string, unknown> = {}) =>
+      Effect.promise(() =>
+        server.handler(
+          new Request(`http://orbit.local/api/session/${server.sessionID}${route}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+        ),
+      ).pipe(Effect.map((response) => response.status)),
     rows: server.rows,
     queued: server.queued,
     send: (value: Record<string, unknown>) => typed.push(JSON.stringify({ type: "user", ...value }) + "\n"),
@@ -584,6 +649,295 @@ it.live(
       }
       expect(turn(two)).toBeCloseTo(0.94, 10)
       expect(turn(three)).toBeCloseTo(0.93, 10)
+    }),
+  CLI_STALL_LIMIT,
+)
+
+// clients-ux-26 p3 review round 3 (class 7, one bad entry costs only itself), through the real server: after the first
+// message's result, the person reverts in another client and the controller sends the second message. The second
+// period re-reads the first turn. Cells:
+// - control, nothing reverted: the first turn did not grow, and the second result reports 0.01;
+// - the first prompt was reverted (a committed revert at it): its read is refused, it adds nothing, and the run goes on;
+// - the first prompt's response was reverted (a committed revert at the response): its figure drops to 0, which adds
+//   nothing rather than taking the 0.02 off the second result.
+// In each, the third message gets 1 - 0.02 - 0.01 = 0.97: the budget never gets back what was spent. Mutations: fail on
+// any refused read (the prompt cell stops the run); let a figure that shrank subtract (the response cell reports -0.01
+// and the third message gets 0.99).
+for (const cell of ["control, nothing reverted", "the prompt was reverted", "its response was reverted"] as const)
+  it.live(
+    `a turn a revert changed after its result costs only itself: ${cell}`,
+    () =>
+      Effect.gen(function* () {
+        const s = yield* turnBound(() => [
+          TestLLM.textWithUsage("answer one", "text_one", 4_000),
+          TestLLM.textWithUsage("answer two", "text_two", 2_000),
+        ])
+        yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+        const one = SessionMessage.ID.create()
+        const two = SessionMessage.ID.create()
+        const three = SessionMessage.ID.create()
+        s.send({ text: "one", id: one })
+        yield* until(Effect.sync(() => s.results().length >= 1))
+        const [reply] = yield* s.rows("assistant")
+        if (cell !== "control, nothing reverted") {
+          const to = cell === "the prompt was reverted" ? one : reply!.id
+          expect(yield* s.post("/revert/stage", { messageID: to, files: false })).toBe(200)
+          expect(yield* s.post("/revert/commit")).toBe(204)
+          expect((yield* s.rows("user")).map((row) => row.id)).toEqual(cell === "the prompt was reverted" ? [] : [one])
+          expect(yield* s.rows("assistant")).toEqual([])
+        }
+        s.send({ text: "two", id: two })
+        yield* until(Effect.sync(() => s.results().length >= 2))
+        s.send({ text: "three", id: three })
+        yield* until(Effect.sync(() => s.results().length >= 3))
+        expect(yield* s.finish).toBe(0)
+
+        const results = s.results()
+        expect(results[0]).toMatchObject({ is_error: false, steps: 1 })
+        expect(results[0]!.cost).toBeCloseTo(0.02, 10)
+        expect(results[1]).toMatchObject({ is_error: false, steps: 1, result: "answer two" })
+        expect(results[1]!.cost).toBeCloseTo(0.01, 10)
+        const admitted = (yield* s.rows("user")).find((row) => row.id === three)!.data
+        expect("turn" in admitted ? admitted.turn?.maxCost : undefined).toBeCloseTo(0.97, 10)
+      }),
+    CLI_STALL_LIMIT,
+  )
+
+// Coordinator decision of 12 Dec after the gate on 904ad3f6 (the resync walk's delivery check): a runner's notice has no
+// delivery and no delivery event, so the live stream opens no period for it, and neither does a reconnect that finds it
+// in the gap. After the first result the event stream drops; another client's prompt runs a turn whose first response
+// stops at the output limit, so the runner records its output-limit notice and the reply continues; the stream comes
+// back after that turn ended. Mutation: drop the delivery check (the resync opens a period at the notice and writes a
+// second result before the second message is sent).
+it.live(
+  "a runner's notice in a reconnect gap opens no period",
+  () =>
+    Effect.gen(function* () {
+      const cut = (text: string, id: string) =>
+        TestLLM.complete(
+          { reason: { normalized: "length" } },
+          LLMEvent.textStart({ id }),
+          LLMEvent.textDelta({ id, text }),
+          LLMEvent.textEnd({ id }),
+        )
+      const s = yield* turnBound(() => [
+        TestLLM.textWithUsage("answer one", "text_one", 4_000),
+        cut("another client's reply, cut", "text_cut"),
+        TestLLM.text("and continued", "text_continued"),
+        TestLLM.textWithUsage("answer two", "text_two", 2_000),
+      ])
+      yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+      const one = SessionMessage.ID.create()
+      const two = SessionMessage.ID.create()
+      const released = Promise.withResolvers<void>()
+      s.send({ text: "one", id: one })
+      yield* until(Effect.sync(() => s.results().length >= 1))
+      s.proxy.reconnect = released.promise
+      s.proxy.cut()
+      expect(yield* s.post("/prompt", { text: "Another client's prompt" })).toBe(200)
+      yield* until(s.rows("idle").pipe(Effect.map((idle) => idle.length >= 2)))
+      // The gap holds the runner's notice, recorded with no delivery.
+      const notices = (yield* s.rows("synthetic")).filter((row) => row.data.metadata?.notice !== undefined)
+      expect(notices.length).toBeGreaterThan(0)
+      expect(notices.map((row) => ("delivery" in row.data ? row.data.delivery : undefined))).toEqual(
+        notices.map(() => undefined),
+      )
+      released.resolve()
+      yield* until(Effect.sync(s.reconnected))
+      expect(s.results()).toHaveLength(1)
+      s.send({ text: "two", id: two })
+      yield* until(Effect.sync(() => s.results().length >= 2))
+      expect(yield* s.finish).toBe(0)
+      expect(s.results()[1]).toMatchObject({ is_error: false, result: "answer two" })
+    }),
+  CLI_STALL_LIMIT,
+)
+
+// Coordinator decision of 12 Dec after the gate on 904ad3f6, and spec §2a ("A run that a restart interrupts reports
+// after the recovered busy period's terminal"): a server that stops while a stream-json period runs keeps the turn's
+// claim and records no terminal for it, and the next start continues the turn with its restart notice (no delivery)
+// and ends it. The driver's period spans the stop: it writes the period's one result after the continued turn ended,
+// with the whole turn's figures. Spellings:
+// - the driver saw the shutdown: `session.execution.interrupted` with reason shutdown reaches the driver before its
+//   stream ends. A real server's stop need not send that event before its stream ends, so this spelling drives the
+//   events through the stream harness;
+// - two real server processes over one database, the second starting from what the first left: the driver sees the
+//   first stream end at the stop, reconnects to the second and reads the continued turn there.
+// Mutation: close the period at a shutdown interruption (the first spelling writes an interrupted result before the
+// server is back, and the continued turn's result never comes).
+test("a server restart in a period reports once, after the continued turn: the driver saw the shutdown", async () => {
+  const h = harness({ turn: { maxCost: 1 } })
+  h.send({ type: "user", text: "one" })
+  while (h.state.admitted.length === 0) await Bun.sleep(10)
+  const id = h.state.admitted[0]!
+  h.emit(delivered(id))
+  h.emit(stepStarted)
+  h.emit({
+    id: "evt_shutdown",
+    created: 3,
+    type: "session.execution.interrupted",
+    data: { sessionID, reason: "shutdown" },
+  })
+  // The server is gone: its stream ends and the next subscriptions are refused until it is back.
+  h.state.refuse = new Error("connect ECONNREFUSED")
+  h.drop()
+  while (h.state.subscriptions < 3) await Bun.sleep(10)
+  expect(h.lines.filter((line) => line.type === "result")).toEqual([])
+
+  // The second start continued the turn: the restart notice, with no delivery, and the reply, then the idle marker.
+  h.state.messages = [
+    { id: "msg_idle", type: "idle", outcome: "succeeded", time: { created: 8 } },
+    { id: "msg_recovered", type: "assistant", finish: "stop", content: [{ type: "text", text: "recovered answer" }], time: { created: 7 } },
+    {
+      id: "msg_restart",
+      type: "synthetic",
+      text: "The server restarted while you were working.",
+      metadata: { notice: "restart", attempt: 1 },
+      time: { created: 6 },
+    },
+    { id: "msg_cut", type: "assistant", content: [{ type: "text", text: "Half of" }], time: { created: 5 } },
+    { id, type: "user", text: "one", time: { created: 4 } },
+  ]
+  h.state.usage.set(id, { steps: 1, cost: 0.4, counted: 3 })
+  h.state.refuse = undefined
+  await h.until((line) => line.type === "result")
+  h.close()
+  h.idle()
+  expect(await h.settle()).toBe(0)
+
+  const results = h.lines.filter((line) => line.type === "result")
+  expect(results).toEqual([expect.objectContaining({ is_error: false, subtype: "success", steps: 1, cost: 0.4 })])
+  expect(results[0]!.result).toContain("recovered answer")
+  expect(h.state.usageReads).toEqual([{ sessionID, message: id }])
+}, CLI_STALL_LIMIT)
+
+it.live(
+  "a server restart in a period reports once, after the continued turn: two real server processes",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* Effect.promise(async () =>
+        fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "orbit-restart-period-")),
+      )
+      yield* Effect.addFinalizer(() => Effect.promise(() => removeTree(root)))
+      const project = path.join(root, "project")
+      yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
+      yield* Effect.promise(() => Bun.$`git init -q`.cwd(project).quiet())
+      const server = yield* restartableSession(root, project)
+      // The first process streams the start of a reply and stops before the reply ends.
+      const first = yield* server.boot([
+        TestLLM.hangAfter(
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textStart({ id: "text_cut" }),
+          LLMEvent.textDelta({ id: "text_cut", text: "Half of" }),
+        ),
+      ])
+      const session = yield* first.create("Restarted run")
+      const proxy = {
+        live: first.handler,
+        ready: Promise.resolve(),
+        subscriptions: 0,
+        // What the driver's event stream carried, as text.
+        seen: "",
+        cut: () => {},
+      }
+      const served = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        idleTimeout: 0,
+        async fetch(request) {
+          const url = new URL(request.url)
+          if (url.pathname === "/api/event") proxy.subscriptions += 1
+          await proxy.ready
+          const upstream = await proxy.live(new Request(`http://orbit.local${url.pathname}${url.search}`, request))
+          if (url.pathname !== "/api/event") return upstream
+          const reader = upstream.body!.getReader()
+          const decoder = new TextDecoder()
+          const ended = Promise.withResolvers<void>()
+          proxy.cut = () => ended.resolve()
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                const next = await Promise.race([
+                  reader.read().catch(() => ({ done: true as const, value: undefined })),
+                  ended.promise.then(() => ({ done: true as const, value: undefined })),
+                ])
+                if (next.done) return controller.close()
+                proxy.seen += decoder.decode(next.value, { stream: true })
+                controller.enqueue(next.value)
+              },
+              cancel: () => reader.cancel(),
+            }),
+            { status: upstream.status, headers: upstream.headers },
+          )
+        },
+      })
+      yield* Effect.addFinalizer(() => Effect.promise(() => served.stop(true)))
+      const lines: Array<Record<string, any>> = []
+      const typed: string[] = []
+      const input = { closed: false }
+      const run = runStream({
+        client: Orbit.make({ baseUrl: served.url.toString().replace(/\/$/, "") }),
+        sessionID: session.id,
+        location: { directory: project },
+        thinking: false,
+        attached: true,
+        envelope: { cwd: project, version: "test" },
+        stdin: {
+          async *[Symbol.asyncIterator]() {
+            while (true) {
+              while (typed.length > 0) yield new TextEncoder().encode(typed.shift() ?? "")
+              if (input.closed) return
+              await Bun.sleep(20)
+            }
+          },
+        },
+        resolveFile: async () => ({ url: "data:text/plain;base64,", filename: "a", mime: "text/plain" }),
+        write: (line) => lines.push(JSON.parse(line)),
+        reconnect: { baseMs: 10, capMs: 20, giveUpMs: CLI_STALL_LIMIT },
+      })
+      const results = () => lines.filter((line) => line.type === "result")
+      yield* until(Effect.sync(() => proxy.subscriptions >= 1))
+      const one = SessionMessage.ID.create()
+      typed.push(JSON.stringify({ type: "user", text: "one", id: one }) + "\n")
+      yield* until(first.stepRequests.pipe(Effect.map((requests) => requests.length >= 1)))
+      yield* until(Effect.sync(() => proxy.seen.includes('"session.text.delta"')))
+
+      // The first process stops. Until the second is up, the proxy holds every request, as a restarting server leaves
+      // its port unanswered.
+      const up = Promise.withResolvers<void>()
+      proxy.ready = up.promise
+      yield* first.stop
+      proxy.cut()
+      // The driver handles every event of a stream before it notices the stream ended and subscribes again.
+      yield* until(Effect.sync(() => proxy.subscriptions >= 2))
+      expect(results()).toEqual([])
+
+      const second = yield* server.boot([TestLLM.textWithUsage("recovered answer", "text_recovered", 2_000)])
+      yield* Effect.addFinalizer(() => second.stop)
+      proxy.live = second.handler
+      up.resolve()
+      yield* second.recover
+      yield* until(second.rows(session.id, "idle").pipe(Effect.map((idle) => idle.length >= 1)))
+      yield* until(Effect.sync(() => results().length >= 1))
+      input.closed = true
+      expect(yield* Effect.promise(() => run)).toBe(0)
+
+      // The continued turn told the model the server restarted, with a notice that has no delivery.
+      const notices = (yield* second.rows(session.id, "synthetic")).filter(
+        (row) => row.data.metadata?.notice === "restart",
+      )
+      expect(notices).toHaveLength(1)
+      expect("delivery" in notices[0]!.data ? notices[0]!.data.delivery : undefined).toBeUndefined()
+      const usage = yield* Effect.promise(() =>
+        second
+          .handler(new Request(`http://orbit.local/api/session/${session.id}/turn/usage?message=${one}`))
+          .then((response) => response.json() as Promise<{ data: { steps: number; cost: number } }>),
+      )
+      expect(results()).toHaveLength(1)
+      expect(results()[0]).toMatchObject({ is_error: false, subtype: "success", steps: usage.data.steps })
+      expect(results()[0]!.result).toContain("recovered answer")
+      expect(results()[0]!.cost).toBeCloseTo(usage.data.cost, 10)
+      expect(usage.data.cost).toBeGreaterThan(0)
     }),
   CLI_STALL_LIMIT,
 )

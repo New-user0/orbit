@@ -1,10 +1,11 @@
 import { heading, neutralize } from "@orbit/util/reminder-text"
-import type {
-  LocationRef,
-  OrbitClient,
-  SessionMessageInfo,
-  SessionStructuredError,
-  SessionTurnOptions,
+import {
+  isMessageNotFoundError,
+  type LocationRef,
+  type OrbitClient,
+  type SessionMessageInfo,
+  type SessionStructuredError,
+  type SessionTurnOptions,
 } from "@orbit/client/promise"
 import { jsonLine, plain } from "@orbit/flow/plain"
 import { SessionMessage } from "@orbit/schema/session-message"
@@ -103,19 +104,20 @@ const decodeTurnUsage = Schema.decodeUnknownOption(SessionTurn.UsageInfo)
  * steps, and the cost and tokens of the turn with its subagents, title, compaction and side queries. Every way the read
  * can fail is one message instead: the server's own refusal, a server older than the route, an answer that is not the
  * figure, and no answer in time (classes 7 and 13). A result never falls back to figures the client summed itself.
+ * `gone` marks the server's refusal of a message the session no longer holds, which a revert removes.
  */
 export async function readTurnUsage(
   client: OrbitClient,
   sessionID: string,
   message: string,
-): Promise<TurnFigures | { readonly error: string }> {
+): Promise<TurnFigures | { readonly error: string; readonly gone?: boolean }> {
   return client.session.turnUsage({ sessionID, message }, { signal: AbortSignal.timeout(TURN_USAGE_TIMEOUT) }).then(
     (answer) => {
       const usage = decodeTurnUsage(answer)
       if (Option.isNone(usage)) return { error: "The server's answer about what the turn used could not be read." }
       return { steps: usage.value.steps, cost: usage.value.cost, tokens: usage.value.breakdown }
     },
-    (error: unknown) => ({ error: turnUsageFailure(error) }),
+    (error: unknown) => ({ error: turnUsageFailure(error), gone: isMessageNotFoundError(error) }),
   )
 }
 
