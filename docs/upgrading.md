@@ -6223,12 +6223,23 @@ answer to such a schema is now checked in a Worker beside the server, while the 
 A check that has not finished within 10 seconds is stopped, the hand-in is rejected with "could not be checked against
 the schema within 10 seconds", the server logs one warning naming the session, and the rejection counts as one of the
 turn's attempts. Before, the check had no limit and ran on the server's own thread, which held up every session until
-it ended. A schema without those keywords is checked as before.
+it ended. A schema without those keywords is checked as before, and `uniqueItems` finds a repeated item in one pass
+however deeply the items nest.
 
-**Affects:** callers that pass large recursive schemas or patterns that backtrack, and people whose sessions share a
-server with them.
+Which host runs the check in a Worker:
 
-**What to do:** Nothing for ordinary schemas. If a hand-in is rejected for the 10 seconds, simplify the schema.
+- Bun (the `orb` binary and its server, and SDK hosts run by Bun) uses its Worker.
+- Node (SDK hosts run by Node) uses `worker_threads`.
+- workerd (the Durable Object profile of the SDK) has no Worker. A turn there whose schema holds a `$ref`, a `pattern`
+  or `patternProperties` fails before the model is asked, with the error `output.unsupported-host` and the message
+  "The structured answer cannot be checked: this host cannot run the schema check in a worker, ...". It spends no
+  attempt. A schema without those keywords is still checked there.
+
+**Affects:** callers that pass large recursive schemas or patterns that backtrack, people whose sessions share a
+server with them, and SDK hosts on workerd that pass a schema with those keywords.
+
+**What to do:** Nothing for ordinary schemas. If a hand-in is rejected for the 10 seconds, simplify the schema. On
+workerd, write the schema without `$ref`, `pattern` and `patternProperties`, or run the turn on a Bun or Node host.
 
 ### Declining a call or dismissing a question ends the turn as your stop, not a shutdown
 
