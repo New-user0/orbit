@@ -67,12 +67,12 @@ test("finds the alias binding of an earlier read", async () => {
 })
 
 // sweep-m6-b-runner-3 T6 (R13, class 10): the structured-output Worker is a second entry of the compiled binary
-// (src/session-output-worker.ts), so the binary starts it from its own embedded files, never by a name looked up in the
-// folder it runs in. The release build of this platform (`--single`) must pass its own checks with it (verify-artifact
-// and the build lookup guard run inside the build and fail it), embed the entry, and check a `$ref` schema through it
-// in the compiled `orb -p`: the wrong answer is rejected with the validator's failure and the right one is the
-// structured output. Mutation: drop the entry from build.ts (the binary holds no Worker entry, and its check cannot
-// start one).
+// (packages/core/src/session/output-worker.ts, embedded as output-worker.js), so the binary starts it from its own
+// embedded files, never by a name looked up in the folder it runs in. The release build of this platform (`--single`)
+// must pass its own checks with it (verify-artifact and the build lookup guard run inside the build and fail it), embed
+// the entry, and check a `$ref` schema through it in the compiled `orb -p`: the wrong answer is rejected with the
+// validator's failure and the right one is the structured output. Mutation: drop the entry from build.ts (the binary
+// holds no Worker entry, and its check cannot start one).
 // The row starts two programs in turn, the build (16 s on a Windows desktop at ced4ffed) and the binary (2 s), so each
 // gets half of the row's stall limit; the build unit measures both under CI load and sets them from the numbers.
 const EACH = (CLI_STALL_LIMIT - 10_000) / 2
@@ -94,7 +94,7 @@ test(
     })
     const binary = (await Array.fromAsync(new Bun.Glob("*/bin/orb{,.exe}").scan({ cwd: outdir, absolute: true })))[0]
     expect(binary).toBeDefined()
-    expect(Buffer.from(await Bun.file(binary!).arrayBuffer()).includes("session-output-worker")).toBe(true)
+    expect(Buffer.from(await Bun.file(binary!).arrayBuffer()).includes("output-worker")).toBe(true)
 
     const right = { root: { name: "Ada", friends: [{ name: "Grace" }] } }
     const model = scriptedModel([

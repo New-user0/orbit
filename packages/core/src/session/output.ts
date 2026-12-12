@@ -56,11 +56,11 @@ export const node = makeGlobalNode({
 })
 
 // From source the Worker is the file beside this one. The compiled binary embeds it as a second entry of the build
-// (packages/cli/src/session-output-worker.ts) beside its main one, and starts it from there, never from a path that the
-// folder it runs in could supply.
+// (packages/cli/script/build.ts), output-worker.js beside its main one, and starts it from there, never from a path that
+// the folder it runs in could supply.
 const compiled = typeof Bun !== "undefined" && Bun.isStandaloneExecutable
 const WORKER = new URL(
-  compiled ? "./session-output-worker.js" : "./output-worker.ts",
+  compiled ? "./output-worker.js" : "./output-worker.ts",
   compiled ? Bun.pathToFileURL(Bun.main) : import.meta.url,
 )
 

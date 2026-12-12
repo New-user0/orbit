@@ -67,7 +67,6 @@
         "@opentui/core": "catalog:",
         "@opentui/solid": "catalog:",
         "@orbit/client": "workspace:*",
-        "@orbit/core": "workspace:*",
         "@orbit/flow": "workspace:*",
         "@orbit/plugin": "workspace:*",
         "@orbit/schema": "workspace:*",

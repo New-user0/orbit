@@ -69,7 +69,10 @@ for (const item of targets) {
   const executablePath = await brandRuntime(item, await compileExecutable(item))
   console.log(`building ${name}`)
   const result = await Bun.build({
-    entrypoints: ["./src/index.ts", "./src/session-output-worker.ts"],
+    // The structured-output Worker is a second entry, written beside the main one (flat entry names), so SessionOutput
+    // starts it from the files the binary embeds and the CLI never imports core for it.
+    entrypoints: ["./src/index.ts", "../core/src/session/output-worker.ts"],
+    naming: { entry: "[name].[ext]" },
     tsconfig: "./tsconfig.json",
     plugins: graph.plugins,
     external: buildExternal,

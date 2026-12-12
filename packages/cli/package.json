@@ -28,7 +28,6 @@
     "@clack/prompts": "1.0.0-alpha.1",
     "@effect/platform-node": "catalog:",
     "@orbit/client": "workspace:*",
-    "@orbit/core": "workspace:*",
     "@orbit/flow": "workspace:*",
     "@orbit/plugin": "workspace:*",
     "@orbit/schema": "workspace:*",
