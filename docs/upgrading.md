@@ -7523,6 +7523,22 @@ last change that writes the file shows it as written to disk, after the formatte
 
 **What to do:** Nothing. Send one patch per change if a refused patch named a file it had already moved or deleted.
 
+### Read parses PDFs in a separate process
+
+Read used to count and cut the pages of a PDF inside the Orbit server, so a crafted file could hold the server busy and
+leave it holding memory it never gave back. Each Read of a PDF now runs the parse in a child process that
+exits when the read is done; the server only reads the bytes. A PDF whose pages are not counted within 10 seconds, or
+whose page range is not cut within 120 seconds of the count, is refused with "the PDF took too long to read", and a
+child that stops before it answers gives "the PDF reader stopped before it finished". Cancelling the read ends the
+child. Two page-tree shapes that used to be read are now refused as not a well-formed PDF: a node that lists pages
+without being marked as a page tree (its pages were counted as none), and a page whose parent chain loops (it was
+counted, and its range then failed). A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
+
+**Affects:** models and scripts that read very large or malformed PDFs with Read.
+
+**What to do:** Nothing for an ordinary PDF. Ask for fewer pages when a range takes too long to cut, and repair a file
+that is refused as not well formed.
+
 ## System prompt
 
 ### The base system prompt is rewritten, with a fixed list of sections

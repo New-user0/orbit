@@ -1466,6 +1466,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   offered file to a file over 64 MB, where a file link can be made, so the 64 MB cut's own open is pinned),
   `test/tool-output-lowering.test.ts` (the `parts` that do not decode, a look-alike after the wrapper).
 
+- The PDF child (`packages/core/src/tool/pdf-child.ts`), a process entry that `Pdf.read` starts once per Read of a
+  PDF (class 10). Under a runtime it is started by its absolute path, found from the URL of `pdf.ts`, and under Bun with
+  the null device as its config, so the `bunfig.toml` of the folder it starts in is not read; a compiled binary starts
+  itself again, and `packages/cli/src/index.ts` dispatches to the child (through `packages/server/src/pdf-child.ts`)
+  right after `ProgramLookup.install()`, before anything else. It starts in the temporary folder, with
+  `ORBIT_PDF_CHILD` as its whole environment, takes the bytes on stdin and opens no file. Proof: "starts the child
+  from an absolute program in the temporary folder, with no project path" and "the child runs no preload that a
+  bunfig.toml in the temporary folder names" in `packages/core/test/tool-read-pdf.test.ts`, the compiled rows of
+  `packages/core/test/pdf-compiled.test.ts` (a decoy `pdf-lib` and its dependencies in the folder), "started as the PDF child, the compiled orb answers its count line and
+  the cut" in `packages/cli/test/verify-artifact.test.ts` (with a decoy `pdf-lib` in the folder), and "the cli build
+  graph bundles the PDF child, and the guard passes with it" in `packages/cli/test/verify-externals.test.ts`.
+
 **CLI and flow** (`packages/cli`, `packages/flow`):
 
 - The run store (`Store.at`, which `openStore` and the runner call for `orb flow ls`, `approve`, `cost`, `clean`,
@@ -4026,9 +4038,9 @@ kind in turn.
   so a variable that only the child has stops `.bat` decoys and lets an `.exe` run. The entries that call it are the
   `orb` CLI (`packages/cli/src/index.ts`, which also runs the server, the terminal UI, the services and the flow
   runner), `ServerProcess.start` (`packages/server/src/process.ts`), `EmbeddedHost.create`
-  (`packages/sdk/src/internal/host.ts`) and the npm launcher `packages/cli/bin/orb.cjs`, which has the line inline
-  because the file ships alone. A new entry (a binary, a worker host, an embedding) adds its own call. A process that is
-  not one of these does not have the variable. The VS Code extension host is one, and the extension does not call it
+  (`packages/sdk/src/internal/host.ts`), the PDF child (`runIfChild` in `packages/core/src/tool/pdf-child.ts`) and the
+  npm launcher `packages/cli/bin/orb.cjs`, which has the line inline because the file ships alone. A new entry (a
+  binary, a worker host, an embedding) adds its own call. A process that is not one of these does not have the variable. The VS Code extension host is one, and the extension does not call it
   there, because the host is shared with every other extension: it finds `orb` on PATH itself and starts it by its full
   path, so there is no bare name to look up (`find` and `launch` in `packages/vscode/src/program.ts`). An application
   that embeds `@orbit/client` and starts its default service command, a bare `orb`, has to do one of the two, as the SDK
@@ -4735,19 +4747,22 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   a name that Bun does not carry. The same row pins that a guarded `require` of a name Bun does not carry runs nothing
   from the folder on Bun 1.4.5; the check fails it all the same, so that a change in Bun cannot open that lookup.
   The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
-- **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
-  the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
-  so a PDF in a project is parsed without a prompt. Measured on the library as pinned: a page tree whose nodes list the
-  same child twice made `getPageCount` block the event loop for 3.2 s at 2,636 bytes and 88 s at 3,040 bytes (2^depth
-  leaves; a 100 ms timer never fired). Closed in `Pdf`: it walks the tree itself, iteratively, refuses a node reached
-  twice as corrupt, and does so before the library's recursive walk (`tool-read-pdf.test.ts`, depth 40, in a child
-  process with a deadline, whole and by range, with a valid deep tree as the control). Still open: the library inflates
-  object streams whole at load time and follows filter arrays, so a 1,407-byte file with `[/FlateDecode /FlateDecode]`
-  took the process from 79 MiB to 1,629 MiB peak RSS. The 32 MiB source cap bounds neither that nor any other time or
-  memory a hostile file can take, so a crafted PDF can still exhaust the memory of the server process, which every session shares. The library also interns every distinct `n g R` reference in a module-global pool that is never cleared: a 28 MiB one-page PDF with 2.5M distinct references took heapUsed from 67 MiB to 567 MiB, and it stayed there after a full GC and further reads (RSS 1.9 GiB), until the process exits. A worker that exits after each parse would free it. The reference bounds both
-  with subprocess timeouts. Parsing in a worker with a time and memory limit was deferred as a follow-up on the premise
-  that the cap was enough; these numbers say it is not, so it goes back to the owner for a new decision. The parser
-  evaluates nothing (`tool-read-pdf.test.ts` plants a script action and a marker).
+- **The PDF child has no memory cap.** Read no longer parses a PDF in the server (FU-M1-019, closed by
+  `sweep-m6-b-pdf`). `Pdf.read` (`packages/core/src/tool/pdf.ts`) starts one child per read
+  (`packages/core/src/tool/pdf-child.ts`, or the compiled binary again with `ORBIT_PDF_CHILD` set) in the temporary
+  folder, with only that variable in its environment, and gives it the bytes, never a path. The child walks the page
+  tree itself (a node reached twice, a node with kids but no `/Type /Pages`, and a page whose `/Parent` chain loops are
+  refused as corrupt), writes the count, then for a range the cut from the same parse, and exits, so the library's
+  memory and its pool of interned references go with it. The count must arrive within 10 s of the start and the cut
+  within 120 s of the count; a missed deadline, a child that ends without the line it owes and an answer past the stdout
+  bound each end the child and refuse the read with one log line, and an interrupted read ends it too. Proof: the
+  "Read parses a PDF in a child that exits after each read" rows of `packages/core/test/tool-read-pdf.test.ts` (P2 to
+  P9 and P12), its "a hostile PDF costs the reading process no memory" rows (five reads of a doubled-Flate file and a
+  file of 500,000 references grow the reading process's heap by less than 50 MiB, against more than 50 MiB when the
+  same files load in process), and `packages/core/test/pdf-compiled.test.ts`. Still open: the child itself is not
+  capped in memory, as the reference caps neither of its programs, so a hostile file can still take a lot of memory
+  for up to 130 s, in the child only. The parser evaluates nothing (`tool-read-pdf.test.ts` plants a script action and
+  a marker).
 - **A rejection with feedback inside Code Mode, and ACP.** The step stops its tool queue when a direct tool call fails
   with a permission correction (`session-runner.test.ts`, `mcp.test.ts`). A Code Mode program turns the same rejection
   into an error result, so the calls queued behind its `execute` call still start and can ask (task `tool-runtime-6`
