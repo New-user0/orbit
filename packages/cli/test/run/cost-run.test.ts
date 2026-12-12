@@ -29,6 +29,8 @@ const full = {
   rows: [row, { ...row, modelID: "free", cost: 0, unrecorded: 1, tokens: { ...zero, input: 3 } }],
 }
 const bare = { cost: 0, own: 0, subagents: 0, rows: [] }
+// The catalog prices the model of `row`: a counted model the catalog does not list is an estimate (class 7).
+const pricedBig = { providerID: "provider", id: row.modelID, name: "Big", cost: [{ input: 1, output: 2 }] }
 
 const SESSION = "ses_cost_run"
 const answers: Record<string, () => Response> = {
@@ -71,7 +73,7 @@ const stub = Bun.serve({
     if (pathname === "/api/model")
       return catalogDown
         ? new Response(null, { status: 500 })
-        : Response.json({ data: [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }] })
+        : Response.json({ data: [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }, pricedBig] })
     unexpected.push(`${request.method} ${pathname}`)
     return new Response(null, { status: 500 })
   },
@@ -90,7 +92,7 @@ test("costText prints line counts without thousands separators", () => {
 })
 
 test("costText prints every part of a full summary, and drops the parts a bare one lacks", () => {
-  const text = costText(full as never)
+  const text = costText(full as never, [pricedBig] as never)
   expect(text).toContain("Spent:")
   expect(text).toContain("Subagents:")
   expect(text).toContain("Model time:")
@@ -191,7 +193,7 @@ test("a model listed without a price whose responses recorded $0 reads unknown, 
 
 // clients-ux-26 part 3 (D2): a model the catalog lists without a price is priced by the server at the default model's
 // rate or a fixed one, so its cost is marked estimated, in the total and on its row, as the dialog marks it. Control: a
-// summary whose models the catalog does not list unpriced has no note. Mutation: drop the note.
+// summary whose models the catalog prices has no note. Mutation: drop the note.
 test("the cost of a model listed without a price is marked estimated", async () => {
   const run = await capture({ format: "default", session: "ses_estimated" })
   expect(run.exitCode).toBe(0)
@@ -207,7 +209,7 @@ test("the cost of a model listed without a price is marked estimated", async () 
 // not an estimate, so a total beside a priced model says "+ unpriced" and no note. Mutation: mark a row estimated
 // whatever it recorded.
 test("a model listed without a price that recorded nothing is unpriced, not estimated", () => {
-  const catalog = [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }]
+  const catalog = [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }, { ...pricedBig, id: "big" }]
   const text = costText(
     {
       ...bare,
