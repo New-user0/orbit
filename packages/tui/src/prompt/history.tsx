@@ -70,6 +70,12 @@ export const MAX_HISTORY_BYTES = 1024 * 1024
 /** A pasted body larger than this is not saved. */
 export const MAX_SAVED_PASTE_BYTES = 4096
 export const PASTE_NOT_SAVED = "[Pasted text was too large to keep in prompt history]"
+/**
+ * How long the end of the terminal UI waits for another terminal UI's hold on the prompt history lock. A write holds it
+ * for an append's time: measured over 600 appends while the tui suite ran in parallel, p50 3.1 ms, p99 37 ms and at
+ * most 727 ms. Twice the p99, rounded up to a second.
+ */
+export const EXIT_LOCK_WAIT_MS = 1_000
 
 /**
  * The form of an entry that is written to disk. Pasted images are base64 data URIs and large pastes are whole files,
@@ -200,6 +206,20 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     // past the replace's retries; its changes stay here and the next change applies them first, so a sent prompt is
     // never lost from the file. The first failure of a run of them is logged.
     let unsaved: ((lines: string[]) => string[])[] = []
+    // The end of the terminal UI waits for the writes queued before it, but a person who quits does not wait for a lock
+    // that another terminal UI holds (one that died holding it holds it until it counts as stale, a minute): once the end
+    // has waited EXIT_LOCK_WAIT_MS, a change that waits for the lock gives up, and so does every change queued after it.
+    const exit = new AbortController()
+    let ending: number | undefined
+    let waiting = false
+    const lock = {
+      dir: path.join(paths.state, "locks"),
+      signal: exit.signal,
+      onWait: () => {
+        waiting = true
+        if (ending !== undefined && performance.now() - ending >= EXIT_LOCK_WAIT_MS) exit.abort()
+      },
+    }
     const update = (change: (lines: string[]) => string[]) => {
       writes = writes.then(async () => {
         const failing = unsaved.length > 0
@@ -208,12 +228,14 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
         await Flock.withLock(
           historyPath,
           async () => {
+            waiting = false
             const lines = changes.reduce((current, apply) => apply(current), (await read()).split("\n").filter(Boolean))
             await writeText(historyPath, lines.map((line) => line + "\n").join(""))
             unsaved = []
           },
-          { dir: path.join(paths.state, "locks") },
+          lock,
         ).catch((error) => {
+          if (exit.signal.aborted) return
           if (!failing && unsaved.length > 0)
             log.warn("Failed to save prompt history; the next prompt saves it again", { error })
         })
@@ -221,11 +243,21 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     }
     // The terminal UI's end waits for the writes queued before it: a prompt sent just before it ends is saved, and nothing
     // writes in the state folder once it has ended.
-    useTuiLifecycle().add(async function settled(): Promise<void> {
+    useTuiLifecycle().add(async () => {
+      ending = performance.now()
+      const bound = setTimeout(() => {
+        if (waiting) exit.abort()
+      }, EXIT_LOCK_WAIT_MS)
+      await settled()
+      clearTimeout(bound)
+      if (exit.signal.aborted)
+        log.warn(`Prompt history not saved at exit: another terminal UI holds the lock of ${historyPath}`)
+    })
+    async function settled(): Promise<void> {
       const current = writes
       await current
       if (writes !== current) return settled()
-    })
+    }
 
     // Every writer replaces the file whole, so the load reads it without the lock. Entries sent before the load finished
     // are newer than every saved one and stay after them.

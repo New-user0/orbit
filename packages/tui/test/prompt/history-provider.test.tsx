@@ -14,7 +14,7 @@ import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { ConfigProvider } from "../../src/config"
 import { LogProvider } from "../../src/context/log"
 import { TuiLifecycleProvider, TuiPathsProvider } from "../../src/context/runtime"
-import { MAX_HISTORY_BYTES, PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
+import { EXIT_LOCK_WAIT_MS, MAX_HISTORY_BYTES, PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
 import { tmpdir } from "../fixture/fixture"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
@@ -384,6 +384,35 @@ test("the end of the terminal UI waits for a history write still queued, so noth
   expect(await lockDirectoryThere(tmp.path)).toBe(false)
   expect(setup.logged).toEqual([])
 })
+
+// A person who quits does not wait for a lock another terminal UI holds: one that died holding it holds it for a minute,
+// until it counts as stale. The end waits EXIT_LOCK_WAIT_MS for the lock, then ends with the prompt unsaved and says so
+// once, naming the file. The test holds the lock, with its heartbeat, through the whole end, so an end that came at all
+// came from that bound; and the queue it waited for has settled, so nothing writes after it.
+test("the end of the terminal UI gives up on a lock another one holds after the exit bound, and writes nothing after", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+  const first = JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n"
+  const setup = await renderHistory(tmp.path, first)
+  expect((await waitForHistory(setup.history))?.text).toBe("first")
+  const lease = await holdHistoryLock(tmp.path)
+  const start = performance.now()
+  setup.history.append({ text: "unsaved", files: [], agents: [], pasted: [] })
+  const ended = await Promise.race([setup.close().then(() => true), Bun.sleep(WAIT_MS).then(() => false)])
+  const elapsed = performance.now() - start
+  const lockFolders = await readdir(path.join(tmp.path, "state", "locks"))
+  await lease.release()
+
+  expect(ended).toBe(true)
+  expect(elapsed).toBeGreaterThanOrEqual(EXIT_LOCK_WAIT_MS)
+  expect(setup.logged).toEqual([
+    `Prompt history not saved at exit: another terminal UI holds the lock of ${file}`,
+  ])
+  // Only the test's own lock was there while it held it, and once it lets go no change is left to take it.
+  expect(lockFolders.filter((name) => name.endsWith(".lock"))).toHaveLength(1)
+  expect(await lockDirectoryThere(tmp.path)).toBe(false)
+  expect(readFileSync(file, "utf8")).toBe(first)
+}, TUI_STALL_LIMIT)
 
 // The history file is shared by every TUI process, so forgetting removes only this process's entry: a line another
 // process appended after this one loaded the file stays.

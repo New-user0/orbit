@@ -3174,6 +3174,8 @@ change to the file now holds a lock (in `locks` beside the file) from its read t
 is then, the load comes before any other change, and a write that fails (a reader on Windows holding the file for more
 than a few seconds) is made again with the next prompt instead of being dropped. When the terminal UI
 ends, it waits for the history writes still queued, so a prompt sent just before you quit is saved.
+It waits at most a second for a lock another terminal UI holds; past that it quits anyway, leaves that prompt out of
+the history and logs that the history file was locked.
 
 **Affects:** people who run several terminal UIs at once. The lock is taken only by this version and later: a terminal UI
 of an older version running beside a new one still writes without it, so its prompt can still be lost from the shared
