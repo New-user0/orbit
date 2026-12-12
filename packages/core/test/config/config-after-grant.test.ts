@@ -2,6 +2,7 @@ import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
+import { TestClock } from "effect/testing"
 import { Document, type Entry } from "@orbit/schema/config"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
@@ -143,6 +144,35 @@ describe("config of a trusted folder that changes after the grant", () => {
         expect((yield* targets).toSorted()).toEqual([path.join(plugins, "one.ts"), path.join(plugins, "two.ts")])
         yield* reread
         expect((yield* targets).toSorted()).toEqual([path.join(plugins, "one.ts"), path.join(plugins, "two.ts")])
+      }).pipe(Effect.provide(loader(layout)))
+    }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// A grant reads the config again before it answers. The trust event the grant publishes reaches this config too, and
+// used to ask for a second reload 100 ms later: a config written after the answer was then read by a reload nobody
+// asked for, so a client that acted on the answer saw a list change under it (the server's trust-grant-models row
+// "a revoke by name leaves a Location of another folder that stays trusted alone" failed so on a loaded Windows runner).
+describe("the reload a grant makes", () => {
+  it.effect("is the only one: nothing written after the answer is read until something asks", () =>
+    Effect.gen(function* () {
+      const layout = yield* folders
+      const later = path.join(layout.globalConfig, "orbit.json")
+      yield* Effect.gen(function* () {
+        const config = yield* Config.Service
+        const project = yield* ProjectTrust.Service
+        // Past any delay a reload could be asked for with, and long enough in real time for one to read the files.
+        const settle = TestClock.adjust("10 seconds").pipe(Effect.andThen(Effect.promise(() => Bun.sleep(500))))
+        // The reload the watches' readiness asks for at the start is done before the grant.
+        yield* settle
+        yield* project.grant({ persist: true, via: "test" })
+        yield* Effect.promise(() => write(later, { shell: "later" }))
+        yield* settle
+        expect(named(yield* config.entries(), later)).toBeUndefined()
+        // Control: the file is there to read, and a reload that is asked for reads it.
+        yield* reread
+        expect(named(yield* config.entries(), later)?.info.shell).toBe("later")
       }).pipe(Effect.provide(loader(layout)))
     }),
     CORE_STALL_LIMIT,
