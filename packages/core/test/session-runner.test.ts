@@ -10400,14 +10400,33 @@ describe("SessionRunnerLLM", () => {
 
     // sweep-m6-b-runner-3 (class 7): a schema with `$ref`, `pattern` or `patternProperties` is checked only in a Worker, so
     // on a host without one (workerd) the turn fails with the reason before the model is asked, and no attempt is spent.
-    // A plain schema is still checked there, inline. Mutations: drop the refusal (the costly row asks the model), or
-    // refuse every schema (the plain row fails).
+    // A plain schema is still checked there, inline. The refusal is logged once, naming the Session. Mutations: drop
+    // the refusal (the costly row asks the model), refuse every schema (the plain row fails), or drop its warning (none
+    // is logged).
+    // The coordinator forks the drain when the layer is built, so the logger joins the layer rather than the test body.
+    const workerless: string[] = []
+    const workerlessIt = testEffect(
+      layer.pipe(
+        Layer.provideMerge(
+          Logger.layer([
+            Logger.make((entry) => {
+              if (
+                entry.logLevel === "Warn" &&
+                JSON.stringify(entry.message).includes("no Worker for the structured output check")
+              )
+                workerless.push(JSON.stringify(entry.fiber.getRef(References.CurrentLogAnnotations)))
+            }),
+          ]),
+        ),
+      ),
+    )
     describe.each([
       ["a $ref", { type: "object", $defs: { name: { type: "string" } }, properties: { name: { $ref: "#/$defs/name" } } }],
       ["a pattern", { type: "object", properties: { name: { type: "string", pattern: "^[A-Z]" } } }],
       ["patternProperties", { type: "object", patternProperties: { "^n": { type: "string" } } }],
     ])("on a host without a Worker, a schema with %s", (_, schema) => {
-      scenario("fails the turn before the model is asked", function* (s) {
+      scenarioOn(workerlessIt)("fails the turn before the model is asked", function* (s) {
+        workerless.length = 0
         s.workerAvailable = false
         yield* admitOutput(s, { schema })
         yield* s.llm.push(handIn(good))
@@ -10418,6 +10437,7 @@ describe("SessionRunnerLLM", () => {
         })
         expect(SessionOutput.UNSUPPORTED_HOST_TEXT).toContain("this host cannot run the schema check in a worker")
         expect(s.requests).toHaveLength(0)
+        expect(workerless.map((annotations) => annotations.includes(sessionID))).toEqual([true])
       })
     })
 

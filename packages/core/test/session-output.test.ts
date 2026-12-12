@@ -421,6 +421,24 @@ describe("SessionOutput.compile", () => {
       ],
       false,
     ],
+    // The opening brackets tell these two apart: without them both would be 1,2]].
+    [
+      "the same numbers opened another way",
+      [
+        [1, [2]],
+        [[1, 2]],
+      ],
+      false,
+    ],
+    // The closing brackets tell these two apart: without them both would be [[1,2.
+    [
+      "the same numbers closed another way",
+      [
+        [[1], 2],
+        [[1, 2]],
+      ],
+      false,
+    ],
     ["numbers that would join to the same digits", [[12], [1, 2]], false],
     ["two items too deep to write out", [deep(1), deep(1)], true],
     ["two different items too deep to write out", [deep(1), deep(2)], false],
@@ -991,6 +1009,31 @@ describe("SessionOutput.execute", () => {
       code: SessionOutput.REJECTED,
     })
     expect(given).toEqual([300])
+  })
+
+  // A reply from the Worker that does not decode is never taken for the check's answer: the hand-in is rejected as one
+  // that could not be checked (class 7). The shipped Worker never answers so, so a fixture Worker posting failures that
+  // are not a list stands in for it. Mutation: decode any reply that has failures (the text is taken for them).
+  test("rejects a hand-in whose Worker answers with a reply that does not decode", async () => {
+    const words = compiled({ type: "object", properties: { word: { type: "string", pattern: "^[a-z]+$" } } })
+    const exit = await Effect.runPromiseExit(
+      SessionOutput.execute(
+        {
+          deadline: SessionOutput.CHECK_DEADLINE_MS,
+          run: <A>(_entry: string | URL, message: unknown, options: WorkerDeadline.Options<A>) =>
+            WorkerDeadline.run(path.join(import.meta.dir, "fixture", "output-worker-malformed.ts"), message, options),
+          available: () => true,
+        },
+        words,
+        { word: "word" },
+        sessionID,
+      ),
+    )
+
+    expect(rejected(exit)).toEqual({
+      message: SessionOutput.rejection([{ pointer: "", reason: "could not be checked against the schema" }]),
+      code: SessionOutput.REJECTED,
+    })
   })
 
   // Each host the default check meets, on the test's own thread so coverage sees each path. Bun has both the web's
