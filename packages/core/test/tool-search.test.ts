@@ -1701,7 +1701,8 @@ describe("sweep-m6-b-grep", () => {
           expect(JSON.stringify(named)).not.toContain("needle one")
 
           const plain = yield* grep("text.txt")
-          expect(text(plain)).toContain("ESCLINE")
+          expect(text(plain)).toContain("  Line 1: needle \\x1b[1mESCLINE")
+          expect(CONTROL.test(text(plain))).toBe(false)
           expect(text(plain)).not.toContain("binary file matches")
 
           const folder = yield* grep("folder")
@@ -1785,6 +1786,129 @@ describe("sweep-m6-b-grep", () => {
       )
     }),
   )
+
+  // Coordinator decision of 13 Dec, the review's probe through the real ripgrep (class 9). big.dat holds a NUL on a line
+  // that does not match and then 200,000 matching lines that carry an escape, a bell and a right-to-left override, so
+  // ripgrep's output passes 20 MB before the file's `end` record and no row it writes holds the NUL. Named as the path,
+  // and in a searched folder where its NUL comes after the bound, its lines are shown with those characters written out,
+  // under a note that the file was cut. small.dat, the first 200 bytes of big.dat, reaches its `end` and is one binary
+  // line. A text file keeps its tab, writes out its escape and a lone carriage return, a context line is written out as
+  // a matching one is, and a multiline match in a CRLF file keeps its line break. Mutations: show a line's text as read, or only for files ripgrep did not take for binary;
+  // trust the NUL check alone (big.dat then shows its lines unwritten); write out tabs too; keep the CR of a CRLF. These
+  // rows, and the others that read 20 MB, run under the test clock, which holds Grep's deadline, so a loaded machine that
+  // reads the output slowly never reaches it.
+  const encoded = (value: string) => new TextEncoder().encode(value)
+  const probeLine = "needle \u001b[31mRED\u0007 \u202e ESCLINE\n"
+  const big = (head: Uint8Array, tail: Uint8Array) =>
+    new Uint8Array([...head, ...encoded(probeLine.repeat(200_000)), ...tail])
+  const earlyNul = big(new Uint8Array([...encoded("header\n"), 0, ...encoded("\n")]), new Uint8Array())
+  const probeShown = "needle \\x1b[31mRED\\x07 \\u{202e} ESCLINE"
+  const cutNote = (file: string) =>
+    `(${file} was cut at ripgrep's 20 MB output bound before ripgrep finished reading it, so it may be a binary file.)`
+  for (const row of [
+    {
+      name: "big.dat named as the path",
+      file: "big.dat",
+      body: earlyNul,
+      args: { path: "big.dat", limit: 2 },
+      shown: (root: string) => [`${path.join(root, "big.dat")}:`, `  Line 3: ${probeShown}`, `  Line 4: ${probeShown}`],
+      note: (root: string) => cutNote(path.join(root, "big.dat")),
+    },
+    {
+      name: "a folder whose file's NUL comes after the bound",
+      file: "dir/late.dat",
+      body: big(new Uint8Array(), new Uint8Array([0, ...encoded("needle after\n")])),
+      args: { path: "dir", limit: 2 },
+      shown: (root: string) => [`${path.join(root, "dir", "late.dat")}:`, `  Line 1: ${probeShown}`, `  Line 2: ${probeShown}`],
+      note: (root: string) => cutNote(path.join(root, "dir", "late.dat")),
+    },
+    {
+      name: "small.dat, which ripgrep ends as binary",
+      file: "small.dat",
+      body: earlyNul.slice(0, 200),
+      args: { path: "small.dat" },
+      shown: (root: string) => [`${path.join(root, "small.dat")}: binary file matches`],
+      note: undefined,
+    },
+    {
+      name: "a text file with a tab, an escape and a carriage return",
+      file: "tab.txt",
+      body: "needle\tTABBED \u001b[1mBOLD\rCR\n",
+      args: { path: "tab.txt" },
+      shown: (root: string) => [`${path.join(root, "tab.txt")}:`, "  Line 1: needle\tTABBED \\x1b[1mBOLD\\x0dCR"],
+      note: undefined,
+    },
+    {
+      name: "a context line",
+      file: "ctx.txt",
+      body: "before \u001b[2mCTX\u202e\nneedle\n",
+      args: { path: "ctx.txt", context: 1 },
+      shown: (root: string) => [`${path.join(root, "ctx.txt")}:`, "  Line 1- before \\x1b[2mCTX\\u{202e}", "  Line 2: needle"],
+      note: undefined,
+    },
+    {
+      name: "a multiline match in a CRLF file",
+      file: "crlf.txt",
+      body: "needle one\r\nneedle two\r\n",
+      args: { path: "crlf.txt", pattern: "one\\r?\\nneedle", multiline: true },
+      shown: (root: string) => [`${path.join(root, "crlf.txt")}:`, "  Line 1: needle one\nneedle two"],
+      note: undefined,
+    },
+  ])
+    it.effect(
+      `every line Grep shows is written out: ${row.name}`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          yield* write(tmp.path, { [row.file]: row.body })
+          yield* withTools(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const result = yield* executeTool(
+                registry,
+                call("Grep", { pattern: "needle", outputMode: "content", ...row.args }),
+              )
+              expect({ status: result.status, text: text(result).slice(0, 300) }).toMatchObject({ status: "completed" })
+              const shown = text(result)
+              expect(shown).toContain(row.shown(tmp.path).join("\n"))
+              if (row.note) expect(shown).toContain(row.note(tmp.path))
+              else expect(shown).not.toContain("was cut at")
+              expect(shown).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202e]/)
+              expect(strings(result.metadata).filter((value) => CONTROL.test(value))).toEqual([])
+            }),
+          )
+        }),
+      CORE_STALL_LIMIT,
+    )
+
+  // Class 9, file names: a clone names its files as it likes, so the name Grep shows is written out in every mode, in
+  // the heading of a file's lines and in a binary file's line too. Mutation: show a name as read, in any one mode.
+  for (const row of [
+    { outputMode: "files_with_matches", body: "needle\n", shown: (name: string) => name },
+    { outputMode: "count", body: "needle\n", shown: (name: string) => `${name}: 1` },
+    { outputMode: "content", body: "needle\n", shown: (name: string) => `${name}:\n  Line 1: needle` },
+    {
+      outputMode: "content",
+      body: new Uint8Array([...encoded("needle\n"), 0]),
+      shown: (name: string) => `${name}: binary file matches`,
+    },
+  ] as const)
+    it.live(`a file's name is written out: ${row.outputMode}${typeof row.body === "string" ? "" : ", binary"}`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        yield* write(tmp.path, { "a\u202etxt.dat": row.body })
+        yield* withTools(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(
+              registry,
+              call("Grep", { pattern: "needle", outputMode: row.outputMode, path: "a\u202etxt.dat" }),
+            )
+            expect({ status: result.status, text: text(result) }).toMatchObject({ status: "completed" })
+            expect(text(result)).toContain(row.shown(`${path.join(tmp.path, "a")}\\u{202e}txt.dat`))
+            expect(text(result)).not.toContain("\u202e")
+          }),
+        )
+      }),
+    )
 
   // T15, row 22 (row 27 of m6-ownership, class 8), forced: the rows a deadline keeps go through the Read-deny filter
   // before they are sorted and paged, so the denied file's rows are absent and the page of 2 holds the 2 readable files.
@@ -1906,11 +2030,14 @@ describe("sweep-m6-b-grep", () => {
             )
           : host.spawner.spawn(command),
     })
-  /** Rows of `big.log` whose JSON passes the output bound, so the file is cut before its `end` record. */
-  const pastTheBound = (first = "needle 1") => {
-    const body = (line: number) => (line === 1 ? first : `needle ${line} ${"x".repeat(200)}`)
-    const count = Math.ceil(Ripgrep.MAX_OUTPUT_BYTES / matchRecord("big.log", 1, body(2)).length) + 100
-    return Array.from({ length: count }, (_, index) => matchRecord("big.log", index + 1, body(index + 1)))
+  /**
+   * Rows of `file` whose JSON passes the output bound, so the file is cut before its `end` record. Row `special.line`
+   * holds `special.body`.
+   */
+  const pastTheBound = (file = "big.log", special?: { readonly line: number; readonly body: string }) => {
+    const body = (line: number) => (line === special?.line ? special.body : `needle ${line} ${"x".repeat(200)}`)
+    const count = Math.ceil(Ripgrep.MAX_OUTPUT_BYTES / matchRecord(file, 1, body(2)).length) + 100
+    return Array.from({ length: count }, (_, index) => matchRecord(file, index + 1, body(index + 1)))
   }
 
   // Spec 2a, steps 2 and 10, at the output bound: the file ripgrep was writing when its output passed 20 MB never
@@ -1919,7 +2046,7 @@ describe("sweep-m6-b-grep", () => {
   // keeps its place too. Mutation: count held rows as skipped on a capped halt (the call fails, or the folder page says
   // results could not be read).
   for (const folder of [false, true])
-    it.live(
+    it.effect(
       `a content search cut at the output bound ${folder ? "mid-file in a folder " : ""}shows the rows it read`,
       () =>
         Effect.gen(function* () {
@@ -1954,39 +2081,57 @@ describe("sweep-m6-b-grep", () => {
       CORE_STALL_LIMIT,
     )
 
-  // A row that holds a NUL byte is one ripgrep writes only for a binary file, so a cut file with such a row stands as
-  // its one binary line, and none of its text is shown. Mutation: release the cut file's rows without the NUL check.
-  it.live(
-    "a file cut at the output bound with a NUL in a row shows only its binary line",
-    () =>
-      Effect.gen(function* () {
-        const tmp = yield* tmpdirScoped()
-        yield* withTools(
-          tmp.path,
-          (registry) =>
-            Effect.gen(function* () {
-              const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
-              expect(result.status).toBe("completed")
-              expect(text(result).split("\n").slice(0, 2)).toEqual([
-                "Found 1 matches",
-                `${path.join(tmp.path, "big.log")}: binary file matches`,
-              ])
-              expect(JSON.stringify(result)).not.toContain("BINROW")
-              expect(text(result)).not.toContain("Line ")
-            }),
-          undefined,
-          true,
-          [],
-          [writing(pastTheBound("needle \u0000 BINROW"))],
-        )
-      }),
-    CORE_STALL_LIMIT,
-  )
+  // Coordinator decision of 13 Dec (class 9): the file ripgrep was writing when its output passed the bound has no `end`
+  // record, so whether it is binary is not known, and a NUL in a row is no sign of it either way: ripgrep writes a NUL
+  // only in a line that holds one, and a folder search stops a file at its first NUL without writing that line. Wherever
+  // its NUL is, or with none, the file's lines are shown with their control and format characters written out, under a
+  // note that the file was cut and may be binary. The file's name holds a right-to-left override, written out in its
+  // heading and its note. Mutations: trust the NUL check (a binary line for the first two rows); drop the note; show a
+  // row's text, or the file's name, as read.
+  for (const row of [
+    { name: "a NUL in the first row", line: 1, body: "needle \u0000 BINROW \u001b[31m", shown: "needle \\x00 BINROW \\x1b[31m" },
+    { name: "a NUL in a later row", line: 3, body: "needle \u0000 BINROW \u0007", shown: "needle \\x00 BINROW \\x07" },
+    {
+      name: "no NUL in any row",
+      line: 2,
+      body: "needle ESCROW \u001b[31m\u0007 \u202e \u009b",
+      shown: "needle ESCROW \\x1b[31m\\x07 \\u{202e} \\x9b",
+    },
+  ])
+    it.effect(
+      `a file cut at the output bound with ${row.name} shows its lines written out, as a file that may be binary`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          const shownName = `${path.join(tmp.path, "big")}\\u{202e}.log`
+          yield* withTools(
+            tmp.path,
+            (registry) =>
+              Effect.gen(function* () {
+                const result = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+                expect(result.status).toBe("completed")
+                const shown = text(result)
+                expect(shown).toStartWith(`Found 250 matches\n${shownName}:\n`)
+                expect(shown).toContain(`\n  Line ${row.line}: ${row.shown}\n`)
+                expect(shown).toContain(
+                  `(${shownName} was cut at ripgrep's 20 MB output bound before ripgrep finished reading it, so it may be a binary file.)`,
+                )
+                expect(shown).not.toContain("binary file matches")
+                expect(shown).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202e]/)
+              }),
+            undefined,
+            true,
+            [],
+            [writing(pastTheBound("big\u202e.log", row))],
+          )
+        }),
+      CORE_STALL_LIMIT,
+    )
 
   // Spec 2a, step 10: one record longer than the bound is never read, so nothing is kept, yet ripgrep wrote a record:
   // the page is the stopped note alone and never "No matches found". Mutation: head the empty capped page with "No
   // matches found".
-  it.live(
+  it.effect(
     "a content search whose one record passes the output bound never reads as no matches",
     () =>
       Effect.gen(function* () {

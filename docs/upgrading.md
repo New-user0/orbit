@@ -7692,13 +7692,20 @@ that reaches it returns the results that had arrived, with a note that the searc
 its 30 seconds.
 
 A binary file that Grep finds a match in (a file named as `path`, or a file in a searched folder whose first NUL byte
-ripgrep meets only after a match) shows in content mode as one line, `<path>: binary file matches`, and none of its text. A search whose every result ripgrep wrote could
-not be read fails and says so, where it said "No matches found", and a page that left some out says how many.
+ripgrep meets only after a match) shows in content mode as one line, `<path>: binary file matches`, and none of its
+text, when ripgrep reaches the end of the file. A file that ripgrep was still reading when its output passed 20 MB
+shows the lines read before the cut, with a note that the file was cut and may be binary. Every line Grep shows, and
+every file name, has its control characters (but tabs), DEL, C1 controls and format characters, such as a
+right-to-left override, written out as text (`\x1b`, `\u{202e}`), whatever ripgrep took the file for. A search whose
+every result ripgrep wrote could not be read fails and says so, where it said "No matches found", and a page that left
+some out says how many.
 
 **Affects:** models, scripts and plugins that call Grep without `outputMode` and read lines from the result, read the
-numbers of `"count"`, rely on Grep's 30 second deadline, or read a binary file's lines through Grep.
+numbers of `"count"`, rely on Grep's 30 second deadline, read a binary file's lines through Grep, or expect a line's
+control characters as they are in the file.
 
-**What to do:** Set `outputMode: "content"` where you need the lines. Read a binary file's content another way.
+**What to do:** Set `outputMode: "content"` where you need the lines. Read a binary file's content, or a line's
+exact bytes, another way.
 
 ## System prompt
 

@@ -2,6 +2,7 @@ export * as GrepTool from "./grep.js"
 
 import type { Context } from "@orbit/plugin/effect/plugin"
 import { ToolFailure } from "@orbit/ai"
+import { progress } from "@orbit/util/plain"
 import { SandboxPlatform } from "@orbit/util/sandbox-platform"
 import { Tool } from "../../tool.js"
 import { Effect, Schema } from "effect"
@@ -99,6 +100,19 @@ const truncation = (next: number | undefined) =>
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
 /**
+ * A searched file's line as the model, ACP, VS Code and a transcript are given it, whatever ripgrep took the file for:
+ * every character `progress` writes out is written out, so an escape sequence, a bell or a right-to-left override shows
+ * as text and does not act on a terminal or reorder the line (class 9). Tabs stay, and so do the line breaks a multiline
+ * match spans; a carriage return before one is dropped, and any other is written out.
+ */
+const written = (text: string) =>
+  text
+    .replace(/\r\n/g, "\n")
+    .split(/([\t\n])/)
+    .map((part) => (part === "\t" || part === "\n" ? part : progress(part)))
+    .join("")
+
+/**
  * Format raw search matches into concise model content. Context rows carry no submatches and print with a `-`
  * separator; a gap between rows of the same file prints as `--`. A binary file prints as one line with its path.
  */
@@ -111,17 +125,19 @@ export const toModelContent = (matches: EncodedOutput, notes: ReadonlyArray<stri
   for (const match of matches) {
     if ("binary" in match) {
       if (lines.length > 1) lines.push("")
-      lines.push(`${match.entry.path}: binary file matches`)
+      lines.push(`${progress(match.entry.path)}: binary file matches`)
       current = ""
       continue
     }
     if (current !== match.entry.path) {
       if (lines.length > 1) lines.push("")
       current = match.entry.path
-      lines.push(`${match.entry.path}:`)
+      lines.push(`${progress(match.entry.path)}:`)
     } else if (match.line > previous + 1 && context) lines.push("  --")
     previous = match.line
-    lines.push(`  Line ${match.line}${match.submatches.length === 0 ? "-" : ":"} ${match.text.replace(/\r?\n$/, "")}`)
+    lines.push(
+      `  Line ${match.line}${match.submatches.length === 0 ? "-" : ":"} ${written(match.text.replace(/\r?\n$/, ""))}`,
+    )
   }
   return pageContent(lines, notes)
 }
@@ -204,16 +220,18 @@ export const Plugin = {
                   readonly onCapped: () => Effect.Effect<void>
                   readonly onBinary: (file: RelativePath) => Effect.Effect<void>
                   readonly onSkipped: () => Effect.Effect<void>
+                  readonly onCut: (file: RelativePath) => Effect.Effect<void>
                 }) => Effect.Effect<readonly Row[], E>,
               ) =>
                 Effect.gen(function* () {
                   const arrived: Row[] = []
-                  const found = { capped: false, skipped: 0, binary: [] as RelativePath[] }
+                  const found = { capped: false, skipped: 0, binary: [] as RelativePath[], cut: [] as RelativePath[] }
                   const done = yield* run({
                     onRow: (row) => Effect.sync(() => void arrived.push(row)),
                     onCapped: () => Effect.sync(() => void (found.capped = true)),
                     onBinary: (file) => Effect.sync(() => void found.binary.push(file)),
                     onSkipped: () => Effect.sync(() => void found.skipped++),
+                    onCut: (file) => Effect.sync(() => void found.cut.push(file)),
                   }).pipe(
                     Effect.map((rows) => ({ rows, incomplete: false })),
                     Effect.timeoutOrElse({
@@ -275,7 +293,10 @@ export const Plugin = {
                   content: pageContent(
                     page.length === 0
                       ? ["No files found"]
-                      : [`Found ${page.length} files`, ...page.map((file) => path.resolve(location.directory, file))],
+                      : [
+                          `Found ${page.length} files`,
+                          ...page.map((file) => progress(path.resolve(location.directory, file))),
+                        ],
                     [
                       ...(more ? [truncation(page.length === 0 ? undefined : offset + page.length)] : []),
                       ...(found.incomplete ? [incomplete] : []),
@@ -303,7 +324,7 @@ export const Plugin = {
                       ? ["No matches found"]
                       : [
                           `Found ${plural(total, "matching line", "matching lines")} in ${plural(page.length, "file", "files")}`,
-                          ...page.map((row) => `${path.resolve(location.directory, row.path)}: ${row.count}`),
+                          ...page.map((row) => `${progress(path.resolve(location.directory, row.path))}: ${row.count}`),
                         ],
                     [
                       ...(more ? [truncation(page.length === 0 ? undefined : offset + page.length)] : []),
@@ -365,12 +386,22 @@ export const Plugin = {
                     ]
                   : []),
               ]
+              // A file the output bound cut has no `end` record, so whether ripgrep would have taken it for binary is not
+              // known: its lines are shown, written out as every line is, under a note that says so.
+              const cut = new Set(found.cut.map((file) => path.resolve(location.directory, relative(file))))
+              const cutNotes = (rendered: ReadonlyArray<EncodedOutput[number]>) =>
+                [...new Set(rendered.map((row) => row.entry.path))]
+                  .filter((file) => cut.has(file))
+                  .map(
+                    (file) =>
+                      `(${progress(file)} was cut at ripgrep's ${Ripgrep.MAX_OUTPUT_BYTES / 1024 / 1024} MB output bound before ripgrep finished reading it, so it may be a binary file.)`,
+                  )
               const note = (shown: number) =>
                 `(Results are truncated: showing matches ${offset + 1}-${offset + shown}. Use \`offset: ${offset + shown}\` to see more, or narrow the path or pattern.)`
               const render = (count: number) => {
                 const rendered = absolute.slice(0, cuts[count - 1] ?? 0)
                 const more = count < cuts.length || total > end || found.capped
-                return toModelContent(rendered, [...(more ? [note(count)] : []), ...notes])
+                return toModelContent(rendered, [...(more ? [note(count)] : []), ...cutNotes(rendered), ...notes])
               }
               // The largest number of matches whose rendered text fits the page budget; always at least one, so
               // paging advances.

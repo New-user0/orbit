@@ -61,6 +61,7 @@ const decodeEnd = Schema.decodeUnknownOption(RawEnd)
 type GrepEvent =
   | { readonly kind: "row"; readonly row: GrepRow }
   | { readonly kind: "binary"; readonly path: string }
+  | { readonly kind: "cut"; readonly path: string }
   | { readonly kind: "skipped" }
 
 type GrepRow = {
@@ -128,6 +129,12 @@ export interface GrepInput<Row = never> {
    * so no byte of it reaches the caller.
    */
   readonly onBinary?: (path: RelativePath) => Effect.Effect<void>
+  /**
+   * `grep` only. Told of each file that ripgrep was still writing when its output passed `MAX_OUTPUT_BYTES`. Its rows
+   * read before the cut are returned, but its `end` record was not read, so whether ripgrep would have taken it for
+   * binary is not known.
+   */
+  readonly onCut?: (path: RelativePath) => Effect.Effect<void>
   /** `grep` only. Told of each match or context record that could not be decoded; it is left out. */
   readonly onSkipped?: () => Effect.Effect<void>
 }
@@ -277,8 +284,9 @@ class ThreadError extends Schema.TaggedError<ThreadError>()("Ripgrep.ThreadError
  * Holds each file's rows until its `end` record, then passes them on, or, when ripgrep took the file for binary, passes
  * on only its path. A record that does not decode is passed on as skipped, and so is a row whose file never ended in a
  * run that ripgrep finished. When the run was cut at `MAX_OUTPUT_BYTES` (`capped`), the files in progress never reach
- * their `end`: their rows were read whole and are passed on, unless one holds a NUL byte, which ripgrep writes only for
- * a binary file, and the file is then passed on as binary.
+ * their `end`: their rows were read whole and are passed on, and each such file is passed on as cut. Nothing in the rows
+ * says whether the file is binary: ripgrep writes a NUL byte only in a line that holds one, and a search of a folder
+ * stops a file at its first NUL without writing that line.
  */
 const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>, capped: () => boolean) =>
   records.pipe(
@@ -290,7 +298,10 @@ const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>, capped: () => b
           const match = decodeMatch(json)
           if (Option.isNone(match)) return [held, [{ kind: "skipped" }]]
           const row = toRow(match.value)
-          held.set(row.path, [...(held.get(row.path) ?? []), row])
+          // Added in place: a file cut at the bound can hold tens of thousands of rows.
+          const rows = held.get(row.path)
+          if (rows) rows.push(row)
+          else held.set(row.path, [row])
           return [held, []]
         }
         const end = type === "end" ? decodeEnd(json) : Option.none()
@@ -304,11 +315,10 @@ const groupFiles = <E, R>(records: Stream.Stream<unknown, E, R>, capped: () => b
       {
         onHalt: (held): ReadonlyArray<GrepEvent> =>
           capped()
-            ? [...held].flatMap(([path, rows]): ReadonlyArray<GrepEvent> =>
-                rows.some((row) => row.text.includes("\u0000"))
-                  ? [{ kind: "binary", path }]
-                  : rows.map((row) => ({ kind: "row", row })),
-              )
+            ? [...held].flatMap(([path, rows]): ReadonlyArray<GrepEvent> => [
+                ...rows.map((row) => ({ kind: "row" as const, row })),
+                { kind: "cut", path },
+              ])
             : [...held.values()].flat().map(() => ({ kind: "skipped" })),
       },
     ),
@@ -510,6 +520,7 @@ const layer = Layer.effect(
             if (event.kind === "row") return input.onRow ? input.onRow(toMatch(event.row)) : Effect.void
             if (event.kind === "binary")
               return input.onBinary ? input.onBinary(RelativePath.make(event.path)) : Effect.void
+            if (event.kind === "cut") return input.onCut ? input.onCut(RelativePath.make(event.path)) : Effect.void
             // One record that cannot be decoded costs only itself.
             skipped++
             return input.onSkipped ? input.onSkipped() : Effect.void
