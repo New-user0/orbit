@@ -67,6 +67,8 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
     try: () => {
       const visited = new Set<unknown>()
       const leaves: unknown[] = []
+      const parentOf = (node: unknown) =>
+        node instanceof PDFDict ? document.context.lookup(node.get(PDFName.of("Parent")) as never) : undefined
       const pending: unknown[] = [document.catalog.get(PDFName.of("Pages"))]
       while (pending.length > 0) {
         const entry = pending.pop()
@@ -79,17 +81,19 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
         else if (node.has(PDFName.of("Kids"))) throw new globalThis.Error("page tree node without its type")
         else if (node instanceof PDFPageLeaf) leaves.push(node)
       }
-      // The library follows a page's /Parent chain when it copies the page, and never ends on a chain that loops. A
-      // chain may end without reaching the root; it may not come back to itself. Each node is followed once.
-      const ended = new Set<unknown>()
+      // The library follows a page's /Parent chain when it copies the page: it never ends on a chain that loops, and it
+      // fails on one that leaves the tree, so it would count a page it cannot cut. Each page's chain must therefore be
+      // page-tree nodes up to the root, without coming back to itself. Each node is followed once: a node known to
+      // reach the root ends every later chain that meets it.
+      const reaches = new Set<unknown>([document.context.lookup(document.catalog.get(PDFName.of("Pages")))])
       leaves.forEach((leaf) => {
         const chain = new Set<unknown>()
-        for (let node = leaf; node instanceof PDFDict && !ended.has(node); ) {
+        for (let node = parentOf(leaf); !reaches.has(node); node = parentOf(node)) {
+          if (!(node instanceof PDFPageTree)) throw new globalThis.Error("page parent chain leaves the tree")
           if (chain.has(node)) throw new globalThis.Error("page parent chain loops")
           chain.add(node)
-          node = document.context.lookup(node.get(PDFName.of("Parent")) as never)
         }
-        chain.forEach((node) => ended.add(node))
+        chain.forEach((node) => reaches.add(node))
       })
       return document.getPageCount()
     },

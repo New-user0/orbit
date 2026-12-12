@@ -69,7 +69,8 @@ export const pageTreePdf = (depth: number, shared: boolean) => {
       const last = level + 1 === depth
       const next = last ? `${leaf(level)} 0 R` : `${node(level + 1)} 0 R`
       const kids = shared ? [next, next] : last ? [next] : [next, `${leaf(level)} 0 R`]
-      return `<< /Type /Pages /Kids [${kids.join(" ")}] /Count ${kids.length} >>`
+      const parent = level === 0 ? "" : ` /Parent ${node(level - 1)} 0 R`
+      return `<< /Type /Pages${parent} /Kids [${kids.join(" ")}] /Count ${kids.length} >>`
     }),
     ...Array.from(
       { length: depth },

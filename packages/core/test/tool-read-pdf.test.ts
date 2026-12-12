@@ -1045,24 +1045,40 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
-  // P9, row 12: a page whose /Parent chain loops (the page is its own parent; a page and a node that are each other's
-  // parent). The child refuses it in its count line, before any cut, whole and by range.
-  it.effect("refuses a page whose parent chain loops at count time, before any cut", () =>
+  // P9, row 12: a page whose /Parent chain loops, or never reaches the root, is refused in the count line, before any
+  // cut, whole and by range. Each step of the chain must be a page-tree node: the library cuts a page by following the
+  // chain, so one it counts through a loop, a plain dictionary, a node outside the tree, a missing or a dangling parent
+  // would count and then fail the cut (FU-M3-188). The control is the same page whose parent is the root.
+  it.effect("refuses a page whose parent chain loops or never reaches the root at count time, before any cut", () =>
     Effect.gen(function* () {
-      const files = {
-        "self.pdf": rawPdf([
+      const tree = (page: string, ...rest: string[]) =>
+        rawPdf([
           "<< /Type /Catalog /Pages 2 0 R >>",
           "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-          "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 10 10] >>",
-        ]),
-        "pair.pdf": rawPdf([
-          "<< /Type /Catalog /Pages 2 0 R >>",
-          "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-          "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 10 10] >>",
-          "<< /Type /Pages /Kids [3 0 R] /Count 1 /Parent 3 0 R >>",
-        ]),
+          `<< /Type /Page ${page} /MediaBox [0 0 10 10] >>`,
+          ...rest,
+        ])
+      const refused = {
+        // The page is its own parent.
+        "self.pdf": tree("/Parent 3 0 R"),
+        // A page and a node that are each other's parent.
+        "pair.pdf": tree("/Parent 4 0 R", "<< /Type /Pages /Kids [3 0 R] /Count 1 /Parent 3 0 R >>"),
+        // Two page-tree nodes that are each other's parent.
+        "nodes.pdf": tree(
+          "/Parent 4 0 R",
+          "<< /Type /Pages /Kids [3 0 R] /Count 1 /Parent 5 0 R >>",
+          "<< /Type /Pages /Kids [4 0 R] /Count 1 /Parent 4 0 R >>",
+        ),
+        // A plain dictionary, alone and with the root as its own parent.
+        "plain.pdf": tree("/Parent 4 0 R", "<< /Foo 1 >>"),
+        "plain-up.pdf": tree("/Parent 4 0 R", "<< /Parent 2 0 R >>"),
+        // A page-tree node outside the tree, with no parent of its own.
+        "detached.pdf": tree("/Parent 4 0 R", "<< /Type /Pages /Kids [] /Count 0 >>"),
+        // No parent, and a parent that names an object the file does not hold.
+        "orphan.pdf": tree(""),
+        "dangling.pdf": tree("/Parent 9 0 R"),
       }
-      for (const [name, bytes] of Object.entries(files)) {
+      for (const [name, bytes] of Object.entries({ ...refused, "rooted.pdf": tree("/Parent 2 0 R") })) {
         for (const pages of [undefined, "1"]) {
           const spawns: ChildProcess.StandardCommand[] = []
           const written: Uint8Array[] = []
@@ -1070,17 +1086,25 @@ describe("Read parses a PDF in a child that exits after each read", () => {
             Effect.gen(function* () {
               yield* tool.put(name, bytes)
               const result = yield* tool.read(name, pages)
+              const lines = answerLines(written)
 
+              expect(spawns).toHaveLength(1)
+              if (name === "rooted.pdf") {
+                expect({ name, pages, result }).toMatchObject({ result: { status: "completed" } })
+                expect(lines[0]).toEqual({ total: 1 })
+                expect(lines.slice(1).map((line) => Object.keys(line))).toEqual(pages === undefined ? [] : [["cut"]])
+                return
+              }
               expect({ name, pages, result }).toMatchObject({
                 result: { status: "error", error: { message: expect.stringContaining("the file is not a well-formed PDF") } },
               })
-              expect(spawns).toHaveLength(1)
-              expect(answerLines(written)).toEqual([{ refused: "corrupt" }])
+              expect({ name, pages, lines }).toEqual({ name, pages, lines: [{ refused: "corrupt" }] })
             }),
           )
         }
       }
     }),
+    CORE_STALL_LIMIT,
   )
 
   // P12, row 15: the child starts from an absolute program, in the temporary folder, and is given bytes, never a path.
@@ -1116,15 +1140,20 @@ describe("Read parses a PDF in a child that exits after each read", () => {
   )
 
   // Class 10, beside P12: under Bun the child starts in the temporary folder, where a bunfig.toml that anyone could
-  // write names a preload Bun would run. The read goes through fixture/pdf-count.ts with the temporary folder moved to
-  // a folder that holds such a file; the control starts that program in the folder itself, and the preload runs.
-  test("the child runs no preload that a bunfig.toml in the temporary folder names", async () => {
+  // write names a preload Bun would run, and a .env file sets variables Bun would load. The read goes through
+  // fixture/pdf-count.ts with the temporary folder moved to a folder that holds both; the control starts that program
+  // in the folder itself, and the preload runs. The child's own program and flags then start a probe in place of the
+  // entry, in that folder with the child's environment, and it sees no variable the .env file sets; the control starts
+  // the probe without those flags, and it sees the variable.
+  test("the child runs no preload that a bunfig.toml in the temporary folder names, and loads none of its .env files", async () => {
     const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-pdf-tmp-")))
     const marker = path.join(folder, "preload.marker")
     const pdf = path.join(folder, "three.pdf")
     await Promise.all([
       Bun.write(path.join(folder, "plant.ts"), `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran")\n`),
       Bun.write(path.join(folder, "bunfig.toml"), `preload = ["./plant.ts"]\n`),
+      Bun.write(path.join(folder, ".env"), "PLANTED_BY_ENV=yes\n"),
+      Bun.write(path.join(folder, "probe.ts"), "console.log(JSON.stringify(process.env.PLANTED_BY_ENV ?? null))\n"),
       Bun.write(pdf, await makePdf(3)),
     ])
     const env = { ...process.env, TMPDIR: folder, TEMP: folder, TMP: folder }
@@ -1139,6 +1168,14 @@ describe("Read parses a PDF in a child that exits after each read", () => {
 
     expect((await count(folder)).exitCode).toBe(0)
     expect(await Bun.file(marker).exists()).toBe(true)
+
+    const probe = async (command: string[]) => {
+      const result = await runProgram(command, { cwd: folder, env: { ORBIT_PDF_CHILD: "1" } })
+      return { code: result.exitCode, planted: result.stdout.toString().trim().split("\n").at(-1) }
+    }
+    const child = Pdf.childCommand()
+    expect(await probe([...child.slice(0, -1), path.join(folder, "probe.ts")])).toEqual({ code: 0, planted: "null" })
+    expect(await probe([process.execPath, path.join(folder, "probe.ts")])).toEqual({ code: 0, planted: '"yes"' })
     await fs.rm(folder, { recursive: true, force: true })
   }, CORE_STALL_LIMIT)
 })
@@ -1180,10 +1217,10 @@ describe("the PDF child's start, its refusals and its request", () => {
   test("the child's program: the binary itself when compiled, the entry under Bun with an empty config, the entry under Node", () => {
     const entry = path.join(import.meta.dir, "..", "src", "tool", "pdf-child.js")
     expect(Pdf.childCommand({ compiled: true, bun: true })).toEqual([process.execPath])
-    expect(Pdf.childCommand({ compiled: false, bun: true })).toEqual([process.execPath, `--config=${os.devNull}`, entry])
+    expect(Pdf.childCommand({ compiled: false, bun: true })).toEqual([process.execPath, `--config=${os.devNull}`, "--no-env-file", entry])
     expect(Pdf.childCommand({ compiled: false, bun: false })).toEqual([process.execPath, entry])
     // This test runs from source under Bun.
-    expect(Pdf.childCommand()).toEqual([process.execPath, `--config=${os.devNull}`, entry])
+    expect(Pdf.childCommand()).toEqual([process.execPath, `--config=${os.devNull}`, "--no-env-file", entry])
   })
 
   test("the child answers a corrupt and an encrypted PDF with the refusal alone, whole and by range", async () => {

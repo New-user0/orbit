@@ -145,8 +145,9 @@ const refuse = (resource: string, reason: "encrypted" | "corrupt" | "unavailable
  * tool/pdf-child.js to the .ts beside it; in the published dist this module is tool/pdf.js or a chunk in chunks/, and
  * tool/pdf-child.js is one folder up from either.
  *
- * Bun reads the bunfig.toml of the folder a process starts in, and runs the preload it names. The child starts in the
- * temporary folder, which on Linux every user of the machine can write to, so under Bun it is given an empty config.
+ * Bun reads the bunfig.toml of the folder a process starts in, and runs the preload it names, and it loads the .env
+ * files of that folder into the process's environment. The child starts in the temporary folder, which on Linux every
+ * user of the machine can write to, so under Bun it is given an empty config and no .env file.
  *
  * `runtime` is this process's: whether it is a compiled binary, and whether Bun runs it.
  */
@@ -155,6 +156,6 @@ export const childCommand = (
 ) => {
   if (runtime.compiled) return [process.execPath]
   const entry = fileURLToPath(new URL("../tool/pdf-child.js", import.meta.url))
-  if (runtime.bun) return [process.execPath, `--config=${os.devNull}`, entry]
+  if (runtime.bun) return [process.execPath, `--config=${os.devNull}`, "--no-env-file", entry]
   return [process.execPath, entry]
 }
