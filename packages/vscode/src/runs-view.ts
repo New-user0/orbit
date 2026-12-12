@@ -85,7 +85,7 @@ export class RunsView implements vscode.TreeDataProvider<Entry> {
     // Each view names the folder it lists, or says why it lists nothing.
     for (const view of this.views) {
       view.description = "directory" in folder ? shown(named(folder.directory)) : undefined
-      view.message = "refusal" in folder ? folder.refusal : undefined
+      view.message = "refusal" in folder ? shown(folder.refusal) : undefined
     }
     if ("refusal" in folder) return []
     const executable = this.executable()

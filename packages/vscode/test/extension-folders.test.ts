@@ -23,6 +23,8 @@ const editorRoot = path.join(temporary, "editor-root-b")
 const flowLog = path.join(temporary, "flow.log")
 // Every command line the stand-in `orb` was started with.
 const callLog = path.join(temporary, "calls.log")
+// While this file is there, the stand-in `orb` holds `orb service start` until it is taken away, and then fails.
+const stall = path.join(temporary, "stall")
 
 type Uri = { scheme: string; fsPath: string; toString(): string }
 type Folder = { uri: Uri; name: string; index: number }
@@ -162,8 +164,9 @@ const vscode = stub({
 // The stand-in service: it answers the folder's trust, as the server names it, takes a grant, and answers the config the
 // menu reads; it knows no other route. Every trust read is written down with the folder it asked about. An `old` service
 // is older than workspace trust: it has no trust route. A `delay` holds the answer to a trust read after the read is
-// written down, as a loaded machine does.
-const service = { trusted: true, broken: false, old: false, delay: 0 }
+// written down, as a loaded machine does. Each of `holds` holds one trust read, the next to come, until it settles, and
+// that read then fails.
+const service = { trusted: true, broken: false, old: false, delay: 0, holds: [] as Array<Promise<unknown>> }
 const reads: string[] = []
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -173,9 +176,10 @@ const server = Bun.serve({
     if (url.pathname === "/api/location/trust" && request.method === "GET") {
       const directory = url.searchParams.get("location[directory]") ?? ""
       reads.push(directory)
-      return Bun.sleep(service.delay).then(() => {
+      const hold = service.holds.shift()
+      return (hold ?? Bun.sleep(service.delay)).then(() => {
         // A service that cannot answer the read says nothing about trust.
-        if (service.broken) return new Response("broken", { status: 500 })
+        if (hold || service.broken) return new Response("broken", { status: 500 })
         if (service.old) return new Response("Not Found", { status: 404 })
         return Response.json({ directory, trusted: service.trusted, persistent: true, withheld: [] })
       })
@@ -213,10 +217,12 @@ beforeAll(async () => {
   runs("orbit.runs").onDidChangeTreeData(() => repaint.count++)
 }, 120_000)
 
-beforeEach(() => {
+beforeEach(async () => {
+  await fs.rm(stall, { force: true })
   service.broken = false
   service.old = false
   service.delay = 0
+  service.holds = []
   answer.trust = false
 })
 
@@ -267,6 +273,11 @@ async function reread(controller: Controller) {
 function reroot(roots: ReadonlyArray<string>) {
   workspace(roots)
   for (const listener of rooted) listener()
+}
+
+// The person changes a setting, as VS Code reports it.
+function configure(key: string) {
+  for (const listener of configured) listener({ affectsConfiguration: (affected) => affected === key })
 }
 
 // The chat as it is before its first prompt: not connected.
@@ -732,7 +743,7 @@ test("the Runs view stops saying orb did not start once the chat connects, thoug
 // `trust.updated`, the controller reads trust through its own event path, the answer is "trusted" once more, and the
 // views are drawn again without a manual refresh or a write to the run store. They list A with no message, and a read
 // with the same answer after that does not draw them again.
-// Mutation: drop `this.unanswered` from `Chat.trusting`'s condition, or the marker from `Controller.workFolder`'s refusal,
+// Mutation: drop `this.unanswered` from `Chat.answered`'s condition, or the marker from `Controller.workFolder`'s refusal,
 // and the views keep saying the server could not say; draw the views on every trust answer in `Chat.trusting`, and the
 // read with the same answer, held 150 ms by the service, draws them again.
 test("the Runs view lists again once the service answers after a failed trust read", async () => {
@@ -770,6 +781,90 @@ test("the Runs view lists again once the service answers after a failed trust re
   expect(repaint.count).toBe(repaints)
 }, 60_000)
 
+// Class 3, what is shown goes stale while a listing waits. Each row forces the moment: the listing's own trust read is
+// held until something else has come, and then fails, or `orb service start` is held while the listing waits for it and
+// the person changes orbit.executable, and then fails. A listing counts the trust answers and changes of
+// orbit.executable from its start (`Chat.workFolder`), so an answer that came while it waited draws the views again
+// once the listing ends in a refusal no answer decided, and they then list what stands. With nothing come meanwhile the
+// refusal stays and the views are not drawn again.
+// Mutation: drop the count check in `Chat.workFolder`, and the rows "the same answer" and "orbit.executable changes"
+// keep the refusal; draw the views on every such refusal instead, and the row "nothing comes" is drawn again.
+const raced = [
+  {
+    name: "the same answer comes while the listing's read is held, then that read fails",
+    come: "trusted",
+    drawn: true,
+  },
+  {
+    name: "another answer comes while the listing's read is held, then that read fails",
+    come: "untrusted",
+    drawn: true,
+  },
+  { name: "nothing comes while the listing's read is held, then that read fails", come: "nothing", drawn: false },
+  { name: "orbit.executable changes while the listing waits for orb to start", come: "setting", drawn: true },
+] as const
+test.each(raced)(
+  "the Runs view lists again when $name",
+  async (row) => {
+    service.trusted = true
+    workspace([chatRoot, editorRoot])
+    edit(path.join(chatRoot, "a.ts"))
+    const setting = row.come === "setting"
+    // The views list A, with the chat connected, or for the setting before it connects.
+    if (setting) await disconnect()
+    if (!setting) await connect()
+    await runs("orbit.runs").getChildren()
+    expect(shown("orbit.runs").description).toBe(path.basename(chatRoot))
+    await settled()
+    const before = { repaints: repaint.count, reads: reads.length, calls: (await calls()).length }
+    const release = Promise.withResolvers<void>()
+    if (!setting) service.holds.push(release.promise)
+    if (setting) await Bun.write(stall, "")
+    const failing = setting ? chat().connect() : undefined
+    const listing = runs("orbit.runs").getChildren()
+    if (!setting) await until(() => reads.length > before.reads)
+    // `orb service start` is held; the person changes the setting meanwhile, and then the start fails.
+    if (setting) {
+      const deadline = Date.now() + 10_000
+      const started = async () => (await calls()).slice(before.calls).some((call) => call.includes("start"))
+      while (!(await started()) && Date.now() < deadline) await Bun.sleep(10)
+      expect(await started()).toBe(true)
+      configure("orbit.executable")
+      await fs.rm(stall)
+    }
+    if (row.come === "trusted" || row.come === "untrusted") {
+      service.trusted = row.come === "trusted"
+      await reread((await chat().controller) as Controller)
+    }
+    release.resolve()
+    expect(await listing).toEqual([])
+    await failing
+    expect(shown("orbit.runs").message).toEqual(
+      expect.stringContaining(setting ? "orb did not start" : `could not say whether ${plain(chatRoot)} is trusted`),
+    )
+    // A row that is drawn waits for it; the row that is not then waits as long as a redraw takes.
+    if (row.drawn) await until(() => repaint.count > before.repaints)
+    await settled()
+    expect({ row: row.come, drawn: repaint.count > before.repaints }).toEqual({ row: row.come, drawn: row.drawn })
+
+    const flowed = (await flows()).length
+    await runs("orbit.runs").getChildren()
+    if (row.come === "untrusted") {
+      expect(shown("orbit.runs").message).toEqual(expect.stringContaining(`${plain(chatRoot)} is not trusted`))
+      expect(await flows()).toHaveLength(flowed)
+    }
+    if (row.come !== "untrusted") {
+      expect(shown("orbit.runs").message).toBeUndefined()
+      expect(shown("orbit.runs").description).toBe(path.basename(chatRoot))
+      expect((await flows()).slice(flowed).map((entry) => [entry.args.slice(0, 2), same(entry.cwd)])).toEqual([
+        [["flow", "ls"], same(chatRoot)],
+      ])
+    }
+    service.trusted = true
+  },
+  60_000,
+)
+
 // Class 3, an action's refusal is a message, not what the views show: A is trusted and listed, then an action is refused
 // because the read failed, and the service answers again. The views showed nothing stale, so they are not drawn again.
 // Mutation: record an action's refusal as the views' state too, or draw the views on every trust answer in
@@ -803,7 +898,7 @@ test("an action refused by a failed trust read does not draw the Runs view again
 // The failed connection the views waited on leaves them saying so, and another setting, or the fix again after the views
 // listed, does not draw them.
 // Mutation: drop the redraw on a change of orbit.executable, or on a failed connection, and its row keeps saying that
-// orb did not start; drop the `this.unanswered` check from the setting, or its reset from a listing before the chat
+// orb did not start; drop the `this.unanswered` check from `Chat.answered`, or its reset from a listing before the chat
 // connects, and the fix after the views listed draws them again; drop the check from the failed connection, and the
 // connection the views waited on draws them at once.
 test("the Runs view lists again after orb did not start, once the setting is fixed or a connection fails", async () => {
@@ -1163,6 +1258,9 @@ async function standInOrb() {
         `else if (process.argv.includes("flow")) {`,
         `  fs.appendFileSync(${JSON.stringify(flowLog)}, JSON.stringify({ args, cwd: process.cwd(), pwd: process.env.PWD }) + "\\n")`,
         `  console.log(args[1] === "ls" ? "[]" : JSON.stringify({ nodes: [] }))`,
+        `} else if (fs.existsSync(${JSON.stringify(stall)})) {`,
+        `  while (fs.existsSync(${JSON.stringify(stall)})) Bun.sleepSync(20)`,
+        `  process.exit(1)`,
         `} else console.log(${JSON.stringify(JSON.stringify(endpoint))})`,
       ].join("\n"),
     },

@@ -40,7 +40,8 @@ export function activate(context: vscode.ExtensionContext) {
   // The terminal UIs linked through the bridge review in the same tabs, so a prompt from the chat closes theirs too.
   ideBridge(context, editor, chat.log, review)
   // The editable side of a review. Saving it hands the text to the review, which answers the question through the
-  // server; nothing is written to disk here.
+  // server; nothing is written to disk here. An error names the review's file, whose path the repository chose, and
+  // VS Code shows that name as given, so it is written out (class 9).
   const changed = new vscode.EventEmitter<vscode.FileChangeEvent[]>()
   const reviewFiles: vscode.FileSystemProvider = {
     onDidChangeFile: changed.event,
@@ -49,23 +50,23 @@ export function activate(context: vscode.ExtensionContext) {
       const text = review.provider.readFile(uri.path)
       if (text) return { type: vscode.FileType.File, ctime: 0, mtime: 0, size: text.length }
       if (review.provider.folder(uri.path)) return { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0 }
-      throw vscode.FileSystemError.FileNotFound(uri)
+      throw vscode.FileSystemError.FileNotFound(shown(uri.toString(true)))
     },
     readFile: (uri) => {
       const text = review.provider.readFile(uri.path)
-      if (!text) throw vscode.FileSystemError.FileNotFound(uri)
+      if (!text) throw vscode.FileSystemError.FileNotFound(shown(uri.toString(true)))
       return text
     },
     writeFile: (uri, content) => review.provider.writeFile(uri.path, content),
     readDirectory: () => [],
     createDirectory: (uri) => {
-      throw vscode.FileSystemError.NoPermissions(uri)
+      throw vscode.FileSystemError.NoPermissions(shown(uri.toString(true)))
     },
     delete: (uri) => {
-      throw vscode.FileSystemError.NoPermissions(uri)
+      throw vscode.FileSystemError.NoPermissions(shown(uri.toString(true)))
     },
     rename: (uri) => {
-      throw vscode.FileSystemError.NoPermissions(uri)
+      throw vscode.FileSystemError.NoPermissions(shown(uri.toString(true)))
     },
   }
   context.subscriptions.push(
@@ -485,6 +486,9 @@ class Chat implements vscode.WebviewViewProvider {
   // next trust answer, failed connection or change of orbit.executable draws it again even when the answer is the same.
   // Every listing sets it anew, so only the refusal the view shows now counts.
   private unanswered = false
+  // How many trust answers and changes of orbit.executable have come. A listing counts them from its start, so one that
+  // came while it waited, before it set `unanswered`, still draws the views again (class 3).
+  private answers = 0
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
   private readonly untrusted = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 101)
 
@@ -527,7 +531,7 @@ class Chat implements vscode.WebviewViewProvider {
             (controller) => controller.refresh(),
             () => undefined,
           )
-        if (event.affectsConfiguration("orbit.executable") && this.unanswered) this.folderChanged.fire()
+        if (event.affectsConfiguration("orbit.executable")) this.answered()
       }),
     )
   }
@@ -738,13 +742,23 @@ class Chat implements vscode.WebviewViewProvider {
       this.unanswered = false
       return { directory: this.listed }
     }
+    const answers = this.answers
     const controller = await this.connect()
     const folder = controller
       ? await controller.workFolder(ask)
       : { refusal: "orb did not start, so nothing was started. Check the orbit.executable setting.", unanswered: true }
     // Only a listing draws the Runs view; an action shows its refusal as a message.
-    if (!ask) this.unanswered = "unanswered" in folder
+    if (ask) return folder
+    this.unanswered = "unanswered" in folder
+    // An answer that came while the listing waited is one its refusal did not see, so the views are drawn again for it.
+    if (this.unanswered && this.answers !== answers) this.folderChanged.fire()
     return folder
+  }
+
+  // A trust answer or a change of orbit.executable came, which may end a refusal the views list.
+  private answered() {
+    this.answers++
+    if (this.unanswered) this.folderChanged.fire()
   }
 
   // The question before the first message in a folder that holds something back, and every other time the person opens
@@ -766,8 +780,9 @@ class Chat implements vscode.WebviewViewProvider {
     this.trust = update.trust
     // Every read reports again, so the view lists again only when the answer changes: a listing reads trust too.
     const shown = update.trust ? "untrusted" : update.unchecked ? "unchecked" : "trusted"
-    if (shown !== this.trustShown || this.unanswered) this.folderChanged.fire()
+    if (shown !== this.trustShown) this.folderChanged.fire()
     this.trustShown = shown
+    this.answered()
     this.paintTrust()
     this.post({ type: "trust", trust: update.trust })
     if (update.unchecked)

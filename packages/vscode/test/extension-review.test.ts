@@ -103,6 +103,11 @@ const vscode = stub({
   TreeItem,
   TextDocumentSaveReason: reasons,
   FileType: { File: 1, Directory: 2 },
+  // VS Code makes a file system error's message of what it is given, a URI's text or the string itself.
+  FileSystemError: {
+    FileNotFound: (named: unknown) => new Error(String(named)),
+    NoPermissions: (named: unknown) => new Error(String(named)),
+  },
   DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
   languages: stub({ getDiagnostics: () => reported.diagnostics }),
   window: stub({
@@ -1526,6 +1531,30 @@ test.each<[string, () => Promise<void>]>([
         program.path = previous
       }
       writtenOut(errors.at(-1)![0], "notice")
+    },
+  ],
+  [
+    "a review file's errors (FileSystemError.FileNotFound, FileSystemError.NoPermissions)",
+    async () => {
+      const named = uri({ scheme: "orbit-review", path: `/${hostile}` })
+      const calls = [
+        () => system().stat(named),
+        () => system().readFile(named),
+        () => system().createDirectory(named),
+        () => system().delete(named),
+        () => system().rename(named, named),
+      ]
+      for (const call of calls) {
+        const error = (() => {
+          try {
+            call()
+          } catch (thrown) {
+            return thrown
+          }
+        })()
+        expect(error).toBeInstanceOf(Error)
+        writtenOut((error as Error).message, "line")
+      }
     },
   ],
 ])("the sink of %s writes its text out", async (_, row) => {

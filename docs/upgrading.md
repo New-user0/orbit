@@ -3006,7 +3006,8 @@ The Runs view itself asks nothing and starts no connection. Until the chat conne
 view through `orb flow ls`, as before, and follows you to another folder. Once the chat has connected, it lists no runs
 in a folder that is not trusted and says why in the view, and it does the same when the service cannot say whether the
 folder is trusted or `orb` does not start. It lists again by itself when the folder is trusted, the chat connects or you
-add, remove or reorder the workspace's folders.
+add, remove or reorder the workspace's folders, and when the service answers or you change `orbit.executable` while it
+was waiting to say why it lists nothing.
 With one folder nothing changes but the trust question.
 
 `orbit.notifications` now counts only in your user settings: a workspace's `.vscode/settings.json` can no longer turn
@@ -3079,7 +3080,8 @@ The VS Code extension writes the same characters out in every piece of text it h
 title (in the tab, the side bar and the history list), the model's text and thinking, a tool's output and error, the
 line that says what a tool did, the diff a clicked-open tool shows, a workflow's agents, the agent map, the to-do list,
 the chat's notes and setup lines, notifications and dialogs (the trust question and the restore question included),
-the status bar's model name and tooltips, the Runs view's items, notices and input boxes, review tab titles, the output
+the status bar's model name and tooltips, the Runs view's items, notices, input boxes and the line it shows instead of
+runs, review tab titles and the errors that name a review's file, the output
 channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
 approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
 chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's

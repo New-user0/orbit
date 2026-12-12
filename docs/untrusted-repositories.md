@@ -3725,13 +3725,18 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   its lines. That covers notifications and modal dialogs (message, detail and buttons), quick picks (items, title,
   placeholder), input boxes, the status bar's text and tooltips, tree items, editor tab titles (`vscode.diff`,
   `vscode.changes`), the chat tab's title and the side bar's description, the forms' pickers, input boxes and the
-  document beside the chat, the output channel, terminal names, and every post to the webview, whose strings
-  `shownMessage` writes out one by one. A VS Code notification draws `[label](target)` as a link and runs a `command:`
+  document beside the chat, the output channel, terminal names, the Runs views' description and message, an error
+  that names a review's file (`FileSystemError`), and every post to the webview, whose strings `shownMessage` writes
+  out one by one. A VS Code notification draws `[label](target)` as a link and runs a `command:`
   target on a click, so a notification passes `noticeText`, which is `shown` with a backslash before every bracket,
   parenthesis and backtick; a modal dialog draws no link, so its text passes `shown` alone and the trust question
-  shows the folder exactly (class 3). `packages/vscode/test/shown-sinks.test.ts` parses the extension with
-  TypeScript's own parser, finds every such call and assignment, and fails when the text it is given does not come
-  from `shown`, `noticeText` or `shownMessage`, or when a method that shows text is taken off its call; a row per sink
+  shows the folder exactly (class 3). `packages/vscode/test/shown-sinks.test.ts` reads the extension with
+  TypeScript's type checker, so VS Code's own types decide what is a sink, not a list of names: every call and
+  constructor VS Code declares, every property of a VS Code object that is set, and every property of an object
+  written where VS Code takes one, whose declared type can carry text. Only text VS Code does not show (IDs, schemes,
+  a terminal's program, folder and environment, icons, and URIs) is left out, each named with its reason. It fails
+  when the text a sink is given does not come from `shown`, `noticeText` or `shownMessage`, when a VS Code function is
+  taken off its call, or when a property is set through its name; a row per sink
   in `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out')
   hands it ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command link. Ask, Explain and Fix write the file name and a
   diagnostic's message and source through `plain`. Core stores every session title through one escape,
