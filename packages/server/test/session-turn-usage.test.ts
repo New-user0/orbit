@@ -18,6 +18,7 @@ import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionMessageTable } from "@orbit/core/session/sql"
+import { SessionTurn } from "@orbit/core/session/turn"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { Agent } from "@orbit/schema/agent"
 import { Location } from "@orbit/schema/location"
@@ -243,11 +244,144 @@ it.live("turn usage counts subagent, title, compaction and side-query spend", ()
     // Only the Session's own responses are its steps.
     expect(usage.steps).toBe(2)
 
-    // The earlier prompt's turn holds its own response; the later turn's spend counts toward the later prompt.
+    // The earlier prompt's turn holds its own response alone; the later turn's spend counts toward the later prompt.
     const before = yield* s.usage(session.id, earlier)
     expect(before.status).toBe(200)
-    expect(before.body.data.steps).toBeGreaterThanOrEqual(1)
-    expect(before.body.data.cost).toBeGreaterThanOrEqual(7)
+    expect(before.body.data).toMatchObject({ steps: 1, cost: 7, tokens: 14 })
+  }).pipe(Effect.scoped),
+)
+
+// D4, one figure: a turn's figure ends where the person's next turn began, however late it is read, so a client that
+// reads an earlier turn after a later one ran (stream-json after a queued delivery or a reconnect) never counts the
+// later spend twice. The next turn begins at a prompt promoted after an idle marker, at a queued prompt (the runner
+// delivers one after the work before it, with no idle marker between), and at a prompt steered into a wake-up. A
+// wake-up continues the turn before it (D5), so its spend stays in the earlier figure; a prompt steered into a running
+// turn joins it. Mutations: no upper bound; bound at any later user prompt; bound at a wake-up; leave out the queued
+// rule or the idle rule.
+const nextTurns = [
+  { name: "a prompt after the idle marker", idle: true, wakeUp: false, delivery: "steer", bounded: true },
+  { name: "a queued prompt with no idle marker", idle: false, wakeUp: false, delivery: "queue", bounded: true },
+  { name: "a prompt steered into a wake-up", idle: true, wakeUp: true, delivery: "steer", bounded: true },
+  { name: "a prompt steered into the running turn", idle: false, wakeUp: false, delivery: "steer", bounded: false },
+] as const
+for (const next of nextTurns)
+  it.live(`an earlier turn's figure ends at the next turn: ${next.name}`, () =>
+    Effect.gen(function* () {
+      const s = yield* server
+      const session = yield* s.create()
+      const earlier = yield* s.promptDelivered(session.id, "Earlier")
+      yield* s.respond(session.id, "tool-calls", 4)
+      if (next.idle) yield* s.idle(session.id)
+      if (next.wakeUp) {
+        const posted = yield* Effect.promise(() =>
+          s.request(`/api/session/${session.id}/synthetic`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ text: "A background task finished.", delivery: "steer", resume: false }),
+          }),
+        )
+        expect(posted.status).toBe(200)
+        yield* SessionInbox.promote(s.db, s.bus, session.id, "input")
+        yield* s.respond(session.id, "tool-calls", 2)
+      }
+      const later = SessionMessage.ID.create()
+      yield* s.sessions.prompt({
+        id: later,
+        sessionID: session.id,
+        text: "Later",
+        delivery: next.delivery,
+        resume: false,
+      })
+      yield* SessionInbox.promote(s.db, s.bus, session.id, "input")
+      yield* s.respond(session.id, "stop", 0.5)
+      yield* s.bus.publish(SessionEvent.UsageRecorded, {
+        sessionID: session.id,
+        source: "title",
+        cost: Money.USD.make(0.25),
+        tokens,
+      })
+
+      const before = yield* s.usage(session.id, earlier)
+      expect(before.status).toBe(200)
+      const own = next.wakeUp ? { steps: 2, cost: 6, tokens: 28 } : { steps: 1, cost: 4, tokens: 14 }
+      expect(before.body.data).toMatchObject(next.bounded ? own : { steps: 2, cost: 4.75, tokens: 42 })
+      if (!next.bounded) return
+      const after = yield* s.usage(session.id, later)
+      expect(after.status).toBe(200)
+      expect(after.body.data).toMatchObject({ steps: 1, cost: 0.75, tokens: 28 })
+    }).pipe(Effect.scoped),
+  )
+
+// The bound holds for what a subagent spent and for a response reported but not yet recorded. A subagent's response or
+// usage record written before the next turn was delivered is the earlier turn's, and one written after it is the later
+// turn's. An unrecorded response counts in the turn that holds its row, as it will once recorded. A reported response
+// with no row yet is in flight, so only the turn that has not ended counts it. Each spend lands in exactly one figure.
+// Mutations: drop the upper time bound of a subagent's responses or of its usage records, either sequence bound of the
+// Session's open responses, or either time bound of a subagent's open responses; count a rowless response in an ended
+// turn.
+it.live("an earlier turn's figure ends at the next turn for subagents and unrecorded responses", () =>
+  Effect.gen(function* () {
+    const s = yield* server
+    const session = yield* s.create()
+    const child = yield* s.create(session.id)
+    const open = (sessionID: Session.ID) =>
+      Effect.gen(function* () {
+        const assistantMessageID = SessionMessage.ID.create()
+        yield* s.bus.publish(SessionEvent.Step.Started, {
+          sessionID,
+          assistantMessageID,
+          agent: Agent.ID.make("build"),
+          model: model.ref,
+          started: Date.now(),
+        })
+        return assistantMessageID
+      })
+    const earlier = yield* s.promptDelivered(session.id, "Earlier")
+    yield* s.respond(session.id, "tool-calls", 1)
+    yield* s.respond(child.id, "stop", 2)
+    const ownEarly = yield* open(session.id)
+    const childEarly = yield* open(child.id)
+    yield* s.idle(session.id)
+    // Each row's time is its event's: the next turn's delivery and the rows after it fall in later milliseconds.
+    yield* Effect.sleep("5 millis")
+    const later = yield* s.promptDelivered(session.id, "Later")
+    yield* Effect.sleep("5 millis")
+    yield* s.respond(child.id, "stop", 8)
+    yield* s.bus.publish(SessionEvent.UsageRecorded, {
+      sessionID: child.id,
+      source: "title",
+      cost: Money.USD.make(512),
+      tokens,
+    })
+    const ownLate = yield* open(session.id)
+    const childLate = yield* open(child.id)
+    const rowless = SessionMessage.ID.create()
+    const reported = [
+      [session.id, ownEarly, 16],
+      [child.id, childEarly, 32],
+      [session.id, ownLate, 64],
+      [child.id, childLate, 128],
+      [session.id, rowless, 256],
+    ] as const
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        reported.forEach(([sessionID, messageID, cost]) =>
+          SessionTurn.reportStep(sessionID, messageID, { cost: Money.USD.make(cost), tokens }),
+        ),
+      ),
+      () =>
+        Effect.sync(() => reported.forEach(([sessionID, messageID]) => SessionTurn.settleStep(sessionID, messageID))),
+    )
+
+    const before = yield* s.usage(session.id, earlier)
+    expect(before.status).toBe(200)
+    // Its own response, the subagent's first response, and the open responses of both that the earlier turn holds.
+    expect(before.body.data).toMatchObject({ steps: 1, cost: 1 + 2 + 16 + 32 })
+    const after = yield* s.usage(session.id, later)
+    expect(after.status).toBe(200)
+    // The subagent's later response and usage record, the open responses of the later turn, and the response with no
+    // row yet.
+    expect(after.body.data).toMatchObject({ steps: 0, cost: 8 + 512 + 64 + 128 + 256 })
   }).pipe(Effect.scoped),
 )
 

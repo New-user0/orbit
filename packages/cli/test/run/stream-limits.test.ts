@@ -1,4 +1,35 @@
 import { expect, test } from "bun:test"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { Orbit } from "@orbit/client/promise"
+import { App } from "@orbit/core/app"
+import { Bus } from "@orbit/core/bus"
+import { Database } from "@orbit/core/database/database"
+import { llmClient } from "@orbit/core/effect/app-node-platform"
+import { Watcher } from "@orbit/core/filesystem/watcher"
+import { ModelsDev } from "@orbit/core/models-dev"
+import { Session } from "@orbit/core/session"
+import { SessionMessage } from "@orbit/core/session/message"
+import { SessionRunnerModel } from "@orbit/core/session/runner/model"
+import { SessionInboxTable, SessionMessageTable } from "@orbit/core/session/sql"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { Agent } from "@orbit/schema/agent"
+import { Location } from "@orbit/schema/location"
+import { AbsolutePath } from "@orbit/schema/schema"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { Global } from "@orbit/util/global"
+import { and, asc, eq } from "drizzle-orm"
+import { Context, Deferred, Effect, Layer, Stream } from "effect"
+import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
+import { LanguageModel, LLMClient } from "../../../ai/src"
+import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
+import { TestLLM } from "../../../ai/src/testing"
+import { it } from "../../../core/test/lib/effect"
+import { removeTree } from "../../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
+import { createEmbeddedRoutes } from "../../../server/src/routes"
+import { runStream } from "../../src/run/stream"
 import { delivered, finished, harness, sessionID, succeeded, type Event } from "../fixture/stream-harness"
 
 // The cost limit of a stream run covers the whole process, as the budget of a long-lived session does: a message that
@@ -223,3 +254,235 @@ test("a message that failed before its delivery reads no turn usage", async () =
   expect(results[0]).toMatchObject({ is_error: true, steps: 0, cost: 0 })
   expect(results[1]).toMatchObject({ is_error: false, steps: 1, cost: 0.25 })
 }, 30_000)
+
+// D4, one figure, end to end: each result reports only its own turn, read from the real server's turn usage route after
+// a later turn has run, and the process budget counts each spend once. The driver runs in process with the real
+// generated client against the embedded server and a scripted model (each turn is one response: the first of 4,000
+// input tokens, the second of 8,000, priced at the fixed tier). A proxy in front of the server forces the moment where
+// the driver reads the earlier turn after the later one ran:
+// - queued: the second message is queued while the first turn streams, so the runner delivers it after that turn with
+//   no idle marker between, and the driver's read for the first period is held until the second turn has ended;
+// - reconnect: the event stream drops before the first message and comes back only after both turns ran, so the resync
+//   closes both periods after the fact.
+// The third message then gets what the two turns left of the budget. Mutation: no upper bound on the route's turn (the
+// first result reports both turns, and the third message gets less than is left).
+const turnBound = Effect.gen(function* () {
+  const root = yield* Effect.promise(async () =>
+    fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "orbit-turn-bound-")),
+  )
+  yield* Effect.addFinalizer(() => Effect.promise(() => removeTree(root)))
+  const project = path.join(root, "project")
+  yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
+  yield* Effect.promise(() => Bun.$`git init -q`.cwd(project).quiet())
+  const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("side", "side_text") })))
+  const model = SessionRunnerModel.resolved(
+    LanguageModel.make({ id: "turn-bound-model", provider: "test", route: OpenAIChat.route }),
+    {
+      capabilities: { tools: true, input: ["text"], output: ["text"] },
+      cost: [],
+      limit: { context: 200_000, output: 8_192 },
+    },
+  )
+  const replacements: LayerNode.Replacements = [
+    Global.node.replace(
+      Global.layerWith({
+        home: path.join(root, "home"),
+        config: path.join(root, "config"),
+        data: path.join(root, "data"),
+        cache: path.join(root, "cache"),
+        state: path.join(root, "state"),
+        tmp: path.join(root, "tmp"),
+      }),
+    ),
+    Database.node.replace(Database.configured({ path: ":memory:" })),
+    Bus.node.replace(Bus.node),
+    App.node.replace(App.node),
+    ModelsDev.node.replace(ModelsDev.configured({ fetch: false })),
+    Watcher.node.replace(Watcher.configured({ enabled: false })),
+    WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: true })),
+    llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+    SessionRunnerModel.node.replace(Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(model) })),
+  ]
+  const context = yield* Layer.build(createEmbeddedRoutes({}, replacements).pipe(Layer.provide(HttpServer.layerServices)))
+  const sessions = Context.get(context, Session.Service)
+  const db = Context.get(context, Database.Service).db
+  const handler = Context.get(context, HttpRouter.HttpRouter)
+    .asHttpEffect()
+    .pipe(HttpEffect.toWebHandlerWith(context))
+  // The agent's steps take the scripted answers in order; the first waits for the test before it answers.
+  const firstAnswered = yield* Deferred.make<void>()
+  const steps: TestLLM.Response[] = [
+    Stream.fromEffect(Deferred.await(firstAnswered)).pipe(
+      Stream.flatMap(() => Stream.fromIterable(TestLLM.textWithUsage("answer one", "text_one", 4_000))),
+    ),
+    TestLLM.textWithUsage("answer two", "text_two", 8_000),
+  ]
+  yield* llm.serve((request) =>
+    (request.tools?.length ?? 0) > 0
+      ? (steps.shift() ?? TestLLM.text("done", "text_done"))
+      : TestLLM.text("side", "side_text"),
+  )
+  const proxy = {
+    subscriptions: 0,
+    cut: () => {},
+    reconnect: undefined as Promise<void> | undefined,
+    usage: undefined as Promise<void> | undefined,
+  }
+  const served = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      const forward = new Request(`http://orbit.local${url.pathname}${url.search}`, request)
+      if (url.pathname.endsWith("/turn/usage") && proxy.usage) await proxy.usage
+      if (url.pathname !== "/api/event") return handler(forward)
+      proxy.subscriptions += 1
+      if (proxy.subscriptions > 1 && proxy.reconnect) await proxy.reconnect
+      const upstream = await handler(forward)
+      const reader = upstream.body!.getReader()
+      proxy.cut = () => void reader.cancel()
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            const next = await reader.read().catch(() => ({ done: true as const, value: undefined }))
+            if (next.done) return controller.close()
+            controller.enqueue(next.value)
+          },
+          cancel: () => reader.cancel(),
+        }),
+        { status: upstream.status, headers: upstream.headers },
+      )
+    },
+  })
+  yield* Effect.addFinalizer(() => Effect.promise(() => served.stop(true)))
+  const session = yield* sessions.create({
+    id: Session.ID.create(),
+    agent: Agent.ID.make("build"),
+    model: model.ref,
+    title: "Budget run",
+    location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+  })
+  const rows = (type: "idle" | "assistant" | "user") =>
+    db
+      .select()
+      .from(SessionMessageTable)
+      .where(and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.type, type)))
+      .orderBy(asc(SessionMessageTable.seq))
+      .all()
+      .pipe(Effect.orDie)
+  const lines: Array<Record<string, any>> = []
+  const typed: string[] = []
+  const input = { closed: false }
+  const run = runStream({
+    client: Orbit.make({ baseUrl: served.url.toString().replace(/\/$/, "") }),
+    sessionID: session.id,
+    location: { directory: project },
+    thinking: false,
+    attached: true,
+    turn: { maxCost: 1 },
+    envelope: { cwd: project, version: "test" },
+    stdin: {
+      async *[Symbol.asyncIterator]() {
+        while (true) {
+          while (typed.length > 0) yield new TextEncoder().encode(typed.shift() ?? "")
+          if (input.closed) return
+          await Bun.sleep(20)
+        }
+      },
+    },
+    resolveFile: async () => ({ url: "data:text/plain;base64,", filename: "a", mime: "text/plain" }),
+    write: (line) => lines.push(JSON.parse(line)),
+    reconnect: { baseMs: 10, capMs: 20, giveUpMs: CLI_STALL_LIMIT },
+  })
+  return {
+    proxy,
+    firstAnswered,
+    stepRequests: llm.requests().pipe(Effect.map((all) => all.filter((request) => (request.tools?.length ?? 0) > 0))),
+    rows,
+    queued: (id: SessionMessage.ID) =>
+      db
+        .select({ id: SessionInboxTable.id })
+        .from(SessionInboxTable)
+        .where(and(eq(SessionInboxTable.session_id, session.id), eq(SessionInboxTable.id, id)))
+        .get()
+        .pipe(
+          Effect.orDie,
+          Effect.map((row) => row !== undefined),
+        ),
+    send: (value: Record<string, unknown>) => typed.push(JSON.stringify({ type: "user", ...value }) + "\n"),
+    results: () => lines.filter((line) => line.type === "result"),
+    finish: Effect.promise(() => {
+      input.closed = true
+      return run
+    }),
+  }
+})
+
+// Waits for a condition the server or the driver reaches on its own; the row's own time limit bounds the wait.
+const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+  Effect.gen(function* () {
+    while (!(yield* check)) yield* Effect.sleep("20 millis")
+  })
+
+for (const scenario of ["queued", "reconnect"] as const)
+  it.live(
+    `each result reports only its own turn and the budget counts each spend once (${scenario})`,
+    () =>
+      Effect.gen(function* () {
+        const s = yield* turnBound
+        yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+        const one = SessionMessage.ID.create()
+        const two = SessionMessage.ID.create()
+        const three = SessionMessage.ID.create()
+        const released = Promise.withResolvers<void>()
+        const ended = (count: number) => s.rows("idle").pipe(Effect.map((idle) => idle.length >= count))
+        if (scenario === "queued") {
+          s.proxy.usage = released.promise
+          s.send({ text: "one", id: one })
+          yield* until(s.stepRequests.pipe(Effect.map((requests) => requests.length >= 1)))
+          s.send({ text: "two", id: two, delivery: "queue" })
+          // The second message waits in the inbox while the first turn streams.
+          yield* until(s.queued(two))
+          yield* Deferred.succeed(s.firstAnswered, undefined)
+          yield* until(ended(1))
+          // The second message began its turn as a queued delivery, with no idle marker after the first turn.
+          const users = yield* s.rows("user")
+          const [idle] = yield* s.rows("idle")
+          expect(users.map((row) => row.id)).toEqual([one, two])
+          const [firstReply, secondReply] = yield* s.rows("assistant")
+          expect(firstReply!.seq).toBeLessThan(users[1]!.seq)
+          expect(secondReply!.seq).toBeLessThan(idle!.seq)
+          released.resolve()
+        }
+        if (scenario === "reconnect") {
+          s.proxy.reconnect = released.promise
+          s.proxy.cut()
+          yield* Deferred.succeed(s.firstAnswered, undefined)
+          s.send({ text: "one", id: one })
+          yield* until(ended(1))
+          s.send({ text: "two", id: two })
+          yield* until(ended(2))
+          expect(s.results()).toEqual([])
+          released.resolve()
+        }
+        yield* until(Effect.sync(() => s.results().length >= 2))
+        s.send({ text: "three", id: three })
+        yield* until(Effect.sync(() => s.results().length >= 3))
+        expect(yield* s.finish).toBe(0)
+
+        const spent = (yield* s.rows("assistant")).map((row) =>
+          "cost" in row.data ? Number(row.data.cost) : Number.NaN,
+        )
+        expect(spent[0]).toBeGreaterThan(0)
+        expect(spent[1]).toBeGreaterThan(spent[0]!)
+        const results = s.results()
+        expect(results[0]).toMatchObject({ is_error: false, steps: 1 })
+        expect(results[0]!.cost).toBeCloseTo(spent[0]!, 10)
+        expect(results[1]).toMatchObject({ is_error: false, steps: 1 })
+        expect(results[1]!.cost).toBeCloseTo(spent[1]!, 10)
+        const admitted = (yield* s.rows("user")).find((row) => row.id === three)!.data
+        expect("turn" in admitted ? admitted.turn?.maxCost : undefined).toBeCloseTo(1 - spent[0]! - spent[1]!, 10)
+      }),
+    CLI_STALL_LIMIT,
+  )

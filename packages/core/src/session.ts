@@ -252,7 +252,8 @@ export interface Interface {
   ) => Effect.Effect<SessionContextUsage.Info, Effect.Error<ReturnType<typeof SessionContextUsage.analyze>>>
   /**
    * What the turn a user prompt of the Session began has spent, as its limits count it: counted from the prompt that set
-   * the turn's limits, or from the prompt itself when the turn has none (`SessionTurn.usage`).
+   * the turn's limits, or from the prompt itself when the turn has none (`SessionTurn.usage`), up to the prompt that
+   * began the person's next turn (`SessionTurn.next`). A wake-up after the turn continues it, so its spend is the turn's.
    */
   readonly turnUsage: (input: {
     sessionID: SessionSchema.ID
@@ -605,11 +606,12 @@ const layer = Layer.effect(
         if (!prompt) return yield* new MessageNotFoundError({ sessionID: input.sessionID, messageID: input.messageID })
         // The turn as it stood just after the prompt: a limit counts from the prompt that set it.
         const turn = yield* SessionTurn.current(db, input.sessionID, { seq: prompt.seq + 1 })
-        return yield* SessionTurn.usage(
-          db,
-          input.sessionID,
-          turn.options ?? { seq: prompt.seq, time: DateTime.makeUnsafe(prompt.time) },
-        )
+        // A later turn's spend is not this one's, however late the figure is read.
+        const until = yield* SessionTurn.next(db, input.sessionID, prompt.seq)
+        return yield* SessionTurn.usage(db, input.sessionID, {
+          ...(turn.options ?? { seq: prompt.seq, time: DateTime.makeUnsafe(prompt.time) }),
+          until,
+        })
       }),
       cost: (sessionID) => SessionCost.summary(sessionID).pipe(Effect.provideService(Database.Service, database)),
       command: Effect.fn("Session.command")(function* (input) {
