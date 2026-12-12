@@ -7,6 +7,7 @@ import { Agent } from "@orbit/core/agent"
 import { Database } from "@orbit/core/database/database"
 import { Form } from "@orbit/core/form"
 import { Instance } from "@orbit/core/instance"
+import { Job } from "@orbit/core/job"
 import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
@@ -133,6 +134,33 @@ const rows: ReadonlyArray<{
     ends: { type: "interrupted", reason: "user" },
     claim: "released",
   },
+  // A server that stops while a question waits closes the question as a decline, which is not the person's: the step
+  // sees its Location closed, so the busy period ends as a shutdown, keeps its claim, and the next server resumes it.
+  // Mutation: drop the `isLocationClosed()` guard before `SessionRunner.stop("user")` in step.ts; both rows then end as
+  // the person's stop and nothing is resumed.
+  {
+    name: "a server that stops while a permission question waits",
+    config: { permissions: [{ action: "Edit", resource: "*", effect: "ask" }] },
+    call: (target) => TestLLM.tool("call-write", "Write", { file_path: target, content: "notes\n" }),
+    act: (server, session, stop) =>
+      permissions(server, session).pipe(
+        Effect.flatMap((permission) => asked(permission.list())),
+        Effect.andThen(Scope.close(stop, Exit.void)),
+      ),
+    ends: { type: "interrupted", reason: "shutdown" },
+    claim: "kept",
+  },
+  {
+    name: "a server that stops while a question form waits",
+    call: () => TestLLM.tool("call-ask", "AskUserQuestion", question),
+    act: (server, session, stop) =>
+      forms(server, session).pipe(
+        Effect.flatMap((form) => asked(form.list({ sessionID: session.id }))),
+        Effect.andThen(Scope.close(stop, Exit.void)),
+      ),
+    ends: { type: "interrupted", reason: "shutdown" },
+    claim: "kept",
+  },
   // Control: the one stop that keeps the claim.
   {
     name: "a server that stops mid-step",
@@ -176,14 +204,7 @@ describe("how a busy period ends, by what stopped it", () => {
           yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
           const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
           const db = Context.get(restarted, Database.Service).db
-          const terminal = (yield* eventRows(db, created.id))
-            .filter((event) => [SUCCEEDED_EVENT, FAILED_EVENT, INTERRUPTED_EVENT].includes(event.type))
-            .map((event) =>
-              event.type === INTERRUPTED_EVENT
-                ? { type: "interrupted", reason: (event.data as { readonly reason: string }).reason }
-                : { type: event.type === SUCCEEDED_EVENT ? "succeeded" : "failed" },
-            )
-          expect(terminal).toEqual([row.ends])
+          expect(yield* terminals(db, created.id)).toEqual([row.ends])
           expect(yield* claimed(db, created.id)).toBe(row.claim === "kept")
           yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
           expect(yield* resumeAttempts(db, created.id)).toBe(row.claim === "kept" ? 1 : 0)
@@ -194,6 +215,85 @@ describe("how a busy period ends, by what stopped it", () => {
       CORE_STALL_LIMIT,
     )
 })
+
+// A decline inside a subagent ends the child's busy period as the person's stop: the child's claim is released and its
+// job cancelled, and the parent's Agent call fails with "Subagent cancelled", which the parent's model reads before its
+// turn succeeds. Nothing is resumed after a restart. Mutation: put back `reason ?? "shutdown"` in
+// `SessionExecution.terminal`; the child then ends as a shutdown and keeps its claim.
+describe("a call declined inside a subagent", () => {
+  it.live(
+    "ends the child as the person's stop and lets the parent go on",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const location = yield* modeServerFiles(root, {
+          permissions: [{ action: "Edit", resource: "*", effect: "ask" }],
+        })
+        const target = path.join(location.directory, "notes.txt")
+
+        const first = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        yield* first.push(
+          TestLLM.tool("call-agent", "Agent", { agent: "general", description: "Child task", prompt: "Write notes" }),
+          TestLLM.tool("call-write", "Write", { file_path: target, content: "notes\n" }),
+        )
+        yield* first.always(TestLLM.text("Done.", "text-done"))
+        const before = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(before, Exit.void))
+        const running = yield* Layer.buildWithScope(modeServer(root, first), before)
+        const sessions = Context.get(running, Session.Service)
+        const parent = yield* sessions.create({ location, agent: Agent.ID.make("build"), title: "Stop" })
+        yield* sessions.prompt({ sessionID: parent.id, text: "Have a subagent write notes.txt" })
+        const permission = yield* permissions(running, parent)
+        const request = yield* asked(permission.list())
+        const childID = request.sessionID
+        expect(childID).not.toBe(parent.id)
+        yield* permission.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.orDie)
+        yield* sessions.wait(parent.id)
+        yield* sessions.wait(childID)
+        expect((yield* Context.get(running, Job.Service).get(childID))?.status).toBe("cancelled")
+        const tools = (yield* sessions.messages({ sessionID: parent.id, type: "assistant", order: "asc" })).flatMap(
+          (message) => (message.type === "assistant" ? message.content : []),
+        )
+        expect(tools.find((part) => part.type === "tool" && part.name === "Agent")).toMatchObject({
+          state: { status: "error", error: { message: expect.stringContaining("Subagent cancelled") } },
+        })
+        // The parent, the child, then the parent again with the failed call's result.
+        expect(yield* first.requests()).toHaveLength(3)
+        yield* Scope.close(before, Exit.void)
+
+        const second = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+        yield* second.always(TestLLM.text("Resumed.", "text-resumed"))
+        const after = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(after, Exit.void))
+        const restarted = yield* Layer.buildWithScope(modeServer(root, second), after)
+        const db = Context.get(restarted, Database.Service).db
+        expect(yield* terminals(db, childID)).toEqual([{ type: "interrupted", reason: "user" }])
+        expect(yield* terminals(db, parent.id)).toEqual([{ type: "succeeded" }])
+        expect(yield* claimed(db, childID)).toBe(false)
+        expect(yield* claimed(db, parent.id)).toBe(false)
+        yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+        expect(yield* resumeAttempts(db, childID)).toBe(0)
+        expect(yield* resumeAttempts(db, parent.id)).toBe(0)
+        yield* Context.get(restarted, Session.Service).wait(parent.id)
+        expect(yield* second.requests()).toHaveLength(0)
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+/** How each busy period of the session ended, in order. */
+const terminals = (db: Database.Interface["db"], sessionID: Session.ID) =>
+  eventRows(db, sessionID).pipe(
+    Effect.map((events) =>
+      events
+        .filter((event) => [SUCCEEDED_EVENT, FAILED_EVENT, INTERRUPTED_EVENT].includes(event.type))
+        .map((event) =>
+          event.type === INTERRUPTED_EVENT
+            ? { type: "interrupted", reason: (event.data as { readonly reason: string }).reason }
+            : { type: event.type === SUCCEEDED_EVENT ? "succeeded" : "failed" },
+        ),
+    ),
+  )
 
 const permissions = (server: Server, session: Session.Info) =>
   Context.get(server, Instance.Service).provide(session)(Permission.Service.use(Effect.succeed))
