@@ -25,8 +25,10 @@ export function error(message: string) {
   // A failure's text comes from a provider, a tool or a stored message, which a repository can shape, so each line is
   // written out as `progress` does before it reaches the terminal.
   // The label is coloured only on a terminal: a pipe or a file gets the words alone, with no escape in them.
-  const label = process.stderr.isTTY ? Style.TEXT_DANGER_BOLD + "Error: " + Style.TEXT_NORMAL : "Error: "
-  println(label + message.split(/\r?\n/).map(progress).join(EOL))
+  println(
+    (process.stderr.isTTY ? Style.TEXT_DANGER_BOLD + "Error: " + Style.TEXT_NORMAL : "Error: ") +
+      message.split(/\r?\n/).map(progress).join(EOL),
+  )
 }
 
 export * as UI from "./ui"
