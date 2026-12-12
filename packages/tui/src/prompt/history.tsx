@@ -1,6 +1,5 @@
 import path from "path"
 import fuzzysort from "fuzzysort"
-import { onMount } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { PromptInput, PromptMention } from "@orbit/schema"
 import { Option, Schema, type Types } from "effect"
@@ -183,19 +182,29 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     const enqueue = (write: () => Promise<unknown>) => {
       writes = writes.then(write).catch(() => {})
     }
-    onMount(async () => {
-      const lines = parsePromptHistory(await readText(historyPath).catch(() => ""), limit())
-      setStore("history", lines)
-
-      // Rewrite valid retained entries to self-heal corruption and enforce the limits.
-      if (lines.length > 0) rewrite(lines)
-    })
-
     const [store, setStore] = createStore({ index: 0, history: [] as PromptInfo[] })
 
+    // The load is the first write in the queue, queued before any child can append, so that an append made before the
+    // file is read lands after the load's rewrite instead of under it, and stays after the saved entries in memory.
+    enqueue(async () => {
+      const lines = parsePromptHistory(await readText(historyPath).catch(() => ""), limit())
+      setStore("history", (appended) => [...lines, ...appended].slice(-limit()))
+      if (lines.length === 0) return
+      // Rewrite valid retained entries to self-heal corruption and enforce the limits. The appends queued behind this
+      // write add their bytes to the file after it, as they already did to the count.
+      const content = fileContent(lines)
+      fileBytes += Buffer.byteLength(content)
+      await writeText(historyPath, content)
+    })
+
+    function fileContent(entries: PromptInfo[]) {
+      return savedLines(entries, limit())
+        .map((line) => line + "\n")
+        .join("")
+    }
+
     function rewrite(entries: PromptInfo[]) {
-      const lines = savedLines(entries, limit())
-      const content = lines.map((line) => line + "\n").join("")
+      const content = fileContent(entries)
       fileBytes = Buffer.byteLength(content)
       enqueue(() => writeText(historyPath, content))
     }
