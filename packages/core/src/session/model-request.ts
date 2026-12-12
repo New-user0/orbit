@@ -273,6 +273,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
+    const check = yield* SessionOutput.Service
     const app = yield* App.Metadata
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
@@ -472,7 +473,7 @@ export const layer = Layer.effect(
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
           handIn && call.call.name === SessionOutput.NAME
             ? // The registry does not know this tool: no gate, no permission, and no hook can rewrite what is checked.
-              SessionOutput.execute(handIn.validator, call.call.input)
+              SessionOutput.execute(check, handIn.validator, call.call.input, session.id)
             : tools.execute({ ...call, definitions: hooked }).pipe(
                 Effect.catchCauseFilter(
                   (cause) => {
@@ -530,5 +531,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, SessionOutput.node],
 })

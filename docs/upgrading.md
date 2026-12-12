@@ -463,12 +463,16 @@ In a run from source, `ORBIT_MANAGED_DIR` points the server at another folder (O
 The released `orb` binary ignores that variable: its build replaces the one place that reads it, so no environment
 can move an organization's policy folder (pinned by `packages/cli/test/managed-define.test.ts`); an application that
 embeds the server picks the folder with `ServerOptions.managed.directory`. `orb debug paths managed` prints the one in
-use. Objects merge by key, lists of independent entries (permissions,
-policies, instructions, plugins, restriction lists) concatenate and lose their repeats, and any other value takes the
-later file's: a `command` argument list, a tiered `cost`, a model, and a whole entry of `mcp.servers`, `lsp`,
-`formatter`, `references` and `commands` (each entry is one definition, so a later `url` never keeps an earlier
-`headers` or `oauth`, an LSP `env` never reaches another server, and a `disabled` entry is replaced, not kept). `providers`
-and `agents` merge by key, as across documents, except that a later agent entry that leaves out `disabled` is enabled again. A relative `plugins` path in a drop-in
+use. A drop-in is a file whose name ends in `.json`, in that case, and does not start with a dot, on every platform; a
+`.JSON`, `.jsonc` or dot-file there is skipped and reported. Objects merge by key, lists of independent entries
+(permission rules, policies, instructions, plugins, restriction lists) concatenate, and a list whose entries are all
+strings (instructions, a plugin list of names, the restriction lists) also loses its repeats; permission rules and
+policies keep every entry, since each file's rules are its own (see "Managed rules: deny, then ask, then allow"). Any
+other value takes the later file's: a `command` argument list, a tiered `cost`, a model, and a whole entry of
+`mcp.servers`, `lsp`, `formatter`, `references` and `commands` (each entry is one definition, so a later `url` never
+keeps an earlier `headers` or `oauth`, an LSP `env` never reaches another server, and a `disabled` entry is replaced,
+not kept). `providers` and `agents` merge by key, as across documents, except that a later agent entry that leaves out
+`disabled` replaces a disabled one whole. A relative `plugins` path in a drop-in
 resolves against the managed folder, not `managed-settings.d`; a `{file:}` variable resolves against the file that
 holds it. The merged settings load as a `managed` scope document that outranks every other scope, and the file watcher reloads them
 while the server runs. A `managed` block in these files holds restrictions (`organization`, `mcp`, `plugins`,
@@ -477,8 +481,10 @@ never creates the folder, and a folder created after the server starts is read o
 
 A file or an entry that does not decode is skipped on its own and never drops what its siblings say, and a key that
 Orbit does not know, at any depth of the native settings (`sandbox.enabeld`, a server's `disable`, an agent's `permisions`), is
-reported instead of ignored. The legacy top-level spellings (`agent`, `provider`, `permission` and the rest) are not
-checked, and neither is a key that another variant of the same value knows (`headers` on a local server). `orb doctor` lists
+reported instead of ignored. The legacy top-level spellings (`agent`, `attachment`, `provider`, `permission` and the
+rest) and the legacy servers under `mcp.<name>` are checked through the legacy shapes they are read with, and a value
+whose `type` names one variant is checked against that variant alone, so `headers` on a local server is reported
+(`managed-settings.test.ts`, "unknown keys at every depth"). `orb doctor` lists
 the managed files by name and each problem it found. The permission rules and restrictions go to the policy service,
 which enforces them (see "Managed permission rules, hook limits and the bypass switch are enforced").
 
@@ -491,7 +497,7 @@ which enforces them (see "Managed permission rules, hook limits and the bypass s
 
 Managed settings now take effect. Permission checks end in a managed layer that runs in core after the plugin hooks, so
 no plugin can override it. In order of precedence: a configured deny (from the agent's rules, any non-managed config
-document or the session's rules) first, then the last managed rule that matches each resource, then plugin hooks, then
+document or the session's rules) first, then the managed rules (see "Managed rules: deny, then ask, then allow"), then plugin hooks, then
 an ask that a configured rule wrote, then grants and config allows, then the default ask (see "Deny and ask rules hold
 across documents, sessions and saved approvals" under Permissions). A managed deny blocks with "Blocked by <organization>'s managed settings" (without the name when
 `managed.organization` is unset); a managed `ask` downgrades a config allow, a grant or a hook allow; a managed `allow`
@@ -2992,6 +2998,35 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
+### VS Code's terminal and Runs view use the chat's folder, and only your user settings can silence notices
+
+In a workspace with more than one folder, **Orbit: Open Terminal** and the Runs view used the folder of the file in the
+editor, which could be another folder than the one the chat works in and whose trust it asked about. Once the chat has
+connected they now use the chat's folder, and the Runs view names it beside its title, by its whole path when another
+folder of the workspace has the same name. Opening the terminal and every Runs view action (resume, watch, clean,
+approve and reject) connect to the Orbit service first, as the chat does, and ask whether to trust that folder when it
+is not trusted and you have not answered "Not now"; if it stays untrusted, nothing opens and a message names the folder
+and how to trust it (`orb trust` and the folder). A service older than workspace trust is refused with the advice to
+run `orb service restart`.
+
+The Runs view itself asks nothing and starts no connection. Until the chat connects it lists the folder of the file in
+view through `orb flow ls`, as before, and follows you to another folder. Once the chat has connected, it lists no runs
+in a folder that is not trusted and says why in the view, and it does the same when the service cannot say whether the
+folder is trusted or `orb` does not start. It lists again by itself when the folder is trusted, the chat connects or you
+add, remove or reorder the workspace's folders, and when the service answers or you change `orbit.executable` while it
+was waiting to say why it lists nothing. A run whose steps cannot be read now shows why as that run's one entry, with
+the whole error in its tooltip and the output channel, instead of an error notification, and the view keeps naming its
+folder.
+With one folder nothing changes but the trust question.
+
+`orbit.notifications` now counts only in your user settings: a workspace's `.vscode/settings.json` can no longer turn
+off the notices that say Orbit needs your review or has finished.
+
+**Affects:** VS Code users, most visibly in workspaces of several folders or in folders they have not trusted.
+
+**What to do:** Nothing. If you turned `orbit.notifications` off in a workspace's settings, turn it off in your user
+settings instead.
+
 ### VS Code keeps a run going through a dropped connection, and draws a retried reply once
 
 When the connection to the Orbit service dropped, the VS Code chat used to stop its spinner as if the run had ended, and
@@ -3054,7 +3089,8 @@ The VS Code extension writes the same characters out in every piece of text it h
 title (in the tab, the side bar and the history list), the model's text and thinking, a tool's output and error, the
 line that says what a tool did, the diff a clicked-open tool shows, a workflow's agents, the agent map, the to-do list,
 the chat's notes and setup lines, notifications and dialogs (the trust question and the restore question included),
-the status bar's model name and tooltips, the Runs view's items, notices and input boxes, review tab titles, the output
+the status bar's model name and tooltips, the Runs view's items, notices, input boxes and the line it shows instead of
+runs, review tab titles, the errors that name a review's file and the reason a save of a review was refused, the output
 channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
 approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
 chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's
@@ -4113,6 +4149,19 @@ ask that a rule wrote asks over every allow, and only the question nobody wrote 
 list. That question is the one no rule speaks to, every agent's default question for a folder outside the project,
 and Plan's ask before each shell command, which a mode puts on that agent.
 
+Inside a list, the last rule that matches decides only among the rules of one ordered list: Orbit's own rules, and each
+document's legacy rules (its v1 `permission` key, `tools` map and legacy `permissions` array). A deny that a document
+wrote holds against every other rule of the list: against the same document's native `{ allow, ask, deny }` rules, at
+the top level or in `agents.<id>`, and against another document's `agents.<id>` rules for the same agent. An ask that a
+document wrote holds against the other rules of its own block (its top level, or its rules for one agent) in either
+syntax; a later document's rules for the agent still answer it, as before. Before, a native `allow: ["Read"]` undid the
+same document's `permission: { read: { "~/.ssh/*": "deny" } }`, `allow: ["Bash"]` undid `tools: { bash: false }`, a
+native allow undid the same block's legacy ask, and a project's `agents.build` allow undid your own `agents.build` deny
+(`permission/managed-precedence.test.ts`, "the person's top level" and "the person's agents.build" rows of "a file's
+native allow never lifts its own legacy deny or ask", the generated row "a deny any document wrote wins over every allow
+and ask", and "a deny a document wrote is a floor in its list"). A document's allow still lifts a deny of Orbit's own,
+such as Explore's.
+
 Before, a later document, a session or a saved approval could lift an earlier deny or ask: a project's
 `Bash * allow` undid your own `Bash git push * deny`, a document's `Read * allow` undid the built-in ask before reading
 a `.env` file, an "Always" for `Bash *` undid your `Bash git push * ask`, and a top-level allow widened what a
@@ -4137,11 +4186,38 @@ tool list is built: only an answer of exactly `true` offers the tool to that ses
 offered to every session as before (`tool-registry.test.ts`, "a tool offered only to the sessions it is available to").
 
 **Affects:** setups whose documents, session rules or saved approvals relied on a later allow to undo a deny or an ask
-of another list, and anyone who answered an `.env` or a configured ask with "Always". An agent that denies what it does not
-name, such as Explore, no longer uses an attached desktop browser.
+of another list, a document's native allow to undo its own legacy deny or ask, or one document's `agents.<id>` allow to
+undo another's deny; and anyone who answered an `.env` or a configured ask with "Always". An agent that denies what it does
+not name, such as Explore, no longer uses an attached desktop browser.
 
 **What to do:** To allow what one list denies or asks about, change that list: remove or narrow the deny or the ask in
-the document that has it, or for one agent add the allow to its `agents.<id>.permissions`.
+the document that has it, or for one agent add the allow to its `agents.<id>.permissions` (which still lifts a deny
+of Orbit's own for that agent).
+
+### A `!` path rule takes back only what its own document matched
+
+A native `Read(!…)` or `Edit(!…)` rule takes back a match, as a later `!` line of a `.gitignore` file does, only from
+the earlier rules of the same effect, tool and anchor that its own document block wrote: a document's top level, or its
+rules for one agent. Rules that no document wrote (a session's, Orbit's own) are one block. An agent's rules hold every
+document's `agents.<id>` rules for it, and `~/`, `//`, `=` and session-relative patterns, and the `/x` patterns of two
+documents in one folder (`orbit.json` and `orbit.local.json`), stand for the same place in every document. Before, a
+later document's `!` rule took back what another document's rule for the agent matched, so a project's
+`agents.build.permissions: { deny: ["Read(!~/.ssh/*)"] }` undid your own `agents.build` deny of `Read(~/.ssh/*)` and the
+secret was read (`permission/managed-precedence.test.ts`, "a project's agents.build deny of !~/.ssh/* does not take back
+the person's agents.build deny of it", its ask and local-document rows, "a ! rule takes back only what its own document
+block matched, for every anchor and effect", and the generated row "a document's negation never takes back another
+document's deny"). Inside one document it still narrows: `deny: ["Read(src/*)", "Read(!src/ok.txt)"]` denies
+`src/no.txt` and not `src/ok.txt` ("a document's deny of !src/ok.txt still takes back its own deny of src/*").
+
+A folder that is not trusted supplies no `!` deny. Its documents are not read at all until it is trusted; where an
+untrusted document or agent file is cut down instead, its `!` denies of Read and Edit go with its allows and asks, and it
+lists `permissions` as withheld ("ConfigTrust.sanitize keeps an untrusted document's plain denies and withholds its
+negated ones", and "the person's agents.build deny of ~/.ssh/* holds against an untrusted project's deny of
+!~/.ssh/*").
+
+**Affects:** setups that wrote a `!` rule in one document, or in an agent file, to narrow a rule of another document.
+
+**What to do:** Narrow the rule in the document that has it, with a `!` rule beside it there.
 
 ### Rules say where they came from
 
@@ -4811,6 +4887,62 @@ call is decided as it was (the generated differential and round 3's rows in test
 **Affects:** documents that kept a v1 `permission` object inside the v2 `agents` map.
 
 **What to do:** Nothing; consider moving the rules to `permissions`.
+
+### Managed rules: deny, then ask, then allow
+
+Each managed settings file's `permissions`, and its `agents.<name>.permissions`, are now read on their own, in the
+array or the `{ allow, ask, deny }` form, before the files merge, and each keeps the syntax it is written in: a native
+`Read(~/.ssh/*)` or `Bash(git push:*)` in a managed file is matched as the same rule in your own document is. Before, a
+managed file's native rule was matched as a legacy pattern, so `Bash(echo held:*)` denied nothing
+(`permission/managed-precedence.test.ts`, "the base file's native deny of ~/.ssh/* alone refuses it" and "a managed
+native deny is the person's native deny"; `config/permission-lists.test.ts`, "managed drop-in (E36 to E42)").
+
+The managed files then decide together: a deny from any file wins, then an ask, then an allow, whatever order the files
+are read in. Before, the last managed rule that matched decided, so a drop-in's `Read *` allow undid the base file's
+`Read ~/.ssh/*` deny, and a drop-in's `Bash git *` allow undid a `Bash *` ask (M1 to M4 and M6 in the same test file,
+for agents too). Every deny is a floor inside one file too:
+- A file's top-level rules and each of its `agents.<id>.permissions` blocks are decided apart, so neither block's allow
+  lifts the other's deny or ask. Before, a file's `agents.build` allow of `Read` undid the same file's top-level deny of
+  `~/.ssh/*` ("one legacy file: its top-level deny of ~/.ssh/* holds against its own agents.build allow of Read", and
+  the native and the reverse rows beside it).
+- A file's native `{ allow, ask, deny }` rules never lift its own legacy rules (the v1 `permission` key and the `tools`
+  map), at the top level or in an agent block. Before, a native `allow: ["Read"]` undid the same file's
+  `permission: { read: { "~/.ssh/*": "deny" } }`, and `allow: ["Bash"]` undid `tools: { bash: false }` ("a file's
+  native allow never lifts its own legacy deny or ask", and the generated row "a deny any document wrote wins over
+  every allow and ask").
+- Only inside a file's legacy rules, which form one ordered list, does the last rule that matches still speak, so a
+  later legacy allow still carves out of the same list's earlier legacy deny ("inside one legacy managed file the last
+  rule that matches speaks").
+
+A managed deny of a whole tool now also hides that tool when a later file allows it ("a base deny of every Bash call
+hides the tool against a drop-in's allow"). A drop-in added while the server runs applies from the next check (test 13
+in the same file).
+
+Other managed settings changes:
+- A drop-in is a name that ends in `.json`, in that case, and does not start with a dot, on every platform. A
+  `.JSON`, `.jsonc` or dot-file drop-in is skipped and reported; before, a dot-file was merged everywhere and a `.JSON`
+  file was merged on Windows and macOS (`managed-settings.test.ts`, "skips and reports a dot-file, a .JSON and a .jsonc
+  drop-in, on every platform").
+- `managed-settings.json` is opened by that exact name. When it is not found and that name is a link to a missing file,
+  it is reported; a link in another case is that file only where the file system opens it by the exact name ("a broken
+  link in another case is the base file only where the exact name opens it").
+- A later agent entry that leaves out `disabled` replaces a disabled entry whole: none of the disabled entry's keys,
+  rules or system text survive ("an agent that leaves out disabled comes back, and keeps nothing of the disabled entry"
+  and "M7: a re-enabled managed agent keeps nothing of its disabled entry").
+- The unknown-key report covers the legacy top-level keys and the legacy `mcp.<name>` servers, and a key that only
+  another variant knows, such as `headers` on a local server ("unknown keys at every depth").
+- `managed.organization` is stored with its control and format characters written out, so "Blocked by <organization>'s
+  managed settings" cannot move the cursor, set the window title or reorder text ("M8: the organization name reaches
+  the block message written out").
+
+**Affects:** organizations whose managed files allow in a later file what an earlier file denies or asks about, allow
+in a file's `agents.<id>.permissions` or native lists what the same file's top-level or legacy rules deny or ask about,
+use the `{ allow, ask, deny }` form, ship drop-ins named `.JSON` or starting with a dot, or bring back a disabled agent
+in a later file.
+
+**What to do:** Check that no managed file relies on an allow undoing a deny or ask of another file, of the same file's
+other block (top level or `agents.<id>.permissions`) or of the same file's other syntax; remove the deny or ask
+instead. Rename a drop-in to end in `.json`. Give a re-enabled agent every key it needs in the file that enables it.
 
 ### A config document's problems are logged once
 
@@ -6347,6 +6479,36 @@ message names, and VS Code no longer carries a cut-off reply's text across a cli
 session in an ACP editor or VS Code.
 
 **What to do:** Nothing.
+
+### A structured answer whose check runs past 10 seconds is rejected
+
+A turn that asks for a structured answer (`--json-schema`, or `turn.output` on a prompt) checks each hand-in against
+its schema. A schema that holds a `$ref`, a `pattern` or `patternProperties` can make that check very slow: references
+that branch through `anyOf` can be walked an exponential number of times, and a pattern can backtrack for ever. The
+answer to such a schema is now checked in a Worker beside the server, while the server goes on answering other sessions.
+A check that has not finished within 10 seconds is stopped, the hand-in is rejected with "could not be checked against
+the schema within 10 seconds", the server logs one warning naming the session, and the rejection counts as one of the
+turn's attempts. Before, the check had no limit and ran on the server's own thread, which held up every session until
+it ended. A schema without those keywords is checked as before, and `uniqueItems` finds a repeated item in one pass
+however deeply the items nest.
+
+Which host runs the check in a Worker:
+
+- Bun (the `orb` binary and its server, and SDK hosts run by Bun) uses its Worker.
+- Node (SDK hosts run by Node) uses `worker_threads`.
+- workerd (the Durable Object profile of the SDK) has no Worker. A turn there whose schema holds a `$ref`, a `pattern`
+  or `patternProperties` fails before the model is asked, with the error `output.unsupported-host` and the message
+  "The structured answer cannot be checked: this host cannot run the schema check in a worker, ...". It spends no
+  attempt. A schema without those keywords is still checked there.
+- Any other host is treated as workerd unless it has a web `Worker`, or a `process.getBuiltinModule` that gives a
+  `node:worker_threads` with a `Worker`. A host whose `Worker` is there by name but cannot be started rejects each such
+  hand-in with "could not be checked against the schema", and the rejection counts as an attempt.
+
+**Affects:** callers that pass large recursive schemas or patterns that backtrack, people whose sessions share a
+server with them, and SDK hosts on workerd that pass a schema with those keywords.
+
+**What to do:** Nothing for ordinary schemas. If a hand-in is rejected for the 10 seconds, simplify the schema. On
+workerd, write the schema without `$ref`, `pattern` and `patternProperties`, or run the turn on a Bun or Node host.
 
 ### Declining a call or dismissing a question ends the turn as your stop, not a shutdown
 

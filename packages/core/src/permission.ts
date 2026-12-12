@@ -758,8 +758,9 @@ const layer = Layer.effect(
       }
     })
 
-    // What the managed rules say about a resource: the last one that matches it, or nothing, which leaves the resource to
-    // the hooks and the rest.
+    // What the managed rules say about a resource: a deny of any managed file's top-level rules (`written`) or of its
+    // rules for the agent (`agent`), else an ask, else an allow (`PermissionMatch.managedVerdict`), or nothing, which
+    // leaves the resource to the hooks and the rest.
     function managedRule(
       folders: readonly MemoryTeam.Folder[],
       input: Pick<
@@ -767,11 +768,15 @@ const layer = Layer.effect(
         "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "tool" | "unplaced" | "resources"
       >,
       resource: string,
-      layer: Permission.Ruleset,
+      top: Permission.Ruleset,
+      agent: Permission.Ruleset,
     ) {
-      const written = layer.filter((rule) => placeable(input, rule))
+      const written = top.filter((rule) => placeable(input, rule))
+      const forAgent = agent.filter((rule) => placeable(input, rule))
       // A managed ask does not reach a memory folder either; a managed deny does, by either spelling of the folder.
       const memoryFolder = inMemory(folders, input, resource)
+      const reaching = (rules: Permission.Ruleset) =>
+        memoryFolder === undefined ? rules : rules.filter((rule) => rule.effect !== "ask")
       return PermissionMatch.managedVerdict(
         input.action,
         [
@@ -782,9 +787,10 @@ const layer = Layer.effect(
           ...(input.aliases?.[resource] ?? []),
         ],
         leadsOf(input, resource),
-        memoryFolder === undefined ? written : written.filter((rule) => rule.effect !== "ask"),
+        reaching(written),
         anchors,
         factsOf(input),
+        reaching(forAgent),
       )
     }
 
@@ -903,11 +909,10 @@ const layer = Layer.effect(
       const approvals = only ? [] : yield* savedRules()
       const rules = configuredRules.lists.flat()
       const all = [...rules, ...approvals]
-      // The managed layer, which runs last (`decided` below).
-      const layer = [
-        ...current.rules,
-        ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
-      ]
+      // The managed layer, which runs last (`decided` below). A managed file's rules for the agent are decided apart from
+      // its top-level rules, so neither lifts the other's deny.
+      const forAgent = configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])
+      const layer = [...current.rules, ...forAgent]
       // A shell word whose folder cannot be told is tried at every place a deny of its action may name for it.
       const input =
         given.trailing === true
@@ -968,7 +973,7 @@ const layer = Layer.effect(
       // configured deny > managed rule > plugin hooks > grants and config rules > default ask.
       const decided = exactly(
         input,
-        input.resources.map((resource) => managedRule(folders, input, resource, layer)),
+        input.resources.map((resource) => managedRule(folders, input, resource, current.rules, forAgent)),
       )
       const blocked =
         current.organization === undefined
@@ -1132,7 +1137,7 @@ const layer = Layer.effect(
       return (yield* check(input)).effect === "allow"
     })
 
-    // The lists `check` decides with and the managed rules it ends in, one list here since only their denies count. The
+    // The lists `check` decides with and the managed rules it ends in, in the lists it decides them in. The
     // shell tool runs in the session shell, so in PowerShell a native `PowerShell` deny names it, as it names its calls.
     const hidden = Effect.fn("Permission.hidden")(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
       const powershell = yield* sessionPowerShell
@@ -1151,16 +1156,17 @@ const layer = Layer.effect(
       ["powershell", "pwsh"].includes(ShellSelect.name(shell)),
     )
 
-    // Every list of rules for the session and agent, and the managed rules with the managed rules for the agent as one.
+    // Every list of rules for the session and agent, and the managed rules with the managed rules for the agent, in the
+    // lists the managed layer decides them in (`PermissionMatch.managedLists`).
     const everyList = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
       const current = managed.current()
       const configuredRules = yield* configured(sessionID, agentID)
       return [
         ...configuredRules.lists,
-        [
-          ...current.rules,
-          ...(configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])),
-        ],
+        ...PermissionMatch.managedLists(
+          current.rules,
+          configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? []),
+        ),
       ]
     })
 
