@@ -151,6 +151,6 @@ const refuse = (resource: string, reason: "encrypted" | "corrupt" | "unavailable
 const childCommand = () => {
   if (globalThis.Bun?.isStandaloneExecutable) return [process.execPath]
   const entry = fileURLToPath(new URL("../tool/pdf-child.js", import.meta.url))
-  if (globalThis.Bun) return [process.execPath, `--config=${os.devNull}`, entry]
+  if (process.versions.bun !== undefined) return [process.execPath, `--config=${os.devNull}`, entry]
   return [process.execPath, entry]
 }
