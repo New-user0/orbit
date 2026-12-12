@@ -1477,12 +1477,12 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 
 - The PDF child (`packages/core/src/tool/pdf-child.ts`), a process entry that `Pdf.read` starts once per Read of a
   PDF (class 10). Under a runtime it is started by its absolute path, found from the URL of `pdf.ts`, and under Bun with
-  the null device as its config, so the `bunfig.toml` of the folder it starts in is not read; a compiled binary starts
-  itself again, and `packages/cli/src/index.ts` dispatches to the child (through `packages/server/src/pdf-child.ts`)
+  the null device as its config and `--no-env-file`, so neither the `bunfig.toml` nor a `.env` file of the folder it
+  starts in is read; a compiled binary starts itself again, and `packages/cli/src/index.ts` dispatches to the child (through `packages/server/src/pdf-child.ts`)
   right after `ProgramLookup.install()`, before anything else. It starts in the temporary folder, with
   `ORBIT_PDF_CHILD` as its whole environment, takes the bytes on stdin and opens no file. Proof: "starts the child
   from an absolute program in the temporary folder, with no project path" and "the child runs no preload that a
-  bunfig.toml in the temporary folder names" in `packages/core/test/tool-read-pdf.test.ts`, the compiled rows of
+  bunfig.toml in the temporary folder names, and loads none of its .env files" in `packages/core/test/tool-read-pdf.test.ts`, the compiled rows of
   `packages/core/test/pdf-compiled.test.ts` (a decoy `pdf-lib` and its dependencies in the folder), "started as the PDF child, the compiled orb answers its count line and
   the cut" in `packages/cli/test/verify-artifact.test.ts` (with a decoy `pdf-lib` in the folder), and "the cli build
   graph bundles the PDF child, and the guard passes with it" in `packages/cli/test/verify-externals.test.ts`.
@@ -4877,8 +4877,8 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   `sweep-m6-b-pdf`). `Pdf.read` (`packages/core/src/tool/pdf.ts`) starts one child per read
   (`packages/core/src/tool/pdf-child.ts`, or the compiled binary again with `ORBIT_PDF_CHILD` set) in the temporary
   folder, with only that variable in its environment, and gives it the bytes, never a path. The child walks the page
-  tree itself (a node reached twice, a node with kids but no `/Type /Pages`, and a page whose `/Parent` chain loops are
-  refused as corrupt), writes the count, then for a range the cut from the same parse, and exits, so the library's
+  tree itself (a node reached twice, a node with kids but no `/Type /Pages`, and a page whose `/Parent` chain loops or
+  does not lead through page-tree nodes to the root are refused as corrupt), writes the count, then for a range the cut from the same parse, and exits, so the library's
   memory and its pool of interned references go with it. The count must arrive within 10 s of the start and the cut
   within 120 s of the count; a missed deadline, a child that ends without the line it owes and an answer past the stdout
   bound each end the child and refuse the read with one log line, and an interrupted read ends it too. Proof: the

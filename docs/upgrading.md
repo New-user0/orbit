@@ -7663,8 +7663,10 @@ exits when the read is done; the server only reads the bytes. A PDF whose pages 
 whose page range is not cut within 120 seconds of the count, is refused with "the PDF took too long to read", and a
 child that stops before it answers gives "the PDF reader stopped before it finished". Cancelling the read ends the
 child. Two page-tree shapes that used to be read are now refused as not a well-formed PDF: a node that lists pages
-without being marked as a page tree (its pages were counted as none), and a page whose parent chain loops (it was
-counted, and its range then failed). A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
+without being marked as a page tree (its pages were counted as none), and a page whose parent chain does not lead
+through page-tree nodes to the root, because it loops, passes through a dictionary that is not a page-tree node or a
+node outside the tree, names a missing object, or is absent (such a page used to be counted, and the range of one whose chain loops or names a plain dictionary
+then failed). A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
 
 **Affects:** models and scripts that read very large or malformed PDFs with Read.
 
