@@ -61,6 +61,18 @@ describe("SessionExecution lifecycle", () => {
     expect(SessionExecution.terminal(interrupted, "user")).toEqual({ type: "interrupted", reason: "user" })
   })
 
+  // A drain that ends itself as an interruption names why (a declined call is the person's stop), and the reason an
+  // interrupt gave wins over it. Mutation: put back `reason ?? "shutdown"`; the first row then reads shutdown.
+  test("reads the reason a drain stopped itself with, below the reason an interrupt gave", () => {
+    const declined = Effect.runSyncExit(SessionRunner.stop("user"))
+    expect(SessionExecution.terminal(declined)).toEqual({ type: "interrupted", reason: "user" })
+    expect(SessionExecution.terminal(Effect.runSyncExit(SessionRunner.stop("shutdown")))).toEqual({
+      type: "interrupted",
+      reason: "shutdown",
+    })
+    expect(SessionExecution.terminal(declined, "inactivity")).toEqual({ type: "interrupted", reason: "inactivity" })
+  })
+
   it.effect("the sweep only lists claimed top-level Sessions", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
