@@ -732,8 +732,6 @@ describe("WebSearchTool consent stays a user decision", () => {
 // `DisabledError` mapping (the Disable rows fail); rewrap a `BlockedError` (the don't-ask row fails).
 describe("WebSearchTool refusals", () => {
   const marker = "marker-q-7f3"
-  // Read by name, so this file typechecks before the fixed text exists.
-  const texts: { readonly NOT_ENABLED: string; readonly DISABLED?: string } = WebSearchTool
   type Fixture = Effect.Success<typeof setupReal>
   const refusal = (fixture: Fixture, id: string) =>
     fixture.registry.snapshot().pipe(
@@ -759,9 +757,8 @@ describe("WebSearchTool refusals", () => {
         yield* fixture.forms.reply({ id: (yield* pending(fixture)).id, answer: { choice: "disable" } })
         const failure = yield* Fiber.join(fiber)
         expectFixed(failure)
-        expect(texts.DISABLED).toBeDefined()
-        expect(failure.session.message).toBe(texts.DISABLED ?? "")
-        expect(texts.DISABLED).toContain("websearch")
+        expect(failure.session.message).toBe(WebSearchTool.DISABLED)
+        expect(WebSearchTool.DISABLED).toContain("websearch")
         expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe(false)
         expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
       }),
@@ -775,7 +772,7 @@ describe("WebSearchTool refusals", () => {
         yield* fixture.websearch.select(false)
         const failure = yield* refusal(fixture, "call-disabled")
         expectFixed(failure)
-        expect(failure.session.message).toBe(texts.DISABLED ?? "")
+        expect(failure.session.message).toBe(WebSearchTool.DISABLED)
         expect(yield* fixture.forms.list({ sessionID })).toEqual([])
         expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
       }),
