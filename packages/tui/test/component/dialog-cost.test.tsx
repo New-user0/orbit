@@ -423,3 +423,37 @@ test("cost is marked estimated for an unpriced model", async () => {
   expect(flat(pricedOnly.frame)).toMatch(/Spent \$0\.5000/)
   expect(flat(pricedOnly.frame)).not.toMatch(/estimated/i)
 })
+
+// Class 7 (an unknown price is not a known one): a counted model the catalog does not list (removed from config, or
+// listed only in another project's) was priced at the default model's rate or a fixed one, so its cost is an estimate
+// too; and with no catalog read (a session that is not loaded) the dialog cannot tell, so it says the cost may be one,
+// as `orb stats` does. Controls: the priced model beside it carries no note, and a model that spent nothing has none.
+// Mutations: count only a model listed without a price; read no catalog as no estimate.
+test("cost is marked estimated for a model the catalog does not list, and may be without a catalog", async () => {
+  const unlisted = await open({
+    answer: () =>
+      json({
+        data: info({
+          cost: 0.5005,
+          own: 0.5005,
+          rows: [row("big", { cost: 0.5 }), row("gone", { cost: 0.0005 }), row("idle", { zero: 1 })],
+        }),
+      }),
+    models: [priced("big")],
+  })
+  await using _unlisted = unlisted.setup
+  const line = (frame: string, text: string) => frame.split("\n").find((drawn) => drawn.includes(text))
+  expect(line(unlisted.frame, "Spent")).toMatch(/\$0\.50 \(estimated\)/)
+  expect(line(unlisted.frame, "gone ·")).toMatch(/\$0\.0005 \(estimated\)/)
+  expect(line(unlisted.frame, "big")).not.toMatch(/estimated/i)
+  expect(line(unlisted.frame, "idle ·")).not.toMatch(/estimated/i)
+
+  const uncatalogued = await open({
+    answer: () => json({ data: info({ cost: 1.5, own: 1.5, rows: [row("m", { cost: 1.5 })] }) }),
+    models: [priced("m")],
+    loaded: false,
+  })
+  await using _uncatalogued = uncatalogued.setup
+  expect(line(uncatalogued.frame, "Spent")).toMatch(/\$1\.50 \(may be estimated\)/)
+  expect(line(uncatalogued.frame, "m ·")).toMatch(/\$1\.50 \(may be estimated\)/)
+})

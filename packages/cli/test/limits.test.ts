@@ -275,10 +275,9 @@ test(
   CLI_STALL_LIMIT,
 )
 
-// Classes 7 and 13: a server from before the turn usage route answers its read with 404 and no body. The run cannot
-// report what its limits counted, so it prints a JSON error and exits 1 instead of a figure of its own. The client is the
-// real generated one; the routes the run reads before the result are answered in process, and only the turn usage read
-// goes through its fetch. Mutation: ignore the 404 and report the client's own sums.
+// The cells below drive `runNonInteractivePrompt` in process. The client is the real generated one; the routes the run
+// reads are answered in process, and only the turn usage read goes through its fetch, which a server from before the
+// route answers with 404 and no body.
 type V2Event = EventSubscribeOutput
 const location = { directory: "/work", workspaceID: "wrk_1" }
 
@@ -332,7 +331,26 @@ const turnEvents = (inboxID: string): V2Event[] => [
   },
 ]
 
-async function olderServer(format: "json" | "result") {
+const answer: SessionMessageInfo = {
+  id: "msg_answer",
+  type: "assistant",
+  agent: "build",
+  model: { providerID: "test", id: "test-model" },
+  content: [{ type: "text", text: "Done." }],
+  finish: "stop",
+  cost: 0.1,
+  tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: 2, completed: 3 },
+}
+
+/**
+ * Runs one prompt in process against an older server. `history` is what the server projected after the prompt, oldest
+ * first; `envelope` is `orb -p`'s output contract.
+ */
+async function olderServer(
+  format: "default" | "json" | "stream-json" | "result",
+  options: { envelope?: boolean; jsonSchema?: Record<string, unknown>; history?: SessionMessageInfo[] } = {},
+) {
   const asked: string[] = []
   const sdk = Orbit.make({
     baseUrl: "https://orbit.test",
@@ -375,17 +393,7 @@ async function olderServer(format: "json" | "result") {
       ({
         data: [
           { id: "msg_idle", type: "idle", outcome: "succeeded", time: { created: 5 } },
-          {
-            id: "msg_answer",
-            type: "assistant",
-            agent: "build",
-            model: { providerID: "test", id: "test-model" },
-            content: [{ type: "text", text: "Done." }],
-            finish: "stop",
-            cost: 0.1,
-            tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
-            time: { created: 2, completed: 3 },
-          },
+          ...(options.history ?? [answer]).toReversed(),
           { id: promptID, type: "user", text: "hello", time: { created: 1 } },
         ] satisfies SessionMessageInfo[],
         cursor: {},
@@ -406,12 +414,16 @@ async function olderServer(format: "json" | "result") {
   })
 
   const stdout: string[] = []
+  const stderr: string[] = []
   const exitCode = process.exitCode
   const stdoutWrite = spyOn(process.stdout, "write").mockImplementation((chunk) => {
     stdout.push(String(chunk))
     return true
   })
-  const stderrWrite = spyOn(process.stderr, "write").mockImplementation(() => true)
+  const stderrWrite = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
   try {
     const thrown = await runNonInteractivePrompt({
       client: sdk,
@@ -421,6 +433,8 @@ async function olderServer(format: "json" | "result") {
       files: [],
       thinking: false,
       format,
+      ...(options.envelope ? { envelope: { cwd: "/work", version: "test" } } : {}),
+      ...(options.jsonSchema ? { jsonSchema: options.jsonSchema } : {}),
       turn: { maxSteps: 3 },
       attached: false,
       renderTool: () => Promise.resolve(),
@@ -429,7 +443,7 @@ async function olderServer(format: "json" | "result") {
       () => undefined,
       (error: unknown) => error,
     )
-    return { asked, promptID, stdout: stdout.join(""), exitCode: process.exitCode, thrown }
+    return { asked, promptID, stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode, thrown }
   } finally {
     process.exitCode = exitCode ?? 0
     stdoutWrite.mockRestore()
@@ -442,19 +456,129 @@ afterEach(() => {
   process.exitCode = 0
 })
 
-test("an older server's 404 on turn usage prints a JSON error, exit 1", async () => {
-  const json = await olderServer("json")
-  expect(json.asked).toEqual([`/api/session/ses_1/turn/usage?message=${json.promptID}`])
-  expect(json.exitCode).toBe(1)
-  const errors = json.stdout
+const lines = (stdout: string) =>
+  stdout
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line))
-    .filter((line) => line.type === "error")
-  expect(errors).toHaveLength(1)
 
-  const result = await olderServer("result")
-  expect(result.asked).toHaveLength(1)
-  expect(result.exitCode).toBe(1)
-  expect(JSON.parse(result.stdout)).toMatchObject({ type: "result", is_error: true })
-}, CLI_STALL_LIMIT)
+// Classes 7 and 13: a run that prints a result line (`orb run --format result`, and `orb -p` with json or stream-json)
+// reads the turn usage once its turn has ended. Against a server from before the route it cannot report what its limits
+// counted, so it prints a JSON error and exits 1 instead of a figure of its own. Mutations: ignore the 404 and report
+// the client's own sums; read it only for the result format, or only for the envelope's lines.
+test(
+  "an older server's 404 on turn usage prints a JSON error, exit 1",
+  async () => {
+    const result = await olderServer("result")
+    expect(result.asked).toEqual([`/api/session/ses_1/turn/usage?message=${result.promptID}`])
+    expect(result.exitCode).toBe(1)
+    expect(JSON.parse(result.stdout)).toMatchObject({ type: "result", is_error: true })
+
+    // `orb -p --output-format json` is the result format with the envelope; `stream-json` ends with the result line.
+    for (const format of ["result", "stream-json"] as const) {
+      const envelope = await olderServer(format, { envelope: true })
+      expect({ format, asked: envelope.asked }).toEqual({
+        format,
+        asked: [`/api/session/ses_1/turn/usage?message=${envelope.promptID}`],
+      })
+      expect(envelope.exitCode).toBe(1)
+      const printed = lines(envelope.stdout)
+      expect(printed.filter((line) => line.type === "error")).toHaveLength(format === "stream-json" ? 1 : 0)
+      expect(printed.at(-1)).toMatchObject({
+        type: "result",
+        is_error: true,
+        error: expect.stringContaining("older than this client"),
+      })
+    }
+  },
+  CLI_STALL_LIMIT,
+)
+
+// Class 7: a run that prints no figure (`orb run --format json` and `stream-json`, the text format, and `orb -p`'s
+// `--json-schema` text) does not read the turn usage, so a server one version behind does not fail it. Mutations: read
+// it for every format but text; read it only for `lines`.
+test(
+  "a run that prints no figure does not read turn usage, and an older server does not fail it",
+  async () => {
+    const cells = [
+      ["orb run --format json", "json", {}],
+      ["orb run --format stream-json", "stream-json", {}],
+      ["the text format", "default", {}],
+      ["--json-schema text", "default", { envelope: true, jsonSchema: { type: "object" } }],
+    ] as const
+    for (const [name, format, options] of cells) {
+      const run = await olderServer(format, options)
+      expect({ name, asked: run.asked }).toEqual({ name, asked: [] })
+      expect(`${run.stdout}${run.stderr}`).not.toContain("older than this client")
+      if (format === "json" || format === "stream-json") {
+        expect({ name, code: run.exitCode }).toEqual({ name, code: 0 })
+        expect(lines(run.stdout).filter((line) => line.type === "error")).toEqual([])
+      }
+      if (format === "default" && !("jsonSchema" in options)) {
+        expect({ name, code: run.exitCode }).toEqual({ name, code: 0 })
+        expect(run.stdout).toContain("Done.")
+      }
+    }
+  },
+  CLI_STALL_LIMIT,
+)
+
+// FU-M4-201, the runner-notice delivery rule: only a notice the runner recorded (a synthetic message with no delivery)
+// replaces a response, as the server reads it. A client's synthetic message whose metadata names an output-escalation
+// notice and the response it replaces is shown as it was written: the response stays in the answer, and no line tells a
+// program to drop it; its description prints as that of any other synthetic message that names a notice does. Control:
+// the runner's notice drops the response and prints only the line that names it. Mutations: drop the delivery check in
+// `reconcile`; print nothing for a client's message.
+test(
+  "a client's output-escalation message does not drop the response it names",
+  async () => {
+    const draft: SessionMessageInfo = {
+      ...answer,
+      id: "msg_draft",
+      content: [{ type: "text", text: "Draft" }],
+      finish: "length",
+    }
+    const notice = (delivery?: "steer" | "queue"): SessionMessageInfo => ({
+      id: "msg_notice",
+      type: "synthetic",
+      text: "Answer again.",
+      description: "Answer again from the start.",
+      metadata: { notice: "output-escalation", replaces: "msg_draft" },
+      ...(delivery ? { delivery } : {}),
+      time: { created: 4 },
+    })
+    for (const delivery of [undefined, "steer", "queue"] as const) {
+      const history = [draft, notice(delivery), answer]
+      const kept = delivery !== undefined
+      const text = await olderServer("default", { history })
+      expect({ delivery, code: text.exitCode }).toEqual({ delivery, code: 0 })
+      expect({ delivery, kept: text.stdout.includes("Draft") }).toEqual({ delivery, kept })
+      expect(text.stdout).toContain("Done.")
+
+      const json = await olderServer("json", { history })
+      expect({ delivery, notices: lines(json.stdout).filter((line) => line.type === "notice") }).toEqual({
+        delivery,
+        notices: kept
+          ? [
+              {
+                type: "notice",
+                timestamp: expect.any(Number),
+                sessionID: "ses_1",
+                notice: "output-escalation",
+                message: "Answer again from the start.",
+              },
+            ]
+          : [
+              {
+                type: "notice",
+                timestamp: expect.any(Number),
+                sessionID: "ses_1",
+                notice: "output-escalation",
+                replaces: "msg_draft",
+              },
+            ],
+      })
+    }
+  },
+  CLI_STALL_LIMIT,
+)

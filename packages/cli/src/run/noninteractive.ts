@@ -856,7 +856,11 @@ export async function runNonInteractivePrompt(input: Input) {
     structured = structuredAnswer(projected.messages)
     for (const message of projected.messages) {
       if (message.type === "synthetic") {
-        replace(message.id, message.metadata, message.description, message.time.created)
+        // Only a notice the runner recorded (one with no delivery) can replace a response, as the server reads it: a
+        // client's synthetic message is shown as it was written, whatever its metadata names.
+        if (message.delivery === undefined)
+          replace(message.id, message.metadata, message.description, message.time.created)
+        else showNotice(message.id, message.metadata, message.description, message.time.created)
         continue
       }
       if (message.type !== "assistant") continue
@@ -1138,10 +1142,13 @@ export async function runNonInteractivePrompt(input: Input) {
   } finally {
     // Whatever way the run ends, the text that was waiting for a continuation is written, so a result holds all of it.
     release()
-    // The figures of a structured result are what the turn's limits counted, subagents included, read once the turn has
-    // ended. A server that cannot report them fails the run rather than leave the result with figures of its own.
+    // The figures of a result are what the turn's limits counted, subagents included, read once the turn has ended. A
+    // server that cannot report them fails the run rather than leave the result with figures of its own. Only a run that
+    // prints a result line reads them: the json event stream and the schema text print no figure, so they never fail on it.
     const usage =
-      counted && input.format !== "default" ? await readTurnUsage(input.client, input.sessionID, messageID) : undefined
+      counted && (lines || input.format === "result")
+        ? await readTurnUsage(input.client, input.sessionID, messageID)
+        : undefined
     if (usage && "error" in usage) {
       emittedError = true
       process.exitCode = process.exitCode || 1

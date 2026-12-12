@@ -3090,7 +3090,12 @@ for an unpriced model"; `cli/test/run/cost-run.test.ts`, "the cost of a model li
 estimated"). The text of `orb stats --cost` adds "(estimated: a model has no price in the catalog)" to its cost line,
 or "(may be estimated: the model catalog could not be read)" when the catalog of the folder it runs in cannot be read
 (`cli/test/limits.test.ts`, "cost is marked estimated for an unpriced model in orb stats"; `cli/test/stats.test.ts`,
-"stats cost estimate"). The JSON of each gains no field.
+"stats cost estimate"). A counted model that the catalog does not list at all (one removed from config, or one listed
+only in another project's config while `orb stats --all` reads this folder's catalog) is an estimate too, in both
+(`tui/test/component/dialog-cost.test.tsx`, "cost is marked estimated for a model the catalog does not list, and may be
+without a catalog"; `cli/test/stats-estimate.test.ts`). `/cost` for a session that is not loaded reads no catalog, so
+it adds "(may be estimated)" to a cost above $0, as `orb stats` does when it cannot read its catalog (the same dialog
+test). The JSON of each gains no field.
 
 **Affects:** people who read `/cost` or `orb stats --cost`, and scripts that match those lines.
 
@@ -5894,12 +5899,14 @@ events' sums"). `tokens` are the same spend by kind. The shared cost limit of a 
 figure, so a subagent's spend now uses up the budget of later messages, and a period with none of the run's messages
 (a wake-up after a background task) reports what it added to the turn before it (`cli/test/run/stream-limits.test.ts`,
 "the shared cost limit counts subagent spend" and "a wake-up's result reports what it added to the turn before it").
-`--format json` and `stream-json` without `-p` read the figure too, though they print no result line. A server that
-cannot report the figure (one from before the route, a refusal, an answer that cannot be read, or no answer in time) fails
-the run with one error and exit 1, and ends a stream-json input run, instead of printing figures of the client's own
-(`cli/test/limits.test.ts`, "an older server's 404 on turn usage prints a JSON error, exit 1";
-`cli/test/run/noninteractive.test.ts`, "a turn usage read that meets ... fails the run"; `cli/test/run/stream-limits.test.ts`,
-"a turn usage read that fails ends the run"). The text format reads nothing. The `--max-steps` help now says what it
+A server that cannot report the figure (one from before the route, a refusal, an answer that cannot be read, or no
+answer in time) fails a run that prints a result line with one error and exit 1, and ends a stream-json input run,
+instead of printing figures of the client's own (`cli/test/limits.test.ts`, "an older server's 404 on turn usage prints a
+JSON error, exit 1"; `cli/test/run/noninteractive.test.ts`, "a turn usage read that meets ... fails the run";
+`cli/test/run/stream-limits.test.ts`, "a turn usage read that fails ends the run"). A run that prints no figure reads
+nothing, so such a server does not fail it: `orb run --format json` and `stream-json`, the text format, and `orb -p
+--json-schema` with text output (`cli/test/limits.test.ts`, "a run that prints no figure does not read turn usage, and an
+older server does not fail it"). The `--max-steps` help now says what it
 counts.
 
 **Affects:** scripts that read `steps`, `cost` or `tokens` from `orb run` or `orb -p` results, and runs against a
@@ -5928,7 +5935,11 @@ delivery, do that now: the client's message is sent as written and the response 
 "a delivered output-limit notice does not continue a cut-off: the next request keeps the response it names (steer)",
 "... (queue)" and "... a fork keeps the response a client's notice names"). Such a message never continued a cut-off
 response in the step count either ("a delivered output-limit notice does not continue a cut-off (steer, output-limit)"
-and its three other cells).
+and its three other cells). The clients read it the same way. `orb run` and `orb -p` keep the response's text in the
+answer and the result, and print no `notice` line that names it as replaced; a description on the message prints as that
+of any other synthetic message with a `notice` (`cli/test/limits.test.ts`, "a client's output-escalation message does not
+drop the response it names"). The terminal UI no longer labels the response's step "retried", and a client's
+`output-limit` message no longer holds back the step's "truncated" label (`tui/test/cli/tui/assistant-footer-delivery.test.tsx`).
 
 **Affects:** SDK and HTTP callers that admit synthetic messages with `notice` metadata.
 

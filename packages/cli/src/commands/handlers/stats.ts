@@ -67,20 +67,22 @@ export default Runtime.handler(Commands.commands.stats, (input) =>
 )
 
 /**
- * Whether the cost counts a model that the catalog lists without a price, which the server prices at the default model's
- * rate or at a fixed rate: the text then says the cost is estimated. A catalog that cannot be read says it may be
- * (class 7). JSON carries no note.
+ * Whether the cost counts a model that the catalog lists without a price, or does not list, which the server prices at
+ * the default model's rate or at a fixed rate: the text then says the cost is estimated. A catalog that cannot be read
+ * says it may be (class 7). JSON carries no note.
  */
 export function estimateOf(client: Pick<ReturnType<typeof Orbit.make>, "model">, stats: SessionStatsInfo) {
   return Effect.tryPromise(() =>
     client.model.list({ location: { directory: process.cwd() } }, { signal: AbortSignal.timeout(30_000) }),
   ).pipe(
+    // A counted model the catalog does not list (removed from config, or listed only in another project's while `--all`
+    // reads this folder's catalog) has no price here either, so only a priced entry of its own makes its cost exact.
     Effect.map((catalog): Estimate =>
       stats.models.some(
         (item) =>
           item.cost > 0 &&
-          catalog.data.some(
-            (model) => model.providerID === item.model.providerID && model.id === item.model.id && model.cost.length === 0,
+          !catalog.data.some(
+            (model) => model.providerID === item.model.providerID && model.id === item.model.id && model.cost.length > 0,
           ),
       )
         ? "estimated"
