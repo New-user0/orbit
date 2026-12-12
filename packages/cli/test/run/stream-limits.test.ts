@@ -247,7 +247,7 @@ test("a message that failed before its delivery reads no turn usage", async () =
 //   closes both periods after the fact.
 // The third message then gets what the two turns left of the budget. Mutation: no upper bound on the route's turn (the
 // first result reports both turns, and the third message gets less than is left).
-const turnBound = Effect.gen(function* () {
+const turnBound = (steps: (gate: Deferred.Deferred<void>) => TestLLM.Response[]) => Effect.gen(function* () {
   const root = yield* Effect.promise(async () =>
     fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "orbit-turn-bound-")),
   )
@@ -255,14 +255,9 @@ const turnBound = Effect.gen(function* () {
   const project = path.join(root, "project")
   yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
   yield* Effect.promise(() => Bun.$`git init -q`.cwd(project).quiet())
-  // The agent's steps take the scripted answers in order; the first waits for the test before it answers.
-  const firstAnswered = yield* Deferred.make<void>()
-  const server = yield* scriptedSession(root, project, [
-    Stream.fromEffect(Deferred.await(firstAnswered)).pipe(
-      Stream.flatMap(() => Stream.fromIterable(TestLLM.textWithUsage("answer one", "text_one", 4_000))),
-    ),
-    TestLLM.textWithUsage("answer two", "text_two", 8_000),
-  ])
+  // The agent's steps take the scripted answers in order; a step behind the gate waits for the test before it answers.
+  const gate = yield* Deferred.make<void>()
+  const server = yield* scriptedSession(root, project, steps(gate))
   const proxy = {
     subscriptions: 0,
     cut: () => {},
@@ -323,18 +318,34 @@ const turnBound = Effect.gen(function* () {
   })
   return {
     proxy,
-    firstAnswered,
+    gate,
     stepRequests: server.stepRequests,
+    // A background task's completion, admitted as the server's own wake-up input: synthetic, with no message of the run.
+    wake: Effect.promise(() =>
+      server.handler(
+        new Request(`http://orbit.local/api/session/${server.sessionID}/synthetic`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text: "A background task finished.", delivery: "steer" }),
+        }),
+      ),
+    ).pipe(Effect.map((response) => response.status)),
     rows: server.rows,
     queued: server.queued,
     send: (value: Record<string, unknown>) => typed.push(JSON.stringify({ type: "user", ...value }) + "\n"),
     results: () => lines.filter((line) => line.type === "result"),
+    // The resync writes this line once it has closed every period the gap held.
+    reconnected: () => lines.some((line) => line.type === "system" && line.subtype === "reconnected"),
     finish: Effect.promise(() => {
       input.closed = true
       return run
     }),
   }
 })
+
+// An answer that waits for the test before it streams.
+const gated = (gate: Deferred.Deferred<void>, events: ReturnType<typeof TestLLM.textWithUsage>) =>
+  Stream.fromEffect(Deferred.await(gate)).pipe(Stream.flatMap(() => Stream.fromIterable(events)))
 
 // Waits for a condition the server or the driver reaches on its own; the row's own time limit bounds the wait.
 const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
@@ -347,7 +358,10 @@ for (const scenario of ["queued", "reconnect"] as const)
     `each result reports only its own turn and the budget counts each spend once (${scenario})`,
     () =>
       Effect.gen(function* () {
-        const s = yield* turnBound
+        const s = yield* turnBound((gate) => [
+          gated(gate, TestLLM.textWithUsage("answer one", "text_one", 4_000)),
+          TestLLM.textWithUsage("answer two", "text_two", 8_000),
+        ])
         yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
         const one = SessionMessage.ID.create()
         const two = SessionMessage.ID.create()
@@ -361,7 +375,7 @@ for (const scenario of ["queued", "reconnect"] as const)
           s.send({ text: "two", id: two, delivery: "queue" })
           // The second message waits in the inbox while the first turn streams.
           yield* until(s.queued(two))
-          yield* Deferred.succeed(s.firstAnswered, undefined)
+          yield* Deferred.succeed(s.gate, undefined)
           yield* until(ended(1))
           // The second message began its turn as a queued delivery, with no idle marker after the first turn.
           const users = yield* s.rows("user")
@@ -375,7 +389,7 @@ for (const scenario of ["queued", "reconnect"] as const)
         if (scenario === "reconnect") {
           s.proxy.reconnect = released.promise
           s.proxy.cut()
-          yield* Deferred.succeed(s.firstAnswered, undefined)
+          yield* Deferred.succeed(s.gate, undefined)
           s.send({ text: "one", id: one })
           yield* until(ended(1))
           s.send({ text: "two", id: two })
@@ -403,3 +417,136 @@ for (const scenario of ["queued", "reconnect"] as const)
       }),
     CLI_STALL_LIMIT,
   )
+
+// clients-ux-26 p3, coordinator decision of 12 Dec (D4, class 7): a period's spend is every turn it ran. A background
+// task's completion wakes the Session after the first turn; the server counts the wake-up in the first turn, up to the
+// next prompt that begins a turn (`SessionTurn.next`), and the person's second message, steered into the wake-up, begins
+// that next turn. So the period that runs the wake-up and the second message holds two turns: what the first turn grew
+// since its result, and the second turn. The scripted responses cost 0.02 (first turn), 0.04 (the wake-up) and 0.01
+// (second message), priced at the fixed tier, and the third message gets the 0.93 the three left of the budget.
+// - live: the driver sees the wake-up's delivery and the second message steered into it.
+// - reconnect: the event stream drops after the first result and comes back only after the wake-up and the steered
+//   second message ended, so the resync closes their period after the fact.
+// Mutation: read only the period's own turn (the second result reports 0.01, and the third message gets 0.97).
+for (const scenario of ["live", "reconnect"] as const)
+  it.live(
+    `a wake-up's spend counts when a message is steered into it (${scenario})`,
+    () =>
+      Effect.gen(function* () {
+        const s = yield* turnBound((gate) => [
+          TestLLM.textWithUsage("answer one", "text_one", 4_000),
+          gated(gate, TestLLM.textWithUsage("wake answer", "text_wake", 8_000)),
+          TestLLM.textWithUsage("answer two", "text_two", 2_000),
+        ])
+        yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+        const one = SessionMessage.ID.create()
+        const two = SessionMessage.ID.create()
+        const three = SessionMessage.ID.create()
+        const released = Promise.withResolvers<void>()
+        const ended = (count: number) => s.rows("idle").pipe(Effect.map((idle) => idle.length >= count))
+        s.send({ text: "one", id: one })
+        yield* until(ended(1))
+        yield* until(Effect.sync(() => s.results().length >= 1))
+        if (scenario === "reconnect") {
+          s.proxy.reconnect = released.promise
+          s.proxy.cut()
+        }
+        expect(yield* s.wake).toBe(200)
+        // The wake-up streams; the second message waits in the inbox and is steered in at its step's end.
+        yield* until(s.stepRequests.pipe(Effect.map((requests) => requests.length >= 2)))
+        s.send({ text: "two", id: two })
+        yield* until(s.queued(two))
+        yield* Deferred.succeed(s.gate, undefined)
+        yield* until(ended(2))
+        if (scenario === "reconnect") {
+          expect(s.results()).toHaveLength(1)
+          released.resolve()
+          yield* until(Effect.sync(s.reconnected))
+        }
+        yield* until(Effect.sync(() => s.results().length >= 2))
+        s.send({ text: "three", id: three })
+        yield* until(Effect.sync(() => s.results().length >= 3))
+        expect(yield* s.finish).toBe(0)
+
+        // The server's own shape: the wake-up answered before the second message, with no idle marker between them.
+        const [firstReply, wakeReply, secondReply] = yield* s.rows("assistant")
+        const users = yield* s.rows("user")
+        const idle = yield* s.rows("idle")
+        expect(users.map((row) => row.id)).toEqual([one, two, three])
+        expect(wakeReply!.seq).toBeGreaterThan(idle[0]!.seq)
+        expect(wakeReply!.seq).toBeLessThan(users[1]!.seq)
+        expect(secondReply!.seq).toBeLessThan(idle[1]!.seq)
+        const spent = [firstReply, wakeReply, secondReply].map((row) =>
+          "cost" in row!.data ? Number(row!.data.cost) : Number.NaN,
+        )
+        expect(spent[0]).toBeCloseTo(0.02, 10)
+        expect(spent[1]).toBeCloseTo(0.04, 10)
+        expect(spent[2]).toBeCloseTo(0.01, 10)
+        const results = s.results()
+        expect(results[0]).toMatchObject({ is_error: false, steps: 1 })
+        expect(results[0]!.cost).toBeCloseTo(0.02, 10)
+        // The wake-up's response and the second message's response, each counted once.
+        expect(results[1]).toMatchObject({ is_error: false, steps: 2 })
+        expect(results[1]!.cost).toBeCloseTo(0.05, 10)
+        const admitted = users[2]!.data
+        expect("turn" in admitted ? admitted.turn?.maxCost : undefined).toBeCloseTo(0.93, 10)
+      }),
+    CLI_STALL_LIMIT,
+  )
+
+// A wake-up that began and ended inside a reconnect gap, while the run had nothing in flight, still gets its result: the
+// resync reads the gap from the end of the last closed period and closes the wake-up's period as its delivery would have
+// on the live path. So the second message, admitted after the reconnect, already gets what the first turn and the
+// wake-up left (0.94), and the third what all three left (0.93). Mutations: start the resync only at an open period or
+// a message without a result (no wake-up result; the second message gets 0.98), or open no period for a delivered
+// synthetic message in the walk (the same).
+it.live(
+  "a wake-up inside a reconnect gap is counted before the next message is admitted",
+  () =>
+    Effect.gen(function* () {
+      const s = yield* turnBound((gate) => [
+        TestLLM.textWithUsage("answer one", "text_one", 4_000),
+        gated(gate, TestLLM.textWithUsage("wake answer", "text_wake", 8_000)),
+        TestLLM.textWithUsage("answer two", "text_two", 2_000),
+      ])
+      yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+      const one = SessionMessage.ID.create()
+      const two = SessionMessage.ID.create()
+      const three = SessionMessage.ID.create()
+      const released = Promise.withResolvers<void>()
+      const ended = (count: number) => s.rows("idle").pipe(Effect.map((idle) => idle.length >= count))
+      s.send({ text: "one", id: one })
+      yield* until(ended(1))
+      yield* until(Effect.sync(() => s.results().length >= 1))
+      s.proxy.reconnect = released.promise
+      s.proxy.cut()
+      yield* Deferred.succeed(s.gate, undefined)
+      expect(yield* s.wake).toBe(200)
+      yield* until(ended(2))
+      expect(s.results()).toHaveLength(1)
+      released.resolve()
+      yield* until(Effect.sync(s.reconnected))
+      expect(s.results()).toHaveLength(2)
+      s.send({ text: "two", id: two })
+      yield* until(Effect.sync(() => s.results().length >= 3))
+      s.send({ text: "three", id: three })
+      yield* until(Effect.sync(() => s.results().length >= 4))
+      expect(yield* s.finish).toBe(0)
+
+      const spent = (yield* s.rows("assistant")).map((row) => ("cost" in row.data ? Number(row.data.cost) : Number.NaN))
+      expect(spent.slice(0, 3).map((cost) => Math.round(cost * 100) / 100)).toEqual([0.02, 0.04, 0.01])
+      const results = s.results()
+      expect(results[1]).toMatchObject({ is_error: false, steps: 1, result: "wake answer" })
+      expect(results[1]!.cost).toBeCloseTo(0.04, 10)
+      expect(results[2]).toMatchObject({ is_error: false, steps: 1 })
+      expect(results[2]!.cost).toBeCloseTo(0.01, 10)
+      const users = yield* s.rows("user")
+      const turn = (id: string) => {
+        const data = users.find((row) => row.id === id)!.data
+        return "turn" in data ? data.turn?.maxCost : undefined
+      }
+      expect(turn(two)).toBeCloseTo(0.94, 10)
+      expect(turn(three)).toBeCloseTo(0.93, 10)
+    }),
+  CLI_STALL_LIMIT,
+)

@@ -149,10 +149,13 @@ export async function runStream(input: StreamInput) {
   let exitCode = 0
   let lastFailed: boolean | undefined
   let spentCost = 0
-  // What the results reported so far for each turn, by the admitted message whose turn usage they read. A period with no
-  // message of this run (a wake-up after a background task) reads the turn of the last one and reports what it added.
+  // What the results reported so far for each turn, by the admitted message whose turn usage they read. A wake-up after a
+  // background task continues the turn of the last one, so every period reads that turn too and reports what it added.
   const reported = new Map<string, TurnFigures>()
   let lastTurn: string | undefined
+  // The last message of the history the latest closed period covered, after which a reconnect looks for wake-ups it
+  // missed. Unset while that history could not be read, so a reconnect never closes a period a second time.
+  let lastClosed: string | undefined
   let reading = true
   let fatalError = false
   let line = 0
@@ -407,30 +410,26 @@ export async function runStream(input: StreamInput) {
     batches.clear()
     const history = closing.first ? await readPeriod(closing.first, until).catch(() => undefined) : undefined
     const messages = history?.messages ?? []
-    // The figures are the server's count for the turn, read once the period has ended. A period that never ran (no
-    // delivery) has none to read.
-    const turn = current ? ([...closing.ids][0] ?? lastTurn) : undefined
-    const usage = turn ? await readTurnUsage(input.client, sessionID, turn) : undefined
+    if (current) lastClosed = history?.found ? messages.at(-1)?.id : undefined
+    // The figures are the server's count of every turn the period ran, read once it has ended: the turn its first message
+    // of this run began, and the turn of the last one, which a wake-up in the period continues up to the next prompt that
+    // begins a turn (`SessionTurn.next`). Each adds what it grew since its last result, so the process budget counts every
+    // response once. A period that never ran (no delivery) has none to read.
+    const turns = current ? [...new Set([lastTurn, [...closing.ids][0]])].filter((turn) => turn !== undefined) : []
+    const usages = await Promise.all(
+      turns.map(async (turn) => ({ turn, usage: await readTurnUsage(input.client, sessionID, turn) })),
+    )
     // Without the figures the process budget cannot be kept, so the run stops (classes 7 and 13).
-    if (usage && "error" in usage) return fatal(usage.error, "turn-usage")
-    const before = turn ? reported.get(turn) : undefined
-    const figures = usage && {
-      steps: usage.steps - (before?.steps ?? 0),
-      cost: usage.cost - (before?.cost ?? 0),
-      tokens: {
-        input: usage.tokens.input - (before?.tokens.input ?? 0),
-        output: usage.tokens.output - (before?.tokens.output ?? 0),
-        reasoning: usage.tokens.reasoning - (before?.tokens.reasoning ?? 0),
-        cache: {
-          read: usage.tokens.cache.read - (before?.tokens.cache.read ?? 0),
-          write: usage.tokens.cache.write - (before?.tokens.cache.write ?? 0),
-        },
-      },
-    }
-    if (turn && usage) {
-      reported.set(turn, usage)
-      lastTurn = turn
-    }
+    const refused = usages.find((entry) => "error" in entry.usage)?.usage
+    if (refused && "error" in refused) return fatal(refused.error, "turn-usage")
+    const read = usages.flatMap((entry) => ("error" in entry.usage ? [] : [{ turn: entry.turn, usage: entry.usage }]))
+    const figures = read.reduce((total, entry) => grown(total, entry.usage, reported.get(entry.turn)), {
+      steps: 0,
+      cost: 0,
+      tokens: NO_TOKENS,
+    })
+    read.forEach((entry) => reported.set(entry.turn, entry.usage))
+    if (current) lastTurn = [...closing.ids][0] ?? lastTurn
     const text = answerText(messages)
     const lastAssistant = messages.findLast((message) => message.type === "assistant")
     const idleOutcome = messages.findLast((message) => message.type === "idle")?.outcome
@@ -853,7 +852,9 @@ export async function runStream(input: StreamInput) {
     await Promise.all([...asked.permissions.map(onPermission), ...asked.forms.map(onForm)])
     // The root session may have gone idle during the gap; its history says so, and its result is still written. A period
     // that began and ended inside the gap was never opened, so it is rebuilt from the messages still without a result.
-    const first = period?.first ?? [...unaccounted][0]
+    // With nothing open, the gap is read from the idle message that ended the last closed period, for a wake-up that
+    // ran in it.
+    const first = period?.first ?? [...unaccounted][0] ?? lastClosed
     const history = first ? await readPeriod(first, undefined, true).catch(() => undefined) : undefined
     if (history?.found) {
       // Walk the gap forward and close every period the live path would have closed: one at each idle message, and one
@@ -870,6 +871,10 @@ export async function runStream(input: StreamInput) {
           if (!current) current = { first: message.id, startedAt: Date.now(), ids: new Set() }
           current.ids.add(message.id)
         }
+        // Input the inbox delivered with none of this run's messages (a background task's completion) is a wake-up,
+        // which opens a period of its own as its delivery does on the live path. A runner's notice has no delivery.
+        if (!current && message.type === "synthetic" && message.delivery !== undefined)
+          current = { first: message.id, startedAt: Date.now(), ids: new Set() }
         if (message.type !== "idle" || !current) continue
         period = current
         await closePeriod(
@@ -1200,6 +1205,25 @@ function fallbackTool(event: { id: string; created: number }): ToolState {
     input: {},
     metadata: {},
     content: [],
+  }
+}
+
+// `total` plus what a turn's figures grew since `before`, the figures its last result reported.
+function grown(total: TurnFigures, usage: TurnFigures, before: TurnFigures | undefined): TurnFigures {
+  const added = (figure: (figures: TurnFigures) => number) =>
+    figure(total) + figure(usage) - (before ? figure(before) : 0)
+  return {
+    steps: added((figures) => figures.steps),
+    cost: added((figures) => figures.cost),
+    tokens: {
+      input: added((figures) => figures.tokens.input),
+      output: added((figures) => figures.tokens.output),
+      reasoning: added((figures) => figures.tokens.reasoning),
+      cache: {
+        read: added((figures) => figures.tokens.cache.read),
+        write: added((figures) => figures.tokens.cache.write),
+      },
+    },
   }
 }
 
