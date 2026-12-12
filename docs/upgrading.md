@@ -2992,6 +2992,35 @@ cannot set it. Your organization's managed settings can still turn the mode off.
 **What to do:** Use the menu where the Build/Plan button was. Set `orbit.allowDangerouslySkipPermissions` to `true` in
 your user settings only if you want to be able to run sessions without any permission prompt.
 
+### VS Code's terminal and Runs view use the chat's folder, and only your user settings can silence notices
+
+In a workspace with more than one folder, **Orbit: Open Terminal** and the Runs view used the folder of the file in the
+editor, which could be another folder than the one the chat works in and whose trust it asked about. Once the chat has
+connected they now use the chat's folder, and the Runs view names it beside its title, by its whole path when another
+folder of the workspace has the same name. Opening the terminal and every Runs view action (resume, watch, clean,
+approve and reject) connect to the Orbit service first, as the chat does, and ask whether to trust that folder when it
+is not trusted and you have not answered "Not now"; if it stays untrusted, nothing opens and a message names the folder
+and how to trust it (`orb trust` and the folder). A service older than workspace trust is refused with the advice to
+run `orb service restart`.
+
+The Runs view itself asks nothing and starts no connection. Until the chat connects it lists the folder of the file in
+view through `orb flow ls`, as before, and follows you to another folder. Once the chat has connected, it lists no runs
+in a folder that is not trusted and says why in the view, and it does the same when the service cannot say whether the
+folder is trusted or `orb` does not start. It lists again by itself when the folder is trusted, the chat connects or you
+add, remove or reorder the workspace's folders, and when the service answers or you change `orbit.executable` while it
+was waiting to say why it lists nothing. A run whose steps cannot be read now shows why as that run's one entry, with
+the whole error in its tooltip and the output channel, instead of an error notification, and the view keeps naming its
+folder.
+With one folder nothing changes but the trust question.
+
+`orbit.notifications` now counts only in your user settings: a workspace's `.vscode/settings.json` can no longer turn
+off the notices that say Orbit needs your review or has finished.
+
+**Affects:** VS Code users, most visibly in workspaces of several folders or in folders they have not trusted.
+
+**What to do:** Nothing. If you turned `orbit.notifications` off in a workspace's settings, turn it off in your user
+settings instead.
+
 ### VS Code keeps a run going through a dropped connection, and draws a retried reply once
 
 When the connection to the Orbit service dropped, the VS Code chat used to stop its spinner as if the run had ended, and
@@ -3054,7 +3083,8 @@ The VS Code extension writes the same characters out in every piece of text it h
 title (in the tab, the side bar and the history list), the model's text and thinking, a tool's output and error, the
 line that says what a tool did, the diff a clicked-open tool shows, a workflow's agents, the agent map, the to-do list,
 the chat's notes and setup lines, notifications and dialogs (the trust question and the restore question included),
-the status bar's model name and tooltips, the Runs view's items, notices and input boxes, review tab titles, the output
+the status bar's model name and tooltips, the Runs view's items, notices, input boxes and the line it shows instead of
+runs, review tab titles, the errors that name a review's file and the reason a save of a review was refused, the output
 channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
 approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
 chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's

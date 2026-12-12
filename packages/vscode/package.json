@@ -338,7 +338,8 @@
         "orbit.notifications": {
           "type": "boolean",
           "default": true,
-          "description": "Show a notice in the editor when Orbit needs your review or finishes while the Orbit chat is hidden or the window is in the background. These are notices inside VS Code, not operating system notifications."
+          "scope": "application",
+          "description": "Show a notice in the editor when Orbit needs your review or finishes while the Orbit chat is hidden or the window is in the background. These are notices inside VS Code, not operating system notifications. Only your user settings count: a workspace cannot set this, because a repository must not be able to hide that Orbit is waiting for you."
         },
         "orbit.allowDangerouslySkipPermissions": {
           "type": "boolean",

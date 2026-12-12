@@ -53,6 +53,8 @@ const program: {
   bridge?: boolean
   // What VS Code reports for `orbit.allowDangerouslySkipPermissions`, by settings level.
   allow?: { globalValue?: boolean; workspaceValue?: boolean; workspaceFolderValue?: boolean }
+  // `orbit.placement`, once a test sets it.
+  placement?: "editor" | "sidebar"
 } = {}
 const configured: Array<(event: { affectsConfiguration(key: string): boolean }) => void> = []
 // The file editors the person switches to, which the chat reads its editor field from.
@@ -74,7 +76,10 @@ const stub = (overrides: Record<string, unknown> = {}): unknown =>
     construct: () => stub() as object,
   })
 
-const uri = (parts: { scheme: string; path: string }): Uri => ({ ...parts, toString: () => `${parts.scheme}:${parts.path}` })
+const uri = (parts: { scheme: string; path: string }): Uri => ({
+  ...parts,
+  toString: () => `${parts.scheme}:${parts.path}`,
+})
 
 // What the extension sets on VS Code's own objects, kept for the sink rows (clients-ux-21 part 2): the status bar items,
 // the lines of the output channel, the Runs view's provider and its tree items, and the terminals it opens.
@@ -83,12 +88,42 @@ const statusItems: StatusItem[] = []
 const logged: string[] = []
 const terminals: unknown[] = []
 class TreeItem {
+  id?: string
   description?: string
   tooltip?: string
-  constructor(readonly label: string) {}
+  contextValue?: string
+  iconPath?: ThemeIcon
+  constructor(
+    readonly label: string,
+    readonly collapsibleState?: number,
+  ) {}
+}
+class ThemeIcon {
+  constructor(readonly id: string) {}
 }
 type Tree = { getChildren(entry?: unknown): Promise<unknown[]>; getTreeItem(entry: unknown): TreeItem }
 const trees = new Map<string, Tree>()
+// The Runs views the extension made, what it hands VS Code to dispose with it, and the terminals' environment it
+// describes.
+const treeViews: unknown[] = []
+const subscriptions: unknown[] = []
+const variables = {
+  replace: (key: string, value: string) => void environment.set(key, value),
+  delete: (key: string) => void environment.delete(key),
+  persistent: true,
+  description: undefined as unknown,
+}
+// A webview keeps the page and the options the extension gives it.
+const page = () => ({
+  options: undefined as unknown,
+  html: "",
+  cspSource: "vscode-csp",
+  asWebviewUri: () => "vscode-resource:/media",
+  onDidReceiveMessage: () => stub(),
+  postMessage: async () => true,
+})
+// The editor tabs the chat made, with what it made each with.
+const panels: Array<{ made: unknown[]; title: string; webview: ReturnType<typeof page> }> = []
 
 class TabInputTextDiff {
   constructor(
@@ -101,8 +136,15 @@ const vscode = stub({
   Uri: stub({ from: uri }),
   TabInputTextDiff,
   TreeItem,
+  ThemeIcon,
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   TextDocumentSaveReason: reasons,
   FileType: { File: 1, Directory: 2 },
+  // VS Code makes a file system error's message of what it is given, a URI's text or the string itself.
+  FileSystemError: {
+    FileNotFound: (named: unknown) => new Error(String(named)),
+    NoPermissions: (named: unknown) => new Error(String(named)),
+  },
   DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
   languages: stub({ getDiagnostics: () => reported.diagnostics }),
   window: stub({
@@ -118,9 +160,29 @@ const vscode = stub({
     },
     createOutputChannel: () => ({ appendLine: (line: string) => void logged.push(line), dispose() {} }),
     createTerminal: (options: unknown) => (terminals.push(options), { show() {} }),
+    // The chat's editor tab, made when none is open.
+    createWebviewPanel: (...made: unknown[]) => {
+      const panel = {
+        made,
+        title: "",
+        iconPath: undefined as unknown,
+        webview: page(),
+        reveal() {},
+        onDidDispose: () => stub(),
+      }
+      panels.push(panel)
+      return panel
+    },
     registerTreeDataProvider: (id: string, provider: Tree) => {
       trees.set(id, provider)
       return stub()
+    },
+    // The Runs view registers its provider through the tree view it names its folder on.
+    createTreeView: (id: string, options: { treeDataProvider: Tree }) => {
+      trees.set(id, options.treeDataProvider)
+      const view = stub()
+      treeViews.push(view)
+      return view
     },
     registerWebviewViewProvider: (id: string, provider: unknown) => {
       providers.set(id, provider)
@@ -134,13 +196,14 @@ const vscode = stub({
     showErrorMessage: async (...args: unknown[]) => void errors.push(args),
     // The question Ask Orbit about the selection puts to the person, or a form's field asks.
     showInputBox: async (...args: unknown[]) => (inputs.push(args), typed.question),
-    // A form's yes-or-no field is answered Yes; the history list's first session is the one picked; a form's options
-    // are answered with their first item once a test asks for that.
+    // A form's yes-or-no field is answered Yes; a list of items (the history list's sessions, the output styles) is
+    // answered with its first item, as VS Code answers, with the item it was given; a form's options are answered with
+    // their first item once a test asks for that.
     showQuickPick: async (...args: unknown[]) => {
       picks.push(args)
       const first = Array.isArray(args[0]) ? args[0][0] : undefined
       if (typed.first) return (args[1] as { canPickMany?: boolean }).canPickMany ? [first] : first
-      return typeof first === "object" && first !== null && "id" in first ? first : "Yes"
+      return typeof first === "object" && first !== null ? first : "Yes"
     },
     tabGroups: stub({
       get all() {
@@ -199,7 +262,10 @@ const vscode = stub({
       filesystems.set(scheme, provider)
       return stub()
     },
-    registerTextDocumentContentProvider: (scheme: string, provider: { provideTextDocumentContent(uri: Uri): string }) => {
+    registerTextDocumentContentProvider: (
+      scheme: string,
+      provider: { provideTextDocumentContent(uri: Uri): string },
+    ) => {
       contents.set(scheme, provider)
       return stub()
     },
@@ -213,7 +279,7 @@ const vscode = stub({
             : {
                 globalValue: key === "executable" ? program.path : key === "ideBridge.enabled" ? program.bridge : false,
               },
-        get: (_: string, fallback: unknown) => fallback,
+        get: (key: string, fallback: unknown) => (key === "placement" ? program.placement : undefined) ?? fallback,
       }),
     onDidChangeConfiguration: (listener: (typeof configured)[number]) => {
       configured.push(listener)
@@ -262,13 +328,7 @@ beforeAll(async () => {
   mock.module("vscode", () => ({ default: vscode }))
   extension = await import("../src/extension")
   extension.activate(
-    stub({
-      subscriptions: [],
-      environmentVariableCollection: {
-        replace: (key: string, value: string) => void environment.set(key, value),
-        delete: (key: string) => void environment.delete(key),
-      },
-    }) as Parameters<Extension["activate"]>[0],
+    stub({ subscriptions, environmentVariableCollection: variables }) as Parameters<Extension["activate"]>[0],
   )
   // The chat tab is open already, and its controller is the stand-in.
   chat().panel = { reveal() {}, webview: { postMessage: async () => true } }
@@ -305,7 +365,13 @@ beforeEach(() => {
 // looked up (and when it is not there, the folders above it are made), written, and looked up again. Any step that throws
 // fails the save, and the document stays unsaved.
 function editing(target: Uri, text: string) {
-  const attempt = (run: () => unknown) => Promise.resolve().then(run).then(() => true, () => false)
+  const attempt = (run: () => unknown) =>
+    Promise.resolve()
+      .then(run)
+      .then(
+        () => true,
+        () => false,
+      )
   const document = {
     uri: target,
     isDirty: true,
@@ -356,7 +422,9 @@ test("the extension registers the review file system, opens the diff with the re
   expect(marked).toContain("per_glue")
   // The left side is the text that was read, and the writable side holds the proposal.
   expect(contents.get("orbit-proposed")!.provideTextDocumentContent(left)).toBe("one\n")
-  expect(contents.get("orbit-proposed")!.provideTextDocumentContent(uri({ scheme: "orbit-proposed", path: "/x" }))).toBe("")
+  expect(
+    contents.get("orbit-proposed")!.provideTextDocumentContent(uri({ scheme: "orbit-proposed", path: "/x" })),
+  ).toBe("")
   expect(new TextDecoder().decode(system().readFile(right) as Uint8Array)).toBe("two\n")
   expect(system().stat(right)).toMatchObject({ size: 4 })
 
@@ -376,6 +444,25 @@ test("a review file system has only the review's sides, and saving one answers w
   const [, , right] = await open("per_saved")
   await system().writeFile(right, new TextEncoder().encode("mine\n"), { create: false, overwrite: true })
   expect(replies).toEqual([["per_saved", "once", "mine\n"]])
+})
+
+// Class 9 (clients-ux-21 part 5, round 7): the server's reason a save was refused is the error VS Code shows when the
+// save fails, so it is written out on one line, as `ui.reviewFiles` writes it. Control: the reason's words stay. Mutation:
+// let the save's error through as it came, and the row fails.
+test("a refused save fails with the server's reason written out", async () => {
+  const [, , right] = await open("per_refused_save")
+  const reason = "a\x1b]0;x\x07 b\x1b[2K c\x9b d‮\nnext"
+  const controller = (await chat().controller) as Record<string, unknown>
+  const error = await standing({ ...controller, reply: async () => ({ refused: reason }) }, () =>
+    Promise.resolve()
+      .then(() => system().writeFile(right, new TextEncoder().encode("mine\n"), { create: false, overwrite: true }))
+      .then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      ),
+  )
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).message).toBe("a\\x1b]0;x\\x07 b\\x1b[2K c\\x9b d\\u{202e}\\nnext")
 })
 
 test("the Accept and Reject title actions answer through the controller, and Accept saves unsaved edits", async () => {
@@ -510,7 +597,11 @@ test("View changes opens one multi-file diff, and Restore files asks before it r
   const view = executed.at(-1)!
   expect(view[0]).toBe("vscode.changes")
   expect(view[1]).toMatch(/^Orbit: changes in this prompt \(1 file\) \([a-z0-9]{6}\)$/)
-  expect((view[2] as Uri[][])[0]?.map((side) => side.scheme)).toEqual(["orbit-proposed", "orbit-proposed", "orbit-proposed"])
+  expect((view[2] as Uri[][])[0]?.map((side) => side.scheme)).toEqual([
+    "orbit-proposed",
+    "orbit-proposed",
+    "orbit-proposed",
+  ])
 
   answer.title = undefined
   await chat().receive({ type: "restore", messageID: "msg_1" })
@@ -566,8 +657,8 @@ test.each([
       picks: [
         [
           [
-            { label: injectedShown, description: injectedShown, value: injected },
-            { label: "Type your own answer…", description: undefined, value: "Type your own answer…" },
+            { label: injectedShown, description: injectedShown },
+            { label: "Type your own answer…", description: undefined },
           ],
           { title: "Questions", placeHolder: injectedShown, ignoreFocusOut: true },
         ],
@@ -594,7 +685,7 @@ test.each([
     {
       picks: [
         [
-          [{ label: `Approve ${injectedShown}`, description: undefined, value: "Approve" }],
+          [{ label: `Approve ${injectedShown}`, description: undefined }],
           {
             title: `Review ${injectedShown}`,
             placeHolder: `Plan ${injectedShown} (shown beside)`,
@@ -620,7 +711,7 @@ test.each([
     {
       picks: [
         [
-          [{ label: injectedShown, description: undefined, value: "t" }],
+          [{ label: injectedShown, description: undefined }],
           { title: injectedShown, placeHolder: injectedShown, canPickMany: true, ignoreFocusOut: true },
         ],
       ],
@@ -642,10 +733,7 @@ test.each([
     },
     {
       picks: [
-        [
-          [{ label: "A", description: "First", value: "a" }],
-          { title: "Questions", placeHolder: "Pick", ignoreFocusOut: true },
-        ],
+        [[{ label: "A", description: "First" }], { title: "Questions", placeHolder: "Pick", ignoreFocusOut: true }],
       ],
       inputs: [],
       beside: [],
@@ -744,7 +832,8 @@ test("a review tab moved to another group or window answers nothing, and closing
 
 test("an auto save of a review answers nothing, and a save by the person replies once with its text", async () => {
   const [, , right] = await open("per_autosave")
-  const willSave = (target: Uri, reason: number) => saving.forEach((listener) => listener({ document: { uri: target }, reason }))
+  const willSave = (target: Uri, reason: number) =>
+    saving.forEach((listener) => listener({ document: { uri: target }, reason }))
   // VS Code's own auto save, after a delay or when the editor loses focus, hands the review a draft.
   for (const reason of [reasons.AfterDelay, reasons.FocusOut]) {
     willSave(right, reason)
@@ -795,7 +884,9 @@ test("a question answered elsewhere while its tab has unsaved edits closes the t
   const [, , right, title] = await open("per_edited_elsewhere")
   const document = editing(right, "edited\n")
   // While the tab is open, the folders above its side are folders.
-  expect(system().stat(uri({ scheme: "orbit-review", path: path.posix.dirname(right.path) }))).toMatchObject({ type: 2 })
+  expect(system().stat(uri({ scheme: "orbit-review", path: path.posix.dirname(right.path) }))).toMatchObject({
+    type: 2,
+  })
   chat().apply({ type: "item", item: { ...question, status: "once" } })
   await Bun.sleep(50)
   expect(document.isDirty).toBe(false)
@@ -851,6 +942,12 @@ test("the bridge gets the review service, and a bridge review's tab opens with t
   for (const listener of configured) listener({ affectsConfiguration: (key) => key === "orbit.ideBridge.enabled" })
   const deadline = Date.now() + 5_000
   while (!environment.has("ORBIT_EDITOR_SSE_PORT") && Date.now() < deadline) await Bun.sleep(10)
+  // VS Code says beside the terminals' environment what changed it, and a reloaded window's terminals get the new port.
+  // Mutation: drop the description, and the row fails.
+  expect(variables).toMatchObject({
+    persistent: false,
+    description: "Lets the Orbit terminal UI find this window's Orbit bridge.",
+  })
   const port = Number(environment.get("ORBIT_EDITOR_SSE_PORT"))
   const lock = JSON.parse(await fs.readFile(IdeLock.file(IdeLock.directory(), port), "utf8")) as IdeLock.Lock
   const frames: Array<Record<string, unknown>> = []
@@ -1132,6 +1229,8 @@ function focus(file: string) {
 
 const link = "[x](command:workbench.action.quit)"
 const escapedLink = "\\[x\\]\\(command:workbench.action.quit\\)"
+// A stand-in controller for the Runs view's actions: the test's folder, which it says is trusted.
+const trustedFolder = { workFolder: async () => ({ directory: folder }) }
 
 // P2-T1, matrix row 15, FU-M2-023: the history picker lists each session by its title written out. Control: a plain title
 // is listed as it is, and a session with no title, or a title of spaces alone, is listed as untitled. Mutation: label
@@ -1208,9 +1307,7 @@ test.each([
     },
   ]
   const prompts: string[] = []
-  await standing({ send: async (text: string) => void prompts.push(text) }, async () =>
-    commands.get(command)!(),
-  )
+  await standing({ send: async (text: string) => void prompts.push(text) }, async () => commands.get(command)!())
   expect(prompts).toHaveLength(1)
   const text = prompts[0] ?? ""
   if (kind === "plain") {
@@ -1272,9 +1369,12 @@ test("the Runs view's notices never render a link", async () => {
   typed.question = ""
   const before = { informations: informations.length, errors: errors.length }
   try {
-    await commands.get("orbit.runs.approve")!({ kind: "node", run: `run-${link}`, node: `gate-${link}` })
-    await commands.get("orbit.runs.reject")!({ kind: "node", run: "run-plain", node: "gate-plain" })
-    await commands.get("orbit.runs.approve")!({ kind: "node", run: "run-plain", node: "refused" })
+    // A Runs view action acts only in a folder the chat's controller says is trusted; this one says the test's is.
+    await standing(trustedFolder, async () => {
+      await commands.get("orbit.runs.approve")!({ kind: "node", run: `run-${link}`, node: `gate-${link}` })
+      await commands.get("orbit.runs.reject")!({ kind: "node", run: "run-plain", node: "gate-plain" })
+      await commands.get("orbit.runs.approve")!({ kind: "node", run: "run-plain", node: "refused" })
+    })
   } finally {
     program.path = previous
     typed.question = undefined
@@ -1283,6 +1383,8 @@ test("the Runs view's notices never render a link", async () => {
     `Approved gate-${escapedLink}. Resume run-${escapedLink} now?`,
     "Rejected gate-plain. Resume run-plain now?",
   ])
+  // Each decision's notice offers to resume the run. Mutation: drop the button, and the row fails.
+  expect(informations.slice(before.informations).map((notice) => notice.slice(1))).toEqual([["Resume"], ["Resume"]])
   expect(errors.slice(before.errors).map((notice) => notice[0])).toEqual([
     `Could not decide refused: orb says ${escapedLink}`,
   ])
@@ -1425,11 +1527,13 @@ test.each<[string, () => Promise<void>]>([
       answer.title = "Not now"
       await window().askTrust({ directory: hostile, opened: hostile, persistent: true, summary: "", held: [] })
       answer.title = undefined
-      const [message, options] = warnings.at(-1)! as [string, { detail: string }]
+      const [message, options, , later] = warnings.at(-1)! as [string, { detail: string }, unknown, unknown]
       writtenOut(message, "line")
       writtenOut(options.detail, "lines")
       // The question's paragraphs keep their line breaks.
       expect(options.detail).toContain("\n")
+      // Esc and the dialog's close button answer "Not now". Mutation: make it no close affordance, and the row fails.
+      expect(later).toEqual({ title: "Not now", isCloseAffordance: true })
     },
   ],
   [
@@ -1496,12 +1600,17 @@ test.each<[string, () => Promise<void>]>([
           writtenOut(item.description, "line")
         }
       }
-      const boxes = inputs.slice(before.inputs) as Array<[{ title: string; prompt: string }]>
+      const boxes = inputs.slice(before.inputs) as Array<
+        [{ title: string; prompt: string; validateInput?: (text: string) => string | undefined }]
+      >
       expect(boxes).toHaveLength(2)
       for (const [options] of boxes) {
         writtenOut(options.title, "line")
         writtenOut(options.prompt, "line")
       }
+      // The number field's box takes only a number. Mutation: accept any text, and the row fails.
+      const number = boxes[0][0].validateInput!
+      expect([number("12.5"), number("twelve")]).toEqual([undefined, "Enter a number"])
       writtenOut((beside.slice(before.beside)[0] as { content: string }).content, "lines")
     },
   ],
@@ -1516,6 +1625,30 @@ test.each<[string, () => Promise<void>]>([
         program.path = previous
       }
       writtenOut(errors.at(-1)![0], "notice")
+    },
+  ],
+  [
+    "a review file's errors (FileSystemError.FileNotFound, FileSystemError.NoPermissions)",
+    async () => {
+      const named = uri({ scheme: "orbit-review", path: `/${hostile}` })
+      const calls = [
+        () => system().stat(named),
+        () => system().readFile(named),
+        () => system().createDirectory(named),
+        () => system().delete(named),
+        () => system().rename(named, named),
+      ]
+      for (const call of calls) {
+        const error = (() => {
+          try {
+            call()
+          } catch (thrown) {
+            return thrown
+          }
+        })()
+        expect(error).toBeInstanceOf(Error)
+        writtenOut((error as Error).message, "line")
+      }
     },
   ],
 ])("the sink of %s writes its text out", async (_, row) => {
@@ -1555,19 +1688,37 @@ test("the Runs view's sinks write their text out", async () => {
   }
   typed.question = ""
   try {
-    const tree = trees.get("orbit.runs")!
-    const [run] = await tree.getChildren()
-    const [gate] = await tree.getChildren(run)
-    for (const entry of [run, gate]) {
-      const item = tree.getTreeItem(entry)
-      writtenOut(item.label, "line")
-      writtenOut(item.tooltip, "lines")
-    }
-    // The tooltip keeps the line breaks between the node's name and its message.
-    expect(tree.getTreeItem(gate).tooltip).toContain("\n\n")
-    await commands.get("orbit.runs.clean")!()
-    await commands.get("orbit.runs.approve")!(gate)
-    await commands.get("orbit.runs.watch")!(run)
+    // The Runs view lists and acts only in a folder the chat's controller says is trusted; this one says the test's is.
+    await standing(trustedFolder, async () => {
+      const tree = trees.get("orbit.runs")!
+      const [run] = await tree.getChildren()
+      const [gate] = await tree.getChildren(run)
+      for (const entry of [run, gate]) {
+        const item = tree.getTreeItem(entry)
+        writtenOut(item.label, "line")
+        writtenOut(item.tooltip, "lines")
+      }
+      // The tooltip keeps the line breaks between the node's name and its message.
+      expect(tree.getTreeItem(gate).tooltip).toContain("\n\n")
+      // A run expands to its nodes; each keeps its ID, the actions its state offers (a waiting run resumes, a waiting
+      // gate is approved or rejected) and its state's icon. Mutation: drop any of them in `ui.trees` or `RunsView.item`,
+      // or make every entry expandable, and the row fails.
+      expect(tree.getTreeItem(run)).toMatchObject({
+        id: `run-${hostile}`,
+        collapsibleState: 1,
+        contextValue: "run-waiting",
+        iconPath: { id: "question" },
+      })
+      expect(tree.getTreeItem(gate)).toMatchObject({
+        id: `run-${hostile}\u0000gate-${hostile}`,
+        collapsibleState: 0,
+        contextValue: "gate",
+        iconPath: { id: "question" },
+      })
+      await commands.get("orbit.runs.clean")!()
+      await commands.get("orbit.runs.approve")!(gate)
+      await commands.get("orbit.runs.watch")!(run)
+    })
   } finally {
     program.path = previous
     typed.question = undefined
@@ -1602,29 +1753,49 @@ async function failing(name: string, fails: ReadonlyArray<string>, text: string)
 
 // clients-ux-21 part 2 (class 9), the sinks no row above reaches: what `orb` wrote when the background service could not
 // start goes to the output channel written out with its lines kept, and the Runs view's failure to read a run names the
-// run, from the run store a clone ships, written out with no link. Mutation: drop the run's name from the failure, or
-// log the failed start on one line, and the row fails (dropping `shown` fails `shown-sinks.test.ts`).
+// run, from the run store a clone ships, written out on that run's only child, with the whole error in its tooltip and
+// the log. Mutation: drop the run's name from the failure, or log the failed start on one line, and the row fails
+// (dropping `shown` does not compile).
 test("the failed start's log line and the Runs view's failure to read a run write their text out", async () => {
   const previous = { path: program.path, controller: chat().controller }
-  const before = { errors: errors.length, logged: logged.length }
+  const before = logged.length
+  const tree = trees.get("orbit.runs")!
+  const read = { errors: 0, logged: 0, children: [] as unknown[] }
   try {
     await failing("start-orb", ["service"], `${hostile}\nnext\n`)
     chat().controller = undefined
     expect(await (chat() as unknown as { connect(): Promise<unknown> }).connect()).toBeUndefined()
-    const failed = logged.slice(before.logged).filter((line) => line.startsWith("failed: "))
+    const failed = logged.slice(before).filter((line) => line.startsWith("failed: "))
     expect(failed).toHaveLength(1)
     writtenOut(failed[0], "lines")
     expect(failed[0].endsWith("\nnext")).toBe(true)
 
-    await failing("show-orb", ["show"], `${hostile}\n`)
-    expect(await trees.get("orbit.runs")!.getChildren({ kind: "run", run: `run-${hostile}` })).toEqual([])
+    // A root listing names the folder the run's nodes are listed in; this `orb` lists no runs.
+    await failing("show-orb", ["show"], `${hostile}\nnext\n`)
+    await standing(trustedFolder, () => tree.getChildren())
+    read.errors = errors.length
+    read.logged = logged.length
+    read.children = await tree.getChildren({ kind: "run", run: `run-${hostile}` })
   } finally {
     program.path = previous.path
     chat().controller = previous.controller
   }
-  const notice = String(errors.slice(before.errors).at(-1)![0])
-  writtenOut(notice, "notice")
-  expect(notice.replaceAll("\\[", "[").replaceAll("\\]", "]")).toStartWith("Could not read run-a\\x1b]0;x\\x07")
+  expect(read.children).toHaveLength(1)
+  const failure = tree.getTreeItem(read.children[0])
+  writtenOut(failure.label, "line")
+  expect(failure.label).toStartWith("Could not read run-a\\x1b]0;x\\x07")
+  writtenOut(failure.tooltip, "lines")
+  expect(failure.tooltip!.endsWith("\nnext")).toBe(true)
+  // The failure shows the error icon and neither expands nor offers a run's or a node's actions. Mutation: drop its icon,
+  // and the row fails.
+  expect(failure).toMatchObject({ collapsibleState: 0, iconPath: { id: "error" } })
+  expect(failure.contextValue).toBeUndefined()
+  // The log keeps the whole error, and no notification speaks for one run.
+  const line = logged.slice(read.logged)
+  expect(line).toHaveLength(1)
+  writtenOut(line[0], "lines")
+  expect(line[0]).toStartWith("Could not read run-a\\x1b]0;x\\x07")
+  expect(errors.length).toBe(read.errors)
 })
 
 // clients-ux-21 part 2 (class 9): the line that says how the background service is started names `orbit.executable` as
@@ -1674,4 +1845,99 @@ test("the end of a busy period is an information notice, and a new question a wa
   window().apply({ type: "item", item: asked })
   expect(warnings.slice(before.warnings)).toEqual([["Orbit needs your review", "Open"]])
   expect(informations.slice(before.informations)).toHaveLength(1)
+})
+
+// clients-ux-21 part 5, round 7: the webview's page is made in ui.ts of the extension's own files, and every text it
+// shows arrives by a post. The chat's own tab, made when none is open, is titled and gets that page, and so does the side
+// bar's chat view. Mutation: give the page another layout, or a script without the page's nonce, and the row fails.
+test("the chat's tab and side bar view get the page made of the extension's own files", async () => {
+  const previous = { panel: chat().panel, view: window().view }
+  const view = { description: "", webview: page(), onDidDispose: () => stub() }
+  try {
+    chat().panel = undefined
+    await (chat() as unknown as { reveal(): Promise<void> }).reveal()
+    ;(chat() as unknown as { resolveWebviewView(view: unknown): void }).resolveWebviewView(view)
+  } finally {
+    chat().panel = previous.panel
+    window().view = previous.view
+  }
+  const made = panels.at(-1)!
+  expect(made.made.slice(0, 2)).toEqual(["orbit.chat", "Orbit"])
+  // The tab keeps its conversation while another tab is in front. Mutation: let it go, and the row fails.
+  expect(made.made[3]).toMatchObject({ enableScripts: true, retainContextWhenHidden: true })
+  expect(made.title).toStartWith("Orbit · ")
+  for (const webview of [made.webview, view.webview]) {
+    expect(webview.options).toMatchObject({ enableScripts: true })
+    expect(webview.html).toContain('<body class="editor">')
+    expect(webview.html).toMatch(
+      /script-src 'nonce-([0-9a-f]{32})';.*<script nonce="\1" src="vscode-resource:\/media">/s,
+    )
+    expect(webview.html).toContain("style-src vscode-csp;")
+  }
+})
+
+// In the side bar placement the chat's view lays its page out for the side bar. Mutation: lay every page out for the
+// editor, and the row fails.
+test("the chat's side bar view, in the side bar placement, gets the side bar's page", () => {
+  const previous = window().view
+  const view = { description: "", webview: page(), onDidDispose: () => stub() }
+  program.placement = "sidebar"
+  try {
+    ;(chat() as unknown as { resolveWebviewView(view: unknown): void }).resolveWebviewView(view)
+  } finally {
+    program.placement = undefined
+    window().view = previous
+  }
+  expect(view.webview.html).toContain('<body class="sidebar">')
+})
+
+// The side bar's Orbit view, in the editor placement, holds an empty page and opens the chat's tab and the Explorer; a
+// starter in the chat runs Explain or Fix. Mutation: drop either command, and the row fails.
+test("the side bar's Orbit view opens the Explorer, and the chat's starters run Explain and Fix", async () => {
+  const before = executed.length
+  const start = providers.get("orbit.start") as { resolveWebviewView(view: unknown): void }
+  const view = { visible: true, webview: page(), onDidChangeVisibility: () => stub() }
+  start.resolveWebviewView(view)
+  await chat().receive({ type: "starter", starter: "explain" })
+  await chat().receive({ type: "starter", starter: "fix" })
+  expect(view.webview.html).toBe("<!doctype html><html><body></body></html>")
+  expect(executed.slice(before)).toEqual([
+    ["workbench.view.explorer"],
+    ["orbit.explainSelection"],
+    ["orbit.fixDiagnostics"],
+  ])
+})
+
+// Mention Selection in Terminal says what is missing: a file to mention, or a terminal UI to mention it to. Mutation:
+// drop either notice, and the row fails.
+test("mentioning the selection says when there is no file or no terminal UI", async () => {
+  const before = informations.length
+  const open = documents.splice(0)
+  try {
+    await commands.get("orbit.mentionSelection")!()
+  } finally {
+    documents.push(...open)
+  }
+  focus(path.join(folder, "glue.txt"))
+  await commands.get("orbit.mentionSelection")!()
+  expect(informations.slice(before)).toEqual([
+    ["Orbit: open a file to mention first"],
+    ["Orbit: no Orbit terminal UI is connected to this window"],
+  ])
+})
+
+// The two status bar items open the chat and the trust question, each named in the status bar's menu, and the
+// indicator says the folder is untrusted. The extension hands VS Code the output channel, both items and both Runs views
+// to dispose with it. Mutation: drop an item's command or the indicator's text, or keep none of them, and the row fails.
+test("the status bar items open the chat and the trust question, and the extension disposes what it shows", () => {
+  const [status, untrusted] = statusItems as Array<StatusItem & { name?: string; command?: string }>
+  expect(status).toMatchObject({ name: "Orbit", command: "orbit.open" })
+  expect(untrusted).toMatchObject({
+    name: "Orbit trust",
+    command: "orbit.trust",
+    text: "$(workspace-untrusted) Orbit · untrusted",
+  })
+  expect(treeViews).toHaveLength(2)
+  for (const kept of [status, untrusted, (chat() as unknown as { log: unknown }).log, ...treeViews])
+    expect(subscriptions).toContain(kept)
 })

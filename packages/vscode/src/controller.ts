@@ -12,7 +12,7 @@ import {
 } from "@orbit/client"
 import { body, plain } from "@orbit/flow/plain"
 import { PermissionView } from "@orbit/schema/permission-view"
-import { trustCommand } from "@orbit/util/trust-advice"
+import { trustCommand, untrustedMessage } from "@orbit/util/trust-advice"
 import path from "node:path"
 import {
   formInlineLimit,
@@ -656,6 +656,30 @@ export class Controller {
       "error",
     )
     return false
+  }
+
+  /**
+   * The folder that work a command starts outside the chat (a terminal, a workflow run) runs in, which is this chat's, so
+   * one folder is asked about, shown and acted on (class 3). It is given only when the server says now that the folder is
+   * trusted; otherwise the answer is why not, naming the folder with the advice to trust it. `ask` puts the trust
+   * question first, as `send` does; a view that only lists asks nothing. A service older than workspace trust is refused
+   * with the advice to restart it.
+   */
+  async workFolder(ask: boolean) {
+    if (ask) await this.gate()
+    const status = await this.read(true)
+    if (status?.trusted === true) return { directory: this.directory }
+    if (status) return { refusal: untrustedMessage(status) }
+    // Such a service never answers, so trying again does not help, and restarting it does (class 7).
+    if (this.unchecked)
+      return {
+        refusal: `This Orbit service is older than workspace trust and cannot say whether ${plain(this.directory)} is trusted, so nothing was started there. Run \`orb service restart\`.`,
+      }
+    // No answer was published for this refusal, so what shows it is drawn again with the next answer.
+    return {
+      refusal: `The server could not say whether ${plain(this.directory)} is trusted, so nothing was started there. Try again in a moment.`,
+      unanswered: true,
+    }
   }
 
   /** Answers a form, or dismisses it when there is no answer. */
