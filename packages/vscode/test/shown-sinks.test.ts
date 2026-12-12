@@ -1337,7 +1337,8 @@ test("the guard finds every sink ui.ts wraps", () => {
 // `hideFromUser`, a button's own key). A stand-in VS Code records every value it is called with or has written into
 // it, and every string in them must be one the escape leaves as it is. Mutations: spread the caller's item into the
 // quick pick, or hand VS Code the caller's items, options, buttons or terminal options as they are, and the raw text
-// reaches it; drop a named field (`detail`, a button's `tooltip`, `value`, `message`), and it is missing.
+// reaches it; drop a named field (`detail`, a button's `tooltip`, `value`, `message`), and it is missing; give a button
+// another icon, or answer `pickMany` with only the first item picked, and the items differ.
 test("ui.ts hands VS Code only the fields its types name, each written out", async () => {
   const handed: unknown[] = []
   const stand = (named: Record<string, unknown> = {}): unknown =>
@@ -1353,12 +1354,13 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
   const providers: Array<{ getTreeItem?(entry: string): unknown; stat?(uri: unknown): unknown }> = []
   // What the quick picks, input boxes and terminals were made with.
   const made: unknown[] = []
-  // VS Code answers a quick pick and a dialog with an item it was given: the second item, and the last button.
+  // VS Code answers a quick pick and a dialog with items it was given: the second item (the second and the first when
+  // many are picked, so each answer maps back by its own place), and the last button.
   const window = stand({
     showQuickPick: async (items: unknown[], options: { canPickMany?: boolean }) => {
       handed.push(items, options)
       made.push(items, options)
-      return options.canPickMany ? [items[1]] : items[1]
+      return options.canPickMany ? [items[1], items[0]] : items[1]
     },
     showInputBox: async (options: unknown) => (handed.push(options), made.push(options), undefined),
     createTerminal: (options: unknown) => (handed.push(options), made.push(options), stand()),
@@ -1376,7 +1378,11 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
       return stand()
     },
   })
-  mock.module("vscode", () => ({ default: stand({ window, workspace }) }))
+  // A real icon, so the row can read which one a quick pick item's button names.
+  class Icon {
+    constructor(readonly id: string) {}
+  }
+  mock.module("vscode", () => ({ default: stand({ window, workspace, ThemeIcon: Icon }) }))
   const wrappers = await import("../src/ui")
   const raw = "raw\u001b]0;x\u0007‮"
   const said = (text: string) => shown(`${text}\u001b[2K\u009b`)
@@ -1397,8 +1403,9 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
   const picking = { title: said("title"), placeHolder: said("placeholder"), ignoreFocusOut: true, matchOnDetail: raw }
   expect(await wrappers.pick(items, picking)).toBe(items[1])
   const many = await wrappers.pickMany(items, picking)
-  expect(many).toHaveLength(1)
+  expect(many).toHaveLength(2)
   expect(many?.[0]).toBe(items[1])
+  expect(many?.[1]).toBe(items[0])
   expect(await wrappers.choose([said("Yes"), said("No")], picking)).toBe(said("No"))
   const restore = { title: said("Restore"), isCloseAffordance: false, own: raw }
   const later = { title: said("Not now"), isCloseAffordance: true, own: raw }
@@ -1477,7 +1484,7 @@ test("ui.ts hands VS Code only the fields its types name, each written out", asy
     label: entry.label,
     description: said("description"),
     detail: said("detail"),
-    buttons: [{ iconPath: expect.anything(), tooltip: said("button tooltip") }],
+    buttons: [{ iconPath: new Icon("gear"), tooltip: said("button tooltip") }],
   }))
   expect(made).toEqual([
     choices,
