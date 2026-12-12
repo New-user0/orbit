@@ -468,12 +468,39 @@ describe("PermissionMatch.last: a deny a document wrote is a floor in its list",
       "allow",
     ],
     "the newest of two rules no document wrote speaks": [[at("deny"), at("allow")], "allow"],
+    // Mutation: pass over an older legacy allow once a rule spoke, as an older native allow is passed over; the legacy
+    // list's deny then speaks and this row denies.
+    "a document's legacy carve-out still holds behind a later document's rule": [
+      [at("deny", written("a")), at("allow", written("a")), at("allow", written("b", "native"))],
+      "allow",
+    ],
   } as const
   test("each list's rules speak as `speakers` says", () => {
     const decided = Object.fromEntries(
       Object.entries(rows).map(([name, row]) => [name, PermissionMatch.last("Bash", ["echo x"], row[0])?.effect]),
     )
     expect(decided).toEqual(Object.fromEntries(Object.entries(rows).map(([name, row]) => [name, row[1]])))
+  })
+
+  // `hiddenBy` reads a list through the same speakers: a whole-tool deny hides the tool only when it speaks.
+  const hidden = {
+    // Mutation: hear no rule in `hiddenBy`, or let every rule speak there; the legacy list's older deny then hides Bash.
+    "a document's later legacy allow carves out of its own legacy deny": [
+      [at("deny", written("a")), at("allow", written("a"))],
+      false,
+    ],
+    // Mutation: let every rule speak in `hiddenBy`; the built-in deny then hides Bash.
+    "a document's allow lifts a built-in deny before it": [[at("deny"), at("allow", written("a"))], false],
+    "a document's native allow does not lift its own legacy deny": [
+      [at("deny", written("a")), at("allow", written("a", "native"))],
+      true,
+    ],
+  } as const
+  test("each list hides a tool as `speakers` says", () => {
+    const decided = Object.fromEntries(
+      Object.entries(hidden).map(([name, row]) => [name, PermissionMatch.hiddenBy([row[0]])("Bash")]),
+    )
+    expect(decided).toEqual(Object.fromEntries(Object.entries(hidden).map(([name, row]) => [name, row[1]])))
   })
 })
 
