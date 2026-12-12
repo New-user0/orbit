@@ -21,25 +21,28 @@ let written: (message: ToView) => Posted
  * A message for the chat webview whose every string `shownMessage` wrote out. It is an instance, not a marked object:
  * its constructor is private, so only `shownMessage` makes one, and the message is a `#` field, which a spread or a
  * literal does not copy. So `{ ...posted, title }` is a plain object the typecheck refuses where a `Posted` is taken.
- * Types stop a mistake, not code that casts, patches or changes an object after it was made (review round 10 of
- * clients-ux-21 part 5), so the guarantee is the check at the sink: `post` in ui.ts hands VS Code what
- * `checkedMessage` makes of whatever `sent()` answers. Besides, the instance, the class and its prototype are frozen,
- * and `sent()` answers a frozen copy, so a write onto any of them throws.
+ * The types stop a mistake in Orbit's own code, and the check at the sink stops any data that reaches it: `post` in
+ * ui.ts hands VS Code what `checkedMessage` makes of whatever `sent()` answers (`checkedMessage` says what is in
+ * scope). Besides, the instance, the class and its prototype are frozen, and `sent()` answers a frozen copy, so a write
+ * onto any of them throws.
  */
 export class Posted {
-  readonly #message: ToView
-  private constructor(message: ToView) {
+  readonly #message: unknown
+  private constructor(message: unknown) {
     this.#message = message
     Object.freeze(this)
   }
   static {
-    written = (message) => new Posted(deep(message) as ToView)
+    written = (message) => new Posted(checked(message))
     Object.freeze(this.prototype)
     Object.freeze(this)
   }
-  /** A frozen copy of the message, written out. It is marked, so ui.ts may hand it on whole; no function takes it. */
+  /**
+   * A frozen copy of the message, written out, or undefined when it was not plain data. It is marked, so ui.ts may hand
+   * it on whole; no function takes it.
+   */
   sent() {
-    return deep(this.#message) as ToView & { readonly [post]: true }
+    return checked(this.#message) as (ToView & { readonly [post]: true }) | undefined
   }
 }
 
@@ -60,8 +63,9 @@ export function shown(text: string | undefined, shape: "line" | "lines" = "line"
 
 /**
  * A message for the chat webview with every string in it written out as `shown` writes `lines`. The webview draws text
- * only through `textContent`, so no markup forms, and this keeps control and format characters out of what it draws,
- * whatever builds the message. Keys, numbers and booleans pass as they are.
+ * only through `textContent`, so no markup forms, and this keeps control and format characters out of what it draws.
+ * It writes out a structured clone of the message, as `checkedMessage` does, so a message that is not plain data is
+ * never sent. Keys, numbers and booleans pass as they are.
  */
 export function shownMessage(message: ToView) {
   return written(message)
@@ -70,14 +74,40 @@ export function shownMessage(message: ToView) {
 /**
  * The check `post` in ui.ts makes of what it hands the webview, whatever it was handed: a copy of `message` with every
  * string the escape would change written out, and `report` told the path to each such string (`.item.text`,
- * `.models[0].id`). A message `shownMessage` wrote comes back equal to itself, and nothing is reported. A value JSON
- * does not carry (a function such as `toJSON`, a symbol) is left out, so what VS Code serialises is what was checked.
+ * `.models[0].id`); or undefined when `message` is not plain data, and `post` sends nothing. A message `shownMessage`
+ * wrote comes back equal to itself, and nothing is reported.
+ *
+ * What the check is for (class 9; coordinator decision of 12 December, after review round 12 of clients-ux-21 part 5):
+ * untrusted text arrives as data, such as a server's answer, a decoded protocol message, a file, a model's output or a
+ * stored title. Data carries no method, getter, Proxy or prototype, and the check takes them away anyway: it walks a
+ * structured clone of what it was handed, never the value itself, by length, index and own key, and calls no method of
+ * it. So a list with its own `map`, a Proxy or a subclass of `Array` is either cloned into plain data and written out,
+ * or refused; a function anywhere in the message (a `toJSON` among them) fails the clone, so VS Code serialises only
+ * what was checked. The types and the source guard stop a mistake in Orbit's own code. Code inside the extension that
+ * sets out to defeat the check is out of scope, since it could as well delete the check.
  */
-export function checkedMessage(message: ToView, report: (field: string) => void) {
-  return deep(message, report) as ToView & { readonly [post]: true }
+export function checkedMessage(message: ToView | undefined, report: (field: string) => void) {
+  return checked(message, report) as (ToView & { readonly [post]: true }) | undefined
 }
 
-// A frozen copy made of strings written out, numbers, booleans, null, lists and plain objects, each read once.
+// `deep` of a structured clone of `value`, or undefined when `value` cannot be cloned.
+function checked(value: unknown, report?: (field: string) => void) {
+  const clone = cloned(value)
+  return clone && deep(clone.value, report)
+}
+
+// A structured clone of `value`, which has no method, getter, Proxy or class of its own; undefined when `value` holds
+// what cannot be cloned (a function, a Proxy, a symbol).
+function cloned(value: unknown) {
+  try {
+    return { value: structuredClone(value) }
+  } catch {
+    return undefined
+  }
+}
+
+// A frozen copy of a structured clone, made of strings written out, numbers, booleans, null, lists and plain objects.
+// It reads a list by its length and indexes, and an object by its own keys, so it calls nothing the value holds.
 function deep(value: unknown, report?: (field: string) => void, field = ""): unknown {
   if (typeof value === "string") {
     const text = shown(value, "lines")
@@ -85,10 +115,14 @@ function deep(value: unknown, report?: (field: string) => void, field = ""): unk
     return text
   }
   if (typeof value === "number" || typeof value === "boolean" || value === null) return value
-  if (Array.isArray(value)) return Object.freeze(value.map((entry, index) => deep(entry, report, `${field}[${index}]`)))
+  if (Array.isArray(value))
+    return Object.freeze(
+      Array.from({ length: value.length }, (_, index) => deep(value[index], report, `${field}[${index}]`)),
+    )
   if (typeof value !== "object") return undefined
+  const record = value as Record<string, unknown>
   return Object.freeze(
-    Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, deep(entry, report, `${field}.${key}`)])),
+    Object.fromEntries(Object.keys(record).map((key) => [key, deep(record[key], report, `${field}.${key}`)])),
   )
 }
 

@@ -10,13 +10,20 @@ import { checkedMessage, noticeText, shown, type Notice, type Posted, type Shown
 // other file of the extension calls, sets, implements or widens a VS Code member that can carry text, when a function
 // here takes text some other way, and when one hands VS Code an object it did not build here.
 //
-// The types stop a mistake; they do not stop code that casts, patches a prototype or changes an object after it was
-// made (review round 10 of clients-ux-21 part 5). So the guarantee is checked here, at run time, where the text is
-// handed over: each function passes every text VS Code shows through `out` (`outNotice` for a notification, and
-// `checkedMessage` for a post), which hands on text the escape leaves as it is, and writes out any other, naming the
-// field in one line of the log. A value whose type is not text (the page's layout, a command, a flag, a number) is
-// checked there too, by `known` or `number`, which hand it on only when it is one its type allows and otherwise drop
-// it, naming the field: a cast to `"editor"` would otherwise carry text into the page's HTML (review round 11).
+// The types stop a mistake in Orbit's own code. Untrusted text arrives as data (a server's answer, a decoded protocol
+// message, a file, a model's output, a stored title), and the check here, at run time, where the text is handed over,
+// stops any data that reaches VS Code: each function passes every text VS Code shows through `out` (`outNotice` for a
+// notification, and `checkedMessage` for a post), which hands on text the escape leaves as it is, and writes out any
+// other, naming the field in one line of the log. A value whose type is not text (the page's layout, a command, a flag,
+// a number) is checked there too, by `known` or `number`, which hand it on only when it is one its type allows and
+// otherwise drop it, naming the field: a cast to `"editor"` would otherwise carry text into the page's HTML (review
+// round 11). The check calls no method of what it was handed (coordinator decision of 12 December, after review round
+// 12): a list the caller hands over (a quick pick's items) is first copied by `copied`, a structured clone, which has no
+// method, getter, Proxy or class of its own, and is refused, with one line of the log and nothing shown, when it cannot
+// be cloned; every list is read by `each`, by its length and indexes; and a promise the caller answers is awaited, not
+// asked to `catch`. So a list with its own `map`, a Proxy or a subclass of `Array` is either cloned and written out or
+// refused. Data carries no method, getter or Proxy, so that is all class 9 asks; code inside the extension that sets
+// out to defeat the check is out of scope, since it could as well delete the check.
 
 // Where the check names a field it wrote out: the output channel the extension made last.
 let report: vscode.OutputChannel | undefined
@@ -28,6 +35,26 @@ function wrote(field: string) {
 // Where the check names a value it dropped, because it is not one its type allows.
 function dropped(field: string) {
   report?.appendLine(shown(`dropped the value in ${field}, which is not one its type allows`))
+}
+
+// Where the check names a value it showed nothing of, because it is not plain data.
+function refused(field: string) {
+  report?.appendLine(shown(`refused the value in ${field}, which is not plain data`))
+  return undefined
+}
+
+/** A structured clone of `value`, which has no method, getter, Proxy or class of its own; refused when there is none. */
+function copied<T>(value: T, field: string) {
+  try {
+    return structuredClone(value)
+  } catch {
+    return refused(field)
+  }
+}
+
+/** What `read` makes of each entry of `list`, read by its length and indexes, so no method of the list is called. */
+function each<T, R>(list: ArrayLike<T>, read: (entry: T, index: number) => R) {
+  return Array.from({ length: list.length }, (_, index) => read(list[index], index))
 }
 
 /** The value, when it is one of `allowed` or absent; any other value is dropped. */
@@ -69,21 +96,21 @@ function outNotice(text: Notice, field: string) {
 export function inform(message: Notice, ...buttons: Shown[]): Thenable<string | undefined> {
   return vscode.window.showInformationMessage(
     outNotice(message, "inform(message)"),
-    ...buttons.map((button) => out(button, "inform(buttons)")),
+    ...each(buttons, (button) => out(button, "inform(buttons)")),
   )
 }
 
 export function warn(message: Notice, ...buttons: Shown[]): Thenable<string | undefined> {
   return vscode.window.showWarningMessage(
     outNotice(message, "warn(message)"),
-    ...buttons.map((button) => out(button, "warn(buttons)")),
+    ...each(buttons, (button) => out(button, "warn(buttons)")),
   )
 }
 
 export function fail(message: Notice, ...buttons: Shown[]): Thenable<string | undefined> {
   return vscode.window.showErrorMessage(
     outNotice(message, "fail(message)"),
-    ...buttons.map((button) => out(button, "fail(buttons)")),
+    ...each(buttons, (button) => out(button, "fail(buttons)")),
   )
 }
 
@@ -92,7 +119,7 @@ export function fail(message: Notice, ...buttons: Shown[]): Thenable<string | un
  * buttons made of each one's title and close affordance, and the answer is the caller's button.
  */
 export async function dialog<T extends Button>(message: Shown, detail: Shown, ...buttons: T[]) {
-  const made = buttons.map((button) => ({
+  const made = each(buttons, (button) => ({
     title: out(button.title, "dialog(buttons)[].title"),
     isCloseAffordance: known(button.isCloseAffordance, flags, "dialog(buttons)[].isCloseAffordance"),
   }))
@@ -116,17 +143,21 @@ type Choice = {
 type Picking = { readonly title?: Shown; readonly placeHolder?: Shown; readonly ignoreFocusOut?: boolean }
 
 /**
- * A quick pick of items. VS Code gets items made of the fields `Choice` names, and what the person picks comes back as
- * the caller's own item, with the values beside its label.
+ * A quick pick of items. VS Code gets items made of the fields `Choice` names, from a clone of the caller's list, and
+ * what the person picks comes back, by its place, as the caller's own item, with the values beside its label.
  */
 export async function pick<T extends Choice>(items: readonly T[], options: Picking) {
-  const made = items.map((item) => choice(item, "pick"))
+  const copy = copied(items, "pick(items)")
+  if (!copy) return undefined
+  const made = each(copy, (item) => choice(item, "pick"))
   const picked = await vscode.window.showQuickPick(made, picking(options, "pick"))
   return picked && items[made.indexOf(picked)]
 }
 
 export async function pickMany<T extends Choice>(items: readonly T[], options: Picking) {
-  const made = items.map((item) => choice(item, "pickMany"))
+  const copy = copied(items, "pickMany(items)")
+  if (!copy) return undefined
+  const made = each(copy, (item) => choice(item, "pickMany"))
   const picked = await vscode.window.showQuickPick(made, { ...picking(options, "pickMany"), canPickMany: true })
   return picked?.map((item) => items[made.indexOf(item)])
 }
@@ -136,10 +167,12 @@ function choice(item: Choice, at: string) {
     label: out(item.label, `${at}(items)[].label`),
     description: out(item.description, `${at}(items)[].description`),
     detail: out(item.detail, `${at}(items)[].detail`),
-    buttons: item.buttons?.map((button) => ({
-      iconPath: new vscode.ThemeIcon(button.icon),
-      tooltip: out(button.tooltip, `${at}(items)[].buttons[].tooltip`),
-    })),
+    buttons:
+      item.buttons &&
+      each(item.buttons, (button) => ({
+        iconPath: new vscode.ThemeIcon(button.icon),
+        tooltip: out(button.tooltip, `${at}(items)[].buttons[].tooltip`),
+      })),
   }
 }
 
@@ -151,10 +184,12 @@ function picking(options: Picking, at: string) {
   }
 }
 
-/** A quick pick of words, answered with the word picked. */
-export function choose(items: readonly Shown[], options: Picking): Thenable<string | undefined> {
+/** A quick pick of words, from a clone of the caller's list, answered with the word picked. */
+export async function choose(items: readonly Shown[], options: Picking) {
+  const copy = copied(items, "choose(items)")
+  if (!copy) return undefined
   return vscode.window.showQuickPick(
-    items.map((item) => out(item, "choose(items)[]")),
+    each(copy, (item) => out(item, "choose(items)[]")),
     picking(options, "choose"),
   )
 }
@@ -297,11 +332,13 @@ export function blank(webview: vscode.Webview) {
 
 /**
  * A message for the chat webview, as `checkedMessage` copies what the `Posted`'s `sent()` answers: a message
- * `shownMessage` wrote goes as it is, and a string anything changed or forged past the types is written out and named
- * in the log.
+ * `shownMessage` wrote goes as it is, a string anything changed or forged past the types is written out and named in
+ * the log, and a message that is not plain data is not sent.
  */
 export function post(webview: vscode.Webview | undefined, message: Posted) {
-  return webview?.postMessage(checkedMessage(message.sent(), (field) => wrote(`post(message)${field}`)))
+  const checked = checkedMessage(message.sent(), (field) => wrote(`post(message)${field}`))
+  if (!checked) return refused("post(message)")
+  return webview?.postMessage(checked)
 }
 
 /** A diff in an editor tab named `title`. Opening the same two sides again brings that tab forward. */
@@ -372,10 +409,13 @@ export function reviewFiles(
       if (!text) throw vscode.FileSystemError.FileNotFound(named(uri))
       return text
     },
+    // The source's answer is awaited by a promise of ui.ts's own, so a `catch` of the answer's own is never asked.
     writeFile: (uri, content) =>
-      source.writeFile(uri.path, content).catch((error: Error) => {
-        throw new Error(shown(error.message))
-      }),
+      Promise.resolve()
+        .then(() => source.writeFile(uri.path, content))
+        .catch((error: Error) => {
+          throw new Error(shown(error.message))
+        }),
     readDirectory: () => [],
     createDirectory: (uri) => {
       throw vscode.FileSystemError.NoPermissions(named(uri))
@@ -429,7 +469,7 @@ export function trees<T>(context: vscode.ExtensionContext, ids: readonly string[
     },
     getChildren: (entry) => source.children(entry),
   }
-  const views = ids.map((id) => vscode.window.createTreeView(id, { treeDataProvider: provider }))
+  const views = each(ids, (id) => vscode.window.createTreeView(id, { treeDataProvider: provider }))
   context.subscriptions.push(...views)
   return views
 }

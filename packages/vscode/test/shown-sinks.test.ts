@@ -591,6 +591,19 @@ const fixtures: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = 
       "any:JSON.parse(text)",
     ],
   },
+  // Round 12: a list that brings its own iteration (its own `map`, a Proxy, a subclass of `Array`) handed to a
+  // function of ui.ts that reads a list. The types cannot see a method a list brings: the guard finds the shapes that
+  // hand a list holding brands to a generic maker (`widen`), but not the raw models of a message, which hold no brand.
+  // The run-time rows below show that no shape gets raw text to VS Code.
+  {
+    file: "probe-12-map.ts",
+    found: [
+      'widen:[shown("one")]',
+      'widen:[{ label: shown("one") }]',
+      'widen:[{ label: shown("one") }]',
+      'widen:[{ icon: "gear", tooltip: shown("tip") }]',
+    ],
+  },
 ]
 
 // Compiled files whose every line after a `@ts-expect-error` must fail the typecheck: review round 8's probe of the
@@ -622,6 +635,7 @@ const wholes: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = [
       "whole:items",
       "whole:one",
       "whole:entry",
+      "whole:structuredClone(items)",
     ],
   },
 ]
@@ -1293,7 +1307,7 @@ function whole(file: ts.SourceFile): string[] {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const declaration = checker.getResolvedSignature(node)?.declaration
       const own = declaration !== undefined && !ts.isJSDocSignature(declaration) && fileOf(declaration) === here
-      if (!own)
+      if (!own && !(declaration !== undefined && cloning.includes(declaration)))
         for (const argument of node.arguments ?? [])
           if (loose(ts.isSpreadElement(argument) ? argument.expression : argument)) note(argument)
     }
@@ -1333,6 +1347,12 @@ function whole(file: ts.SourceFile): string[] {
   visit(file)
   return found
 }
+
+// The library's `structuredClone`, by its symbol: the one function ui.ts does not declare that a caller's value may be
+// handed to. It answers a new copy made of plain data and hands what it was given to nothing, and `copied` in ui.ts
+// clones a caller's list with it before reading the list (coordinator decision of 12 December, after review round 12).
+// A clone handed on to VS Code is still a caller's value by its type, so the rule finds it there.
+const cloning = checker.resolveName("structuredClone", undefined, ts.SymbolFlags.Value, false)?.declarations ?? []
 
 // Whether a value of this type carries only what it was built of: text and other values, a brand, a function, VS Code's
 // own objects (a tree's entries are VS Code's to hand back, not to show), and lists, promises, library objects and
@@ -2084,13 +2104,13 @@ test("post hands the webview every kind of message as Posted wrote it out", asyn
   await wrappers.post(webview, made)
   expect(sent.at(-1)).toStrictEqual({ type: "title", title: shown(raw, "lines") })
   expect(logged).toEqual([])
-  // What a Posted answers past the types that JSON would not carry as read is left out: VS Code serialises a post, and a
-  // `toJSON` would answer raw text there. Mutation: keep a function in the copy, and the `toJSON` reaches VS Code.
+  // What a Posted answers past the types that is not plain data is not sent: VS Code serialises a post, and a `toJSON`
+  // would answer raw text there. A function fails the structured clone the check walks, so the post is refused and the
+  // log says so. Mutation: walk the message itself, not its clone, and the `toJSON` reaches VS Code.
   const answered = { type: "title", title: "fine", toJSON: () => ({ type: "title", title: raw }) }
-  await wrappers.post(webview, { sent: () => answered } as never)
-  expect(sent.at(-1)).toStrictEqual({ type: "title", title: "fine", toJSON: undefined })
-  expect(JSON.stringify(sent.at(-1))).toBe(JSON.stringify({ type: "title", title: "fine" }))
-  expect(sent).toHaveLength(Object.keys(messages).length + 2)
+  expect(wrappers.post(webview, { sent: () => answered } as never)).toBeUndefined()
+  expect(sent).toHaveLength(Object.keys(messages).length + 1)
+  expect(logged).toEqual(["refused the value in post(message), which is not plain data"])
 })
 
 // What the copy keeps as it is, and when it is made. The row above compares what `post` sends with what `sent()`
@@ -2182,4 +2202,105 @@ test.each(tricks)("post writes out what $name would send, and the shape throws",
   expect(logged).toEqual(
     row.fields.map((field) => `wrote out text in post(message)${field} that was handed over unescaped`),
   )
+})
+
+// Review round 12's shapes (fixture/shown-sinks/probe-12-map.ts): a list that brings its own iteration, by an own `map`
+// set with `Object.assign`, a Proxy's `get` trap or a subclass of `Array`, handed to each function of ui.ts that reads a
+// list. Each compiles clean, and the round-11 check read the list through its own `map`, so VS Code got what that `map`
+// answered (raw text, or the raw list itself), and nothing was logged. The check now walks a structured clone of the
+// list by its length and indexes (coordinator decision of 12 December, after review round 12): a list with a function
+// of its own, or a Proxy, cannot be cloned, so VS Code is shown nothing of it and the log names the field; a subclass is
+// cloned into a plain list of its entries, which VS Code gets written out. A list of IDs VS Code only looks up is read
+// by its indexes as well. Mutations: walk the value itself through its own `map` (`value.map` in `deep`, `items.map` in
+// `pick`, `pickMany` or `choose`, `item.buttons?.map` in `choice`, `ids.map` in `trees`), and that sink's rows hand VS
+// Code raw text; walk it by its indexes but without the clone, and the own-`map` and Proxy rows show it instead of
+// refusing it.
+const mapped = (["ownMap", "trapped", "listed"] as const).flatMap((shape) =>
+  (["posted", "chosen", "picked", "pickedMany", "buttoned", "viewed"] as const).map((sink) => ({ shape, sink })),
+)
+const mappedField = {
+  posted: "post(message)",
+  chosen: "choose(items)",
+  picked: "pick(items)",
+  pickedMany: "pickMany(items)",
+  buttoned: "pick(items)",
+  viewed: "",
+}
+
+test.each(mapped)("a list that brings its own iteration ($shape) gets no raw text through $sink", async (row) => {
+  const raw = "raw\u001b]0;x\u0007‮"
+  const logged: string[] = []
+  const got: unknown[] = []
+  class Icon {
+    constructor(readonly id: string) {}
+  }
+  mock.module("vscode", () => ({
+    default: {
+      window: {
+        createOutputChannel: () => ({ appendLine: (text: string) => logged.push(text) }),
+        showQuickPick: async (items: unknown) => void got.push(items),
+        createTreeView: (id: string) => (got.push(id), { view: id }),
+      },
+      ThemeIcon: Icon,
+      Disposable: class {},
+    },
+  }))
+  const ui = await import("../src/ui")
+  const probe = await import("./fixture/shown-sinks/probe-12-map")
+  ui.outputChannel(shown("Orbit"))
+  const shape = probe[row.shape]
+  const webview = { postMessage: async (message: unknown) => (got.push(message), true) } as never
+  const answered = await {
+    posted: () => probe.posted(webview, shape, raw),
+    chosen: () => probe.chosen(shape, raw),
+    picked: () => probe.picked(shape, raw),
+    pickedMany: () => probe.pickedMany(shape, raw),
+    buttoned: () => probe.buttoned(shape, raw),
+    viewed: () => probe.viewed({ subscriptions: [] } as never, shape, raw),
+  }[row.sink]()
+
+  // Nothing VS Code got, or the caller got back, holds the raw text.
+  expect(JSON.stringify([got, answered ?? null])).not.toMatch(/raw\\u001b|‮/)
+  // A list with a function of its own or a Proxy is refused, and the log names it; a subclass is cloned.
+  const refused = row.shape !== "listed" && row.sink !== "viewed"
+  expect(logged).toEqual(refused ? [`refused the value in ${mappedField[row.sink]}, which is not plain data`] : [])
+  const written = shown(raw, "lines")
+  const one = { label: "one", description: undefined, detail: undefined, buttons: undefined }
+  const expected = {
+    posted: [{ type: "models", models: [{ providerID: written, id: written, name: written }] }],
+    chosen: [["one"]],
+    picked: [[one]],
+    pickedMany: [[one]],
+    buttoned: [[{ ...one, buttons: [{ iconPath: new Icon("gear"), tooltip: "tip" }] }]],
+    viewed: ["orbit.runs"],
+  }[row.sink]
+  expect(got).toEqual(refused ? [] : expected)
+  if (row.sink === "viewed") expect<unknown>(answered).toEqual([{ view: "orbit.runs" }])
+})
+
+// The review's file system answers a refused save with the reason written out, whatever the source's promise does: it
+// is awaited by a promise of ui.ts's own, so a `catch` of the promise's own, which would answer the raw reason, is never
+// asked (review round 12: a method of a value ui.ts was handed). Mutation: call `.catch` on the source's answer again,
+// and VS Code gets the raw reason.
+test("a refused save fails with its reason written out, whatever the source's promise answers to catch", async () => {
+  const raw = "raw\u001b]0;x\u0007‮"
+  const providers: Array<{ writeFile(uri: unknown, content: Uint8Array): Promise<void> }> = []
+  mock.module("vscode", () => ({
+    default: {
+      EventEmitter: class {},
+      workspace: {
+        registerFileSystemProvider: (_: string, provider: (typeof providers)[number]) => providers.push(provider),
+      },
+    },
+  }))
+  const ui = await import("../src/ui")
+  const answer = Object.assign(Promise.reject(new Error(`refused ${raw}`)), {
+    catch: () => Promise.reject(new Error(`own ${raw}`)),
+  })
+  ui.reviewFiles("orbit-review", { readFile: () => undefined, folder: () => false, writeFile: () => answer })
+  const failed = await providers[0].writeFile({ path: "/file" }, new Uint8Array()).then(
+    () => undefined,
+    (error: Error) => error.message,
+  )
+  expect(failed).toBe(shown(`refused ${raw}`))
 })

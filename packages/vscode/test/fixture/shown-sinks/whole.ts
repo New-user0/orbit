@@ -42,8 +42,14 @@ export function copied(entry: { readonly label: Shown; readonly tooltip: string 
   return Object.assign(new vscode.TreeItem(entry.label), entry)
 }
 
-// Control: each object VS Code gets is made here, of named fields.
+// A structured clone of the caller's list handed to VS Code: the clone has no method of its own, but it keeps every
+// property the caller's items carry beyond their type.
+export function cloned<T extends Choice>(items: readonly T[]) {
+  return vscode.window.showQuickPick(structuredClone(items))
+}
+
+// Control: each object VS Code gets is made here, of named fields, from a structured clone of the caller's list.
 export function built<T extends Choice>(items: readonly T[], options: Picking) {
-  const made = items.map((item) => ({ label: item.label, description: item.description }))
+  const made = structuredClone(items).map((item) => ({ label: item.label, description: item.description }))
   return vscode.window.showQuickPick(made, { title: options.title })
 }

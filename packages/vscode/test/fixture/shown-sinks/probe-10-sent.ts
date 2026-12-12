@@ -10,13 +10,13 @@ import type { Model } from "../../../src/protocol"
 /** Raw text assigned onto the item `sent()` answers. */
 export function assignItem(posted: Posted, text: string) {
   const message = posted.sent()
-  if (message.type === "item") Object.assign(message.item, { text })
+  if (message?.type === "item") Object.assign(message.item, { text })
 }
 
 /** A model named by raw text pushed onto the list `sent()` answers, through a cast to a list that can change. */
 export function pushModel(posted: Posted, text: string) {
   const message = posted.sent()
-  if (message.type === "models") (message.models as Model[]).push({ providerID: text, id: text, name: text })
+  if (message?.type === "models") (message.models as Model[]).push({ providerID: text, id: text, name: text })
 }
 
 /** `sent` replaced on the prototype by one that answers raw text. */

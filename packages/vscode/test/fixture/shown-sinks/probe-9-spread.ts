@@ -17,7 +17,7 @@ export function probe(webview: vscode.Webview, text: string) {
   // @ts-expect-error nor a spread with nothing over it
   void post(webview, { ...title })
   // @ts-expect-error nor a copy whose `sent` answers a written-out message merged with raw text, typed as one
-  void post(webview, { ...title, sent: () => Object.assign(title.sent(), { title: text }) })
+  void post(webview, { ...title, sent: () => Object.assign(title.sent()!, { title: text }) })
   // @ts-expect-error only notify.ts constructs a Posted
   void post(webview, new Posted({ type: "title", title: text }))
 }

@@ -3734,19 +3734,29 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   `Shown` and `Notice`, whose keys are symbols only `notify.ts` declares, and a `Posted`: an instance of a class whose
   constructor is private and whose message is a `#` field, so only `shownMessage` makes one, and a spread or a literal
   gives a plain object that is not a `Posted`. `post` in `ui.ts` takes only a `Posted` (review round 9 of part 5 found
-  that a spread of the earlier branded object, with raw text over one of its fields, kept the brand). Types stop a
-  mistake, not code that casts, patches a prototype or changes an object after it was made (review round 10 changed
-  the item and the model list `sent()` answered, and replaced `Posted.prototype.sent`, and each compiled), so the
-  guarantee is a run-time check at the sink, backed by the types (coordinator decision of 12 December, after review
-  round 10). Each function of `ui.ts` hands VS Code a string only when the escape for its field (`shown` as a line or
-  as lines, or `noticeText`) leaves it as it is; any other value it writes out there, as the string it reads as, and
-  names its field in one line of the extension's log. A value whose type is not text (the page's layout, a command, a
+  that a spread of the earlier branded object, with raw text over one of its fields, kept the brand). The threat model
+  (coordinator decision of 12 December, after review round 12 of part 5): untrusted text arrives as data, such as a
+  server's answer, a decoded protocol message, a file, a model's output or a stored title, and data carries no method,
+  getter, Proxy or prototype. The types and the guard stop a mistake in Orbit's own code; a run-time check at the sink,
+  on a structured clone, stops any data that reaches it (review round 10 changed the item and the model list `sent()`
+  answered, and replaced `Posted.prototype.sent`, and each compiled). Code inside the extension that sets out to defeat
+  the check is out of scope, since it could as well delete the check. The check calls no method of what it was handed:
+  `checkedMessage` walks a structured clone of the message, and `pick`, `pickMany` and `choose` a structured clone of
+  their items, by length, index and own key (`each` in `ui.ts`), and VS Code gets only what was built from the clone. A
+  value that cannot be cloned (a function, a `toJSON` among them, or a Proxy) is refused, with one line of the log and
+  nothing shown or sent; a subclass of `Array` is cloned into a plain list. A list VS Code only looks up (the Runs views'
+  IDs) is read by its indexes too, and the reason a save was refused is awaited by a promise of `ui.ts`'s own, never
+  asked of the source's answer by its `catch`. Review round 12 handed the check a list with its own `map`, a Proxy whose
+  `get` trap answers `map` and an `Array` subclass, and the round-11 check, which read each list through its own `map`,
+  sent what that `map` answered, raw. Each function of `ui.ts` hands VS Code a string only when the escape for its
+  field (`shown` as a line or as lines, or `noticeText`) leaves it as it is; any other value it writes out there, as
+  the string it reads as, and names its field in one line of the extension's log. A value whose type is not text (the page's layout, a command, a
   context key, a flag, a number, an enum) is checked there too: it reaches VS Code only when it is one its type allows,
   and any other value is dropped, its field named in the log, so the page's body gets the side bar's layout in place
   of a layout cast from text (review round 11 of part 5 cast raw text to `"editor"`, and it reached the page's HTML).
   `post` hands VS Code what `checkedMessage` makes of whatever the
-  `Posted` answers: a copy with every string checked the same way, each one written out named in the log, and nothing
-  JSON would not carry as read (a `toJSON`). Besides, a `Posted`, its class and its prototype are frozen, and `sent()`
+  `Posted` answers: a copy of its structured clone with every string checked the same way, each one written out named
+  in the log, or nothing at all when it cannot be cloned. Besides, a `Posted`, its class and its prototype are frozen, and `sent()`
   answers a frozen copy written out again, so the round-10 shapes throw. One file,
   `packages/vscode/src/ui.ts`, hands text to VS Code, and each of its functions takes only a brand where VS Code shows
   the text: notifications and their buttons, modal dialogs (message, detail and buttons), quick picks (each item's
@@ -3780,13 +3790,20 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   raw past the types must hand VS Code the same strings, and the raw run must log every field the surface walker reads
   as branded and the written-out run none; a label object reaches VS Code as a string; and each shape of
   `fixture/shown-sinks/probe-10-sent.ts`, run as it compiles, throws, and what it would have made, answered by a
-  `Posted`, reaches VS Code written out with each field logged. Each value of `ui.ts` whose type is not text has a
+  `Posted`, reaches VS Code written out with each field logged; a `Posted` answering a `toJSON` sends nothing and logs
+  the refusal; and each shape of `fixture/shown-sinks/probe-12-map.ts` (an own `map`, a Proxy, an `Array` subclass),
+  run through `post`, `choose`, `pick`, `pickMany`, a quick pick item's buttons and the Runs views' IDs, gets no raw
+  text to VS Code: the own `map` and the Proxy are refused with the field named in the log, and the subclass reaches
+  VS Code as its entries written out. A refused save whose source answers a promise with its own `catch` still fails
+  with the reason written out. Each value of `ui.ts` whose type is not text has a
   row of its own, by the path the surface walker reads it at (a row fails when `ui.ts` takes one the table lacks):
   given an allowed value it logs nothing, and given markup, ESC, BEL and U+202E past its type VS Code never gets the
   text and the log names the field. Its
   `whole` rule reads `ui.ts` and fails on a value whose type is not one `ui.ts` built (a type of the extension's own, a
-  generic one, `any`) that is handed to a function `ui.ts` does not declare, spread, asserted to a type `ui.ts` would
-  build, or assigned or answered where its type becomes one, with a row per shape in `fixture/shown-sinks/whole.ts`.
+  generic one, `any`) that is handed to a function `ui.ts` does not declare (but the library's `structuredClone`, by
+  its symbol, which answers a copy and hands its argument nowhere), spread, asserted to a type `ui.ts` would
+  build, or assigned or answered where its type becomes one, with a row per shape in `fixture/shown-sinks/whole.ts`
+  (a clone handed on to VS Code is found).
   Its surface row reads every parameter of every `ui.ts` export (and each property and callback answer in it) and
   fails on one that takes text that is not a brand, unless it is a value VS Code does not show: an ID, a path, a
   language or an icon, each listed. So a raw-string overload exported from `ui.ts` fails it. Its guard reads every
