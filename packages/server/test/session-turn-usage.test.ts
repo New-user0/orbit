@@ -1,6 +1,6 @@
 // clients-ux-26 part 3 (D4, D11): `GET /api/session/:sessionID/turn/usage?message=<user message ID>` answers what the
 // turn that prompt began has spent, as the turn's limits count it (`SessionTurn.usage`): `steps` are the main session's
-// logical steps, `cost` and `tokens` include subagents and every recorded spend. The CLI reads its result figures from it.
+// logical steps, `cost` and `counted` include subagents and every recorded spend. The CLI reads its result figures from it.
 // Each cell drives the route through the server's real HTTP handler; the history it reads is written by the real runner
 // or by the events the runner and the recorders publish. An unknown session or message is a typed refusal (classes 7, 13).
 import fs from "node:fs/promises"
@@ -240,14 +240,14 @@ it.live("turn usage counts subagent, title, compaction and side-query spend", ()
     expect(usage.cost).toBeCloseTo(0.79, 10)
     expect(usage.cost).toBeGreaterThan(0.2)
     // Six records of 14 tokens each: two own responses, the subagent's, title, compaction and side query.
-    expect(usage.tokens).toBe(84)
+    expect(usage.counted).toBe(84)
     // Only the Session's own responses are its steps.
     expect(usage.steps).toBe(2)
 
     // The earlier prompt's turn holds its own response alone; the later turn's spend counts toward the later prompt.
     const before = yield* s.usage(session.id, earlier)
     expect(before.status).toBe(200)
-    expect(before.body.data).toMatchObject({ steps: 1, cost: 7, tokens: 14 })
+    expect(before.body.data).toMatchObject({ steps: 1, cost: 7, counted: 14 })
   }).pipe(Effect.scoped),
 )
 
@@ -336,12 +336,12 @@ for (const next of nextTurns)
 
       const before = yield* s.usage(session.id, earlier)
       expect(before.status).toBe(200)
-      const own = next.wakeUp ? { steps: 2, cost: 6, tokens: 28 } : { steps: 1, cost: 4, tokens: 14 }
-      expect(before.body.data).toMatchObject(next.bounded ? own : { steps: 2, cost: 4.75, tokens: 42 })
+      const own = next.wakeUp ? { steps: 2, cost: 6, counted: 28 } : { steps: 1, cost: 4, counted: 14 }
+      expect(before.body.data).toMatchObject(next.bounded ? own : { steps: 2, cost: 4.75, counted: 42 })
       if (!next.bounded) return
       const after = yield* s.usage(session.id, later)
       expect(after.status).toBe(200)
-      expect(after.body.data).toMatchObject({ steps: 1, cost: 0.75, tokens: 28 })
+      expect(after.body.data).toMatchObject({ steps: 1, cost: 0.75, counted: 28 })
     }).pipe(Effect.scoped),
   )
 
@@ -659,11 +659,12 @@ it.live("turn usage refuses an unknown session and an unknown message", () =>
 )
 
 // Coordinator decision of 12 Dec, after review round 2 of p3 (`counted` plus the breakdown, replacing "total = sum"):
-// the route reports the counted tokens, `tokens`, beside the full breakdown. `tokens` is what `maxTokens` counts under
+// the route reports the counted tokens, `counted`, beside the full breakdown. `counted` is what `maxTokens` counts under
 // the definition loop-robustness-12 gave it, the sum of the breakdown's input, output, reasoning and cache-write
 // tokens; tokens read from the cache are reported in the breakdown and not counted. The limit check reads the same
 // figure. The response, the subagent's response and a usage record each add their kinds. Mutations: count cache reads
-// in `tokens`; stop at one token more than the limit; leave the usage records or the subagent out of the breakdown.
+// in `counted`; stop at one token more than the limit; leave the usage records or the subagent out of the breakdown;
+// name the field `tokens` again (no `counted` in the answer).
 it.live("turn usage reports its tokens by kind, and the counted tokens are the sum of the kinds maxTokens counts", () =>
   Effect.gen(function* () {
     const s = yield* server
@@ -699,13 +700,15 @@ it.live("turn usage reports its tokens by kind, and the counted tokens are the s
     const usage = answer.body.data
     // The reply, the subagent's 10 in and 4 out, and the title record.
     expect(usage.breakdown).toEqual({ input: 115, output: 25, reasoning: 3, cache: { read: 402, write: 8 } })
-    expect(usage.tokens).toBe(
+    expect(Object.keys(usage).toSorted()).toEqual(["breakdown", "cost", "counted", "steps"])
+    expect(usage.counted).toBe(
       usage.breakdown.input + usage.breakdown.output + usage.breakdown.reasoning + usage.breakdown.cache.write,
     )
-    expect(usage.tokens).toBe(151)
-    // `maxTokens` stops the turn at the route's figure and not before it.
-    expect(SessionTurn.exceeded({ maxTokens: 151 }, usage)).toMatchObject({ type: "limit.tokens" })
-    expect(SessionTurn.exceeded({ maxTokens: 152 }, usage)).toBeUndefined()
+    expect(usage.counted).toBe(151)
+    // `maxTokens` stops the turn at the route's figure and not before it: the limit check's own reading is the route's.
+    const spent = { steps: usage.steps, cost: usage.cost, tokens: usage.counted }
+    expect(SessionTurn.exceeded({ maxTokens: 151 }, spent)).toMatchObject({ type: "limit.tokens" })
+    expect(SessionTurn.exceeded({ maxTokens: 152 }, spent)).toBeUndefined()
   }).pipe(Effect.scoped),
 )
 

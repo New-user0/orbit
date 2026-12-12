@@ -6,7 +6,7 @@ import { useClient } from "../context/client"
 import { useData } from "../context/data"
 import { useLog } from "../context/log"
 import { useTheme } from "../context/theme"
-import { costSummary, lineChanges, NO_USAGE, price, usageLine, type CostSummary } from "../util/cost"
+import { costSummary, countedLine, lineChanges, NO_USAGE, price, usageLine, type CostSummary } from "../util/cost"
 import { errorMessage } from "../util/error"
 import { Locale } from "../util/locale"
 
@@ -90,6 +90,7 @@ export function CostView(props: { readonly summary?: CostSummary; readonly error
               <Show when={value().subagents !== undefined}>
                 <Row label="Subagents" value={`${price(value().subagents)} (included above)`} />
               </Show>
+              <Row label="Counted tokens" value={countedLine(value().counted)} />
               <Row label="Model time" value={span(value().api)} />
               <Row label="Elapsed" value={span(value().wall)} />
               <Show when={value().lines}>

@@ -58,13 +58,13 @@ export const UsageInfo = Schema.Struct({
     description:
       "What `maxCost` counts, in US dollars: the session's responses, its subagents' at any depth, and the title, compaction, side-query and generation spend recorded for them.",
   }),
-  tokens: NonNegativeInt.annotate({
+  counted: NonNegativeInt.annotate({
     description:
       "The counted tokens: what `maxTokens` and `--max-tokens` count, over the same spend as `cost`, as limits have always counted them. It is the sum of `breakdown`'s `input`, `output`, `reasoning` and `cache.write`; tokens read from the cache are not counted.",
   }),
   breakdown: TokenUsage.Info.annotate({
     description:
-      "The same spend's tokens by kind, as the records hold them, including `cache.read`, which `tokens` does not count.",
+      "The same spend's tokens by kind, as the records hold them, including `cache.read`, which `counted` does not count.",
   }),
 }).annotate({
   identifier: "Session.Turn.Usage",

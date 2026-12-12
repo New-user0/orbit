@@ -505,7 +505,7 @@ async function run(input: {
         ? ok({
             steps: input.usage?.steps ?? 0,
             cost: input.usage?.cost ?? 0,
-            tokens: 0,
+            counted: 0,
             breakdown: input.usage?.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
           })
         : Promise.reject(new Error(`no turn for ${request.message}`))) as never,

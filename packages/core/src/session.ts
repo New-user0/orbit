@@ -608,10 +608,11 @@ const layer = Layer.effect(
         const turn = yield* SessionTurn.current(db, input.sessionID, { seq: prompt.seq + 1 })
         // A later turn's spend is not this one's, however late the figure is read.
         const until = yield* SessionTurn.next(db, input.sessionID, prompt.seq)
-        return yield* SessionTurn.usage(db, input.sessionID, {
+        const spent = yield* SessionTurn.usage(db, input.sessionID, {
           ...(turn.options ?? { seq: prompt.seq, time: DateTime.makeUnsafe(prompt.time) }),
           until,
         })
+        return { steps: spent.steps, cost: spent.cost, counted: spent.tokens, breakdown: spent.breakdown }
       }),
       cost: (sessionID) => SessionCost.summary(sessionID).pipe(Effect.provideService(Database.Service, database)),
       command: Effect.fn("Session.command")(function* (input) {

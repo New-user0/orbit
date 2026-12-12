@@ -1,5 +1,6 @@
 import type { ModelInfo } from "@orbit/client"
 import type { SessionCost } from "@orbit/schema/session-cost"
+import { TokenUsage } from "@orbit/schema/token-usage"
 import { Locale } from "./locale"
 
 type Tokens = SessionCost.Row["tokens"]
@@ -29,6 +30,13 @@ export const usageLine = (tokens: Tokens) =>
     `to cache ${Locale.number(tokens.cache.write)}`,
     ...(tokens.reasoning > 0 ? [`reasoning ${Locale.number(tokens.reasoning)}`] : []),
   ].join(" · ")
+
+/**
+ * The session's counted tokens, as `/cost` shows them in the dialog and in `orb run`: the figure a token limit counts
+ * (`TokenUsage.counted`), so cache reads, which the model lines show, are left out.
+ */
+export const countedLine = (value: number) =>
+  `${Locale.number(value)} (what --max-tokens counts)`
 
 /** What /cost shows under the tokens heading when no model has answered yet: a line of zeros, as the reference prints. */
 export const NO_USAGE = usageLine({ input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })
@@ -93,6 +101,8 @@ export function costSummary(info: SessionCost.Info, models: ReadonlyArray<ModelI
     wall: info.wall,
     api: info.api,
     lines: info.lines,
+    /** What a token limit counts over every model's tokens: the per-model lines' kinds but cache reads. */
+    counted: rows.reduce((sum, row) => sum + TokenUsage.counted(row.tokens), 0),
     models: rows,
     /** Spend the rows do not itemize: responses a rewind removed, and records from before they named a model. */
     other: info.other,

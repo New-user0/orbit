@@ -110,10 +110,13 @@ test("costText prints every part of a full summary, and drops the parts a bare o
   expect(text.split("\n").find((line) => line.includes("provider/free"))).toContain("+ unpriced")
   expect(text.split("\n").find((line) => line.includes("provider/big"))).not.toContain("unpriced")
 
-  // The whole block, so that each label keeps its own figure and the rows sit under their heading.
+  // The whole block, so that each label keeps its own figure and the rows sit under their heading. The counted tokens
+  // (clients-ux-26 p3, coordinator decision of 12 Dec) are what --max-tokens counts over both rows: 1,200 + 300 + 40 +
+  // 60 and 3, without the 500 read from the cache. Mutations: drop the row, count cache reads in it (2.6K).
   expect(text.split("\n")).toEqual([
     "Spent:           $0.75 + unpriced",
     "Subagents:       $0.2500 (included above)",
+    "Counted tokens:  1.6K (what --max-tokens counts)",
     "Model time:      4.0s",
     "Elapsed:         1m 5s",
     "Lines changed:   +1 / -2 lines",
@@ -136,10 +139,12 @@ test("costText prints every part of a full summary, and drops the parts a bare o
   expect(empty).not.toContain("Lines changed:")
   expect(empty).not.toContain("Per model:")
   expect(empty.split("\n").at(-1)).toBe(`${"Tokens:".padEnd(16)} in 0 · out 0 · from cache 0 · to cache 0`)
+  expect(empty).toContain(`${"Counted tokens:".padEnd(16)} 0 (what --max-tokens counts)\n`)
   expect(JSON.parse(costLine("ses_x", bare as never))).toEqual({ type: "cost", sessionID: "ses_x", cost: bare })
 })
 
-// Class 15: the upgrade note gives each renamed row of the report old to new. Subagents and Other kept their names.
+// Class 15: the upgrade note gives each renamed row of the report old to new. Subagents and Other kept their names, and
+// the note names the row clients-ux-26 p3 added.
 test("the upgrade note lists every renamed row of the report, old to new", async () => {
   const renamed = [
     ["Total cost", "Spent"],
@@ -151,11 +156,12 @@ test("the upgrade note lists every renamed row of the report, old to new", async
   ] as const
   const notes = (await Bun.file(path.join(import.meta.dir, "../../../../docs/upgrading.md")).text()).replace(/\s+/g, " ")
   for (const [before, now] of renamed) expect(notes).toContain(`\`${before}\` → \`${now}\``)
+  expect(notes).toContain("`Counted tokens`")
 
   const drawn = [full, bare].flatMap((summary) =>
     [...costText(summary as never).matchAll(/^(\S[^:]*):/gm)].map((match) => match[1]!),
   )
-  expect([...new Set(drawn.filter((label) => label !== "Subagents" && label !== "Other"))].toSorted()).toEqual(
+  expect([...new Set(drawn.filter((label) => !["Subagents", "Other", "Counted tokens"].includes(label)))].toSorted()).toEqual(
     renamed.map(([, now]): string => now).toSorted(),
   )
 })

@@ -118,6 +118,31 @@ test("the dialog shows the whole session's rows, not the loaded page", async () 
   expect(frame).not.toContain("Subagents")
 })
 
+// clients-ux-26 p3, coordinator decision of 12 Dec (tokens counted and breakdown): beside the per-model breakdown,
+// which keeps the tokens read from the cache, the dialog draws the session's counted tokens, labelled as what
+// --max-tokens counts. Two models: 300 + 200 + 50 + 40 and 100 + 50 + 0 + 10 counted tokens, with 5,000 and 2,000 read
+// from the cache. Mutations: drop the row (no label), count cache reads in it (7.8K), count one model only (590 or 160).
+test("the dialog shows the counted tokens beside the breakdown, labelled as what the token limit counts", async () => {
+  const answer = info({
+    cost: 0.2,
+    own: 0.2,
+    rows: [
+      row("first", { cost: 0.1, tokens: { input: 300, output: 200, reasoning: 50, cache: { read: 5_000, write: 40 } } }),
+      row("second", { cost: 0.1, tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 2_000, write: 10 } } }),
+    ],
+  })
+  const { setup, frame } = await open({
+    answer: () => json({ data: answer }),
+    models: [priced("first"), priced("second")],
+  })
+  await using _ = setup
+  const line = frame.split("\n").find((text) => text.includes("Counted tokens"))
+  expect(line?.replace(/\s+/g, " ").trim()).toBe("Counted tokens 750 (what --max-tokens counts)")
+  // The breakdown still shows the cache reads the counted figure leaves out.
+  expect(flat(frame)).toContain("from cache 5.0K")
+  expect(flat(frame)).toContain("from cache 2.0K")
+})
+
 // PT2: the reference prints cents above $0.50 and four decimals below; a price that is not known reads unknown, never
 // $0 (FU-M2-027); the subagent split stays; names from the catalog and the records are escaped (class 9).
 test("money follows the reference's decimals, unknown prices read unknown, and names are escaped", async () => {

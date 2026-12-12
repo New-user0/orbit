@@ -886,7 +886,7 @@ export type SessionContextUsageBreakdown = {
   attachmentKinds: Array<SessionContextUsageNamed>
 }
 
-export type SessionTurnUsage = { steps: number; cost: MoneyUSD; tokens: number; breakdown: TokenUsageInfo }
+export type SessionTurnUsage = { steps: number; cost: MoneyUSD; counted: number; breakdown: TokenUsageInfo }
 
 export type InstructionStatus = {
   files: Array<InstructionStatusFile>

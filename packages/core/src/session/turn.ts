@@ -5,7 +5,7 @@ import type { SQL } from "drizzle-orm"
 import { DateTime, Effect, Option, Schema } from "effect"
 import { Model } from "@orbit/schema/model"
 import { Options } from "@orbit/schema/session-turn"
-import type { TokenUsage } from "@orbit/schema/token-usage"
+import { TokenUsage } from "@orbit/schema/token-usage"
 import { Database } from "../database/database.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionHistory } from "./history.js"
@@ -277,10 +277,13 @@ export interface Usage {
 }
 
 /**
- * What `usage` reads: the counted figures, and the same spend's tokens by kind, cache reads included. `tokens` is the
- * counted figure of the turn usage route, so it is the sum of the breakdown's kinds but `cache.read`.
+ * What the turn usage route reports (`Session.turnUsage`): the figures `usage` reads, with the counted tokens named
+ * `counted` (`TokenUsage.counted` of the breakdown), and the same spend's tokens by kind, cache reads included.
  */
-export interface Spent extends Usage {
+export interface Spent {
+  readonly steps: number
+  readonly cost: number
+  readonly counted: number
   readonly breakdown: TokenUsage.Info
 }
 
@@ -432,9 +435,9 @@ export const usage = Effect.fn("SessionTurn.usage")(function* (
   return {
     steps: messages?.steps ?? 0,
     cost: (messages?.cost ?? 0) + (recorded?.cost ?? 0) + pending.cost,
-    tokens: breakdown.input + breakdown.cache.write + breakdown.output + breakdown.reasoning,
+    tokens: TokenUsage.counted(breakdown),
     breakdown,
-  } satisfies Spent
+  } satisfies Usage & { readonly breakdown: TokenUsage.Info }
 })
 
 /** The token sums by kind that the queries in `usage` read. */

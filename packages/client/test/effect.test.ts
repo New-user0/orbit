@@ -380,7 +380,7 @@ test("session.turnUsage uses the public HTTP contract and decodes the payload", 
   const usage = {
     steps: 2,
     cost: 0.25,
-    tokens: 60,
+    counted: 60,
     breakdown: { input: 30, output: 20, reasoning: 5, cache: { read: 7, write: 5 } },
   }
   const requests: Array<{ method: string; path: string; query: Record<string, string> }> = []
