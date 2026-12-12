@@ -13,7 +13,7 @@ describe("noticeText", () => {
     ["control and format characters", "a‮b\x1b[2Jc\nd", "a\\u{202e}b\\x1b\\[2Jc\\nd"],
     ["a plain sentence (control)", "Trusted /work/clone.", "Trusted /work/clone."],
   ])("a notice never renders a link (%s)", (_, text, shown) => {
-    expect(noticeText(text)).toBe(shown)
+    expect<string>(noticeText(text)).toBe(shown)
     // VS Code's link needs `](` side by side.
     expect(noticeText(text)).not.toMatch(/\]\(/)
   })
