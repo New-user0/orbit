@@ -104,6 +104,11 @@ export const AssertInput = Schema.Struct({
   // with arguments read before it runs, and every place it names inside the working directories. It stays off the public
   // Request.
   fileEdit: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a shell command whose words it cannot place: a folder change or code it runs is in a construct
+  // whose order or folder Orbit does not model (`ShellGuard.Facts.unplaced`). Its ask is lasting: no allow, grant, mode,
+  // plugin hook or managed allow lifts it, it offers no "always", and only a deny decides it otherwise. It stays off the
+  // public Request.
+  unplaced: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "Permission.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 export type Traits = NonNullable<AssertInput["traits"]>
@@ -294,6 +299,7 @@ interface Pending {
   readonly original?: AssertInput["original"]
   readonly traits?: AssertInput["traits"]
   readonly fileEdit?: AssertInput["fileEdit"]
+  readonly unplaced?: AssertInput["unplaced"]
   readonly deferred: Deferred.Deferred<Revision | void, DeclinedError | CorrectedError>
   // The tool call that was executing when the request was made, for deciding and explaining it. Never on the public Request.
   readonly call?: ToolCurrentCall.Call
@@ -702,14 +708,16 @@ const layer = Layer.effect(
       // lead onto such a rule (a grant's lead onto the person's ask). A lead onto the built-in default ask is not.
       // The built-in `external_directory * ask` of every agent is the default question, so it counts like the fallthrough,
       // and so does a rule of the default posture.
-      const explicit = decisions.some((rule) => rule.effect === "ask" && !unwritten(rule))
+      const explicit = input.unplaced === true || decisions.some((rule) => rule.effect === "ask" && !unwritten(rule))
       // What the rules decided before a mode, a hook or the managed layer: an ask that someone wrote, which no allow
       // lifted and an "always" could not lift either; an allow of every resource; or the question nobody wrote.
       const held = decisions.find((rule) => rule.effect === "ask" && !PermissionMatch.liftable(rule))
       const ruling: Pick<Result, "stage" | "rule"> =
         held !== undefined
           ? { stage: "explicit-ask", rule: held }
-          : decisions.every((rule) => rule.effect === "allow")
+          : input.unplaced === true
+            ? { stage: "explicit-ask" }
+            : decisions.every((rule) => rule.effect === "allow")
             ? { stage: "allow", rule: decisions[0] }
             : {
                 stage: "default",
@@ -719,7 +727,9 @@ const layer = Layer.effect(
       // What the rules give under a mode: an ask while one of their asks is not lifted (`lifts` passes every other rule).
       const asks = decisions.some((rule) => rule.effect === "ask")
       const ruled = (mode: Permission.Mode | undefined): Permission.Effect =>
-        decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!)) ? "ask" : "allow"
+        input.unplaced === true || decisions.some((rule, index) => !lifts(input, mode, rule, input.resources[index]!))
+          ? "ask"
+          : "allow"
       const effect = ruled(asks ? (yield* modes.resolve(input.sessionID))?.rootMode : undefined)
       // With the hooks left out, the configuration policies still refuse, as their plugin's hook would (`refusedByPolicy`).
       const refused = hooked ? undefined : refusedByPolicy(input)
@@ -769,7 +779,7 @@ const layer = Layer.effect(
           effect: lifted ? "allow" : answered,
           message: answer.message,
           rules: all,
-          lasting: held !== undefined,
+          lasting: held !== undefined || input.unplaced === true,
           ...by,
         }
       }
@@ -884,6 +894,7 @@ const layer = Layer.effect(
       shell: item.shell,
       traits: item.traits,
       fileEdit: item.fileEdit,
+      unplaced: item.unplaced,
     })
 
     const allowed = Effect.fn("Permission.allowed")(function* (input: AssertInput) {
@@ -931,7 +942,7 @@ const layer = Layer.effect(
       request: Request,
       input: Pick<
         AssertInput,
-        "agent" | "aliases" | "escaped" | "leads" | "shell" | "original" | "traits" | "fileEdit"
+        "agent" | "aliases" | "escaped" | "leads" | "shell" | "original" | "traits" | "fileEdit" | "unplaced"
       >,
     ) =>
       Effect.uninterruptible(
@@ -947,6 +958,7 @@ const layer = Layer.effect(
             original: input.original,
             traits: input.traits,
             fileEdit: input.fileEdit,
+            unplaced: input.unplaced,
             deferred,
             call: yield* ToolCurrentCall.Current,
           }

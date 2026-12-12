@@ -4879,13 +4879,21 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   each file tool's place also decided under the folder's real spelling, as a lead that a deny or an ask meets and an
   allow does not ("permissions-3a test 12", FU-M3-058; `FSUtil.Service.resolve` now gives long names, FU-M3-125); a
   shell word that climbs with `..` after a link is placed both by its name and where the system opens it, the link
-  followed first, on every platform and in every shell, and the folder a command changes to is tracked both ways
-  (`FileAccess.opens`, "a link followed by ..", FU-M3-325; `permission/shell-climb.test.ts`), through every spelling
-  of a change (`builtin cd`, `command cd`, FU-M3-237) and into every script a command starts (`bash -c`, `sh -c`,
-  `powershell -Command`), whose words are placed from the folders of the command that starts it; a word whose folder
-  cannot be told (after `cd "$X"`, `popd` or `eval cd`, or in a script that is built as it runs or encoded) asks about
-  the root of the drive (FU-M3-236; `shell-climb.test.ts`, "a script a command starts, and every folder change";
-  `shell-guard.test.ts`, "places a word from the folder its script starts in, or asks");
+  followed first, on every platform and in every shell (`FileAccess.opens`, "a link followed by ..", FU-M3-325;
+  `permission/shell-climb.test.ts`). Orbit places words only in code it models, a list: straight-line code (commands
+  joined by `;`, `&&`, `||`, `|` and `&`), whose folder changes it follows in order and both ways, by every spelling of a
+  change (`builtin cd`, `command cd`, FU-M3-237), with a literal script a shell is given (`bash -c`, `sh -c`,
+  `powershell -Command`) starting in the folders of the command that starts it; and a loop, `if`, subshell, substitution
+  or PowerShell block that changes no folder, whose words all run from where it starts. Anything else cannot be placed: a
+  folder change inside a loop, condition, `if`, subshell or substitution, a PowerShell block in input that changes
+  location, a change whose target cannot be told (`cd "$X"`, `popd`), code a command hands on unread (`eval`, `trap`,
+  `source`, `xargs`, `find -exec` and `-execdir`, `command bash -c`, a shell or interpreter fed from input, PowerShell's
+  dot-source, Invoke-Expression and script files), and input the analysis cannot walk that holds a folder change or such
+  code. Such a command asks with no "always", whatever allows it, bypass included, and only a deny of its text, a
+  fragment, or a word Orbit still places decides it otherwise (`ShellGuard`'s `unplaced`; FU-M3-236; `shell-guard.test.ts`,
+  "cannot place a word in a construct whose order or folder it does not model" and "a generated program is placed
+  rightly or not at all"; `shell-climb.test.ts`, "a script a command starts, and every folder change";
+  `permission/mode-working.test.ts`, "a shell command whose words cannot be placed");
   and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder

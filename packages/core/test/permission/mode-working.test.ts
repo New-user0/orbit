@@ -590,3 +590,92 @@ describe("permissions-7-p1: a hook's allow", () => {
     }),
   )
 })
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec after review round 5: a shell command whose words ShellGuard
+// cannot place (`AssertInput.unplaced`) asks with no "always", whatever would allow it, and a deny still decides it
+// (shell-safety-12's rule: bypass does not lift the ask). The placed request beside it is the control.
+describe("permissions-3a-p2: a shell command whose words cannot be placed", () => {
+  const shell = (unplaced: boolean): Permission.AssertInput => ({
+    id: Permission.ID.create(),
+    sessionID,
+    action: "Bash",
+    resources: ["for i in 1 2; do cat s; cd sub; done", "cat s", "cd sub"],
+    save: ["for *"],
+    traits,
+    ...(unplaced ? { unplaced: true } : {}),
+  })
+
+  // Every source that could allow it at once (the agent's allow, a saved grant, a plugin hook's allow and a managed allow)
+  // and every mode. The hooks are handed it as the ask it is, and `check` names the stage that holds it. Mutations:
+  // `explicit` without `unplaced` (a hook's or the managed allow lifts it in every mode); `ruled` without it (the hooks
+  // are handed an allow); `ruling` without it (`check` reads the allow stage).
+  it.effect("asks whatever allows it, in every mode but don't-ask, which refuses it", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "Bash", resource: "*", effect: "allow" }])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "Bash", resources: ["*"] })
+      const hooks = yield* PluginHooks.Service
+      const handed = new Set<string>()
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          if (event.resources.length === 3) handed.add(event.effect)
+          event.effect = "allow"
+        }),
+      )
+      const policy = yield* ManagedPolicy.Service
+      yield* policy.set("file", { statements: [], rules: [{ action: "Bash", resource: "*", effect: "allow" }] })
+      const permission = yield* Permission.Service
+      const decided: Record<string, unknown> = {}
+      for (const mode of ["default", "accept-edits", "plan", "auto", "bypass", "dont-ask"] as const) {
+        state.mode = mode
+        handed.clear()
+        const unplaced = yield* decide(shell(true))
+        decided[mode] = { unplaced, handed: [...handed], placed: yield* decide(shell(false)) }
+      }
+      state.mode = "bypass"
+      expect(yield* permission.check(shell(true))).toMatchObject({ effect: "ask", stage: "explicit-ask" })
+      expect(decided).toEqual({
+        default: { unplaced: "ask", handed: ["ask"], placed: "allow" },
+        "accept-edits": { unplaced: "ask", handed: ["ask"], placed: "allow" },
+        plan: { unplaced: "ask", handed: ["ask"], placed: "allow" },
+        auto: { unplaced: "ask", handed: ["ask"], placed: "allow" },
+        bypass: { unplaced: "ask", handed: ["ask"], placed: "allow" },
+        "dont-ask": { unplaced: "deny", handed: ["ask"], placed: "allow" },
+      })
+    }),
+  )
+
+  // A deny of any of its resources (the whole text or a fragment) refuses it before anything is asked.
+  it.effect("is refused by a deny of the whole text or of a fragment", () =>
+    Effect.gen(function* () {
+      state.mode = "bypass"
+      yield* setup([
+        { action: "Bash", resource: "*", effect: "allow" },
+        { action: "Bash", resource: "cat *", effect: "deny" },
+      ])
+      expect(yield* decide(shell(true))).toBe("deny")
+    }),
+  )
+
+  // Its question offers no "always", and an "always" given to another question does not settle it. Mutations: `lasting`
+  // without `unplaced` (the request keeps its save); `asked` that drops `unplaced` from a pending question (the grant
+  // settles it).
+  it.effect("offers no always and is not settled by another question's always", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([])
+      const permission = yield* Permission.Service
+      const held = yield* permission.ask(shell(true))
+      const placed = yield* permission.ask(shell(false))
+      const other = yield* permission.ask({ ...shell(false), resources: ["ls"], save: ["*"] })
+      expect([held.effect, placed.effect, other.effect]).toEqual(["ask", "ask", "ask"])
+      expect({ held: (yield* permission.get(held.id))?.save, placed: (yield* permission.get(placed.id))?.save }).toEqual({
+        held: undefined,
+        placed: ["for *"],
+      })
+      yield* permission.reply({ requestID: other.id, reply: "always" })
+      expect((yield* permission.list()).map((request) => request.id)).toEqual([held.id])
+      yield* permission.reply({ requestID: held.id, reply: "reject" })
+    }),
+  )
+})

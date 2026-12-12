@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect } from "bun:test"
+import { existsSync } from "fs"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -793,6 +794,179 @@ describe("ShellGuard.authorize", () => {
         expect([external.some((resource) => root.test(slash(resource))), Exit.isFailure(denied)]).toEqual([rooted, refused])
       }),
     )
+  // permissions-3a-p2, the coordinator's decision of 12 Dec after review round 5 (classes 3 and 4): Orbit places the words
+  // of straight-line code only, and a command with a folder change or code Orbit does not read in any other construct
+  // cannot be placed, so its shell request is `unplaced` (an ask nothing but a deny decides). Each row: whether the shell
+  // request is unplaced, and whether a Read deny of `sub/s` still refuses the command, for the words Orbit places from
+  // every folder a script it cannot read starts in. The first block is the reviewer's round-5 commands and every member of
+  // the construct list; the second, the straight-line and folder-keeping controls, which are placed.
+  //
+  // Mutations: `enclosed` never set (every loop, `if`, subshell and substitution row with a change is placed); `UNREAD`
+  // without `eval` (the `eval` rows are placed); `unplaced` false for opaque input (`unreadText` returns false: the
+  // function, `case`, brace, `select` and dynamic-head rows are placed); `runs` that does not look through `command` and
+  // `builtin` (`command bash -c` and `builtin eval` are placed).
+  const anyShell = (input: Permission.AssertInput) => input.action === "Bash"
+  const unplacedRows: ReadonlyArray<readonly [string, boolean, boolean]> = [
+    // A word before a folder change in a loop body runs from the new folder on the next pass.
+    ["for i in 1 2; do cat s; cd sub; done", true, false],
+    ["for i in 1 2; do bash -c 'cat s'; cd sub; done", true, false],
+    ["while true; do cat s; cd sub; done", true, false],
+    ["until false; do cat s; cd sub; done", true, false],
+    ["for i in 1 2; do cat s; pushd sub; done", true, false],
+    ["for i in 1 2; do cat s; builtin cd sub; done", true, false],
+    ["for i in 1 2; do cat s; cd ..; done", true, false],
+    ["for i in 1 2; do cat s; cd sub | true; done", true, false],
+    // A change in a condition, an `if`, a subshell or a substitution.
+    ["if true; then cd sub; fi; cat s", true, true],
+    ["if cd sub; then cat s; fi", true, true],
+    ["(cd sub; cat s)", true, true],
+    ["x=$(cd sub; cat s)", true, true],
+    // Code Orbit does not read: `find -execdir` runs in each match's folder, and the rest is handed on unread.
+    ["find . -name s -execdir cat s \\;", true, false],
+    ["find . -exec cat sub/s \\;", true, true],
+    ["find . -ok cat s \\;", true, false],
+    ["command bash -c 'cat sub/s'", true, true],
+    ["cd sub && command bash -c 'cat s'", true, true],
+    ["command -p sh -c 'cat sub/s'", true, true],
+    ["builtin eval 'cat sub/s'", true, true],
+    ["trap 'cat sub/s' EXIT", true, true],
+    ["eval 'cat sub/s'", true, true],
+    ["eval cd sub; cat s", true, false],
+    ["source x.sh; cat s", true, false],
+    [". x.sh; cat s", true, false],
+    ["bash <<< 'cat sub/s'", true, true],
+    ["echo 'cat sub/s' | bash", true, false],
+    ["cat <<'EOF' | sh\ncat sub/s\nEOF", true, true],
+    ["echo 'open(1)' | python3", true, false],
+    ["node <<< 'x'", true, false],
+    ["ls | xargs cat", true, false],
+    ["alias c=cd; cat s", true, false],
+    ["env -C sub cat s", true, false],
+    // Constructs the analysis does not walk (a function, `case`, a brace group, `select`) and a program named as it runs.
+    ["f() { cd sub; }; f; cat s", true, true],
+    ["case x in x) cd sub;; esac; cat s", true, true],
+    ["{ cd sub; cat s; }", true, true],
+    ["select x in a; do cd sub; done; cat s", true, true],
+    ['"$X" sub; cat s', true, false],
+    ['cat s; echo "$(cd sub; pwd)"', true, true],
+    // Each other member of the lists: a program named by a pattern, the rest of the code-running programs, a script
+    // nested deeper than Orbit reads.
+    ["./c* sub; cat s", true, false],
+    ["ls | parallel cat", true, false],
+    ["fc -s", true, false],
+    ["chroot sub cat s", true, false],
+    ["coproc cat s", true, false],
+    [`bash -c "sh -c 'bash -c \\"sh -c ls\\"'"`, true, false],
+    // Input the analysis cannot walk (an unknown variable), with each kind of piece that moves or runs unread code.
+    ['echo "$Y"; eval x', true, false],
+    ['echo "$Y"; bash x.sh', true, false],
+    ['echo "$Y"; python3 x.py', true, false],
+    ['echo "$Y"; . x.sh', true, false],
+    ['echo "$Y"; find . -exec cat s \\;', true, false],
+    ['echo "$Y"; X=1 cd sub; cat s', true, true],
+  ]
+  const placedRows: ReadonlyArray<readonly [string, boolean]> = [
+    ["cat s", false],
+    ["cat sub/s", true],
+    ["cd sub && cat s", true],
+    ["cd sub; cat s | wc -l", true],
+    ["cd sub || exit 1; cat s", true],
+    ["cd sub; for i in 1 2; do cat s; done", true],
+    ["for i in 1 2; do cat sub/s; done", true],
+    ["for i in 1 2; do bash -c 'cd sub; cat s'; done", true],
+    ["if test -f s; then cat sub/s; fi", true],
+    ["(cat sub/s)", true],
+    ["command -v bash && cat sub/s", true],
+    ["cd sub && bash -c 'cd ..; cat sub/s'", true],
+    ["find . -name s", false],
+    ["python3 x.py < s", false],
+    // Input the analysis cannot walk that changes no folder and runs nothing unread: each word is placed from the one
+    // folder it can run in.
+    ["for f in *; do wc -l $f; done", false],
+    ['echo "$Y"; cat sub/s', true],
+    // A substitution is a piece of its own, not a program named by a variable.
+    ["cat <<EOF\n$(printf hello)\nEOF", false],
+    ['echo "$Y"; find . -name s', false],
+  ]
+  for (const [command, unplaced, refused] of unplacedRows)
+    it.live(`cannot place a word in a construct whose order or folder it does not model: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false)
+        const shell = asked.filter(anyShell)
+        const denied = yield* run(command, subS)
+        expect([shell.length === 1 && shell[0]!.unplaced === true, Exit.isFailure(denied)]).toEqual([unplaced, refused])
+        // The request is the whole text and its fragments, with no "always".
+        expect(shell[0]?.save ?? []).toEqual([])
+        expect(shell[0]?.resources).toContain(command.trim())
+      }),
+    )
+  for (const [command, refused] of placedRows)
+    it.live(`places a word in straight-line code or a construct that keeps its folder: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false)
+        const unplaced = asked.filter(anyShell).some((input) => input.unplaced === true)
+        const denied = yield* run(command, subS)
+        expect([unplaced, Exit.isFailure(denied)]).toEqual([false, refused])
+      }),
+    )
+  // The same in PowerShell, through its own parse: a block may run after a later `Set-Location`, and a call on a block or
+  // a variable, Invoke-Expression, a script (by `.ps1` or by a path without a program's extension, dot-sourced or not),
+  // `cd..`, the .NET location calls and a process or job with a folder of its own run code Orbit does not read. The
+  // controls change no location, or change it with no block, or run a program by its path. Mutations: no block rule (the
+  // first three rows are placed); no path rule (`.\build` and `. .\env` are placed).
+  for (const [command, unplaced] of [
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location sub }", true],
+    ["1..2 | ForEach-Object { Get-Content s; Set-Location sub }", true],
+    ["Set-Location sub; Get-ChildItem | ForEach-Object { Get-Content s }", true],
+    ["Invoke-Expression 'Get-Content sub/s'", true],
+    ["& { Set-Location sub }; Get-Content s", true],
+    [". ./x.ps1; Get-Content s", true],
+    ["./x.ps1; Get-Content s", true],
+    // PowerShell finds `.\build` as `build.ps1`, whose `Set-Location` outlives it; a program by its path is the control.
+    [String.raw`.\build; Get-Content s`, true],
+    [String.raw`. .\env; Get-Content s`, true],
+    [String.raw`.\tool.exe; Get-Content s`, false],
+    ["cd..; Get-Content s", true],
+    ["$ExecutionContext.SessionState.Path.SetLocation('sub'); Get-Content s", true],
+    ["Start-Process cmd -ArgumentList '/c type s' -WorkingDirectory sub", true],
+    ["Start-Job { Get-Content s }", true],
+    ["Start-ThreadJob { Get-Content s }", true],
+    ["Invoke-Command { Get-Content s }", true],
+    ["Set-Alias g Set-Location; g sub; Get-Content s", true],
+    ["New-Alias g Set-Location; g sub; Get-Content s", true],
+    ["1..2 | ForEach-Object -Parallel { Get-Content s }", true],
+    ['cmd /c "cd sub & type s"', true],
+    ["Set-Location sub; Get-Content s", false],
+    ["Get-ChildItem | ForEach-Object { Get-Content sub/s }", false],
+    ["foreach ($i in 1,2) { Get-Content sub/s }", false],
+  ] as const)
+    real(`places PowerShell only where no block can run after a location change: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false, { shell: host!, real: true })
+        expect(asked.filter(anyShell).some((input) => input.unplaced === true)).toBe(unplaced)
+      }),
+    )
+  // PowerShell input Orbit cannot read (no parse host here): placed from where it starts only while no piece of it
+  // changes location or runs code Orbit does not read.
+  for (const [command, unplaced] of [
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location sub }", true],
+    ["Get-Content s; sl sub", true],
+    ["& $x; Get-Content s", true],
+    ["iex 'Get-Content s'", true],
+    ["$x = Set-Location sub; Get-Content s", true],
+    ["cd..; Get-Content s", true],
+    ["./x.ps1; Get-Content s", true],
+    ["$ExecutionContext.SessionState.Path.SetLocation('sub'); Get-Content s", true],
+    ["Get-Content sub/s", false],
+    ["$x = Get-Content s", false],
+  ] as const)
+    it.live(`places unread PowerShell only where nothing in it moves: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false, { shell: "pwsh" })
+        expect(asked.filter(anyShell).some((input) => input.unplaced === true)).toBe(unplaced)
+      }),
+    )
+
   // PowerShell input Orbit cannot read (no parse host here): `Pop-Location`, `Set-Location -` and `Set-Location +` lead
   // somewhere unknown, and so does `$PWD`, which is wherever an earlier change led.
   for (const command of [
@@ -2097,4 +2271,182 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
       })
     }),
   )
+})
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec after review round 5: a seeded grammar that mixes what Orbit
+// models (simple commands in sequence and in pipelines, loops, `if`s, subshells and substitutions that change no folder, a
+// literal `bash -c` script) with what it does not (a change inside a loop, an `if`, a subshell or a substitution, `eval`,
+// `trap`, a function, `case`, a brace group, `xargs`, `find -exec` and `-execdir`). A small evaluator runs each program
+// over a fake folder tree as bash would and lists every file `cat` opens. ShellGuard.prepare, the production gate, must
+// either mark the shell request unplaced or hand Permission a Read probe of every one of those files: never placed
+// wrongly. Mutations: `enclosed` never set, `UNREAD` without `eval` or `trap`, opaque input placed whatever it holds
+// (`unreadText` false): each makes this row fail with the first program that is placed wrongly.
+describe("ShellGuard.prepare: a generated program is placed rightly or not at all", () => {
+  type Shape = "loop" | "if" | "subshell" | "substitution" | "nest" | "function" | "case" | "brace" | "pipe"
+  type Node =
+    | { kind: "cd"; target: string }
+    | { kind: "cat"; word: string }
+    | { kind: "wrap"; shape: Shape; body: Node[] }
+    | { kind: "text"; shape: "eval" | "trap" | "xargs" | "find" | "execdir"; inner: Node }
+  const TARGETS = ["a", "b", ".."]
+  const WORDS = ["s", "a/s", "../s"]
+  const SHAPES: Shape[] = ["loop", "if", "subshell", "substitution", "nest", "function", "case", "brace", "pipe"]
+
+  // mulberry32: the same 2,000 programs on every run.
+  const random = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    const mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    const more = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+    return ((more ^ (more >>> 14)) >>> 0) / 4294967296
+  }
+  const generate = (next: () => number) => {
+    const pick = <A,>(list: readonly A[]) => list[Math.floor(next() * list.length)]!
+    const simple = (): Node => (next() < 0.4 ? { kind: "cd", target: pick(TARGETS) } : { kind: "cat", word: pick(WORDS) })
+    const body = (depth: number): Node[] =>
+      Array.from({ length: 1 + Math.floor(next() * 2) }, (): Node =>
+        depth < 1 && next() < 0.3
+          ? { kind: "wrap", shape: pick(["loop", "if", "subshell"] as const), body: body(depth + 1) }
+          : simple(),
+      )
+    const statement = (): Node => {
+      const roll = next()
+      if (roll < 0.45) return simple()
+      if (roll < 0.85) return { kind: "wrap", shape: pick(SHAPES), body: body(0) }
+      return { kind: "text", shape: pick(["eval", "trap", "xargs", "find", "execdir"] as const), inner: simple() }
+    }
+    return Array.from({ length: 1 + Math.floor(next() * 3) }, statement)
+  }
+
+  const render = (nodes: Node[]): string => nodes.map(one).join("; ")
+  const word = (node: Node) => (node.kind === "cat" ? node.word : "s")
+  const one = (node: Node): string => {
+    if (node.kind === "cd") return `cd ${node.target}`
+    if (node.kind === "cat") return `cat ${node.word}`
+    if (node.kind === "text") {
+      if (node.shape === "eval") return `eval '${one(node.inner)}'`
+      if (node.shape === "trap") return `trap '${one(node.inner)}' EXIT`
+      if (node.shape === "xargs") return `echo ${word(node.inner)} | xargs cat`
+      if (node.shape === "find") return `find . -maxdepth 0 -exec cat ${word(node.inner)} \\;`
+      return `find . -maxdepth 0 -execdir cat ${word(node.inner)} \\;`
+    }
+    const inner = render(node.body)
+    if (node.shape === "loop") return `for i in 1 2; do ${inner}; done`
+    if (node.shape === "if") return `if true; then ${inner}; fi`
+    if (node.shape === "subshell") return `(${inner})`
+    if (node.shape === "substitution") return `x=$(${inner})`
+    if (node.shape === "nest") return `bash -c '${inner}'`
+    if (node.shape === "function") return `f() { ${inner}; }; f`
+    if (node.shape === "case") return `case x in x) ${inner};; esac`
+    if (node.shape === "brace") return `{ ${inner}; }`
+    return `${node.body.map(one).join(" | ")} | cat`
+  }
+
+  // Runs a program as bash would: `cd` moves only into a folder of the tree (or out of it), a subshell, a substitution, a
+  // nested shell and each element of a pipeline keep their changes to themselves, a trap runs at the end, and `find .
+  // -maxdepth 0` runs its command, `-execdir` included, in the folder it starts in.
+  const evaluate = (nodes: Node[], root: string) => {
+    const opened: string[] = []
+    const traps: Node[] = []
+    const run = (list: Node[], cwd: string): string =>
+      list.reduce((folder, node) => {
+        if (node.kind === "cd") {
+          const target = path.resolve(folder, node.target)
+          return existsSync(target) ? target : folder
+        }
+        if (node.kind === "cat") {
+          opened.push(path.resolve(folder, node.word))
+          return folder
+        }
+        if (node.kind === "text") {
+          if (node.shape === "trap") traps.push(node.inner)
+          if (node.shape === "eval") return run([node.inner], folder)
+          if (node.shape !== "trap") run([{ kind: "cat", word: word(node.inner) }], folder)
+          return folder
+        }
+        if (node.shape === "loop") return run(node.body, run(node.body, folder))
+        if (node.shape === "pipe") {
+          node.body.forEach((item) => run([item], folder))
+          return folder
+        }
+        if (node.shape === "subshell" || node.shape === "substitution" || node.shape === "nest") {
+          run(node.body, folder)
+          return folder
+        }
+        return run(node.body, folder)
+      }, cwd)
+    run(traps, run(nodes, root))
+    return opened
+  }
+
+  // 2,000 programs in four rows of 500, each from its own seed, so a row stays well inside its limit: a program takes
+  // about 80 ms on a loaded Windows machine, its folder changes multiplying the places each word is resolved at.
+  for (const part of [1, 2, 3, 4])
+    it.live(`programs ${part * 500 - 499} to ${part * 500} of 2,000`, () =>
+      Effect.gen(function* () {
+        const { project } = yield* layout
+        const folders = ["a", "b"].flatMap((first) => [
+          first,
+          ...["a", "b"].flatMap((second) => [
+            path.join(first, second),
+            ...["a", "b"].map((third) => path.join(first, second, third)),
+          ]),
+        ])
+        yield* Effect.promise(() =>
+          Promise.all(folders.map((folder) => fs.mkdir(path.join(project, folder), { recursive: true }))),
+        )
+        const same = (left: string, right: string) =>
+          win ? slash(left).toLowerCase() === slash(right).toLowerCase() : left === right
+        const next = random(20261212 + part)
+        const seen = { placed: 0, unplaced: 0 }
+        const wrong: string[] = []
+        yield* Effect.gen(function* () {
+          const access = yield* FileAccess.Service
+          const cwd = yield* access.resolve({ path: project, kind: "directory" })
+          for (let index = 0; index < 500; index++) {
+            const program = generate(next)
+            const command = render(program)
+            const prepared = yield* ShellGuard.prepare({
+              command,
+              shell: "bash",
+              cwd,
+              // No program is looked up on the machine's PATH, which on Windows costs tens of milliseconds a word.
+              env: { PATH: path.join(project, "bin") },
+              portable: true,
+              base: { sessionID },
+            })
+            if (prepared.shell?.unplaced === true) {
+              seen.unplaced++
+              continue
+            }
+            seen.placed++
+            // A Read probe names a place in the project relative to it.
+            const probed = prepared.requests
+              .filter((input) => input.action === "Read")
+              .flatMap((input) => input.resources.map((resource) => path.resolve(project, resource)))
+            const missed = evaluate(program, project).filter((file) => !probed.some((place) => same(place, file)))
+            if (missed.length > 0) wrong.push(`${command} -> ${missed.map(slash).join(", ")}`)
+          }
+        }).pipe(
+          Effect.provide(
+            AppNodeBuilder.build(
+              LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+              [
+                Location.node.replace(
+                  Layer.succeed(
+                    Location.Service,
+                    Location.Service.of(location({ directory: AbsolutePath.make(project) })),
+                  ),
+                ),
+                Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+                PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost)),
+              ],
+            ),
+          ),
+        )
+        expect(wrong.slice(0, 5)).toEqual([])
+        // Neither half is empty, so the row says something about both.
+        expect(seen.placed).toBeGreaterThan(100)
+        expect(seen.unplaced).toBeGreaterThan(100)
+      }),
+    )
 })

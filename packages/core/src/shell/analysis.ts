@@ -111,6 +111,11 @@ export type Command = {
   readOnly: boolean
   /** The command sits under `!`, which inverts its status. */
   negated?: true
+  /**
+   * Bash: the command runs inside a loop, a condition, an `if`, a subshell or a substitution, where the order of the
+   * folder changes it makes is not the order of the text, so `ShellGuard` cannot place what follows such a change.
+   */
+  enclosed?: true
 }
 
 export type Features = {
@@ -424,16 +429,16 @@ class BashWalk {
         return this.redirected(node, scope, origin)
       case "subshell":
         this.feature.subshell = true
-        this.sequence(kids(node), new Map(scope), "subshell")
+        this.inside(() => this.sequence(kids(node), new Map(scope), "subshell"))
         return {}
       case "for_statement":
-        return this.loop(node, scope)
+        return this.inside(() => this.loop(node, scope))
       case "if_statement":
         this.feature.conditional = true
-        this.branches(kids(node), scope)
+        this.inside(() => this.branches(kids(node), scope))
         return {}
       case "while_statement":
-        return this.until(node, scope)
+        return this.inside(() => this.until(node, scope))
       case "declaration_command":
         return one(this.declaration(node, scope, origin))
       case "unset_command":
@@ -447,6 +452,17 @@ class BashWalk {
       default:
         return fail(`node:${node.type}`)
     }
+  }
+
+  // How many loops, conditions, `if`s, subshells and substitutions enclose the node being walked. A walk that fails is
+  // dropped whole (the input is opaque), so the count needs no restoring then.
+  enclosing = 0
+
+  inside<A>(walk: () => A) {
+    this.enclosing++
+    const walked = walk()
+    this.enclosing--
+    return walked
   }
 
   sequence(nodes: Node[], scope: Scope, origin: Command["origin"]) {
@@ -638,6 +654,7 @@ class BashWalk {
       application: false,
       origin,
       readOnly: false,
+      ...(this.enclosing > 0 ? { enclosed: true as const } : {}),
     }
     if (rebuilt) this.rebuilt.add(command)
     this.commands.push(command)
@@ -842,7 +859,7 @@ class BashWalk {
 
   substitution(node: Node, scope: Scope) {
     this.feature.substitution = true
-    this.sequence(kids(node), new Map(scope), "substitution")
+    this.inside(() => this.sequence(kids(node), new Map(scope), "substitution"))
   }
 
   // A `$name` with the shell's own rules for words and splitting. `mode` bare: an unquoted word.

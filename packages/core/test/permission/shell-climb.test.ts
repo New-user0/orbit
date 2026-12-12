@@ -27,8 +27,9 @@ import { rule, runner, slashed, type Runner } from "../lib/permission-runner"
 // logical `cd`, `cd` into the link and PowerShell rows, and the Git Bash `cat olnk/../secret.txt` row, ran.
 
 const it = testEffect(Layer.empty)
-// Each table starts a server and runs a shell for every row: the slowest took 23.35 s on Windows.
-setDefaultTimeout(stallLimit(23.35))
+// Each table starts a server and runs a shell for every row: the slowest, the bash folder-change table, took 46.97 s on a
+// loaded Windows machine (12 Dec, with the round-5 rows).
+setDefaultTimeout(stallLimit(46.97))
 
 const windows = process.platform === "win32"
 // The PowerShell host the shell tool starts: Windows PowerShell on Windows, pwsh elsewhere where it is installed.
@@ -97,6 +98,25 @@ const FOLDER_BASH: ReadonlyArray<Row> = [
   // Its words are still placed from every folder it may be in, so the deny meets them before anything asks.
   { command: 'bash -c "$(echo cat plain/s.txt)"', opens: "repo/plain/s.txt", expect: ["asked", "refused"] },
   { command: 'bash -c "$S"', opens: "repo/s.txt", expect: ["asked", "asked"] },
+  // The reviewer's round-5 commands (the coordinator's decision of 12 Dec after review round 5: only straight-line code
+  // is placed, and everything else asks, with nothing but a deny deciding it). A word before a folder change in a loop
+  // body runs from the new folder on the next pass; `-execdir` runs in each match's folder; `command bash -c`, `trap`,
+  // `eval` and a script on standard input hand code on unread. Where Orbit still places a word of that code (from where
+  // the code starts), the deny meets it; elsewhere the command asks. Mutations: `enclosed` never set (the loop rows run
+  // under both rule sets); `UNREAD` without `eval` and `trap` (those rows run under the agent's own rules); `runs` not
+  // looking through `command` (the `command bash -c` rows run under the agent's own rules).
+  { command: "for i in 1 2; do cat s.txt; cd plain; done", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  { command: "for i in 1 2; do bash -c 'cat s.txt'; cd plain; done", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  { command: "find . -name s.txt -execdir cat s.txt \\;", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  { command: "command bash -c 'cat plain/s.txt'", opens: "repo/plain/s.txt", expect: ["asked", "refused"] },
+  { command: "cd plain && command bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["asked", "refused"] },
+  { command: "trap 'cat plain/s.txt' EXIT", opens: "repo/plain/s.txt", expect: ["asked", "refused"] },
+  { command: "eval 'cat plain/s.txt'", opens: "repo/plain/s.txt", expect: ["asked", "refused"] },
+  { command: "bash <<< 'cat plain/s.txt'", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  { command: "echo 'cat plain/s.txt' | bash", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  // The straight-line controls: a loop that changes no folder runs every word from where it starts, and is placed.
+  { command: "cd plain; for i in 1 2; do cat s.txt; done", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
+  { command: "for i in 1 2; do cat s.txt; done", opens: "repo/s.txt", expect: ["ran", "ran"] },
 ]
 
 const FOLDER_POWERSHELL = (host: string): ReadonlyArray<Row> => [
@@ -104,6 +124,19 @@ const FOLDER_POWERSHELL = (host: string): ReadonlyArray<Row> => [
   { command: `Set-Location plain; ${host} -Command 'Get-Content s.txt'`, opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
   { command: "Set-Location plain; bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
   { command: "Set-Location (Join-Path . plain); Get-Content s.txt", opens: "repo/plain/s.txt", expect: ["asked", "asked"] },
+  // The reviewer's round-5 loops: a block may run after a location change, so input with both asks. The control changes
+  // location with no block.
+  {
+    command: "foreach ($i in 1,2) { Get-Content s.txt; Set-Location plain }",
+    opens: "repo/plain/s.txt",
+    expect: ["asked", "asked"],
+  },
+  {
+    command: "1..2 | ForEach-Object { Get-Content s.txt; Set-Location plain }",
+    opens: "repo/plain/s.txt",
+    expect: ["asked", "asked"],
+  },
+  { command: "Set-Location plain; Get-Content s.txt", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
 ]
 
 const fixture = (shell: string) =>

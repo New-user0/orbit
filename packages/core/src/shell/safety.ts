@@ -58,6 +58,7 @@ export type Reason =
   | "internal-write"
   | "archive"
   | "unresolved-path"
+  | "unplaced"
   | "unvalidatable"
   | "glob-write"
   | "multiple-cd"
@@ -131,6 +132,7 @@ const MESSAGES: Record<Reason, string> = {
   "git-dir": "This command names a git directory on the command line, and that directory's hooks could run.",
   "internal-write": "This command creates git's own files (HEAD, objects, refs or hooks) and then runs git, which could run a planted hook.",
   "unresolved-path": `${COMPLEX}: a file it writes or removes is a network share, a device, a data stream, or a name that could not be resolved.`,
+  unplaced: `${COMPLEX}: it changes folder inside a loop, a condition, a subshell or a script block, or runs code it hands on unread (eval, source, trap, xargs, find -exec, a shell fed from input), so the folder its paths are opened from cannot be told.`,
   unvalidatable: `${COMPLEX}: it takes options or input that hide which files it touches.`,
   "glob-write": `${COMPLEX}: it writes or removes through a wildcard, so the files it reaches are not known.`,
   "multiple-cd": "This command changes folder more than once, so its relative paths cannot be placed.",

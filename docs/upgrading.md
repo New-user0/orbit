@@ -4520,6 +4520,35 @@ read that changes folder itself (`cmd /c "cd x & type y"`). Before, such a comma
 names a file the command still checks refuses it first; an `external_directory` allow of that root, or of every folder,
 lifts the question.
 
+Orbit now places the words of a shell command only in code it models: straight-line code (commands joined by `;`,
+`&&`, `||`, `|` and `&`, whose folder changes it follows in order), a literal script handed to a shell (`bash -c '...'`),
+and a loop, `if`, subshell, substitution or PowerShell block that changes no folder. A command it cannot place asks each
+time, with no "always" option, and no allow rule, saved approval, plugin hook, managed allow or permission mode lifts
+that question (bypass included; don't-ask refuses it). A deny written for the whole text, for one of its fragments, or a
+Read or Edit deny of a file Orbit still places, refuses it first. Such commands are:
+
+- a folder change inside a loop, a condition, an `if`, a subshell or a substitution (`for i in 1 2; do cat a; cd b;
+  done`, where `cat a` runs from `b` on the second pass, `(cd b && make)`, `if cd b; then ...`);
+- PowerShell input that changes location and also has a script block, loop or function, which may run after the change
+  (`foreach ($i in 1,2) { Get-Content a; Set-Location b }`), and `cd..`, `cd\`, the `$ExecutionContext` location calls;
+- code a command hands on that Orbit does not read: `eval`, `trap`, `source` and `.`, `xargs`, `find -exec`, `-execdir`,
+  `-ok` and `-okdir`, `command bash -c` and `builtin eval`, a shell or an interpreter that reads its script from a pipe,
+  a here-string or a here-document (`echo ... | bash`, `node <<< ...`), a program named by a variable, a wrapper whose
+  options Orbit cannot read (`env -C dir`), `alias`, and in PowerShell dot-sourcing, Invoke-Expression, Invoke-Command,
+  Start-Process, Start-Job, a `.ps1` script, `ForEach-Object -Parallel` and a call whose target is not a name;
+- a folder change whose target cannot be told (`cd "$X"`, `popd`, `Pop-Location`), as above;
+- input the analysis cannot walk (a function, `case`, a brace group, an unknown variable) that holds any folder change or
+  any of that code. Such input that holds neither is placed from the folder it starts in, as before.
+
+Before, Orbit followed some of these in the order of the text, and a word that ran from another folder on a later pass or
+after a deferred change was checked in the wrong place, so a Read deny of the file it opened did not stop it.
+
+**Affects:** anyone whose agent runs such commands under a broad allow (the default `* *` allow included), in bypass,
+or with a saved approval: they now ask each time.
+
+**What to do:** Approve them as they come, or ask the agent for straight-line commands (`cd b && make` instead of
+`(cd b && make)`).
+
 PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
 place the shell does not open: the stricter answer is kept.
 
