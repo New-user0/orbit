@@ -6,6 +6,7 @@ import { Git } from "../src/git"
 import { which } from "@orbit/util/which"
 import { shortName } from "../../core/test/fixture/short-name"
 import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-git-"))
 
@@ -98,7 +99,7 @@ test("worktrees of parallel nodes are added one at a time", async () => {
   expect((await Bun.file(log).text()).split(/\r?\n/).filter(Boolean)).toEqual(Array(4).fill(["start", "end"]).flat())
   expect(places.map((place) => place.branch).sort()).toEqual(["a", "b", "c", "d"].map((node) => `orbit/${run}/${node}`))
   for (const place of places) expect(await fs.stat(place.directory)).toBeTruthy()
-}, 15_000)
+}, FLOW_STALL_LIMIT)
 
 // Git lists a worktree under the long name of each folder, in the case it has on disk, and the caller may spell the
 // repository otherwise: a drive or folder name in other case, or the 8.3 short name of a folder (GitHub's Windows runner
@@ -338,13 +339,121 @@ test("a merge that would overwrite untracked files reports them and changes noth
 // Review of #118: the run store is found by two lookups, and in a folder with a stray empty `.git` directory they must
 // name the same folder, or `orb flow run` writes one store and `orb flow ls` reads another. The server names the
 // repository above as the project of such a folder, which is where `root` may look.
-test("holder passes over a .git directory with no HEAD, as root does", async () => {
+test("holder passes over a .git directory with no HEAD, as git does", async () => {
   const directory = await repository("stray")
   const inner = path.join(directory, "sub")
   await fs.mkdir(path.join(inner, ".git"), { recursive: true })
 
   expect(Git.holder(inner, directory)).toBe(await fs.realpath(directory))
   expect(await Git.root(inner, { directory, canonical: directory })).toEqual({ root: await fs.realpath(directory) })
+})
+
+// clients-ux-52 T9 (FU-M4-326, class 3): the read commands (`orb flow ls`, `show`, `cost`, `trace`, `watch`, `approve`)
+// open the run store through `openStore`, found from the files with core's `GitLayout` rules, and a trusted run writes it
+// where git says the repository is (`Git.root`). For every `.git` in `sub` that git passes over, git uses the repository
+// above, so a reader must open the store the run wrote there. Each row runs a trusted run in `sub` and reads its run back
+// through `openStore`. Mutation: the lookup taking the nearest `.git` that has a `HEAD` file again (the byte order mark,
+// the `HEAD` that names no ref and the missing `objects` rows then open `sub/.orbit` and do not see the run).
+const passedOver: ReadonlyArray<readonly [string, (git: string) => Promise<void>]> = [
+  [
+    "a HEAD that starts with a byte order mark",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "﻿ref: refs/heads/main\n")
+    },
+  ],
+  [
+    "a HEAD that names no ref",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "not a ref\n")
+    },
+  ],
+  [
+    "a HEAD that is a folder",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await fs.mkdir(path.join(git, "HEAD"), { recursive: true })
+    },
+  ],
+  [
+    "no objects folder",
+    async (git) => {
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "ref: refs/heads/main\n")
+    },
+  ],
+  // A folder that cannot be searched stops git only outside Windows, and not for root, who may search any folder.
+  ...(process.platform === "win32" || process.getuid?.() === 0
+    ? []
+    : [
+        [
+          "an objects folder that cannot be searched",
+          async (git: string) => {
+            await fs.mkdir(path.join(git, "objects"), { recursive: true })
+            await fs.mkdir(path.join(git, "refs"), { recursive: true })
+            await Bun.write(path.join(git, "HEAD"), "ref: refs/heads/main\n")
+            await fs.chmod(path.join(git, "objects"), 0o000)
+          },
+        ] as const,
+      ]),
+]
+
+test.each(passedOver)("each read command opens the store a trusted run writes, past %s", async (shape, make) => {
+  const directory = await repository(`passed-${shape.replace(/\W+/g, "-")}`)
+  const inner = path.join(directory, "sub")
+  await make(path.join(inner, ".git"))
+  try {
+    const project = { directory, canonical: directory }
+    // Git itself uses the repository above for this shape.
+    expect(await Git.root(inner, project)).toEqual({ root: await fs.realpath(directory) })
+    const { openStore, run } = await import("../src/runner")
+    const result = await run({
+      workflow: { name: "passed-over", run: async () => "done" },
+      file: path.join(inner, "w.ts"),
+      directory: inner,
+      trusted: true,
+      project,
+    })
+    expect(result.status).toBe("succeeded")
+
+    const store = await openStore(inner, directory)
+    expect(store.runs().map((item) => item.id)).toContain(result.id)
+    store.close()
+    expect(await Bun.file(path.join(inner, ".orbit", "runs.db")).exists()).toBe(false)
+  } finally {
+    await fs.chmod(path.join(inner, ".git", "objects"), 0o755).catch(() => undefined)
+  }
+})
+
+// The control: a `.git` in `sub` that git takes (a repository of its own) is where both the run and the readers keep the
+// store.
+test("each read command opens the store a trusted run writes in a repository of its own (control)", async () => {
+  const directory = await repository("passed-control")
+  const inner = path.join(directory, "sub")
+  await fs.mkdir(inner, { recursive: true })
+  await Bun.write(path.join(inner, "own.txt"), "own\n")
+  await Git.git(inner, ["init", "-q", "-b", "main"])
+  await Git.git(inner, ["add", "-A"])
+  await Git.git(inner, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"])
+  const project = { directory, canonical: directory }
+  const { openStore, run } = await import("../src/runner")
+  const result = await run({
+    workflow: { name: "own", run: async () => "done" },
+    file: path.join(inner, "w.ts"),
+    directory: inner,
+    trusted: true,
+    project,
+  })
+  expect(result.status).toBe("succeeded")
+
+  const store = await openStore(inner, directory)
+  expect(store.runs().map((item) => item.id)).toContain(result.id)
+  store.close()
+  expect(await Bun.file(path.join(inner, ".orbit", "runs.db")).exists()).toBe(true)
 })
 
 // Class 3 and 4: the store lookup goes no higher than the folder whose trust was decided, and climbs the folders the

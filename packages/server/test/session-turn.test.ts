@@ -9,8 +9,9 @@ import { Effect, Layer } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 it.live("takes turn options on a prompt and returns them, with the delivery, on the user message", () =>
   Effect.gen(function* () {

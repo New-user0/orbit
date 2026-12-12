@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-23 part 2: `orb run "/cost"` prints the whole session's cost block and sends nothing to the model. The
 // route reads database rows only (class 12), and each failure is one line and exit 1 (classes 7 and 13). A real private
@@ -102,7 +103,7 @@ test('orb run "/cost" prints the block and sends nothing to the model; --format 
   expect(result.code).toBe(0)
   expect(JSON.parse(result.stdout.trim())).toMatchObject({ type: "result", is_error: false })
   expect(chats).toEqual([])
-}, 300_000)
+}, stallLimit(26.89))
 
 // PL2, classes 7 and 13: an unknown session ends the run with its message; a server from before the route, and a
 // session the server does not know, each end the read with one line.
@@ -142,7 +143,7 @@ test("an unknown session and an old server exit 1 with the message", async () =>
   } finally {
     await stub.stop(true)
   }
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // The print mode answers `/cost` too: the same block as text, and one result line whose result is the block with --output-format json.
 test('orb -p "/cost" prints the block, and --output-format json one result line', async () => {
@@ -159,7 +160,7 @@ test('orb -p "/cost" prints the block, and --output-format json one result line'
   expect(result).toMatchObject({ type: "result", is_error: false })
   expect(result.result).toContain("Spent:")
   expect(chats).toEqual([])
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // The block takes no file, so --file is a usage error and nothing reaches the model.
 test("/cost with --file is refused", async () => {
@@ -171,7 +172,7 @@ test("/cost with --file is refused", async () => {
     expect(result.stdout).not.toContain("Spent:")
   }
   expect(chats).toEqual([])
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 async function orb(args: string[], env: Record<string, string | undefined> = {}) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
@@ -181,11 +182,11 @@ async function orb(args: string[], env: Record<string, string | undefined> = {})
     stdout: "pipe",
     stderr: "pipe",
   })
-  return finished(child, `orb ${args.join(" ")}`, 120_000)
+  return finished(child, `orb ${args.join(" ")}`, CLI_STALL_LIMIT - 10_000)
 }
 
 const spawned = (command: string[], cwd: string) =>
-  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), 60_000)
+  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), CLI_STALL_LIMIT - 10_000)
 
 // Waits for a child for `limit` milliseconds at most, and names the command and what it printed when it does not end.
 async function finished(child: Bun.Subprocess<"ignore", "pipe", "pipe">, command: string, limit: number) {

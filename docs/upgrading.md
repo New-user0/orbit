@@ -3016,6 +3016,142 @@ off the notices that say Orbit needs your review or has finished.
 **What to do:** Nothing. If you turned `orbit.notifications` off in a workspace's settings, turn it off in your user
 settings instead.
 
+### VS Code keeps a run going through a dropped connection, and draws a retried reply once
+
+When the connection to the Orbit service dropped, the VS Code chat used to stop its spinner as if the run had ended, and
+with notifications on it said "Orbit finished" while the run was still going. Now a dropped connection is a line in the
+Orbit output channel ("lost the connection to the server; reconnecting") and a line in the chat ("Lost the connection to
+Orbit. Reconnecting…") until the chat is connected again. The chat stays busy, and once it is connected again it asks
+the service whether the session still runs and updates the spinner from the answer. When that read fails, or answers
+with something that is not a list of running sessions, the output channel gets one line and the spinner stays as it was.
+Only the event that ends a run says "Orbit finished", so a run that ended while the chat was disconnected stops the
+spinner without that notice.
+
+A reply that stopped at the output limit and was asked again with a larger allowance used to show twice: the cut-off draft
+and then the whole reply. The chat now takes the whole draft away when the service's output-escalation notice says the
+new answer replaces it, live and when you open the session again: its text, its reasoning and its tool cards, such as a
+failed card for a tool call whose input the limit cut off. `orb acp` leaves the draft out when a client loads the
+session; while the reply is being written, a client still sees the streamed draft, because text sent over ACP cannot be
+taken back. A `replaces` in the metadata of any other message, such as one added through the synthetic message route or
+by a plugin, hides nothing.
+
+A reply whose stream was cut off and that the service continued in a new message used to show as two pieces of text. The
+chat now draws it as one reply, live and when you open the session again, also when you open it while the service
+is still continuing the reply, and also when that continuation was itself cut off at the output limit and asked again.
+Only a reply whose step failed is continued this way: a message added after a reply that ended starts a new piece of
+text.
+
+When you open a session that is still running, the chat used to draw what the service sent while it loaded the history
+and then draw the history over it. A reply could show as two pieces, a fragment of it could stay behind, and a draft that
+the service replaced meanwhile could stay on screen. Now the chat holds what arrives during the load, draws the history,
+and then draws what it held, leaving out what the history already shows. The chat ends up as it would be if you opened
+the session again: the same replies, notices and thoughts, with the seconds a thought took counted from when it began,
+also when the end of the thought reaches the chat only after the history. A session you leave while it loads draws
+nothing.
+
+Permission questions and forms do not wait for the history. The chat draws them as they arrive, for the session and for
+its subagents, also while the history loads and after it failed to load. It also reads the questions still waiting for
+an answer from the service after every load, whether it succeeded or failed, and after the connection comes back, so a
+question asked before you opened the session, or while the chat was disconnected, shows too. A form is asked once.
+
+Loading the history now has the chat's read time limit (two seconds a request). A history that fails to load, or does
+not come in time, leaves the session unloaded: the mode button shows "Mode not read ↻", which loads it again, and the
+composer says that nothing can be sent until then. A message sent all the same is not sent; the chat shows it in a note
+to send again. What the service sends meanwhile is kept, up to 1,000 events, and drawn on top of the history once it
+loads.
+
+**Affects:** VS Code users, and ACP clients that load a session.
+
+**What to do:** Nothing.
+
+### Session titles, VS Code notices and the VS Code chat write out control characters
+
+Every session title is now stored on one line, with control and format characters written out as text (`\x1b`,
+`\u{202e}`), the way `plain` writes them, whoever names the session: a title given through the API's create and update
+routes (and so `orb run --title`, the SDK and ACP), the title model or a plugin's `session.title` hook, the
+`session_rename` tool, the child sessions that an Agent call, a workflow agent or a subagent command starts, an imported
+session, and a plugin that creates or renames a session. The migration of an older database stores the titles it copies
+the same way. Before, each was stored as it came, so an escape sequence or a right-to-left override reached every client
+and the session list. Titles already in the database are not changed.
+
+The VS Code extension writes the same characters out in every piece of text it hands VS Code or the chat: a session's
+title (in the tab, the side bar and the history list), the model's text and thinking, a tool's output and error, the
+line that says what a tool did, the diff a clicked-open tool shows, a workflow's agents, the agent map, the to-do list,
+the chat's notes and setup lines, notifications and dialogs (the trust question and the restore question included),
+the status bar's model name and tooltips, the Runs view's items, notices and input boxes, review tab titles, the output
+channel, and the forms it asks with VS Code's own pickers and input boxes (the question tool's questions, a plan to
+approve, an MCP server's request for input). Text that has lines, such as a dialog's detail, a plan opened beside the
+chat or a log line, keeps them, including a CRLF that arrives split across two pieces of a stream. A form field's
+description stays in the picker when it fits there on one line of 200 characters, written out; one that does not opens
+beside the chat with its lines, however short it is with them. The answer a form sends back is unchanged. A notification also puts a backslash before every `[`, `]`, `(`, `)` and backtick, so it can
+no longer show a link or a command link. Ask, Explain and Fix write the file's name and a diagnostic's message and
+source out in the prompt.
+
+**Affects:** VS Code users, and anyone who names sessions or reads stored session titles through the API, the CLI or
+the terminal UI.
+
+**What to do:** Nothing. A control character in those places now shows as its code, and a bracket, parenthesis or
+backtick in a notification shows with a backslash before it. A title given with spaces at either end is stored without
+them.
+
+### The VS Code chat sends the problems after the reminder, not inside it
+
+With the problems chip on, the hidden message the VS Code chat sends used to put the file's name and the problem rows
+inside the `<system-reminder>` envelope, the block the base prompt calls Orbit's own. Now the envelope holds only the
+extension's sentence and the number of problems, and the file's name and the rows follow it in a block labelled
+`Problems in <file>`. A diagnostic that quotes the repository's code is now plainly data to the model. The rows, their
+order, their 4,000-character limit and their escaping are unchanged. This is a deliberate departure from the
+reference, which puts diagnostics in its reminder.
+
+**Affects:** VS Code users who send problems with a message.
+
+**What to do:** Nothing.
+
+### `orb flow` and `orb eval` say in one line why a file on a network share is refused
+
+A workflow or suite file on a network share (`\\host\share\...`, `\\?\UNC\host\share\...`, or a link to either) is still
+refused before it is opened, because even checking that it is there connects to the share. The refusal is now one plain
+line on stderr, with no colour, that says so and tells you to copy the file to a local folder and run it from there.
+Under `orb eval --format json` the same line is on stderr, and the error is also one JSON line on stdout,
+`{"type":"error","error":{"type":"share","path":...,"message":...}}`. A workflow file that `orb flow replay --file`
+names, and the one that a run in the folder's run store names, which `orb flow resume` and `orb flow replay` read, is
+refused the same way. A run store (`.orbit/runs.db`, or its `-wal`, `-shm` or `-journal` file) that leads to a share is
+refused the same way by every command that opens it: `orb flow run`, `flow resume`, `flow replay`, `flow ls`,
+`flow show`, `flow cost`, `flow trace`, `flow watch`, `flow approve`, `flow clean` and `orb eval`, with that JSON line as
+well under `--format json` for `orb flow ls`, `flow show`, `flow cost` and `orb eval`. The exit status is 1. Before,
+each of these printed the error with a stack trace, `orb eval --format json` printed no JSON for it, and the message for
+a workflow or a suite did not say what to do.
+
+The VS Code Runs view shows that line when it cannot list or read the runs, approve a gate or clean up, and the terminal
+UI's Orbit Flow runs dialogs close with it in an error toast, as they do for a run store that cannot be opened at all.
+
+**Affects:** people who keep workflows, suites or a run store on a network share, and programs that read the JSON
+output of `orb eval` or `orb flow ls`, `flow show` or `flow cost`.
+
+**What to do:** Copy the workflow or suite to a local folder and run it from there.
+
+### A workflow step's text does not raise the reasoning effort
+
+`orb flow run`, `orb flow resume` and `orb eval` now send the prompt of each node as an agent's prompt, as the workflow
+tool already sends its own, so a keyword in it that raises the reasoning effort when a person types it in a session no
+longer does. Before, a step whose text held such a keyword ran with the raised effort.
+
+**Affects:** workflows whose step text relied on the keyword.
+
+**What to do:** Nothing, unless a workflow relied on it; such a node can name a model that reasons more in its `model`.
+
+### A workflow's `retry.retryOn` waits for its folder to be trusted
+
+`orb flow run` and `orb flow resume` now count the `retry.retryOn` of an agent or verify node among the fields that
+decide what a run spends, because it chooses which failures spend another attempt. A YAML workflow in an untrusted
+folder that sets it stops with the usual untrusted-folder message, which lists the field as written, before anything
+runs, even in a folder that holds nothing back. Before, such a file ran without a grant. `--trust`, or trusting the
+folder, runs it as before.
+
+**Affects:** workflows in untrusted folders that set `retry.retryOn`.
+
+**What to do:** Run the workflow with `--trust`, or trust the folder with `orb trust`.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -4303,20 +4439,23 @@ change the rule to `allow` for the commands the script needs. Otherwise nothing.
 
 ### Flow and eval `auto` nodes run in the bypass mode, and the run approves no ask
 
-A node of `orb flow run`, `orb flow resume` or `orb eval` whose permissions are `auto` (an agent or verify node, a team
-member, or a node that takes the run's default from `--auto`) now has its session created in the bypass permission mode,
+A node of `orb flow run`, `orb flow resume` or `orb eval` whose permissions are `auto` in a run with `--auto` (an agent
+or verify node or a team member that sets `auto`, or a node that takes the run's default from `--auto`) now has its
+session created in the bypass permission mode,
 with bypass available to it. Before, the session was created in the default mode and the run answered each of its asks
 with "once". The run now answers no ask with an approval: an ask that bypass keeps, such as one an ask rule of yours asks,
 is rejected with feedback that tells the agent so. A judge of a verify node is never created in bypass, and neither is a
-node whose permissions resolve to `reject` (its own, or the run's without `--auto`).
+node whose own permissions are `reject`, nor any node of a run without `--auto` (see "A workflow file cannot start a
+node in bypass without `--auto`" below).
 
 When the server's settings or its organization's policy turn bypass off, the node's session is created again in the mode
 it would have had without the request, and each of its asks is rejected with feedback that names that policy. The
 managed notice is now printed on stderr by the run of `orb flow run`, `orb flow resume` or `orb eval`, once, the first
 time a node is created without bypass that way, where before it was printed before the run whenever `--auto` was passed
-and the server turned bypass off. A run that sets `auto` only on its nodes, without `--auto`, now prints it too. Any
-other refusal of bypass, such as a server that runs as root without `ORBIT_SANDBOXED=1`, fails the node with the
-server's reason.
+and the server turned bypass off. A run without `--auto` asks for bypass for no node, so it never prints it. What a
+run does for every other refusal of bypass, such as the root stop and a 403 whose reason this build does not know (see
+"Flow and eval nodes name their mode, say when they skip prompts, and stop as root before the first node" below), is in
+the table under [When the server refuses bypass](flow.md#when-the-server-refuses-bypass).
 
 A run now opens no node session until the server's event stream is live, so it hears an ask made at once. When the
 stream stops before that, the run fails with one line that says so. When it ends later, the run opens it again and
@@ -4339,6 +4478,80 @@ empty or not a policy, and organizations whose managed settings turn bypass off.
 **What to do:** A workflow that relied on `auto` to approve what an ask rule asks about now has that ask rejected:
 change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
 take the run's default. Otherwise nothing.
+
+### Flow and eval runs cancel forms at once, and the web search consent form waits for its answer
+
+A form that a node of `orb flow run`, `orb flow resume` or `orb eval` opens, or that one of the node's subagents opens,
+is now cancelled as soon as the run hears of it, the way the run rejects asks. A question is cancelled with a message
+that tells the model to go on without an answer and state what it assumed. The web search consent form is cancelled
+as a decline, so the search fails with `websearch.not-enabled` and the node goes on. Before, the run answered no form:
+a question waited until the node's timeout, and the consent form was cancelled after a minute.
+
+The web search consent form no longer has that one-minute limit: a client that shows it, such as the terminal UI, waits
+until the person answers it. `orb run`, `-p` and stream-json runs still cancel it at once, as flows now do. A program
+that drives sessions through the SDK and leaves forms unanswered now leaves the search waiting until the form is
+answered or cancelled, where before the search failed after a minute.
+
+**Affects:** workflows and eval suites whose agents search the web or ask questions, and SDK programs that ignore forms.
+
+**What to do:** To let unattended runs search, choose a web search provider once in an interactive client, or set
+`websearch` in your own config. An SDK program that does not show forms should cancel them
+(`session.form.cancel`).
+
+### Flow and eval nodes name their mode, say when they skip prompts, and stop as root before the first node
+
+Every session that `orb flow run`, `orb flow resume` or `orb eval` opens for a node, a verify node's judge, a team member
+or a suite task is now created with its permission mode named: bypass for `auto`, and default for everything else.
+Before, a node that was not `auto` was created without a mode and started in the mode your own config set as
+`permission_mode`, so a `permission_mode: bypass` in your config let a `reject` node run without the asks it should
+meet. Such a node now starts in default whatever your config says, and the run still rejects every ask that reaches it.
+
+A run with a node session in bypass now prints one line on stderr, once, saying that its `auto` nodes skip permission
+prompts and that deny rules and explicit ask rules still stop them.
+
+When the server refuses bypass with a 403 whose reason this build does not know, as a newer server may, the node now
+runs in default with the managed notice, as for a 403 `managed`. Before, the node failed with the server's reason. A
+400 still fails the node, whatever its reason. The table under
+[When the server refuses bypass](flow.md#when-the-server-refuses-bypass) gives every refusal and what the run does.
+
+A run with `--auto` in which a node would start in bypass now asks the server before its first node whether bypass
+would be refused. A node would start in bypass when a YAML workflow has an agent or verify node or a team member that
+sets `auto`, a template, or nothing; a workflow module and an eval suite cannot be read before they run, so a run of one
+with `--auto` always asks. When the server answers that it runs as root without `ORBIT_SANDBOXED=1`, the run stops there
+with one line that names `ORBIT_SANDBOXED=1` and exit status 1, and no node runs. Before, the nodes before the first
+`auto` one ran, and that node failed with the server's reason, which is still what happens when the server is too old
+to give the reason or the read fails. The read has no deadline: the run waits for its answer. A YAML workflow whose
+nodes all set `reject` runs with `--auto` on such a server, every node in default, and so does a run without `--auto`.
+`orb eval --format json` also prints the refusal on stdout as `{"type":"error","error":{"type":"environment",...}}`.
+`config.effective` now gives the reason beside `permissions.bypass`, as `permissions.bypass_reason`, whenever bypass is
+off.
+
+**Affects:** people whose own config sets `permission_mode` and who run workflows or eval suites, runs with `--auto` on
+a server that runs as root, scripts that read the stderr of these commands, and SDK callers of `config.effective`.
+
+**What to do:** Nothing for most setups. To let a node run without its asks, mark it `permissions: auto`, or leave its
+`permissions` out, and run with `--auto`; a node that sets `reject` stays in default either way. On a root server that
+runs in a sandbox, set `ORBIT_SANDBOXED=1` in the server's environment.
+
+### A workflow file cannot start a node in bypass without `--auto`
+
+A node of `orb flow run` or `orb flow resume` that sets `permissions: auto` (an agent or verify node, a team member, or a
+template that fills in as `auto`) now starts in the bypass permission mode only when you pass `--auto`. Without it, the
+node runs in default, asked for by name, what it asks is rejected with the unattended feedback, and the run ends with one
+line on stderr that names each such node and says to run with `--auto`. The line names only the nodes that run a
+session in default in that run: a node that `orb flow resume` reuses from an earlier run is not named, and neither is a
+node whose model is not available, since neither starts a session. Before, the file's `auto` alone started the node
+in bypass. An `orb eval` suite cannot set `permissions`, so its tasks run in bypass with `--auto` and in default without
+it, as before. The trust check of a folder that is not trusted still lists the nodes that set `auto`, and now says that
+they run in bypass in a run with `--auto`.
+
+The `--auto` help text of `orb flow run` and `orb flow resume` now says that it also lets the agents that set `auto`
+run in the bypass permission mode.
+
+**Affects:** workflows that set `permissions: auto` on a node and are run without `--auto`, and scripts that read the
+stderr of `orb flow run` and `orb flow resume`.
+
+**What to do:** Pass `--auto` to a run whose `auto` nodes should skip permission prompts.
 
 ## Plugins and SDK
 

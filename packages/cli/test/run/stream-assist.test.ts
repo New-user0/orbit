@@ -6,6 +6,7 @@ import { isolatedEnv } from "../fixture/environment"
 import { scriptedModel, type ScriptedReply, type ScriptedRequest } from "../fixture/scripted-model"
 import { controller, results, type Line } from "../fixture/stream-controller"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // clients-ux-37: tool labels and prompt suggestions in `orb -p` and `orb run` with stream-json. Both are opt-in: a run
 // asks the server for a label after each finished batch of tool calls only with --tool-labels, and for a suggestion
@@ -94,7 +95,7 @@ test("no flag, no call: without the flags no label or suggestion is asked for or
       expect({ args, asked: own.requests.some(isSuggestion) }).toEqual({ args, asked: expected })
     })
   }
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test.each([
   { door: "orb -p", print: true },
@@ -144,7 +145,7 @@ test.each([
       expect(of(run.lines, "prompt_suggestion")).toEqual([])
     })
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 test.each([
@@ -184,7 +185,7 @@ test.each([
       expect(of(run.lines, "tool_label")).toEqual([])
     })
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 test("label and suggestion text reaches the output with its control and format characters written out (class 9)", async () => {
@@ -204,7 +205,7 @@ test("label and suggestion text reaches the output with its control and format c
     expect(printed).toHaveLength(2)
     for (const line of printed) expect(line).not.toMatch(/[\u001b\u0007‮]/)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a suggestion the filters drop writes no line, though the model was asked", async () => {
   await scripted([read(), "done"], { suggestion: () => "Looks good, thanks!" }, async (own, home) => {
@@ -218,7 +219,7 @@ test("a suggestion the filters drop writes no line, though the model was asked",
     expect(own.requests.filter(isSuggestion)).toHaveLength(1)
     expect(of(run.lines, "prompt_suggestion")).toEqual([])
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a new user line drops the suggestion in flight, and the next result gets its own", async () => {
   const answers = {
@@ -232,7 +233,7 @@ test("a new user line drops the suggestion in flight, and the next result gets i
     // Sent while the first suggestion is still being written: once the model has the request, which it answers after
     // 4 s. Sent before that, the server answers that request busy without asking the model, and the second result's
     // request would be the model's first and get the stale answer.
-    const deadline = Date.now() + 60_000
+    const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
     while (!own.requests.some(isSuggestion)) {
       if (Date.now() > deadline) throw new Error("The model was not asked for the first suggestion")
       await Bun.sleep(25)
@@ -248,7 +249,7 @@ test("a new user line drops the suggestion in flight, and the next result gets i
     expect(of(run.lines, "prompt_suggestion").map((line) => line.suggestion)).toEqual(["fresh suggestion here"])
     expect(indexOf(run.lines, (line) => line.type === "prompt_suggestion")).toBeGreaterThan(second.next - 1)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("the end of the input waits for the suggestion in flight before the run exits", async () => {
   await scripted(
@@ -265,7 +266,7 @@ test("the end of the input waits for the suggestion in flight before the run exi
       expect(run.lines.at(-1)).toMatchObject({ type: "prompt_suggestion", suggestion: "commit this" })
     },
   )
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // The test above is the control: there standard input closes, and the run waits for the suggestion.
 test("an end line drops the suggestion in flight, and the run writes no line for it", async () => {
@@ -276,7 +277,7 @@ test("an end line drops the suggestion in flight, and the run writes no line for
       const run = controller(home, own, { args: ["--prompt-suggestions"], workspace })
       run.send({ type: "user", text: "read the notes" })
       await run.until((line) => line.type === "result")
-      const deadline = Date.now() + 90_000
+      const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
       while (!own.requests.some(isSuggestion)) {
         if (Date.now() > deadline) throw new Error("The model was not asked for a suggestion")
         await Bun.sleep(50)
@@ -290,7 +291,7 @@ test("an end line drops the suggestion in flight, and the run writes no line for
       expect(of(run.lines, "prompt_suggestion")).toEqual([])
     },
   )
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // A batch the controller interrupts gets no label, as in the reference; the control replies to the same ask.
 test.each([
@@ -321,7 +322,7 @@ test.each([
       ).toBe(row.labelled)
     })
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // Each flag needs the stream it writes to: a label is a line of stream-json output, and a suggestion is only of use to
@@ -365,7 +366,7 @@ test.each([
       )
       const code = await Promise.race([
         child.exited,
-        Bun.sleep(60_000).then(() => {
+        Bun.sleep(CLI_STALL_LIMIT - 10_000).then(() => {
           child.kill()
           throw new Error("The run did not exit")
         }),
@@ -377,5 +378,5 @@ test.each([
       expect(own.requests).toEqual([])
     })
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )

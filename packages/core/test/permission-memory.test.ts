@@ -38,11 +38,12 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const probe = Agent.ID.make("probe")
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const main = "ses_memory_main"
-const timeout = { timeout: 120_000 }
+const timeout = { timeout: CORE_STALL_LIMIT }
 const decodeInfo = Schema.decodeUnknownSync(Info)
 
 const layout = Effect.gen(function* () {

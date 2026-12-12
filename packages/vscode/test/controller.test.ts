@@ -5,10 +5,14 @@ import os from "node:os"
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
-import { Controller, limits } from "../src/controller"
+import { Controller, limits, type Update } from "../src/controller"
+import { createNoticeTracker } from "../src/notify"
 import type { Item, ModeView } from "../src/protocol"
+import { legacyToolName } from "../src/tool-name"
+import { describe } from "../src/webview/present"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { serve } from "./fixture/serve"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // A real `orb serve` with a scripted OpenAI-compatible model: a prompt that asks to "Create <name>.txt" gets a Write call
 // for that file in the session's folder, and "Create OUT:<name>.txt" one for that file in `outside`, a folder beside
@@ -16,7 +20,48 @@ import { serve } from "./fixture/serve"
 // steps, so a row whose prompt did not go out (FU-M4-226) cannot hand its Write call to the next row. A prompt that
 // carries a marker a test registered in `holds` waits at its first step until the test releases it (clients-ux-21 T9).
 const steps: unknown[] = []
+const hostileBody = "First line\nx‮y\x9bz"
+const hostileFile = "gone-‮\x9b.txt"
+const hostileLine = "refused ‮\x9b here"
 const holds = new Map<string, { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> }>()
+// clients-ux-21 part 4. `CUT-OFF`: the first attempt stops at the output limit with a draft, and the runner asks again at
+// the model's maximum (an output-escalation notice that replaces the draft). `INCOMPLETE`: the first attempt's stream
+// ends after some text with no finish reason, and the runner continues it in a new message.
+const draft = "A draft that stopped at the output limit."
+const whole = "The whole reply."
+const cuts: Record<string, (attempt: number) => Response> = {
+  "CUT-OFF": (attempt) =>
+    attempt === 1
+      ? sse([{ delta: { role: "assistant", content: draft } }], "length")
+      : sse([{ delta: { content: whole } }], "stop"),
+  // The same draft, then a Write call whose input the output limit cut off mid-stream.
+  "CUT-TOOL": (attempt) =>
+    attempt === 1
+      ? sse(
+          [
+            { delta: { role: "assistant", content: draft } },
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_cut",
+                    type: "function",
+                    function: { name: "Write", arguments: '{"file_path":"cut.txt","content":"a long' },
+                  },
+                ],
+              },
+            },
+          ],
+          "length",
+        )
+      : sse([{ delta: { content: whole } }], "stop"),
+  INCOMPLETE: (attempt) =>
+    attempt === 1
+      ? unfinished([{ delta: { role: "assistant", content: "Hello " } }])
+      : sse([{ delta: { content: "world." } }], "stop"),
+}
+const attempts = new Map<string, number>()
 const llm = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -34,6 +79,26 @@ const llm = Bun.serve({
       held.reached.resolve()
       await held.release.promise
     }
+    // clients-ux-21 part 4: a step whose history carries a marker of `cuts` is answered by the attempt it is: the first
+    // ends as the marker says, and the next one finishes.
+    const history = JSON.stringify(messages)
+    const cut = Object.keys(cuts).find((key) => history.includes(key))
+    if (cut !== undefined) {
+      const attempt = (attempts.get(cut) ?? 0) + 1
+      attempts.set(cut, attempt)
+      return cuts[cut]?.(attempt) ?? sse([], "stop")
+    }
+    // clients-ux-21 part 2 (P2-T3): text a model wrote, a tool's failure and a provider's refusal, each carrying a
+    // right-to-left override and a C1 control (U+009B starts an escape sequence on a terminal that takes 8-bit controls).
+    if (asked.includes("BIDI-TEXT")) return sse([{ delta: { content: hostileBody } }], "stop")
+    if (asked.includes("BIDI-TOOL")) return sse([call("Read", { file_path: hostileFile })], "tool_calls")
+    if (asked.includes("PLAIN-TOOL")) return sse([call("Read", { file_path: "plain-tool.txt" })], "tool_calls")
+    // The model's thinking, and a file whose text a tool reads back, carry the same characters.
+    if (asked.includes("BIDI-THINK"))
+      return sse([{ delta: { reasoning_content: hostileBody } }, { delta: { content: "Thought." } }], "stop")
+    if (asked.includes("BIDI-READ")) return sse([call("Read", { file_path: "bidi-read.txt" })], "tool_calls")
+    if (asked.includes("BIDI-FAIL"))
+      return Response.json({ error: { message: hostileLine, type: "invalid_request_error" } }, { status: 400 })
     const named = /Create (OUT:)?([\w-]+\.txt)/.exec(asked)
     const file = named?.[1] ? path.join(outside, named[2] ?? "") : named?.[2]
     if (file)
@@ -116,7 +181,7 @@ beforeAll(async () => {
   // The first trust read of the workspace boots its location, which took longer than the controller's 2 s read limit on
   // a loaded runner, and the chat then dropped the row's prompt. The rows start once the server answers that read.
   await connect().location.trust.get({ location: { directory: workspace } })
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 afterAll(async () => {
   server.process?.kill()
@@ -125,7 +190,7 @@ afterAll(async () => {
   for (const running of await Promise.all(servers.values())) await running.stop()
   await llm.stop(true)
   await removeTree(root)
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a chat shows the reply, surfaces the edit with its patch, and applies it once approved", async () => {
   const client = Orbit.make({
@@ -187,7 +252,7 @@ test("a chat shows the reply, surfaces the edit with its patch, and applies it o
   })
   other.dispose()
   controller.dispose()
-}, 90_000)
+}, VSCODE_STALL_LIMIT)
 
 const editor = "<system-reminder>\nThe person has this file open: src/app.ts\n</system-reminder>"
 
@@ -258,7 +323,7 @@ test("editor context is admitted as a hidden message before the prompt, and repl
   expect([...replayed.values()].map((item) => item.type)).toEqual(["user", "text"])
   other.dispose()
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("the context does not start a step by itself: no step begins before the prompt is admitted", async () => {
   const real = connect()
@@ -283,7 +348,7 @@ test("the context does not start a step by itself: no step begins before the pro
 
   expect(before).toBe(first)
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a context that the server is too slow to admit is dropped after the time limit, and the prompt still goes", async () => {
   const real = connect()
@@ -321,7 +386,7 @@ test("a context that the server is too slow to admit is dropped after the time l
   expect(logs.filter((line) => line.includes("Editor context was not sent"))).toHaveLength(1)
   expect([...items.values()].find((item) => item.type === "user")).toMatchObject({ text: "Slow context" })
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a message with no editor context admits no synthetic message", async () => {
   const client = connect()
@@ -335,7 +400,7 @@ test("a message with no editor context admits no synthetic message", async () =>
   const history = (await client.message.list({ sessionID, limit: 50, order: "asc" })).data
   expect(history.map((message) => message.type)).not.toContain("synthetic")
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 test("a context the server will not admit costs only itself: one log line, and the prompt still goes", async () => {
   const real = connect()
@@ -357,7 +422,7 @@ test("a context the server will not admit costs only itself: one log line, and t
   expect(history.map((message) => message.type)).toContain("user")
   expect(history.map((message) => message.type)).not.toContain("synthetic")
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // Review of m5-quality fix loop 1 (classes 3 and 8): the open file and its selection go as the prompt's editor field, so
 // the server decides the file by the person's read rules and policies before the model is shown the selection, as it
@@ -385,7 +450,7 @@ test.each([
     else expect(sent).not.toContain("SELECTED-MARKER")
     controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // Review of m5-quality fix loop 1: reopening a session draws a slash command's prompt as the command that was run, as
@@ -421,7 +486,7 @@ test("reopening a session shows a slash command's prompt as its command and a pl
   expect(JSON.stringify([...replayed.values()])).not.toContain("EXPANDED-BODY")
   other.dispose()
   controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // The server of this file trusts every folder (ORBIT_TRUST_PROJECT in `isolatedEnv`), so nothing may ask about trust.
 function neverAsked(): never {
@@ -438,12 +503,30 @@ async function until<T>(read: () => T | undefined, timeout = 30_000): Promise<T 
   return undefined
 }
 
+// One tool call from the scripted model.
+function call(name: string, input: Record<string, unknown>) {
+  return {
+    delta: {
+      role: "assistant",
+      tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name, arguments: JSON.stringify(input) } }],
+    },
+  }
+}
+
 function sse(deltas: Array<{ delta: Record<string, unknown> }>, finish: string) {
   const chunks = [
     ...deltas.map((item) => ({ choices: [{ index: 0, delta: item.delta, finish_reason: null }] })),
     { choices: [{ index: 0, delta: {}, finish_reason: finish }] },
   ]
   return new Response(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`, {
+    headers: { "content-type": "text/event-stream" },
+  })
+}
+
+// A stream that ends after its deltas with no finish reason: the response was cut off on the way.
+function unfinished(deltas: Array<{ delta: Record<string, unknown> }>) {
+  const chunks = deltas.map((item) => ({ choices: [{ index: 0, delta: item.delta, finish_reason: null }] }))
+  return new Response(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join(""), {
     headers: { "content-type": "text/event-stream" },
   })
 }
@@ -461,7 +544,7 @@ type Logged = { readonly method: string; readonly path: string; readonly body: s
 type Served = Awaited<ReturnType<typeof serve>> & { readonly workspace: string }
 const servers = new Map<string, Promise<Served>>()
 
-function started(name: "mode" | "managed") {
+function started(name: "mode" | "managed" | "recovery") {
   const existing = servers.get(name)
   if (existing) return existing
   const next = (async () => {
@@ -477,6 +560,9 @@ function started(name: "mode" | "managed") {
       path.join(home, "config", "orbit.json"),
       JSON.stringify({
         model: "test/test-model",
+        // The recovery rows (clients-ux-21 part 4) need the runner's own output cap below the model's limit, so a reply that
+        // stops at it is asked again at the maximum.
+        ...(name === "recovery" && { output_token_cap: 2_000 }),
         providers: {
           test: {
             name: "Test",
@@ -659,7 +745,7 @@ test.each([
     expect((await chat.state()).mode).toBe("default")
     chat.controller.dispose()
   },
-  90_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T10, row 14: a mode picked before the chat has a session goes with the create, and no separate `set` is made. A create
@@ -691,7 +777,7 @@ test.each([
     expect(modeOf(chat.last())).toBe("default")
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T1, row 3: Plan is a mode like the others. Choosing it puts the root in plan on the server, as the plan agent, and Ask
@@ -742,7 +828,7 @@ test("the dropdown sets the server's mode, and plan switches the agent", async (
   expect(await started()).toBe("default")
   chat.controller.dispose()
   other.controller.dispose()
-}, 90_000)
+}, VSCODE_STALL_LIMIT)
 
 // Class 13: a mode chosen before the first session that the server refuses at the create costs that prompt: one error
 // note with the server's sentence written out by `plain` (the answer here carries a U+202E the test adds to it) and the
@@ -812,7 +898,7 @@ test.each([
     })
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // Class 7: a starting mode the person's config names that the server cannot use (auto, which nothing runs in M6) starts the
@@ -850,7 +936,7 @@ test.each([
     expect(notices()).toHaveLength(shown)
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // Class 8, before the first session (coordinator decision of 10 Dec, after review round 4): the button shows the mode the
@@ -931,7 +1017,7 @@ test.each([
     expect(modeOf(chat.last())).toBe(mode)
     chat.controller.dispose()
   },
-  90_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T3, row 5 and class 13: the organization turned bypass off, and the person's setting is on. A refusal is one error note
@@ -987,7 +1073,7 @@ test.each([
     expect((await chat.running.client.session.permissionMode.get({ sessionID: created.id })).mode).toBe("default")
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T5b, row 8: bypass is offered only to a session the person's own setting allowed it, and without the setting no request
@@ -1020,7 +1106,7 @@ test.each([
     if (!allow) expect(carrying).toEqual([])
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T5b with the setting, the documented limit (class 8): the chat asks for bypass only once the server has said it is
@@ -1056,7 +1142,7 @@ test("with the setting, a message sent before the mode is read starts a session 
   expect(view.allowBypass).toBe(false)
   expect(posted(chat.requests, "/prompt")).toHaveLength(1)
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 // T6, row 9: in Accept edits the model's edit in the project is written with no card. A question the mode does not lift
 // still reaches the person as a card, and the chat never answers it for them (no auto-accept): the folder question about
@@ -1092,7 +1178,7 @@ test.each([
     expect((await chat.state()).mode).toBe(chosen ?? "default")
     chat.controller.dispose()
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // T6, row 11: with the person's setting on, choosing Plan sends `allow_bypass` with the create, and the server reads plan
@@ -1111,4 +1197,434 @@ test("no card in accept-edits: Plan with the setting on sends allow_bypass, and 
   })
   expect(await chat.state()).toMatchObject({ mode: "plan", allow_bypass: true })
   chat.controller.dispose()
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
+
+// clients-ux-21 part 4: replaced attempts, dropped streams and continued replies, on the `recovery` server. The chat writes
+// down every update the controller sends and every request its client makes, and the test can cut its event stream the
+// way a dropped connection does (the stream fails), after which the controller connects again.
+//
+// The controller's own update types are read through `kind`, so a row can look for updates the base does not send yet:
+// `{ type: "remove", id }` takes an item away (FU-M2-024), and `{ type: "connection", state: "lost" }` says the stream
+// dropped (FU-M3-086).
+const kind = (update: Update): { readonly type: string; readonly id?: string; readonly state?: string } => update
+
+async function recoveryChat() {
+  const running = await started("recovery")
+  const requests: Logged[] = []
+  const updates: Update[] = []
+  const streams: Array<{ connected: boolean; cut: (error: Error) => void }> = []
+  const client = Orbit.make({
+    baseUrl: running.url,
+    headers: { authorization: `Basic ${btoa("orbit:secret")}` },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const at = new URL(request.url).pathname
+      requests.push({ method: request.method, path: at, body: "" })
+      const response = await fetch(request)
+      if (at !== "/api/event" || !response.body) return response
+      const decoder = new TextDecoder()
+      const read = { text: "" }
+      const stream = { connected: false, cut: (_: Error) => {} }
+      streams.push(stream)
+      return new Response(
+        response.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            start(controller) {
+              stream.cut = (error) => controller.error(error)
+            },
+            transform(chunk, output) {
+              if (!stream.connected) read.text += decoder.decode(chunk, { stream: true })
+              if (read.text.includes('"server.connected"')) stream.connected = true
+              output.enqueue(chunk)
+            },
+          }),
+        ),
+        { status: response.status, headers: response.headers },
+      )
+    }) as typeof fetch,
+  })
+  const items = new Map<string, Item>()
+  const controller = new Controller(
+    client,
+    running.workspace,
+    (update) => {
+      updates.push(update)
+      const loose = kind(update)
+      if (loose.type === "remove" && loose.id !== undefined) items.delete(loose.id)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  if ((await until(() => streams[0]?.connected || undefined)) !== true)
+    throw new Error("The chat's event stream did not connect")
+  const busy = () => updates.flatMap((update) => (update.type === "busy" ? [update.busy] : []))
+  return {
+    running,
+    controller,
+    requests,
+    updates,
+    items,
+    busy,
+    connected: () => streams.filter((stream) => stream.connected).length,
+    cut: () => streams.at(-1)?.cut(new Error("The connection dropped")),
+    texts: (map = items) => [...map.values()].flatMap((item) => (item.type === "text" ? [item.text] : [])),
+    session: async () => (await controller.sessions())[0]?.id ?? "",
+    // The run that began after `from` busy updates has ended.
+    settled: async (from: number) => {
+      const ended = () => busy().slice(from).includes(true) && busy().at(-1) === false
+      if ((await until(() => (ended() ? true : undefined))) !== true) throw new Error("The run did not end")
+    },
+  }
+}
+
+// P4-T1, row 27 (FU-M2-024): the first attempt stops at the output limit with a draft, and the runner asks again at the
+// model's maximum with an output-escalation notice that names the draft's message. The draft was drawn while it streamed;
+// the notice takes it away, so the chat shows the whole reply once, live and when the session is opened again. Round 2:
+// the whole attempt goes, also a Write call whose input the limit cut off, which the runner fails without running and
+// whose card the chat drew live. Mutations: ignore `replaces` in the controller, and the draft stays beside the reply;
+// take away only text and reasoning, and the failed card stays in the live chat.
+test.each([
+  ["a text draft", "CUT-OFF", []],
+  ["a draft with a cut-off tool call", "CUT-TOOL", ["tool:call_cut"]],
+])("a replaced attempt with %s is removed live and on open", async (_name, marker, cards) => {
+  const chat = await recoveryChat()
+  const first = chat.busy().length
+  await chat.controller.send(`Write the ${marker} reply`)
+  await chat.settled(first)
+
+  // The server escalated: the draft's message is in the history, and the notice names it.
+  const sessionID = await chat.session()
+  const history = (await chat.running.client.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const notice = history.find(
+    (message) => message.type === "synthetic" && message.metadata?.notice === "output-escalation",
+  )
+  const replaced = notice?.type === "synthetic" ? notice.metadata?.replaces : undefined
+  expect(typeof replaced).toBe("string")
+  const attempt = history.find((message) => message.id === replaced)
+  expect(attempt).toMatchObject({ type: "assistant" })
+  expect(
+    attempt?.type === "assistant"
+      ? attempt.content.flatMap((part) => (part.type === "tool" ? [`tool:${part.id}`] : []))
+      : [],
+  ).toEqual(cards)
+  // The draft and its cards were drawn live before the notice arrived, so the row below tests a removal, not a draft
+  // never drawn.
+  expect(
+    chat.updates.some((update) => update.type === "item" && update.item.type === "text" && update.item.text === draft),
+  ).toBe(true)
+  expect([
+    ...new Set(
+      chat.updates.flatMap((update) => (update.type === "item" && update.item.type === "tool" ? [update.item.id] : [])),
+    ),
+  ]).toEqual(cards)
+
+  // Live: only the whole reply is left, and nothing of the replaced message.
+  expect(chat.texts()).toEqual([whole])
+  expect([...chat.items.keys()].filter((id) => id.includes(String(replaced)) || id.startsWith("tool:"))).toEqual([])
+
+  // On open: the same.
+  const reopened = new Map<string, Item>()
+  const other = new Controller(
+    chat.running.client,
+    chat.running.workspace,
+    (update) => {
+      const loose = kind(update)
+      if (loose.type === "remove" && loose.id !== undefined) reopened.delete(loose.id)
+      if (update.type === "item") reopened.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  await other.open(sessionID)
+  expect(chat.texts(reopened)).toEqual([whole])
+  expect([...reopened.keys()].filter((id) => id.includes(String(replaced)) || id.startsWith("tool:"))).toEqual([])
+  other.dispose()
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P4-T3, row 29 (FU-M3-086), forced: the run is held at the model, so it is busy, when the event stream drops. A drop says
+// the connection was lost, never that the run finished: no busy false and no "Orbit finished" notice. On reconnect the
+// chat reads the session's real state (`session.active`), still busy, and the one notice comes when the run really ends.
+// Mutations: emit busy false on the drop, and the drop gives a notice; read nothing on reconnect, and no read answers.
+test("a dropped stream never says finished", async () => {
+  const chat = await recoveryChat()
+  const held = hold("STREAM-DROP")
+  await chat.controller.send("Reply after the STREAM-DROP")
+  await held.reached.promise
+
+  const cut = chat.updates.length
+  const asked = chat.requests.length
+  chat.cut()
+  // The controller connects again after a pause, and then reads whether the session is still running.
+  if ((await until(() => (chat.connected() >= 2 ? true : undefined))) !== true)
+    throw new Error("The chat did not connect again")
+  expect(
+    await until(
+      () => chat.requests.slice(asked).some((request) => request.path === "/api/session/active") || undefined,
+    ),
+  ).toBe(true)
+  // The read answers that the run still goes on.
+  expect(
+    await until(() => chat.updates.slice(cut).find((update) => update.type === "busy" && update.read === true)),
+  ).toEqual({ type: "busy", busy: true, read: true })
+
+  const during = chat.updates.slice(cut)
+  // No busy false, so nothing that reads as the end of the run, while it is still held at the model.
+  expect(during.filter((update) => update.type === "busy" && !update.busy)).toEqual([])
+  expect(during.map(kind).filter((update) => update.type === "connection")).toEqual([
+    { type: "connection", state: "lost" },
+    { type: "connection", state: "open" },
+  ])
+  expect(chat.busy().at(-1)).toBe(true)
+  // The notices the extension's chat would show for these updates: it gives the tracker each busy update's `read`.
+  const tracker = createNoticeTracker()
+  const notices = (updates: ReadonlyArray<Update>) =>
+    updates
+      .flatMap((update) => (update.type === "busy" ? [tracker.busy(update.busy, update.read)] : []))
+      .filter(Boolean)
+  expect(notices(chat.updates)).toEqual([])
+
+  // The run ends after the reconnect: one busy false, and one notice.
+  const mark = chat.busy().length
+  const marked = chat.updates.length
+  held.release.resolve()
+  await chat.settled(0)
+  expect(
+    chat
+      .busy()
+      .slice(mark)
+      .filter((busy) => !busy),
+  ).toEqual([false])
+  expect(notices(chat.updates.slice(marked))).toEqual(["done"])
+  expect(chat.texts()).toEqual(["Wrote hello.txt."])
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P4-T4, row 30 (FU-M2-025): the first attempt's stream ends after "Hello " with no finish reason, and the server
+// continues the reply in a new message. The chat draws it as one reply with the joined text, and shows no error for the
+// step that the continuation recovered from.
+test("continue-synthetic recovery draws one reply", async () => {
+  const chat = await recoveryChat()
+  const first = chat.busy().length
+  await chat.controller.send("Answer the INCOMPLETE question")
+  await chat.settled(first)
+
+  // The server continued: the cut attempt, its continue synthetic, and the continuation in a message of its own.
+  const sessionID = await chat.session()
+  const history = (await chat.running.client.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const kinds = history.map((message) => message.type)
+  const start = kinds.indexOf("assistant")
+  expect(kinds.slice(start, start + 3)).toEqual(["assistant", "synthetic", "assistant"])
+
+  expect(chat.texts()).toEqual(["Hello world."])
+  expect([...chat.items.values()].filter((item) => item.type === "note" && item.tone === "error")).toEqual([])
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// clients-ux-21 part 2: text from a model, a tool, a provider or a session's title reaches the chat written out (class 9).
+// A chat on the server of this file whose event stream is known to be connected, so no event a row waits for is missed.
+// `answer`, when given, answers each request in the server's place, as an older server would.
+async function watched(answer: (request: Request) => Promise<Response> = fetch) {
+  const stream = { connected: false }
+  const client = Orbit.make({
+    baseUrl: server.url ?? "",
+    headers: { authorization: `Basic ${btoa("orbit:secret")}` },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      const response = await answer(request)
+      if (new URL(request.url).pathname !== "/api/event" || !response.body) return response
+      const decoder = new TextDecoder()
+      const read = { text: "" }
+      return new Response(
+        response.body.pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, output) {
+              if (!stream.connected) read.text += decoder.decode(chunk, { stream: true })
+              if (read.text.includes('"server.connected"')) stream.connected = true
+              output.enqueue(chunk)
+            },
+          }),
+        ),
+        { status: response.status, headers: response.headers },
+      )
+    }) as typeof fetch,
+  })
+  const items = new Map<string, Item>()
+  const titles: string[] = []
+  const busy: boolean[] = []
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "busy") return void busy.push(update.busy)
+      if (update.type === "title") return void titles.push(update.title)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  if ((await until(() => stream.connected || undefined)) !== true)
+    throw new Error("The chat's event stream did not connect")
+  return { client, controller, items, titles, busy }
+}
+
+// No raw character of the attack is left: each comes back as its written-out form.
+function writtenOut(text: string | undefined) {
+  expect(text).toBeDefined()
+  expect(text).not.toContain("‮")
+  expect(text).not.toContain("\x9b")
+  expect(text).not.toContain("\x1b")
+  expect(text).toContain("\\u{202e}")
+}
+
+// P2-T1, matrix row 15, FU-M2-023: a session's title is drawn written out when a session is opened and when it is renamed
+// while open; the escape that sets a terminal's title and the right-to-left override come back as text. Control: a plain
+// title is drawn as it is. Mutation: emit the title without `plain` at `open` or at `session.renamed`, and its entry fails.
+test("titles are written out", async () => {
+  const chat = await watched()
+  const created = await chat.client.session.create({
+    title: "Open \x1b]0;x\x07 ‮title",
+    location: { directory: workspace },
+  })
+  await chat.controller.open(created.id)
+  await chat.client.session.update({ sessionID: created.id, title: "Renamed \x1b]0;x\x07 ‮title" })
+  await until(() => (chat.titles.length >= 2 ? true : undefined))
+  await chat.client.session.update({ sessionID: created.id, title: "Plain title" })
+  await until(() => (chat.titles.length >= 3 ? true : undefined))
+  expect(chat.titles).toEqual([
+    "Open \\x1b]0;x\\x07 \\u{202e}title",
+    "Renamed \\x1b]0;x\\x07 \\u{202e}title",
+    "Plain title",
+  ])
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// The server of this file stores a title written out already, so these rows stand in for an older server, which stores
+// and sends a title as it was given: the title of a session the chat opens and of a rename it hears of are drawn on one
+// line, written out, and so is the reason a prompt was not admitted. Mutation: drop `plain` where the controller draws the
+// opened session's title, the renamed one, or the refused prompt's note, and its row fails.
+test("an older server's raw titles and a refused prompt's reason are written out", async () => {
+  const raw = "Old \x1b]0;x\x07 ‮title\nnext"
+  const opened = { id: "" }
+  const chat = await watched(async (request) => {
+    const url = new URL(request.url)
+    if (request.method === "POST" && url.pathname === `/api/session/${opened.id}/prompt`)
+      throw new Error(`refused ${raw}`)
+    const response = await fetch(request)
+    if (request.method !== "GET" || url.pathname !== `/api/session/${opened.id}`) return response
+    const found = (await response.json()) as { data: Record<string, unknown> }
+    return Response.json({ data: { ...found.data, title: raw } }, { status: response.status })
+  })
+  const created = await chat.client.session.create({ title: "Plain title", location: { directory: workspace } })
+  opened.id = created.id
+  await chat.controller.open(created.id)
+  chat.controller.handle({
+    type: "session.renamed",
+    data: { sessionID: created.id, title: `Renamed ${raw}` },
+  } as Parameters<Controller["handle"]>[0])
+  expect(chat.titles).toEqual([
+    "Old \\x1b]0;x\\x07 \\u{202e}title\\nnext",
+    "Renamed Old \\x1b]0;x\\x07 \\u{202e}title\\nnext",
+  ])
+  await chat.controller.send("hello")
+  const notes = [...chat.items.values()].flatMap((item) =>
+    item.type === "note" && item.tone === "error" ? [item.text] : [],
+  )
+  expect(notes).toHaveLength(1)
+  writtenOut(notes[0])
+  expect(notes[0]).not.toContain("\n")
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P2-T3, matrix row 17, FU-M2-083: text a model wrote keeps its line breaks and is written out; a tool's failure and a
+// provider's refusal are written out. The live chat and a chat that opens the session later draw the same. Control: the
+// model's line break stays a line break. Mutation: drop `body` where the controller builds a text item, or `plain` where it
+// builds a tool's error or the run's failure note, and that row fails. The thinking and output rows close the other
+// members of the class: drop `body` where the controller builds a reasoning item or a tool's output, and its row fails.
+test.each([
+  ["the model's text", "BIDI-TEXT"],
+  ["the model's thinking", "BIDI-THINK"],
+  ["a tool's output", "BIDI-READ"],
+  ["a tool's failure", "BIDI-TOOL"],
+  ["a provider's refusal", "BIDI-FAIL"],
+] as const)(
+  "notes, tool errors and model text are written out (%s)",
+  async (name, marker) => {
+    const chat = await watched()
+    if (name === "a tool's output") await Bun.write(path.join(workspace, "bidi-read.txt"), hostileBody)
+    const first = steps.length
+    await chat.controller.send(`${marker} please`)
+    await until(() => (chat.busy.at(-1) === false && steps.length > first ? true : undefined))
+    const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+    const drawn = (items: ReadonlyMap<string, Item>) => {
+      const all = [...items.values()]
+      if (name === "the model's text") return all.flatMap((item) => (item.type === "text" ? [item.text] : [])).at(-1)
+      if (name === "the model's thinking")
+        return all.flatMap((item) => (item.type === "reasoning" ? [item.text] : [])).at(-1)
+      if (name === "a tool's output")
+        return all.flatMap((item) => (item.type === "tool" && item.output ? [item.output] : [])).at(-1)
+      if (name === "a tool's failure")
+        return all.flatMap((item) => (item.type === "tool" ? [item.error ?? ""] : [])).at(-1)
+      return all.flatMap((item) => (item.type === "note" && item.tone === "error" ? [item.text] : [])).at(-1)
+    }
+    const live = await until(() => drawn(chat.items))
+    writtenOut(live)
+    expect(live).toContain("\\x9b")
+    if (name === "the model's text" || name === "the model's thinking")
+      expect(live).toBe("First line\nx\\u{202e}y\\x9bz")
+    // The file's two lines stay two lines.
+    if (name === "a tool's output") expect(live).toMatch(/First line\n.*x\\u\{202e\}y\\x9bz/)
+
+    // A run's failure is not part of the transcript a later chat replays.
+    if (name === "a provider's refusal") return chat.controller.dispose()
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      chat.client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    expect(drawn(replayed)).toBe(live)
+    other.dispose()
+    chat.controller.dispose()
+  },
+  VSCODE_STALL_LIMIT,
+)
+
+// FU-M2-083 (class 9): the row that says what a tool did names the file the model's Read call asked for, written out on
+// one line, in the live chat and in a chat that opens the session later. Control: a plain file name is drawn as it is.
+// Mutation: drop `plain` from the target in `describe`, and the hostile row fails.
+test.each([
+  ["a file name with a right-to-left override", "BIDI-TOOL", "gone-\\u{202e}\\x9b.txt"],
+  ["a plain file name", "PLAIN-TOOL", "plain-tool.txt"],
+] as const)(
+  "the tool row draws the model's call written out (%s)",
+  async (_, marker, target) => {
+    const chat = await watched()
+    const first = steps.length
+    await chat.controller.send(`${marker} please`)
+    await until(() => (chat.busy.at(-1) === false && steps.length > first ? true : undefined))
+    const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+    const row = (items: ReadonlyMap<string, Item>) =>
+      [...items.values()]
+        .flatMap((item) => (item.type === "tool" && legacyToolName(item.name) === "read" ? [item] : []))
+        .map((item) => describe(item, path.basename(workspace)))
+        .at(-1)
+    expect(await until(() => row(chat.items))).toMatchObject({ verb: "Read", target })
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      chat.client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    expect(row(replayed)).toMatchObject({ verb: "Read", target })
+    other.dispose()
+    chat.controller.dispose()
+  },
+  VSCODE_STALL_LIMIT,
+)

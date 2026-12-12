@@ -160,7 +160,7 @@ console.log(error?.message ?? "removed")`,
     expect(output).toContain(`${dir} could not be removed within 0.5 s (EBUSY)`)
     expect(output).toContain(`${holder.pid} `)
   },
-  90_000,
+  CORE_STALL_LIMIT,
 )
 
 test("an error that no holder causes fails at once", async () => {

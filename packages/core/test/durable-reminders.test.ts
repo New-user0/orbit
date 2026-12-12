@@ -2525,7 +2525,7 @@ describe("a collection that ends early (class 7)", () => {
         later.push(...(yield* h.changes()))
         expect(names([...first, ...later])).toEqual([...large, small].map((file) => path.basename(file)).toSorted())
       }),
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })
 

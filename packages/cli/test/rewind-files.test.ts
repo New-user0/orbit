@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // clients-ux-5: `orb run --rewind-files <prompt id>` and `orb -p --rewind-files <prompt id>` put back the files that the
 // session's own file tools changed since that prompt's work began, through the server's code-only rewind, and exit. It
@@ -129,7 +130,7 @@ test("rewinds the file a prompt's Write created, through orb run and orb -p, and
   const printed = await orb(["-p", "--standalone", "--resume", prompt.session_id, "--rewind-files", prompt.id])
   expect(printed.code).toBe(0)
   expect(rows().length).toBe(count)
-}, 300_000)
+}, stallLimit(31.04))
 
 // Builder's row beside the spec's: --continue names the folder's latest session, the one a fresh run just created.
 test("rewinds through --continue, in the folder's latest session", async () => {
@@ -147,7 +148,7 @@ test("rewinds through --continue, in the folder's latest session", async () => {
   const rewound = await orb(["run", "--standalone", "--continue", "--rewind-files", prompt!.id])
   expect({ code: rewound.code, mentions: rewound.stdout.includes(prompt!.id) }).toEqual({ code: 0, mentions: true })
   expect(await Bun.file(path.join(repo, "created.txt")).exists()).toBe(false)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 async function orb(args: string[]) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
@@ -157,11 +158,11 @@ async function orb(args: string[]) {
     stdout: "pipe",
     stderr: "pipe",
   })
-  return finished(child, `orb ${args.join(" ")}`, 120_000)
+  return finished(child, `orb ${args.join(" ")}`, CLI_STALL_LIMIT - 10_000)
 }
 
 const spawned = (command: string[], cwd: string) =>
-  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), 60_000)
+  finished(Bun.spawn(command, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" }), command.join(" "), CLI_STALL_LIMIT - 10_000)
 
 // Waits for a child for `limit` milliseconds at most, and names the command and what it printed when it does not end.
 async function finished(child: Bun.Subprocess<"ignore", "pipe", "pipe">, command: string, limit: number) {

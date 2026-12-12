@@ -547,9 +547,17 @@ test("a service older than workspace trust is refused with the advice to restart
   expect(shown("orbit.runs").message).toContain(advice)
   expect(shown("orbit.runs").message).toContain("Run `orb service restart`")
 
+  // A notification draws a code span and a link from its markup, so the terminal's and a Runs view action's message
+  // carry the advice with its backticks escaped (class 9, `noticeText`); the view's own message is plain text and keeps
+  // them.
+  // Mutation: hand either refusal to `showWarningMessage` without `noticeText`, and its backticks are bare.
   await command("orbit.openTerminal")
-  expect(messages.slice(before.messages)).toEqual([expect.stringContaining(advice)])
-  expect(messages.slice(before.messages)).toEqual([expect.stringContaining("Run `orb service restart`")])
+  await command("orbit.runs.clean")
+  expect(messages.slice(before.messages)).toEqual([expect.stringContaining(advice), expect.stringContaining(advice)])
+  expect(messages.slice(before.messages)).toEqual([
+    expect.stringContaining("Run \\`orb service restart\\`."),
+    expect.stringContaining("Run \\`orb service restart\\`."),
+  ])
   expect({ flows: (await flows()).length, terminals: terminals.length, questions: questions.length }).toEqual({
     flows: before.flows,
     terminals: before.terminals,

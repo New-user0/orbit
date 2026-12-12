@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // A local Ollama model without native tool calling. Orbit describes its tools in the prompt and the model answers
 // with a <tool_call> block in plain text, which must still create the file.
@@ -105,4 +106,4 @@ test("a model without native tool calling creates a file through text tool calls
   expect(agentRequests).toHaveLength(2)
   expect(agentRequests[0]?.tools).toBeUndefined()
   expect(agentRequests[0]?.system).toContain("<tool_call>")
-}, 120_000)
+}, CLI_STALL_LIMIT)

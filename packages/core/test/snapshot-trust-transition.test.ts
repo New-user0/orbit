@@ -13,13 +13,14 @@ import { repository } from "./fixture/git"
 import { traced } from "./fixture/git-trace"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Review of #118, M4 verification round 7: trust is usually granted in the middle of a session. The steps before the grant
 // get no snapshot and start no git; the first step after it captures, and undo works from there on, without a reload.
 // Mutation: letting `Snapshot.capture` go on while the folder is not trusted fails the first half of the row; asking the
 // trust store once when the service starts, instead of at every capture, fails the second.
 const it = testEffect(Layer.empty)
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 
 describe("a folder trusted partway through a session", () => {
   it.live(

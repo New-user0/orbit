@@ -16,6 +16,7 @@ import { removeTree } from "../../core/test/fixture/remove-tree"
 import { scriptedModel } from "./fixture/scripted-model"
 import { ended, entry, sourceEnv, spawnIn, startable } from "./fixture/source-run"
 import { startSlot } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-start-folder-")))
 const atA = scriptedModel(["ok"])
@@ -108,7 +109,7 @@ async function asksA(run: () => Promise<Observed>) {
 }
 
 const run = (args: string[], env: Record<string, string | undefined>, label = `orb ${args.join(" ")}`) =>
-  startSlot(() => ended(spawnIn(A, home, args, { env }), label, 240_000))
+  startSlot(() => ended(spawnIn(A, home, args, { env }), label, CLI_STALL_LIMIT - 10_000))
 
 // A door that needs a terminal (the interface and Mini): it runs in a pseudo-terminal until a model is asked, then it is
 // stopped. Whichever model is asked first says which folder's config its session was resolved with.
@@ -123,7 +124,7 @@ async function asksAFromTerminal(args: string[], env: Record<string, string | un
       env: sourceEnv(home, env),
       terminal: { cols: 120, rows: 40, data: (_terminal, data) => void screen.push(Buffer.from(data).toString()) },
     })
-    const deadline = Date.now() + 180_000
+    const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
     while (!asked() && child.exitCode === null && Date.now() < deadline) await Bun.sleep(100)
     child.kill("SIGKILL")
     await child.exited
@@ -209,7 +210,7 @@ const doors: ReadonlyArray<readonly [string, (env: Record<string, string | undef
               stderr: "pipe",
             }),
             "the V1 bridge",
-            240_000,
+            CLI_STALL_LIMIT - 10_000,
           ),
         ),
       )),
@@ -233,7 +234,7 @@ describe("every door runs in the folder it was started in, not $PWD", () => {
     async (_door, _variant, check, env) => {
       await check(env)
     },
-    300_000,
+    CLI_STALL_LIMIT,
   )
 })
 
@@ -249,7 +250,7 @@ describe("the dev folder variable is honoured only in a source run", () => {
           env: { ORBIT_DEV_DIRECTORY: D, PWD: path.join(import.meta.dir, "..") },
         }),
         "orb trust (source run)",
-        240_000,
+        CLI_STALL_LIMIT - 10_000,
       ),
     )
     expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
@@ -257,7 +258,7 @@ describe("the dev folder variable is honoured only in a source run", () => {
     // The private server it starts works in D too, yet takes neither D's bunfig.toml nor a package D lacks: the source's
     // own preload is named by its path, and the folder's preload never runs.
     expect(await Bun.file(marker).exists()).toBe(false)
-  }, 300_000)
+  }, CLI_STALL_LIMIT)
 
   // The root `dev` script, as a person runs it from PowerShell or cmd, where no `sh` is on PATH: Bun's own script shell
   // sets the variable, and the source works in the folder the script was run from (Bun runs a script from the folder of
@@ -282,7 +283,7 @@ describe("the dev folder variable is honoured only in a source run", () => {
           stderr: "pipe",
         }),
         "bun run dev trust",
-        240_000,
+        CLI_STALL_LIMIT - 10_000,
       ),
     )
     // Bun adds its own line for the script's exit code after what the source printed.
@@ -293,7 +294,7 @@ describe("the dev folder variable is honoured only in a source run", () => {
       code: 1,
       stderr: [`Not a folder: ${path.join(root, "no-such-folder")}`],
     })
-  }, 300_000)
+  }, CLI_STALL_LIMIT)
 
   // Class 10, through the door: the private server of a source run works in the dev folder, and Bun reads a `.env` from
   // the folder a process starts in. A clone's `.env` that says ORBIT_TRUST_PROJECT=1 must not trust the clone. The
@@ -315,7 +316,7 @@ describe("the dev folder variable is honoured only in a source run", () => {
             env: { ORBIT_DEV_DIRECTORY: clone, ORBIT_TRUST_PROJECT: trust, PWD: cli },
           }),
           label,
-          240_000,
+          CLI_STALL_LIMIT - 10_000,
         ),
       )
       expect({
@@ -325,7 +326,7 @@ describe("the dev folder variable is honoured only in a source run", () => {
         others: atA.requests.length - before.a + atB.requests.length - before.b,
       }).toEqual({ code: asked ? 0 : 1, refused: !asked, asked, others: 0 })
     },
-    300_000,
+    CLI_STALL_LIMIT,
   )
 
   test("a run with the build's constants defined ignores ORBIT_DEV_DIRECTORY", async () => {
@@ -340,11 +341,11 @@ describe("the dev folder variable is honoured only in a source run", () => {
       ended(
         spawnIn(A, home, ["trust", "--standalone"], { env: { ORBIT_DEV_DIRECTORY: D, PWD: undefined }, bun: defines }),
         "orb trust (compiled constants)",
-        240_000,
+        CLI_STALL_LIMIT - 10_000,
       ),
     )
     expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
     expect(result.stdout).toContain(A)
     expect(result.stdout).not.toContain(D)
-  }, 300_000)
+  }, CLI_STALL_LIMIT)
 })

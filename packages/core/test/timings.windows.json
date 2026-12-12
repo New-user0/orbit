@@ -364,6 +364,7 @@
     "test/session-step.test.ts": 3783,
     "test/session-store.test.ts": 930,
     "test/session-system-prompt.test.ts": 196,
+    "test/session-title-writes.test.ts": 800,
     "test/session-title.test.ts": 3917,
     "test/session-tool-progress.test.ts": 790,
     "test/session-tool-scheduler.test.ts": 2289,

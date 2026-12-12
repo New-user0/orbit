@@ -193,7 +193,20 @@ export function make(input: {
       ).pipe(Effect.map((page) => [page.data, Option.fromNullishOr(page.cursor.next)] as const)),
     ).pipe(
       Stream.runCollect,
-      Effect.flatMap((messages) => {
+      Effect.flatMap((history) => {
+        // An attempt that stopped at the output limit and was asked again at the model's maximum is named by the notice
+        // that replaced it, and the replay leaves it out (FU-M2-024). Live, its text was already streamed. Only that notice
+        // replaces anything, as the model's history reads it: other metadata is its sender's own.
+        const replaced = new Set(
+          history.flatMap((message) =>
+            message.type === "synthetic" &&
+            message.metadata?.notice === "output-escalation" &&
+            typeof message.metadata.replaces === "string"
+              ? [message.metadata.replaces]
+              : [],
+          ),
+        )
+        const messages = history.filter((message) => !replaced.has(message.id))
         // A call ran in the folder the session was in when it was made, so a shell call without a workdir is replayed
         // with that folder (FU-M3-039, class 3): before the first move, the folder that move left (or the session's
         // folder, when the move did not record it), and after each move, the folder it went to.

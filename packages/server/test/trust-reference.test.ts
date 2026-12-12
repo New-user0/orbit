@@ -7,8 +7,9 @@ import { CompatNames } from "../../compat/src/names"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // trust-first part 2: the owner's two "match refrence" decisions of 2026-10-21, over HTTP, against servers that never
 // trust a folder on their own (as the background service and an SDK host that sets nothing do).

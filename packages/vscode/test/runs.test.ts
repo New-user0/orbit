@@ -1,10 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
 import fs from "node:fs/promises"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { decide, decisionText, decodeNodes, decodeRuns, nodeItem, nodes, orb, runItem, runs } from "../src/runs"
 import { standIn } from "./fixture/orb"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // `orb` from source behind a stand-in, which hands on the folder it was called from. `orb flow run` runs a workflow's
 // code only in a trusted folder, so the stand-in trusts the test repository the way the CLI tests' environment does.
@@ -67,7 +69,61 @@ test("lists runs and their nodes, and approves a waiting gate", async () => {
   await expect(decide(executable, repository, { run: listed[0].id, gate: "ship", approve: true })).rejects.toThrow(
     "ship is not waiting for a decision",
   )
-}, 180_000)
+}, VSCODE_STALL_LIMIT)
+
+// Class 13: the Runs view runs `orb flow`, under `--format json` where it reads the output, and shows what the command
+// said on stderr when it fails. So a run store that links to a network share, which the CLI refuses before it contacts
+// the share, reaches each call the view makes as the CLI's one line, with no colour in it. Making the link needs the
+// right to make one (Developer Mode or an elevated shell), which CI's Windows runner has. Mutation: the CLI writing that
+// line only for the text format, as it did before; the view then shows `Command failed: ...` for the JSON calls.
+test.skipIf(process.platform !== "win32")(
+  "a run store on a network share reaches each Runs view call as the CLI's one line that says why",
+  async () => {
+    const contacts: string[] = []
+    const share = net.createServer((socket) => {
+      contacts.push(`${socket.remoteAddress}`)
+      socket.destroy()
+    })
+    await new Promise<void>((resolve) => share.listen(0, "127.0.0.1", resolve))
+    const port = (share.address() as net.AddressInfo).port
+    const project = path.join(root, "shared-store")
+    await fs.mkdir(project, { recursive: true })
+    // `orb flow clean` works only in a git repository.
+    await Bun.spawn(["git", "init", "-q", project], { stdout: "ignore", stderr: "ignore" }).exited
+    // Trusted before its store is linked, as a person trusts a folder before they run workflows in it.
+    await orb(executable, project, ["trust"])
+    const linked = await fs
+      .symlink(`\\\\127.0.0.1@${port}\\DavWWWRoot\\store`, path.join(project, ".orbit"), "dir")
+      .then(
+        () => true,
+        () => false,
+      )
+    if (!linked) return
+    const run = "run_20260101000012_0a1b2c"
+    const calls = [
+      ["runs", () => runs(executable, project)],
+      ["nodes", () => nodes(executable, project, run)],
+      ["decide", () => decide(executable, project, { run, gate: "ship", approve: true })],
+      ["clean", () => orb(executable, project, ["flow", "clean"])],
+    ] as const
+    for (const [call, made] of calls) {
+      const said = await made().then(
+        () => "",
+        (error: Error) => error.message,
+      )
+      expect({ call, said }).toEqual({ call, said: expect.stringContaining("network share") })
+      expect({ call, said }).toEqual({ call, said: expect.stringContaining(path.join(project, ".orbit", "runs.db")) })
+      expect({ call, lines: said.split(/\r?\n/).length, escape: said.includes("\u001b") }).toEqual({
+        call,
+        lines: 1,
+        escape: false,
+      })
+    }
+    expect(contacts).toEqual([])
+    await new Promise<void>((resolve) => share.close(() => resolve()))
+  },
+  VSCODE_STALL_LIMIT,
+)
 
 test("writes out control characters that a run store holds, in labels and tooltips", () => {
   const hostile = "a\u202Eb\u001b[2Jc"

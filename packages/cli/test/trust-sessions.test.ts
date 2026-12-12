@@ -31,6 +31,7 @@ import {
 } from "./fixture/trust-harness"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { startServer } from "../../server/test/fixture/server"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 test("a session is checked and trusted in the folder it lives in, wherever the command starts", async () => {
   const repository = await hooked("session-home")
@@ -69,7 +70,7 @@ test("a session is checked and trusted in the folder it lives in, wherever the c
   )
   expect(toolAnswers.slice(answered).join("")).toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(false)
-}, 240_000)
+}, stallLimit(27.35))
 
 // FU-M2-089 (classes 3 and 9): the refusal of a session that lives in another folder names that folder in the command
 // it gives, because a bare `orb trust` trusts the folder the command started in, which is not the one refused. A name no
@@ -96,7 +97,7 @@ test("the refusal for a session elsewhere names that folder in its advice", asyn
   expect(quoted(refused.repository)).toBeDefined()
   expect(refused.stderr).toContain(`\`orb trust ${quoted(refused.repository)}\``)
   expect(refused.stderr).not.toContain("with `orb trust`,")
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a folder no quoting makes safe gets no command", async () => {
   // Each platform's name is one its shells would act on: PowerShell and cmd expand `$(...)` and `%...%`, and a POSIX
@@ -107,7 +108,7 @@ test("a folder no quoting makes safe gets no command", async () => {
   expect(refused.stderr).not.toContain("with `orb trust`,")
   expect(refused.stderr).not.toMatch(/`orb trust [^`]+`/)
   expect(refused.stderr).toContain(plain(refused.repository))
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("the refusal in the start folder keeps orb trust", async () => {
   const repository = await hooked("advice-start")
@@ -117,7 +118,7 @@ test("the refusal in the start folder keeps orb trust", async () => {
   expect(refused.stderr).toContain("with `orb trust`,")
   expect(refused.stderr).not.toContain(`\`orb trust ${quoted(repository)}\``)
   for (const line of adviceLines(refused.stderr)) expect(line).not.toMatch(/\p{C}/u)
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // FU-M2-089 (class 3), every door whose refused folder need not be the one the command started in: the folder of the
 // session `run --session` and `loop -s` name, and the folder `orb session import --directory` names. Started in `away`,
@@ -153,7 +154,7 @@ test("every door names the refused folder in its advice only when it is not the 
     for (const line of [...adviceLines(elsewhere.stderr), ...adviceLines(start.stderr)])
       expect(line).not.toMatch(/\p{C}/u)
   }
-}, 240_000)
+}, stallLimit(39.04))
 
 // Class 9, every refusal text that names a folder. A folder's name comes from the folder the command starts in, a
 // session's stored folder (`run --session`, `loop -s`), `orb session import --directory`, or the folder that holds the
@@ -266,7 +267,7 @@ test("orb run names a folder through plain in every refusal and every format, fr
     expect([row.answer, row.source, row.format, row.result.code]).toEqual([row.answer, row.source, row.format, 1])
     expectNamedPlainly(shown(row.result, row.format), row.folder, row.says)
   }
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("eval --resume, loop -s, session import --directory and a flow's file in another folder name it through plain too", async () => {
   await using door = await fronted()
@@ -329,7 +330,7 @@ test("eval --resume, loop -s, session import --directory and a flow's file in an
     expect([row.door, row.answer, row.result.code]).toEqual([row.door, row.answer, 1])
     expectNamedPlainly(shown(row.result, row.format), row.folder, row.says)
   }
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a session in a trusted folder is not refused for the repository the command starts in", async () => {
   const repository = await hooked("session-start")
@@ -361,7 +362,7 @@ test("a session in a trusted folder is not refused for the repository the comman
     expect(started.code).toBe(1)
     expect(started.stderr).toContain(`${repository} is not trusted`)
   }
-}, 240_000)
+}, stallLimit(34.67))
 
 test("--resume and --fork check the folder of the session they name, wherever the command starts", async () => {
   const repository = await hooked("resume-home")
@@ -394,7 +395,7 @@ test("--resume and --fork check the folder of the session they name, wherever th
   )
   expect(toolAnswers.slice(answered).join("")).toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(false)
-}, 360_000)
+}, stallLimit(32.31))
 
 test("--resume of a session in a trusted folder is not refused for the repository the command starts in", async () => {
   const repository = await hooked("resume-start")
@@ -411,7 +412,7 @@ test("--resume of a session in a trusted folder is not refused for the repositor
     succeeded(resumed)
     expect(resumed.stdout).toContain("ran fine")
   }
-}, 360_000)
+}, stallLimit(22.05))
 
 test("--continue continues the newest session of the folder the command starts in, so that is the folder that is checked", async () => {
   const repository = await hooked("continue-home")
@@ -438,7 +439,7 @@ test("--continue continues the newest session of the folder the command starts i
   const refused = await orb(repository, ["run", "--continue", "--standalone", "--model", model, "say ok"])
   expect(refused.code).toBe(1)
   expect(refused.stderr).toContain(`${repository} is not trusted`)
-}, 240_000)
+}, stallLimit(22.63))
 
 // trust-first part 2, D7 (owner, 2026-10-21: "match refrence"): as the reference reads project settings only from the
 // project it starts in, config in a folder above the repository is never read. Trusting the repository does not trust
@@ -472,7 +473,7 @@ test("config in a folder above the repository is never read, not even once a gra
   succeeded(coveredRun)
   expect(toolAnswers.slice(answered).join("")).not.toContain("Blocked by a PreToolUse hook")
   expect(await Bun.file(blocked).exists()).toBe(true)
-}, 360_000)
+}, stallLimit(37.18))
 
 test("orb run --format json reports a trust request that fails as the JSON error any failure before a session exists is", async () => {
   // The folder the trust request fails for is a session's, removed after it was made: the folder a run starts in is
@@ -503,7 +504,7 @@ test("orb run --format json reports a trust request that fails as the JSON error
     is_error: true,
     error: expect.stringContaining(gone),
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("orb trust --revoke ends the grant of a folder that was deleted, by its name, and says plainly when there is none", async () => {
   const repository = await hooked("gone")
@@ -533,7 +534,7 @@ test("orb trust --revoke ends the grant of a folder that was deleted, by its nam
   const again = await orb(root, ["trust", "--standalone", "--revoke", repository])
   succeeded(again)
   expect(again.stdout).toContain("is not trusted.")
-}, 240_000)
+}, stallLimit(26.09))
 
 // A folder name that acts on a terminal: it moves the title and clears the screen.
 const escaping = "inner]0;owned[2J"
@@ -545,7 +546,7 @@ test("orb trust prints a folder name that acts on a terminal without its control
   expect(typo.stderr).toContain("Not a folder:")
   expect(typo.stderr).not.toContain("")
   expect(typo.stderr).not.toContain("")
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // Windows does not allow a control character in a file name, so the lines that name a stored folder are tried where it does.
 test.skipIf(process.platform === "win32")(
@@ -564,7 +565,7 @@ test.skipIf(process.platform === "win32")(
     expect(revoked.stdout).toContain("Stopped trusting")
     expect(revoked.stdout).not.toContain("")
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // trust-first part 2, D8 (owner, 2026-10-21: "match refrence"): as the reference does, a trusted folder's config loads as
@@ -593,7 +594,7 @@ test("orb run goes ahead in a trusted folder whose config changed after the gran
   succeeded(again)
   expect(again.stdout).toContain("already trusted")
   expect(again.stdout).not.toContain("again")
-}, 300_000)
+}, stallLimit(21.44))
 
 // The command in the advice, as a person types it after the prompt. Quoted names stay in one piece.
 function printed(text: string) {
@@ -629,7 +630,7 @@ test("trusting a folder whose project is an outer repository covers the reposito
   succeeded(plain)
   expect(plain.stdout).toContain(`Trusted ${outer}`)
   succeeded(await orb(inner, ["run", "--standalone", "--model", model, "say ok"]))
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // trust-first: orb acp no longer warns about the folder it starts in; it refuses a session there instead
 // (acp/trust-first.subprocess.test.ts), and stdout stays the protocol's.
@@ -694,7 +695,7 @@ test("orb acp writes nothing about the folder it starts in, and keeps stdout for
   expect(frames.length).toBeGreaterThan(0)
   for (const frame of frames) expect(JSON.parse(frame)).toMatchObject({ jsonrpc: "2.0" })
   expect(frames.some((frame) => JSON.parse(frame).id === 1)).toBe(true)
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // Folders that the pure functions below only print, so they need not exist.
 const repo = path.resolve("/trust-repo")

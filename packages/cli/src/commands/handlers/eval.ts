@@ -6,7 +6,7 @@ import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { errorMessage } from "../../util/error"
 import { requireTrust, trustedProject, trustRefusal } from "../../util/trust"
-import { connect, directory, trustOptions } from "./flow/execute"
+import { connect, directory, refuseShares, trustOptions } from "./flow/execute"
 
 export default Runtime.handler(
   Commands.commands.eval,
@@ -38,11 +38,14 @@ export default Runtime.handler(
     const suite = yield* Effect.tryPromise({ try: () => loadSuite(file), catch: (cause) => cause })
     // A resumed eval compares the models it started with.
     const recorded = resume
-      ? yield* Effect.promise(async () => {
-          const store = await openStore(directory(), project?.directory ?? directory())
-          const run = store.run(resume)
-          store.close()
-          return run
+      ? yield* Effect.tryPromise({
+          try: async () => {
+            const store = await openStore(directory(), project?.directory ?? directory())
+            const run = store.run(resume)
+            store.close()
+            return run
+          },
+          catch: (cause) => cause,
         })
       : undefined
     if (resume && !recorded) return yield* Effect.fail(new Error(`No run ${resume} in this repository`))
@@ -106,7 +109,7 @@ export default Runtime.handler(
     process.stdout.write(
       [format(table), "", format(tasksTable), "", `Details: orb flow show ${result.id}`].join(EOL) + EOL,
     )
-  }),
+  }, refuseShares),
 )
 
 function format(rows: string[][]) {

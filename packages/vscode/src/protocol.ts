@@ -156,7 +156,11 @@ export interface TrustView {
   readonly held: ReadonlyArray<{ readonly name: string; readonly kinds: string }>
 }
 
-/** A question the server needs answered: the question tool's questions or a plan to approve. */
+/**
+ * A question the server needs answered: the question tool's questions, a plan to approve or an MCP server's
+ * elicitation. The model or a tool server wrote every title, description and option label and description, so each
+ * arrives written out (class 9); the keys and option values name the answer, and stay as the server sent them.
+ */
 export interface FormRequest {
   readonly id: string
   readonly sessionID: string
@@ -164,11 +168,21 @@ export interface FormRequest {
   readonly fields: ReadonlyArray<FormField>
 }
 
+/**
+ * A form field's description whose one line, as the picker shows it, is longer than this, such as a plan to approve,
+ * opens beside the chat instead of in a picker.
+ */
+export const formInlineLimit = 200
+
 export interface FormField {
   readonly key: string
   readonly type: string
-  readonly title?: string
+  /** The field's title, or its key where the server gave none. */
+  readonly title: string
+  /** The description on one line, as the picker shows it; unset when it opens beside the chat instead. */
   readonly description?: string
+  /** A description whose one line is past `formInlineLimit`, with its lines, to open beside the chat. */
+  readonly document?: string
   readonly options?: ReadonlyArray<{ readonly value: string; readonly label: string; readonly description?: string }>
   readonly custom?: boolean
   readonly hidden?: boolean
@@ -177,7 +191,13 @@ export interface FormField {
 /** From the extension host to the webview. */
 export type ToView =
   | { readonly type: "item"; readonly item: Item }
+  /** Takes away an item drawn earlier: an attempt that a later one replaced. */
+  | { readonly type: "remove"; readonly id: string }
   | { readonly type: "busy"; readonly busy: boolean }
+  /** The event stream dropped (`lost`) or connected again after it had dropped (`open`). */
+  | { readonly type: "connection"; readonly state: "lost" | "open" }
+  /** The session's history did not load (`failed`): nothing is sent to it until a retry loads it. */
+  | { readonly type: "history"; readonly failed: boolean }
   | { readonly type: "reset" }
   | { readonly type: "models"; readonly models: ReadonlyArray<Model>; readonly selected?: string }
   | { readonly type: "status"; readonly text: string }

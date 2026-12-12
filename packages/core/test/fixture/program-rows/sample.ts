@@ -3,7 +3,7 @@ import { execFile } from "node:child_process"
 import { spawn } from "@lydell/node-pty"
 import crossSpawn from "cross-spawn"
 import { AppProcess } from "@orbit/util/process"
-import { CORE_STALL_LIMIT } from "../runner-stall"
+import { CORE_STALL_LIMIT, stallLimit } from "../runner-stall"
 import { tmpdir } from "../tmpdir"
 import { quiet, started } from "./helper"
 
@@ -49,3 +49,5 @@ timed("a row of a function that passes its limit through", CORE_STALL_LIMIT)
 if (process.env.ORBIT_SAMPLE_NEVER) setDefaultTimeout(CORE_STALL_LIMIT)
 
 test("starts one through @lydell/node-pty", () => void spawn(process.execPath, ["--version"], {}))
+
+test("has the stall limit of its own slowest time", () => void started(), stallLimit(80))

@@ -370,8 +370,8 @@
     "build": "bun run script/build.ts",
     "package": "bun run script/build.ts --package",
     "typecheck": "tsgo --noEmit",
-    "test": "bun ../../tools/test/run.ts",
-    "test:timings": "bun ../../tools/test/run.ts --update-timings"
+    "test": "bun ../../tools/test/run.ts --timeout 525000",
+    "test:timings": "bun ../../tools/test/run.ts --timeout 525000 --update-timings"
   },
   "dependencies": {
     "@orbit/client": "workspace:*",
@@ -387,6 +387,7 @@
     "@types/vscode": "1.94.0",
     "@types/ws": "8.18.1",
     "@typescript/native-preview": "catalog:",
-    "@vscode/vsce": "4.0.0"
+    "@vscode/vsce": "4.0.0",
+    "typescript": "catalog:"
   }
 }
