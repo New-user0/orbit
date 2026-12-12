@@ -200,6 +200,36 @@ test("an entry appended before the saved history is read counts toward the file'
   }
 })
 
+// From clients-ux-21-p5 (3af02fd7). The load's repair writes the entries it read back over the file, so a line that
+// does not parse and the entries past history_limit leave it. Mutation: skip the repair, and the file keeps both.
+test("the load rewrites the history file with the entries it read, within history_limit", async () => {
+  await using tmp = await tmpdir()
+  const line = (text: string) => JSON.stringify({ text, files: [], agents: [], pasted: [] }) + "\n"
+  const setup = await renderHistory(tmp.path, line("one") + "not json\n" + line("two") + line("three"), 2)
+  try {
+    const saved = await savedHistory(tmp.path, (text) => !text.includes("not json") && text.endsWith("\n"))
+    expect(saved.trim().split("\n").map((item) => JSON.parse(item).text)).toEqual(["two", "three"])
+  } finally {
+    await setup.close()
+  }
+})
+
+// From clients-ux-21-p5 (3af02fd7). A file with no entry the load can read is not written by the load, as before the
+// load was queued: an entry sent afterwards is added after its lines. Mutation: let the repair run when the load read
+// no entry, and the file loses its unreadable line before the append lands.
+test("the load leaves a history file with no entry it can read as it is", async () => {
+  await using tmp = await tmpdir()
+  const setup = await renderHistory(tmp.path, "not json\n")
+  try {
+    setup.history.append({ text: "next", files: [], agents: [], pasted: [] })
+    const saved = await savedHistory(tmp.path, (text) => texts(text).includes("next"))
+    expect(saved.startsWith("not json\n")).toBe(true)
+    expect(texts(saved)).toEqual(["next"])
+  } finally {
+    await setup.close()
+  }
+})
+
 // A load that finds lines to drop rewrites the file. It does so holding the history lock and from the file as it is then,
 // not from the copy it loaded: a line another process wrote since that copy stays.
 test("the load's repair of the history file keeps a line another process wrote after the load read it", async () => {

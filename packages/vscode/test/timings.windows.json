@@ -8,6 +8,7 @@
     "test/diff-review.test.ts": 122475,
     "test/endpoint.test.ts": 11505,
     "test/extension-bridge.test.ts": 463,
+    "test/extension-folders.test.ts": 2916,
     "test/extension-mode.test.ts": 141,
     "test/extension-recovery.test.ts": 90,
     "test/extension-review.test.ts": 3753,

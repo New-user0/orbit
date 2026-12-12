@@ -265,9 +265,13 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
       const text = await read()
       const lines = parsePromptHistory(text, limit())
       setStore("history", (sent) => [...lines, ...sent].slice(-limit()))
-      // Drop the lines that do not parse and enforce the limits, when the file has any of either.
-      if (lines.length < text.split("\n").filter(Boolean).length)
-        update((current) => savedLines(parsePromptHistory(current.join("\n"), limit()), limit()))
+      // Drop the lines that do not parse and enforce the limits, when the file has any of either. A file with no entry
+      // this version can read is left as it is (it may be another version's), at the load and when the repair runs.
+      if (lines.length > 0 && lines.length < text.split("\n").filter(Boolean).length)
+        update((current) => {
+          const entries = parsePromptHistory(current.join("\n"), limit())
+          return entries.length > 0 ? savedLines(entries, limit()) : current
+        })
     }
 
     return {
