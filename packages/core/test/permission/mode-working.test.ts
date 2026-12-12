@@ -637,11 +637,14 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
   // Mutations: `placeable` that keeps a prefix allow (the prefix row reads allow in every mode); the ask made
   // bypass-immune again (`ruled` asks for every unplaced request: the bypass column reads ask); `exactly` that keeps every
   // resource (the exact rows ask); `exact` that reads a native rule as a legacy one (the native whole-text row asks) or
-  // that takes a native pattern for an exact rule (the native pattern row is lifted).
+  // that takes a native pattern for an exact rule (the native pattern row is lifted). Test gate on db619fec: an ask
+  // someone wrote for a part is no allow, so it stays and holds in bypass as it does for a placed command. Mutation:
+  // `placeable` that sets aside every rule but a deny (the prefix ask row is lifted in bypass).
   it.effect("bypass and an allow of the whole tool lift its question, and a prefix allow does not", () =>
     Effect.gen(function* () {
       const rows: Record<string, Permission.Ruleset> = {
         "no allow": [],
+        "a prefix ask of a part": [bash("cat *", "ask")],
         "Bash with no specifier": [bash("*")],
         "the built-in allow of every tool": [{ action: "*", resource: "*", effect: "allow" }],
         "a prefix allow of every part": prefixes,
@@ -658,6 +661,7 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
       }
       expect(decided).toEqual({
         "no allow": { unplaced: asked, placed: "ask" },
+        "a prefix ask of a part": { unplaced: { ...asked, bypass: "ask" }, placed: "ask" },
         "Bash with no specifier": { unplaced: lifted, placed: "allow" },
         "the built-in allow of every tool": { unplaced: lifted, placed: "allow" },
         "a prefix allow of every part": { unplaced: asked, placed: "allow" },
@@ -677,21 +681,50 @@ describe("permissions-3a-p2: what lifts a shell command whose words cannot be pl
 
   // A native rule names a star in the text as `\*`: that rule is the whole text exactly, while the same text with a bare
   // `*` is a pattern, which may name other commands too. Mutations: `exact` that compares a native rule's text as a
-  // legacy one (the first row asks); `exact` without the wildcard check (the second row is lifted).
+  // legacy one (the first row asks); `exact` without the wildcard check (the second row is lifted). Test gate on
+  // db619fec: `\\` is a backslash, so the star after it is still a wildcard (mutation: the wildcard check without taking
+  // `\\` out first, the escaped backslash row is lifted).
   it.effect("a native rule of the whole text decides it, and a native pattern does not", () =>
     Effect.gen(function* () {
       state.mode = "default"
       const starred = "for f in *; do cat $f; cd sub; done"
-      const request = { ...shell(true), resources: [starred, "cat $f", "cd sub"] }
+      const backslashed = "for f in a\\b; do cat $f; cd sub; done"
+      const decided: Record<string, unknown> = {}
+      for (const [name, text, rules] of [
+        ["exact", starred, [native("for f in \\*; do cat $f; cd sub; done")]],
+        ["pattern", starred, [native(starred)]],
+        ["a backslash, exactly", backslashed, [native("for f in a\\\\b; do cat $f; cd sub; done")]],
+        ["a backslash before a star", backslashed, [native("for f in a\\\\*")]],
+      ] as const) {
+        yield* setup(rules)
+        decided[name] = yield* decide({ ...shell(true), resources: [text, "cat $f", "cd sub"] })
+      }
+      expect(decided).toEqual({
+        exact: "allow",
+        pattern: "ask",
+        "a backslash, exactly": "allow",
+        "a backslash before a star": "ask",
+      })
+    }),
+  )
+
+  // A rule meets the whole text exactly only in its own spelling: one of another spelling of it (a cmdlet's alias, which
+  // the request lists for the text) is no rule of the whole text, so it is set aside as a prefix allow is. Test gate on
+  // db619fec. Mutation: `exact` that takes every native rule with no wildcard as one of the whole text (the native row is
+  // lifted).
+  it.effect("a rule of another spelling of the whole text does not decide it", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const request = { ...shell(true), aliases: { [whole]: ["another spelling"] } }
       const decided: Record<string, unknown> = {}
       for (const [name, rules] of Object.entries({
-        exact: [native("for f in \\*; do cat $f; cd sub; done")],
-        pattern: [native(starred)],
+        native: [native("another spelling")],
+        legacy: [bash("another spelling")],
       })) {
         yield* setup(rules)
         decided[name] = yield* decide(request)
       }
-      expect(decided).toEqual({ exact: "allow", pattern: "ask" })
+      expect(decided).toEqual({ native: "ask", legacy: "ask" })
     }),
   )
 
@@ -838,6 +871,17 @@ describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as 
         ["an Edit deny, an Edit word", [native(rooted(secret), "Edit")], probe("Edit", ["s.txt"])],
         ["an Edit deny, a Read word", [native(rooted(secret), "Edit")], probe("Read", ["s.txt"])],
         ["a `!` rule names no place", [native(`!${rooted(secret)}`)], probe("Read", ["s.txt"])],
+        // Test gate on db619fec. Mutations: no `parts.length` check (`..` and `.` meet the deny's own place); no word from the
+        // session folder (the name-alone row reads false); a word split at `/` alone (the backslash row reads false on
+        // Windows, where `\` separates); every place's last parts replaced only by the whole word (the `**` rows read
+        // false, since `secret/**` then names `a/b.txt` from above `secret`).
+        ["a word that names no file, `..`", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", [".."])],
+        ["a word that names no file, `.`", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", ["."])],
+        ["a word that names no file, under a deny of the session folder", [{ action: "Read", resource: slashed(folder), effect: "deny" }], probe("Read", [".."])],
+        ["a deny of the name alone", [{ action: "Read", resource: "s.txt", effect: "deny" }], probe("Read", ["s.txt"])],
+        ["a word with a backslash", [{ action: "Read", resource: slashed(secret), effect: "deny" }], probe("Read", ["plain\\s.txt"])],
+        ["a native deny below a folder, a word in a folder of its own", [native("secret/**")], probe("Read", ["a/b.txt"])],
+        ["an absolute deny below a folder, a word in a folder of its own", [{ action: "Read", resource: `${slashed(path.join(root, "elsewhere"))}/**`, effect: "deny" }], probe("Read", ["deep/s.txt"])],
       ]
       const decided: Record<string, boolean> = {}
       for (const [name, rules, input] of rows) {
@@ -861,7 +905,29 @@ describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as 
         "an Edit deny, an Edit word": true,
         "an Edit deny, a Read word": false,
         "a `!` rule names no place": false,
+        "a word that names no file, `..`": false,
+        "a word that names no file, `.`": false,
+        "a word that names no file, under a deny of the session folder": false,
+        "a deny of the name alone": true,
+        "a word with a backslash": process.platform === "win32",
+        "a native deny below a folder, a word in a folder of its own": true,
+        "an absolute deny below a folder, a word in a folder of its own": true,
       })
+    }),
+  )
+
+  // A managed deny meets such a word too, as it meets every other probe. Test gate on db619fec. Mutation: `trailed` given
+  // the person's rules alone (the managed row reads false).
+  it.effect("a managed deny meets the word's last parts", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      yield* setup([])
+      const permission = yield* Permission.Service
+      const policy = yield* ManagedPolicy.Service
+      yield* policy.set("file", { statements: [], rules: [{ action: "Read", resource: slashed(secret), effect: "deny" }] })
+      const managed = yield* permission.denied(probe("Read", ["plain/s.txt"]))
+      yield* policy.set("file", { statements: [], rules: [] })
+      expect([managed, yield* permission.denied(probe("Read", ["plain/s.txt"]))]).toEqual([true, false])
     }),
   )
 })

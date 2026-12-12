@@ -437,8 +437,9 @@ const layer = Layer.effect(
     }
     // The places a deny may name for a shell word whose folder cannot be told (`AssertInput.trailing`): the word from the
     // session folder, and for each deny of its action, the place the deny names with its last parts replaced by the
-    // word's, so a deny of `repo/plain/s.txt` meets `s.txt` and `plain/s.txt`, and one of `**/.env` meets `.env` (the
-    // coordinator's decision of 12 Dec after review round 6 of permissions-3a-p2).
+    // word's, so a deny of `repo/plain/s.txt` meets `s.txt` and `plain/s.txt`, one of `**/.env` meets `.env`, and one of
+    // `secret/**` meets `a/b.txt` (the coordinator's decision of 12 Dec after review round 6 of permissions-3a-p2; the
+    // last case from its test gate).
     const trailed = (input: Pick<AssertInput, "action" | "resources" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) => [
       ...new Set(
         input.resources.flatMap((word) => {
@@ -449,7 +450,11 @@ const layer = Layer.effect(
             ...rules.flatMap((rule) => {
               if (rule.effect !== "deny" || !PermissionMatch.names(input.action, rule, factsOf(input))) return []
               const place = deniedPlace(rule).split(/[\\/]/)
-              return place.length > parts.length ? [[...place.slice(0, place.length - parts.length), ...parts].join("/")] : []
+              // The word may be opened below a folder the deny names (`secret/**` meets `a/b.txt` as `secret/a/b.txt`), so
+              // each count of the place's last parts, up to the word's, is replaced in turn; the place keeps its first part.
+              return parts.flatMap((_, index) =>
+                place.length > index + 1 ? [[...place.slice(0, place.length - index - 1), ...parts].join("/")] : [],
+              )
             }),
           ]
         }),

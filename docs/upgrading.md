@@ -4569,7 +4569,8 @@ decided in this order, the reference's:
    by the name and where the system opens it (a change into a folder that is not there is not followed further). Where
    they cannot be told (a change whose target is built as the command runs, `find -execdir`, a program named by a
    variable), a deny meets each relative word as the end of the path it names: a deny of `repo/plain/s.txt` refuses
-   `cd "$X"; cat s.txt` and `cd "$X"; cat plain/s.txt`.
+   `cd "$X"; cat s.txt` and `cd "$X"; cat plain/s.txt`, and a deny of a whole folder (`repo/plain/**`) refuses
+   `cd "$X"; cat deep/s.txt`, which may name `repo/plain/deep/s.txt`.
 2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
 3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
    specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,

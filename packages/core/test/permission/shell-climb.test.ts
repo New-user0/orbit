@@ -261,7 +261,7 @@ const notEvery = (item: { action: string; resource: string; effect: string }) =>
   !(item.action === "*" && item.resource === "*" && item.effect === "allow")
 
 const lifting = (shell: string) =>
-  runner({ user: { shell }, allowBypass: true, files: tokenFiles(["repo/s.txt", "repo/plain/s.txt", "repo/other.txt"]) })
+  runner({ user: { shell }, allowBypass: true, files: tokenFiles(["repo/s.txt", "repo/plain/s.txt", "repo/other.txt", "repo/deep/s.txt"]) })
 
 // One call of `command` under a column: its rules in place of the built-in allow, and its mode, then the default again.
 const under = (
@@ -336,10 +336,17 @@ const deniedTable = (shell: string) =>
     seen.push(["a deny of a fragment", yield* under(s, shell, fragment, [rule("Bash", "cat s.txt", "deny")], "bypass", "fragment")])
     const control = { command: 'cd "$X"; cat other.txt', opens: "repo/other.txt", expect: ["ran", "ran"] } as const
     seen.push(["control", yield* under(s, shell, control, [deny], "bypass", "control")])
+    // Test gate on db619fec: a deny of a whole folder meets a word in a folder of its own below it (`deep/s.txt` may be
+    // `plain/deep/s.txt`). Mutation: the deny's last parts replaced only by the whole word (`trailed` before the gate:
+    // `plain/**` then names `deep/s.txt` from above `plain`, and the row runs).
+    const below = rule("Read", `${slashed(path.join(s.root, "repo/plain"))}/**`, "deny")
+    const folder = { command: 'cd "$X"; cat deep/s.txt', opens: "repo/deep/s.txt", expect: ["ran", "ran"] } as const
+    seen.push(["a deny below a folder", yield* under(s, shell, folder, [below], "bypass", "below")])
     expect(seen).toEqual([
       ...DENIED_BASH.map(([command]) => [command, "refused"]),
       ["a deny of a fragment", "refused"],
       ["control", "ran"],
+      ["a deny below a folder", "refused"],
     ])
   })
 

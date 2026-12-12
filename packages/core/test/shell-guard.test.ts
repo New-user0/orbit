@@ -796,6 +796,11 @@ describe("ShellGuard.authorize", () => {
     // (class 6), so the folders cannot be told, and the deny meets `s` as a trailing path. Elsewhere `//host` is a folder
     // from the root. Mutation: `close` without the share check (the share is looked up, and the row is placed).
     ["env -C //host/share cat s", process.platform === "win32", process.platform === "win32"],
+    // Test gate on db619fec. Git Bash opens a share through /proc/sys, so that spelling of an option folder leaves the
+    // folders untold too (mutation: `share` by its leading separators alone, the row is placed). An option folder built as
+    // the command runs leaves them untold (mutation: no `optionMoves(...).lost`, the row is placed from where it starts).
+    ["env -C /proc/sys/Device/Mup/host/share cat s", process.platform === "win32", process.platform === "win32"],
+    ['env -C "$X" cat s; eval x', true, true],
   ] as const)
     it.live(`places a word from the folder its script starts in, or asks: ${command}`, () =>
       Effect.gen(function* () {
@@ -883,6 +888,15 @@ describe("ShellGuard.authorize", () => {
     ['echo "$Y" `eval cat s`', true, false],
     ["popd; cat s", true, true],
     ["cd - ; cat s", true, true],
+    // Test gate on db619fec. Mutations: no `-okdir` in `EXECDIR` (the folders are closed, and `s` is not met); no
+    // `--chdir=` form in `optionMoves` (`sub` is not reached); words split at blanks alone (the quoted folder is not
+    // reached); no `redirected` (`<s` names no file); the quoted scripts read one level deep, or not read again inside
+    // (the doubly piped script's `s` is not met).
+    ["find . -name s -okdir cat s \\;", true, true],
+    ["env --chdir=sub cat s", true, true],
+    ["env -C 'sub' cat s", true, true],
+    ["for i in 1 2; do cat <s; cd sub; done", true, true],
+    [`for i in 1 2; do echo "bash -c 'cat s'" | bash; cd sub; done`, true, true],
   ]
   const placedRows: ReadonlyArray<readonly [string, boolean]> = [
     ["cat s", false],
@@ -906,6 +920,9 @@ describe("ShellGuard.authorize", () => {
     // A substitution is a piece of its own, not a program named by a variable.
     ["cat <<EOF\n$(printf hello)\nEOF", false],
     ['echo "$Y"; find . -name s', false],
+    // Test gate on db619fec: the words of a command Orbit places are not read again as words of one it cannot (mutation:
+    // `scripts` for every input, `echo`'s word is met).
+    ["echo /sub/s", false],
   ]
   for (const [command, unplaced, refused] of unplacedRows)
     it.live(`cannot place a word in a construct whose order or folder it does not model: ${command}`, () =>
@@ -971,6 +988,20 @@ describe("ShellGuard.authorize", () => {
         expect(asked.filter(anyShell).some((input) => input.unplaced === true)).toBe(unplaced)
       }),
     )
+  // Test gate on db619fec: a call on a variable moves only the commands after it, so alone it leaves the folder its words
+  // are opened from told, and no root is asked about; beside another command it does not (mutation: `> 0` for `> 1`, the
+  // lone call asks about the root).
+  for (const [command, rooted] of [
+    ["& $x sub", false],
+    ["& $x; Get-Content s", true],
+  ] as const)
+    real(`asks about the root after a call on a variable only beside another command: ${command}`, () =>
+      Effect.gen(function* () {
+        yield* run(command, () => false, { shell: host!, real: true })
+        const external = asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources)
+        expect(external.some((resource) => root.test(slash(resource)))).toBe(rooted)
+      }),
+    )
   // PowerShell input Orbit cannot read (no parse host here): placed from where it starts only while no piece of it
   // changes location or runs code Orbit does not read.
   for (const [command, unplaced] of [
@@ -1008,6 +1039,11 @@ describe("ShellGuard.authorize", () => {
     // Mutation: the words of PowerShell not given `/` off Windows (`native`: the row runs on Linux and macOS).
     ["Pop-Location; Get-Content sub\\s", true],
     ["Get-Content s; sl other", false],
+    // Test gate on db619fec: a folder a program is started in (`-wd`, `-WorkingDirectory`) is one a word may be opened
+    // from, in PowerShell's spelling on every host. Mutations: no `-wd` in `CHDIR`; the option folders not given `/` off
+    // Windows (`native`: the second row runs on Linux and macOS).
+    ["Get-Content s; sl other; Start-Process x -wd sub", true],
+    ["Get-Content s; sl other; Start-Process x -WorkingDirectory .\\sub", true],
     ["Get-Content s", false],
   ] as const)
     it.live(`meets a deny from every folder unread PowerShell can reach: ${command}`, () =>
@@ -1029,10 +1065,62 @@ describe("ShellGuard.authorize", () => {
     ["for i in 1 2; do echo x > n; cd sub; done", true],
     ['cd "$X"; echo x > n', true],
     ["for i in 1 2; do echo x > n; cd a; done", false],
+    // Test gate on db619fec: a file the input reads is no file it writes (mutation: the analysis's operands taken whatever
+    // their role, the `cat` row is refused).
+    ["for i in 1 2; do cat n; cd sub; done", false],
   ] as const)
     it.live(`meets an Edit deny of a file unplaced input writes: ${command}`, () =>
       Effect.gen(function* () {
         expect(Exit.isFailure(yield* run(command, subN))).toBe(refused)
+      }),
+    )
+  // Test gate on db619fec. The deny is matched as written here, with a backslash a separator only on Windows, so a word
+  // that keeps PowerShell's backslash off Windows is not taken for `sub/n` by the test. A redirect target is read in
+  // PowerShell's spelling on every host (mutation: the redirect targets not given `/` off Windows, the first row runs on
+  // Linux and macOS), and a glob a command writes is placed as the folder it names (mutation: its spelling for its
+  // literal folder, the second row runs).
+  const subNative = (input: Permission.AssertInput) =>
+    input.action === "Edit" &&
+    input.resources.some((resource) => {
+      const spelled = win ? slash(resource) : resource
+      return input.trailing ? ["n", "sub/n"].includes(spelled) : spelled.endsWith("sub/n")
+    })
+  for (const [command, shell, refused] of [
+    ['"x" > sub\\n; sl other', "pwsh", true],
+    ["for i in 1 2; do rm -f n/*.tmp; cd sub; done", "sh", true],
+  ] as const)
+    it.live(`meets an Edit deny where PowerShell or a glob names the file: ${command}`, () =>
+      Effect.gen(function* () {
+        const deny = shell === "sh" ? (input: Permission.AssertInput) => input.action === "Edit" && input.resources.some((resource) => slash(resource) === "sub/n") : subNative
+        expect(Exit.isFailure(yield* run(command, deny, { shell }))).toBe(refused)
+      }),
+    )
+  // Test gate on db619fec: a word that names no file is not probed in input Orbit cannot place: the empty word a bare
+  // redirect leaves, one built as it runs, `cmd`'s own switch, the null device, and a file written under a name built as
+  // it runs. Each row records every Read and Edit check, refuses none, and finds none of them (the working folder itself,
+  // a `$`, a drive's root or `/c`, the null device). Mutations: each filter on the words left out (`""`, `$`, `/c`, the
+  // null device, the redirect targets' filter, the dynamic write operands), so that word is probed.
+  const noFile = (resource: string) =>
+    resource === "." ||
+    resource.includes("$") ||
+    resource.includes("<unknown>") ||
+    /^(?:[A-Za-z]:)?\/c?$/i.test(resource) ||
+    resource.endsWith("dev/null")
+  for (const command of [
+    "for i in 1 2; do echo x > /dev/null; cd sub; done",
+    "for i in 1 2; do bash -c 'cat $X'; cd sub; done",
+    "for i in 1 2; do cmd /c type s; cd sub; done",
+    'for i in 1 2; do echo x > "$HOME/n"; cd sub; done',
+  ])
+    it.live(`probes no word that names no file: ${command}`, () =>
+      Effect.gen(function* () {
+        const seen: string[] = []
+        const recorded = (input: Permission.AssertInput) => {
+          if (input.action === "Read" || input.action === "Edit") seen.push(...input.resources.map(slash))
+          return false
+        }
+        expect(Exit.isFailure(yield* run(command, recorded))).toBe(false)
+        expect(seen.filter(noFile)).toEqual([])
       }),
     )
   // PowerShell input Orbit cannot read (no parse host here): `Pop-Location`, `Set-Location -` and `Set-Location +` lead
@@ -2270,17 +2358,75 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
     }),
   )
 
+  // Test gate on db619fec, for input Orbit cannot place. A folder change that climbs past a link is followed by its name
+  // as well as where the system opens it (mutation: `both` by the opened place alone, `plain` is not reached and `s` is
+  // not placed from it). Where the folders cannot be told, an absolute word is still placed where it is, and only a
+  // relative one is met as a trailing path (mutations: absolute words placed from the folders alone, the piped script's
+  // `/secret.txt` is not probed; every word a trailing one, the absolute word is too).
+  it.live("places by name and where it opens a folder a link leads above (trusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside } = yield* layout
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(outside, "deep"))
+        await fs.mkdir(path.join(project, "plain"))
+        await link(path.join(outside, "deep"), path.join(project, "olnk"))
+      })
+      const prepared = yield* prepare("for i in 1 2; do cat s; cd olnk/../plain; done", project, "bash")
+      const reads = prepared.requests
+        .filter((request) => request.action === "Read" && request.trailing !== true)
+        .flatMap((request) => request.resources.map((resource) => slash(path.resolve(project, resource))))
+      expect(reads).toContain(slash(path.join(project, "plain", "s")))
+    }),
+  )
+  it.live("places an absolute word where it is when the folders cannot be told (trusted)", () =>
+    Effect.gen(function* () {
+      const { project, outside } = yield* layout
+      const secret = slash(path.join(yield* Effect.promise(() => fs.realpath(outside)), "secret.txt"))
+      const prepared = yield* prepare(`cd "$X"; echo 'cat ${secret}' | bash; cat t ~/u`, project, "bash")
+      const reads = (trailing: boolean) =>
+        prepared.requests
+          .filter((request) => request.action === "Read" && (request.trailing === true) === trailing)
+          .flatMap((request) => request.resources.map(slash))
+      // A home word names one place from any folder too, so it is no trailing word either (mutation: `relative` without
+      // the `~` check, `~/u` is met as a trailing path).
+      expect([
+        reads(false).filter((resource) => resource === secret),
+        reads(true).filter((resource) => resource === secret || resource === "~/u"),
+        reads(true).includes("t"),
+      ]).toEqual([[secret], [], true])
+    }),
+  )
+
+  // Test gate on db619fec: a folder outside the project that the input can be in is asked about, though only the folders
+  // closed in another order reach it (`cd a` first, then `../../outside`), and one it would change to in that order that
+  // is not there is not (mutations: no folder asked about, the `outside` row asks nothing about it; no existence check,
+  // the `x` row asks about an `x` beside the project that is not there).
+  for (const [name, asks] of [
+    ["outside", true],
+    ["x", false],
+  ] as const)
+    it.live(`asks about a folder outside the project it can be in only if it is there: ${name} (trusted)`, () =>
+      Effect.gen(function* () {
+        const { tmp, project } = yield* layout
+        const folder = `${slash(yield* Effect.promise(() => fs.realpath(tmp)))}/${name}/*`
+        const prepared = yield* prepare(`for i in 1 2; do cat s; cd ../../${name}; cd a; done`, project, "bash")
+        expect((prepared.external?.resources ?? []).includes(folder)).toBe(asks)
+      }),
+    )
+
   // The coordinator's decision of 12 Dec after review round 6: the folders a command Orbit cannot place can reach are
   // capped at 64; past the cap they count as untold, so a deny meets each relative word as a trailing path and the root
   // of the drive is asked about. `cd d` in a loop reaches one folder deeper on each pass while `d/d/...` exists. The
   // control is the same loop over a chain of 10, which is placed from each folder. Mutation: no cap (`REACH` never
-  // passed: the long chain is placed and has no trailing probe).
+  // passed: the long chain is placed and has no trailing probe). Test gate on db619fec: the chains of 62 and 63 stand on
+  // either side of the cap, since the folder one below the deepest is counted before it is found missing (64 folders,
+  // and 65; mutation: `>=` for `>`, the chain of 62 counts as untold).
   it.live("count the folders past 64 as untold (trusted)", () =>
     Effect.gen(function* () {
       const { project } = yield* layout
       const command = "for i in 1 2; do cat s; cd d; done"
       const seen: unknown[] = []
-      for (const depth of [66, 10]) {
+      for (const depth of [66, 63, 62, 10]) {
         const cwd = path.join(project, `chain-${depth}`)
         yield* Effect.promise(() => fs.mkdir(path.join(cwd, ...Array.from({ length: depth }, () => "d")), { recursive: true }))
         const prepared = yield* prepare(command, cwd, "bash")
@@ -2293,6 +2439,8 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       }
       expect(seen).toEqual([
         [66, true, false],
+        [63, true, false],
+        [62, false, true],
         [10, false, true],
       ])
     }),
