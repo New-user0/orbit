@@ -75,9 +75,7 @@ export function activate(context: vscode.ExtensionContext) {
       provideTextDocumentContent: (uri) => review.text(uri.path) ?? "",
     }),
     // Only a tab the person closes answers; the review forgets a tab before it closes one itself.
-    vscode.window.tabGroups.onDidChangeTabs((event) =>
-      event.closed.forEach((tab) => void closedByPerson(review, tab.label)),
-    ),
+    vscode.window.tabGroups.onDidChangeTabs((event) => event.closed.forEach((tab) => void closedByPerson(review, tab.label))),
     // Only a save by the person answers: VS Code's auto save, after a delay or on a change of focus, does not.
     vscode.workspace.onWillSaveTextDocument((event) => {
       if (event.document.uri.scheme === REVIEW)
@@ -254,10 +252,7 @@ function ideBridge(context: vscode.ExtensionContext, editor: EditorState, log: v
       if (!current) return void inform(noticeText("Orbit: open a file to mention first"))
       const range = lines(current.selection.start, current.selection.end)
       const sent = bridge?.mention(
-        {
-          filePath: upperDrive(current.document.uri.fsPath),
-          ...(range && { lineStart: range.startLine, lineEnd: range.endLine }),
-        },
+        { filePath: upperDrive(current.document.uri.fsPath), ...(range && { lineStart: range.startLine, lineEnd: range.endLine }) },
         await vscode.window.activeTerminal?.processId,
       )
       if (!sent) void inform(noticeText("Orbit: no Orbit terminal UI is connected to this window"))
@@ -387,14 +382,13 @@ class EditorState implements vscode.Disposable {
     return workspaceView({
       folder: path.basename(this.root ?? directory(this)),
       file: editor && this.place(editor),
-      selection: selection &&
-        editor && {
-          file: selection.file,
-          startLine: selection.startLine,
-          endLine: selection.endLine,
-          startColumn: editor.selection.start.character + 1,
-          endColumn: editor.selection.end.character + 1,
-        },
+      selection: selection && editor && {
+        file: selection.file,
+        startLine: selection.startLine,
+        endLine: selection.endLine,
+        startColumn: editor.selection.start.character + 1,
+        endColumn: editor.selection.end.character + 1,
+      },
       problems: problems && { file: problems.file, count: problems.diagnostics.length },
       includeFile: includeOpenFile(),
     })

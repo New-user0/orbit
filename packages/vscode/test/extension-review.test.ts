@@ -92,6 +92,17 @@ class TreeItem {
 }
 type Tree = { getChildren(entry?: unknown): Promise<unknown[]>; getTreeItem(entry: unknown): TreeItem }
 const trees = new Map<string, Tree>()
+// A webview keeps the page and the options the extension gives it.
+const page = () => ({
+  options: undefined as unknown,
+  html: "",
+  cspSource: "vscode-csp",
+  asWebviewUri: () => "vscode-resource:/media",
+  onDidReceiveMessage: () => stub(),
+  postMessage: async () => true,
+})
+// The editor tabs the chat made, with what it made each with.
+const panels: Array<{ made: unknown[]; title: string; webview: ReturnType<typeof page> }> = []
 
 class TabInputTextDiff {
   constructor(
@@ -126,6 +137,12 @@ const vscode = stub({
     },
     createOutputChannel: () => ({ appendLine: (line: string) => void logged.push(line), dispose() {} }),
     createTerminal: (options: unknown) => (terminals.push(options), { show() {} }),
+    // The chat's editor tab, made when none is open.
+    createWebviewPanel: (...made: unknown[]) => {
+      const panel = { made, title: "", iconPath: undefined as unknown, webview: page(), reveal() {}, onDidDispose: () => stub() }
+      panels.push(panel)
+      return panel
+    },
     registerTreeDataProvider: (id: string, provider: Tree) => {
       trees.set(id, provider)
       return stub()
@@ -1770,4 +1787,64 @@ test("the end of a busy period is an information notice, and a new question a wa
   window().apply({ type: "item", item: asked })
   expect(warnings.slice(before.warnings)).toEqual([["Orbit needs your review", "Open"]])
   expect(informations.slice(before.informations)).toHaveLength(1)
+})
+
+// clients-ux-21 part 5, round 7: the webview's page is made in ui.ts of the extension's own files, and every text it
+// shows arrives by a post. The chat's own tab, made when none is open, is titled and gets that page, and so does the side
+// bar's chat view. Mutation: give the page another layout, or a script without the page's nonce, and the row fails.
+test("the chat's tab and side bar view get the page made of the extension's own files", async () => {
+  const previous = { panel: chat().panel, view: window().view }
+  const view = { description: "", webview: page(), onDidDispose: () => stub() }
+  try {
+    chat().panel = undefined
+    await (chat() as unknown as { reveal(): Promise<void> }).reveal()
+    ;(chat() as unknown as { resolveWebviewView(view: unknown): void }).resolveWebviewView(view)
+  } finally {
+    chat().panel = previous.panel
+    window().view = previous.view
+  }
+  const made = panels.at(-1)!
+  expect(made.made.slice(0, 2)).toEqual(["orbit.chat", "Orbit"])
+  expect(made.title).toStartWith("Orbit · ")
+  for (const webview of [made.webview, view.webview]) {
+    expect(webview.options).toMatchObject({ enableScripts: true })
+    expect(webview.html).toContain('<body class="editor">')
+    expect(webview.html).toMatch(/script-src 'nonce-([0-9a-f]{32})';.*<script nonce="\1" src="vscode-resource:\/media">/s)
+    expect(webview.html).toContain("style-src vscode-csp;")
+  }
+})
+
+// The side bar's Orbit view, in the editor placement, holds an empty page and opens the chat's tab and the Explorer; a
+// starter in the chat runs Explain or Fix. Mutation: drop either command, and the row fails.
+test("the side bar's Orbit view opens the Explorer, and the chat's starters run Explain and Fix", async () => {
+  const before = executed.length
+  const start = providers.get("orbit.start") as { resolveWebviewView(view: unknown): void }
+  const view = { visible: true, webview: page(), onDidChangeVisibility: () => stub() }
+  start.resolveWebviewView(view)
+  await chat().receive({ type: "starter", starter: "explain" })
+  await chat().receive({ type: "starter", starter: "fix" })
+  expect(view.webview.html).toBe("<!doctype html><html><body></body></html>")
+  expect(executed.slice(before)).toEqual([
+    ["workbench.view.explorer"],
+    ["orbit.explainSelection"],
+    ["orbit.fixDiagnostics"],
+  ])
+})
+
+// Mention Selection in Terminal says what is missing: a file to mention, or a terminal UI to mention it to. Mutation:
+// drop either notice, and the row fails.
+test("mentioning the selection says when there is no file or no terminal UI", async () => {
+  const before = informations.length
+  const open = documents.splice(0)
+  try {
+    await commands.get("orbit.mentionSelection")!()
+  } finally {
+    documents.push(...open)
+  }
+  focus(path.join(folder, "glue.txt"))
+  await commands.get("orbit.mentionSelection")!()
+  expect(informations.slice(before)).toEqual([
+    ["Orbit: open a file to mention first"],
+    ["Orbit: no Orbit terminal UI is connected to this window"],
+  ])
 })
