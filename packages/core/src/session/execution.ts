@@ -65,9 +65,18 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/Sessi
 
 type InterruptReason = "user" | "shutdown" | "inactivity"
 
+/**
+ * How a busy period ended. `reason` is the one its interrupt gave (`interrupt`); a drain that ended itself as an
+ * interruption carries its own (`SessionRunner.stop`), such as the person's decline of a call. An interruption with
+ * neither is the process stopping, which keeps the execution claim.
+ */
 export function terminal(exit: Exit.Exit<void, SessionRunner.RunError>, reason?: InterruptReason) {
   if (Exit.isSuccess(exit)) return { type: "succeeded" as const }
-  if (Cause.hasInterrupts(exit.cause)) return { type: "interrupted" as const, reason: reason ?? "shutdown" }
+  if (Cause.hasInterrupts(exit.cause))
+    return {
+      type: "interrupted" as const,
+      reason: reason ?? Context.getOrUndefined(Cause.annotations(exit.cause), SessionRunner.Stopped) ?? "shutdown",
+    }
   return { type: "failed" as const, error: toSessionError(Cause.squash(exit.cause)) }
 }
 
@@ -153,10 +162,10 @@ export const layer = Layer.effect(
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* Effect.gen(function* () {
-        // A drain in a folder that is not trusted ends as an interruption the coordinator did not ask for, which it
-        // settles as a shutdown: the execution claim stays, so the Session resumes once the folder is trusted. The
-        // check runs in the Location the runner uses, so a wake-up waits for nothing more than it did.
-        if (!(yield* permitted(session))) return yield* Effect.interrupt
+        // A drain in a folder that is not trusted ends as a shutdown: the execution claim stays, so the Session resumes
+        // once the folder is trusted. The check runs in the Location the runner uses, so a wake-up waits for nothing
+        // more than it did.
+        if (!(yield* permitted(session))) return yield* SessionRunner.stop("shutdown")
         const runner = yield* SessionRunner.Service
         return yield* runner.drain({ sessionID, force, continuation, promotable, recover })
       }).pipe(

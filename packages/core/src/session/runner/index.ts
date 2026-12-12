@@ -1,7 +1,7 @@
 export * as SessionRunner from "./index.js"
 
 import type { AIError } from "@orbit/ai"
-import { Context, Data, Effect } from "effect"
+import { Cause, Context, Data, Effect } from "effect"
 import { SessionSchema } from "../schema.js"
 import type { Promotable } from "../inbox.js"
 import type { AgentNotFoundError, MessageDecodeError, StepFailedError } from "../error.js"
@@ -24,6 +24,19 @@ export type DrainResult = Data.TaggedEnum<{
   Reloaded: { readonly force: boolean; readonly continuation?: Continuation }
 }>
 export const DrainResult = Data.taggedEnum<DrainResult>()
+
+/**
+ * Why a drain ended itself as an interruption. `SessionExecution` reads it from the interruption when nobody stopped the
+ * busy period through it: "user" ends the busy period as the person's stop, which releases the execution claim, and
+ * "shutdown" keeps the claim for restart recovery. An interruption that carries no reason is read as a shutdown.
+ */
+export class Stopped extends Context.Service<Stopped, "user" | "shutdown">()("@orbit/SessionRunner/Stopped") {}
+
+/** Ends the drain as an interruption that carries why. */
+export const stop = (reason: Stopped["Service"]) =>
+  Effect.withFiber((fiber) =>
+    Effect.failCause(Cause.annotate(Cause.interrupt(fiber.id), Context.make(Stopped, reason))),
+  )
 
 /** Runs one local continuation from already-recorded Session history. */
 export interface Interface {
