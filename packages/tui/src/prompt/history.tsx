@@ -194,19 +194,28 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     // TUI processes, so each change holds the history lock from its read of the file to its replace of it, and applies to
     // the file as it is then: a line another process wrote since this process read the file stays (FU-M6-017).
     let writes = load().catch(() => {})
+    // The changes whose write has not landed yet, oldest first. A write fails when a reader on Windows holds the file
+    // past the replace's retries; its changes stay here and the next change applies them first, so a sent prompt is
+    // never lost from the file. The first failure of a run of them is logged.
+    let unsaved: ((lines: string[]) => string[])[] = []
     const update = (change: (lines: string[]) => string[]) => {
-      writes = writes
-        .then(() =>
-          Flock.withLock(
-            historyPath,
-            async () => {
-              const lines = change((await read()).split("\n").filter(Boolean))
-              await writeText(historyPath, lines.map((line) => line + "\n").join(""))
-            },
-            { dir: path.join(paths.state, "locks") },
-          ),
-        )
-        .catch(() => {})
+      writes = writes.then(async () => {
+        const failing = unsaved.length > 0
+        const changes = [...unsaved, change]
+        unsaved = changes
+        await Flock.withLock(
+          historyPath,
+          async () => {
+            const lines = changes.reduce((current, apply) => apply(current), (await read()).split("\n").filter(Boolean))
+            await writeText(historyPath, lines.map((line) => line + "\n").join(""))
+            unsaved = []
+          },
+          { dir: path.join(paths.state, "locks") },
+        ).catch((error) => {
+          if (!failing && unsaved.length > 0)
+            console.error("Failed to save prompt history; the next prompt saves it again", error)
+        })
+      })
     }
 
     // Every writer replaces the file whole, so the load reads it without the lock. Entries sent before the load finished

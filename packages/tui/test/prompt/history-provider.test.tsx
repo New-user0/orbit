@@ -1,9 +1,16 @@
 /** @jsxImportSource @opentui/solid */
 import { testRenderTimed } from "../fixture/render"
 import { expect, test } from "bun:test"
-import { appendFile, link, mkdir, open, readFile, readdir } from "node:fs/promises"
+import { constants } from "node:fs"
+import { appendFile, link, mkdir, open, readFile, readdir, rm, stat } from "node:fs/promises"
 import path from "node:path"
+import { Effect } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
+import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
+import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Flock } from "@orbit/util/flock"
+import { which } from "@orbit/util/which"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { ConfigProvider } from "../../src/config"
 import { TuiPathsProvider } from "../../src/context/runtime"
 import { MAX_HISTORY_BYTES, PromptHistoryProvider, usePromptHistory } from "../../src/prompt/history"
@@ -221,7 +228,7 @@ test("the load's repair of the history file keeps a line another process wrote a
 // process appended between that read and the replace went into the file the replace threw away. Every change to the file
 // now holds the history lock from its read to its replace, so the other process's send waits and lands after. On Windows
 // a replace waits while a reader has the file open, which holds the forget between its read and its replace on every run;
-// a rename on Linux and macOS does not wait for readers, so nothing there can hold it at that point.
+// a rename on Linux and macOS does not wait for readers, so the row after this one holds the forget at its read instead.
 test.skipIf(process.platform !== "win32")(
   "a prompt another process sends while a forget is between its read and its replace waits for it and is kept",
   async () => {
@@ -252,6 +259,111 @@ test.skipIf(process.platform !== "win32")(
       other.app.renderer.destroy()
     }
   },
+)
+
+// FU-M6-017 on Linux and macOS: the history file is swapped for a FIFO, whose read waits until something writes to it,
+// so the forget is held at its read of the file. The read is inside the lock, so another process's send waits for it.
+test.skipIf(process.platform === "win32")(
+  "a prompt another process sends while a forget waits on its read of the file waits for it and is kept",
+  async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+    const setup = await renderHistory(tmp.path, JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n")
+    const other = await renderHistory(tmp.path)
+    try {
+      expect((await waitForHistory(setup.history))?.text).toBe("first")
+      expect((await waitForHistory(other.history))?.text).toBe("first")
+      setup.history.append({ text: "interrupted", files: [], agents: [], pasted: [] }, undefined, "msg_interrupted")
+      const lines = await savedHistory(tmp.path, (text) => texts(text).join() === "first,interrupted")
+      await rm(file)
+      await makeFifo(file)
+
+      setup.history.forget("msg_interrupted")
+      const writer = await fifoWriter(file)
+      // The forget's read has the FIFO open, holding the lock that every writer of the file takes.
+      const held = await historyLockHeld(tmp.path)
+      other.history.append({ text: "other process", files: [], agents: [], pasted: [] })
+      await writer?.writeFile(lines)
+      await writer?.close()
+      expect(writer).toBeDefined()
+      expect(held).toBe(true)
+
+      expect(await eventually(async () => (await stat(file)).isFile())).toBe(true)
+      const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,other process")
+      expect(texts(saved)).toEqual(["first", "other process"])
+    } finally {
+      setup.app.renderer.destroy()
+      other.app.renderer.destroy()
+    }
+  },
+  TUI_STALL_LIMIT,
+)
+
+// Appends replace the file whole, and on Windows a replace fails once a reader has held the file past its retries. The
+// sent prompt stays in memory with the change that failed, and the next change writes it first.
+test.skipIf(process.platform !== "win32")(
+  "a prompt whose write a reader holds past the retries is saved by the next write",
+  async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+    const setup = await renderHistory(tmp.path, JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n")
+    try {
+      expect((await waitForHistory(setup.history))?.text).toBe("first")
+      const reader = await open(file, "r")
+      setup.history.append({ text: "kept", files: [], agents: [], pasted: [] })
+      const held = await eventually(() => lockDirectoryThere(tmp.path))
+      // The lock goes when the write has given up: the replace waits for the reader until its deadline, then fails.
+      const failed = await eventually(async () => !(await lockDirectoryThere(tmp.path)))
+      const before = await readFile(file, "utf8")
+      await reader.close()
+      expect(held).toBe(true)
+      expect(failed).toBe(true)
+      expect(texts(before)).toEqual(["first"])
+
+      setup.history.append({ text: "later", files: [], agents: [], pasted: [] })
+      const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,kept,later")
+      expect(texts(saved)).toEqual(["first", "kept", "later"])
+    } finally {
+      setup.app.renderer.destroy()
+    }
+  },
+)
+
+// The same on Linux and macOS, where a rename does not wait for readers: the append is held at its read of a FIFO while
+// a folder takes the file's place, so its replace fails (no file can be renamed over a folder). The next write saves it.
+test.skipIf(process.platform === "win32")(
+  "a prompt whose replace fails is saved by the next write",
+  async () => {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+    const first = JSON.stringify({ text: "first", files: [], agents: [], pasted: [] }) + "\n"
+    const setup = await renderHistory(tmp.path, first)
+    try {
+      expect((await waitForHistory(setup.history))?.text).toBe("first")
+      await rm(file)
+      await makeFifo(file)
+
+      setup.history.append({ text: "kept", files: [], agents: [], pasted: [] })
+      const writer = await fifoWriter(file)
+      await rm(file)
+      await mkdir(file)
+      await Bun.write(path.join(file, "held"), "")
+      await writer?.writeFile(first)
+      await writer?.close()
+      expect(writer).toBeDefined()
+      expect(await eventually(async () => !(await lockDirectoryThere(tmp.path)))).toBe(true)
+      expect(await readdir(file)).toEqual(["held"])
+
+      await rm(file, { recursive: true })
+      await Bun.write(file, first)
+      setup.history.append({ text: "later", files: [], agents: [], pasted: [] })
+      const saved = await savedHistory(tmp.path, (text) => texts(text).join() === "first,kept,later")
+      expect(texts(saved)).toEqual(["first", "kept", "later"])
+    } finally {
+      setup.app.renderer.destroy()
+    }
+  },
+  TUI_STALL_LIMIT,
 )
 
 // The history file is shared by every TUI process, so forgetting removes only this process's entry: a line another
@@ -393,16 +505,24 @@ function texts(content: string) {
     })
 }
 
-// The provider saves in the background, one write after another, so the file is read until it holds the finished content
-// instead of after a fixed pause (which a loaded machine outlasts).
-async function savedHistory(root: string, finished: (text: string) => boolean) {
-  const file = Bun.file(path.join(root, "state", "prompt-history.jsonl"))
-  const deadline = Date.now() + 10_000
+// The provider loads and saves in the background, so each wait below reads until what it waits for is there, not for a
+// fixed pause. The package's stall limit is twice the worst measured stall of the runner's disk plus the package's
+// slowest row, so half of it outlasts that stall and still ends inside a row's limit, where the row's own assertion says
+// what did not come.
+const WAIT_MS = TUI_STALL_LIMIT / 2
+
+async function eventually(check: () => Promise<boolean>) {
+  const deadline = Date.now() + WAIT_MS
   while (Date.now() < deadline) {
-    const text = await file.text().catch(() => "")
-    if (finished(text)) return text
+    if (await check()) return true
     await Bun.sleep(10)
   }
+  return false
+}
+
+async function savedHistory(root: string, finished: (text: string) => boolean) {
+  const file = Bun.file(path.join(root, "state", "prompt-history.jsonl"))
+  await eventually(async () => finished(await file.text().catch(() => "")))
   return file.text()
 }
 
@@ -426,19 +546,46 @@ async function historyLockHeld(root: string) {
 
 // A replace writes its new content to a temporary file next to the history file and then renames it over the file, so a
 // temporary file that is there is a replace that has read the file and not yet renamed.
-async function replacePending(root: string) {
-  const deadline = Date.now() + 10_000
+function replacePending(root: string) {
+  return eventually(async () => (await readdir(path.join(root, "state"))).some((name) => name.endsWith(".tmp")))
+}
+
+// Whether a writer of the history file holds its lock now, seen from the lock's folder without taking it.
+async function lockDirectoryThere(root: string) {
+  return (await readdir(path.join(root, "state", "locks")).catch(() => [])).some((name) => name.endsWith(".lock"))
+}
+
+async function makeFifo(file: string) {
+  const mkfifo = which("mkfifo")
+  if (!mkfifo) throw new Error("mkfifo is not on PATH")
+  const exitCode = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const handle = yield* spawner.spawn(ChildProcess.make(mkfifo, [file]))
+        return yield* handle.exitCode
+      }),
+    ).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node))),
+  )
+  expect(Number(exitCode)).toBe(0)
+}
+
+// The write end of a FIFO, once a reader has it open. A write end that does not wait is refused (ENXIO) while no reader
+// has the FIFO open, so this opens it as soon as the reader is there and never blocks the test on a reader that never
+// comes; without one it gives up at the wait's deadline.
+async function fifoWriter(file: string) {
+  const deadline = Date.now() + WAIT_MS
   while (Date.now() < deadline) {
-    if ((await readdir(path.join(root, "state"))).some((name) => name.endsWith(".tmp"))) return true
+    const writer = await open(file, constants.O_WRONLY | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENXIO") return undefined
+      throw error
+    })
+    if (writer) return writer
     await Bun.sleep(10)
   }
-  return false
 }
 
 async function waitForHistory(history: ReturnType<typeof usePromptHistory>) {
-  for (const _ of Array.from({ length: 100 })) {
-    const item = history.move(-1, "")
-    if (item) return item
-    await Bun.sleep(1)
-  }
+  await eventually(async () => history.entries().length > 0)
+  return history.move(-1, "")
 }
