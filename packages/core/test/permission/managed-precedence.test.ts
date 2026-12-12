@@ -1,15 +1,17 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Fiber, Layer, Schedule, Stream } from "effect"
 import { Agent } from "@orbit/core/agent"
+import { PermissionMatch } from "@orbit/core/permission/match"
 import { Session } from "@orbit/core/session"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
 import { read, token, tokenFiles } from "../lib/path-rules"
 import { rule, runner, type Runner, type Setup } from "../lib/permission-runner"
 import { bash, decided, decidedEach } from "../lib/native-rules"
-import { check, documents } from "../lib/permission-floor"
+import { check, documents, loaded } from "../lib/permission-floor"
+import { seeded } from "../fixture/v1-agent-merge"
 import { agentRules } from "../lib/permission-mode-transform"
 
 // permissions-17 part 2, tests 12 and 13 (§2.6, §2a C, §4.0 M1 to M4, §4.3, FU-M3-060): the managed files are converted
@@ -401,6 +403,322 @@ describe("permissions-17 test 13: a drop-in added while running applies at once"
         after: yield* decided(s, [bash("held", "echo held"), bash("free", "echo free")]),
       }).toEqual({ current: true, after: { held: "refused", free: "ran" } })
       yield* Fiber.interrupt(late)
+    }),
+  )
+})
+
+// Which rules of one list speak (`PermissionMatch.last`), for the lists that hold more than one source: an agent's own list
+// holds Orbit's built-in rules, every document's `agents.<id>` rules and what a plugin or a mode adds; a document's list
+// holds its legacy and its native rules. These rows count for no row of the outcome matrix; each pins one line of
+// `speakers`, named by the mutation that fails it.
+describe("PermissionMatch.last: a deny or an ask a document wrote is a floor in its list", () => {
+  const written = (document: string, syntax?: "native") => ({
+    source: "agent" as const,
+    scope: "user" as const,
+    document,
+    ...(syntax === undefined ? {} : { syntax }),
+  })
+  const at = (effect: "allow" | "ask" | "deny", origin?: ReturnType<typeof written>) => ({
+    ...rule("Bash", "*", effect),
+    ...(origin === undefined ? {} : { origin }),
+  })
+  const rows = {
+    // Mutation: let a rule no document wrote speak whatever spoke after it (`may` returns true for it); this row then
+    // denies.
+    "a document's allow lifts a built-in deny before it": [[at("deny"), at("allow", written("a"))], "allow"],
+    // Mutation: let a rule no document wrote speak only while nothing spoke, and ignore older rules after one did (stop
+    // at the first match); this row then allows.
+    "a later rule no document wrote does not lift a document's deny": [[at("deny", written("a")), at("allow")], "deny"],
+    // Mutation: hear no rule (`hear` does nothing); the legacy list's older deny then speaks too and this row denies.
+    "a document's later legacy allow carves out of its own legacy deny": [
+      [at("deny", written("a")), at("allow", written("a"))],
+      "allow",
+    ],
+    // Mutation: key a native rule by its document (`segment`); this row then allows.
+    "a document's native allow does not lift its own legacy deny": [
+      [at("deny", written("a")), at("allow", written("a", "native"))],
+      "deny",
+    ],
+    "another document's legacy allow does not lift a document's deny": [
+      [at("deny", written("a")), at("allow", written("b"))],
+      "deny",
+    ],
+    // Mutation: answer with the newest rule that spoke (`said`); this row then allows.
+    "a document's native allow does not lift its own legacy ask": [
+      [at("ask", written("a")), at("allow", written("a", "native"))],
+      "ask",
+    ],
+    "the newest of two rules no document wrote speaks": [[at("deny"), at("allow")], "allow"],
+  } as const
+  test("each list's rules speak as `speakers` says", () => {
+    const decided = Object.fromEntries(
+      Object.entries(rows).map(([name, row]) => [name, PermissionMatch.last("Bash", ["echo x"], row[0])?.effect]),
+    )
+    expect(decided).toEqual(Object.fromEntries(Object.entries(rows).map(([name, row]) => [name, row[1]])))
+  })
+})
+
+// Coordinator decision and addendum of 12 Dec (after review rounds 1 and 2 of p2), class 8: a deny that a document wrote
+// is a floor whatever its syntax or block. One file's legacy rules (the v1 `permission` key, the `tools` map) and its
+// native lists sit in one list of rules in that order, and a native allow came last there, so before the fix it lifted
+// the same file's legacy deny or ask. Each row writes both into one file, at the top level and in `agents.build`, of the
+// managed base file and of the person's document, and drives the runner. Mutation: let a document's native rules join
+// its legacy list (`speakers` keys a native rule by its document, which is last match over the whole document as before
+// the fix); every row then runs the call, and the `tools` rows run `echo held` instead of hiding Bash.
+describe("permissions-17 p2: a file's native allow never lifts its own legacy deny or ask", () => {
+  const homeAllow = rule("external_directory", "~/*", "allow")
+  const kinds = {
+    // The reviewer's case: a v1 deny of ~/.ssh/* beside a native allow of every Read.
+    read: {
+      rules: { permission: { read: { "~/.ssh/*": "deny" } }, permissions: { allow: ["Read"] } },
+      calls: reads,
+      each: false,
+      expected: { secret: "refused", free: "ran" },
+    },
+    // The `tools` map's deny of Bash beside a native allow of Bash: the tool is hidden, as the deny alone hides it.
+    tools: {
+      rules: { tools: { bash: false }, permissions: { allow: ["Bash"] } },
+      calls: () => [bash("held", "echo held")],
+      each: false,
+      expected: { held: "hidden" },
+    },
+    // A v1 ask beside a native allow of Bash still asks.
+    ask: {
+      rules: { permission: { bash: { "echo held*": "ask" } }, permissions: { allow: ["Bash"] } },
+      calls: () => [bash("held", "echo held"), bash("free", "echo free")],
+      each: true,
+      expected: { held: "asked", free: "ran" },
+    },
+  } as const
+  // Where the file's rules are written: the top level or `agents.build` of the managed base file or of the person's
+  // document. The person's document lets the agent read the home folder in each.
+  const places = {
+    "managed top level": (rules: Record<string, unknown>) =>
+      managed(rules, undefined, { ...homeReads, user: { ...shell, permissions: [homeAllow] } }),
+    "managed agents.build": (rules: Record<string, unknown>) =>
+      managed({ agents: { build: rules } }, undefined, { ...homeReads, user: { ...shell, permissions: [homeAllow] } }),
+    "the person's top level": (rules: Record<string, unknown>) =>
+      managed({}, undefined, {
+        ...homeReads,
+        user: {
+          ...shell,
+          ...rules,
+          permission: {
+            external_directory: { "~/*": "allow" },
+            ...(rules.permission as Record<string, unknown> | undefined),
+          },
+        },
+      }),
+    "the person's agents.build": (rules: Record<string, unknown>) =>
+      managed({}, undefined, { ...homeReads, user: { ...shell, permissions: [homeAllow], agents: { build: rules } } }),
+  }
+  for (const [place, server] of Object.entries(places))
+    for (const [name, kind] of Object.entries(kinds))
+      it.live(`${place}: ${name}: the file's own native allow lifts nothing`, () =>
+        Effect.gen(function* () {
+          const s = yield* server(kind.rules)
+          const calls = kind.calls(s)
+          expect(yield* kind.each ? decidedEach(s, calls) : decided(s, calls)).toEqual(kind.expected)
+        }),
+      )
+})
+
+// Coordinator addendum of 12 Dec (after review round 2 of p2), the generated row: seeded documents (the managed base file
+// and a drop-in, the person's document and the project's) each mix native lists, v1 `permission` keys, legacy
+// `permissions` arrays and `tools` maps, at the top level and in `agents.<id>`, and every call is decided by
+// `Permission.check` over the real files, documents and agents. The oracle: a deny if any written rule that matches the
+// call denies, else an ask if one asks, else an allow if one allows, else what an agent with no rules is told. A legacy
+// list keeps last match (§3: a file's later legacy allow still carves out of its own earlier legacy deny, pinned by
+// "inside one legacy managed file the last rule that matches speaks"), so the generator writes at most one legacy rule
+// of one list for each call, and the oracle is then the addendum's. Each case has an agent of its own and commands that
+// no other case names (`c<case>-a run`, `c<case>-b run`), so the cases of one server do not meet. Mutations: let a
+// document's native rules join its legacy list (`segment`: 209 calls differ), or decide `said` by the newest
+// rule alone (334 differ).
+describe("permissions-17 p2: generated: any deny a document wrote wins, in either syntax and block", () => {
+  const SEED = 1_212_221
+  const CASES = 2_000
+  const BATCH = 250
+  const effects = ["allow", "allow", "ask", "deny"] as const
+  type Written = { readonly effect: (typeof effects)[number]; readonly covers: ReadonlyArray<"a" | "b">; doc: string }
+  type Lists = { allow: string[]; ask: string[]; deny: string[] }
+  const probes = ["a", "b"] as const
+  const command = (index: number, probe: "a" | "b") => `c${index}-${probe} run`
+
+  // The documents of one server, and for each case what it wrote for each call.
+  const generate = (random: ReturnType<typeof seeded>, first: number) => {
+    const lists = (): Lists => ({ allow: [], ask: [], deny: [] })
+    const native = { base: lists(), user: lists() }
+    const arrays = { dropIn: [] as ReturnType<typeof rule>[], project: [] as ReturnType<typeof rule>[] }
+    const v1 = Object.fromEntries(
+      ["base", "dropIn", "user", "project"].map((doc) => [doc, {} as Record<string, string>]),
+    ) as Record<"base" | "dropIn" | "user" | "project", Record<string, string>>
+    const agents = Object.fromEntries(
+      ["base", "dropIn", "user", "project"].map((doc) => [doc, {} as Record<string, Record<string, unknown>>]),
+    ) as Record<"base" | "dropIn" | "user" | "project", Record<string, Record<string, unknown>>>
+    const cases = Array.from({ length: BATCH }, (_, offset) => {
+      const index = first + offset
+      const written: Written[] = []
+      const forms = (whole: boolean) => [
+        { pattern: `c${index}-a run`, covers: ["a"] as const },
+        { pattern: `c${index}-a:*`, covers: ["a"] as const },
+        { pattern: `c${index}-b run`, covers: ["b"] as const },
+        { pattern: `c${index}-*`, covers: ["a", "b"] as const },
+        ...(whole ? [{ pattern: undefined, covers: ["a", "b"] as const }] : []),
+      ]
+      const nativeRules = (doc: string, into: Lists, whole: boolean) =>
+        Array.from({ length: random.int(3) }, () => {
+          const form = random.pick(forms(whole))
+          const effect = random.pick(effects)
+          into[effect].push(form.pattern === undefined ? "Bash" : `Bash(${form.pattern})`)
+          written.push({ effect, covers: form.covers, doc })
+        })
+      // One legacy list: at most one rule of it for each call, in the v1 key or (when the list has one) the array.
+      const legacyRules = (doc: string, key: Record<string, unknown>, array: ReturnType<typeof rule>[] | undefined) => {
+        const at = (pattern: string, effect: (typeof effects)[number]) => {
+          if (array !== undefined && random.int(2) === 0) return array.push(rule("Bash", pattern, effect))
+          key[pattern] = effect
+        }
+        const shape = random.int(3)
+        if (shape === 1) {
+          const effect = random.pick(effects)
+          at(`c${index}-*`, effect)
+          written.push({ effect, covers: ["a", "b"], doc })
+        }
+        if (shape === 2)
+          probes.forEach((probe) => {
+            if (random.int(2) === 0) return
+            const effect = random.pick(effects)
+            at(`c${index}-${probe} *`, effect)
+            written.push({ effect, covers: [probe], doc })
+          })
+      }
+      ;(["base", "user"] as const).forEach((doc) => nativeRules(doc, native[doc], false))
+      ;(["base", "dropIn", "user", "project"] as const).forEach((doc) => {
+        const key: Record<string, unknown> = {}
+        legacyRules(doc, key, doc === "dropIn" || doc === "project" ? arrays[doc] : undefined)
+        Object.assign(v1[doc], key)
+      })
+      // The case's agent, in each document or not: a native list or a legacy array, with a `tools` map, a v1 key for the
+      // whole tool or for its calls, or neither.
+      ;(["base", "dropIn", "user", "project"] as const).forEach((doc) => {
+        if (doc !== "user" && random.int(3) === 0) return
+        const agentDoc = `${doc} agents`
+        const block: Record<string, unknown> = doc === "user" ? { description: "x" } : {}
+        const nativeForm = random.int(2) === 0
+        const array: ReturnType<typeof rule>[] = []
+        if (nativeForm) {
+          const into = lists()
+          nativeRules(agentDoc, into, true)
+          block.permissions = into
+        }
+        if (!nativeForm) block.permissions = array
+        const whole = random.int(4)
+        if (whole === 1) {
+          const enabled = random.int(2) === 0
+          block.tools = { bash: enabled }
+          written.push({ effect: enabled ? "allow" : "deny", covers: ["a", "b"], doc: agentDoc })
+        }
+        if (whole === 2) {
+          const effect = random.pick(effects)
+          block.permission = { bash: effect }
+          written.push({ effect, covers: ["a", "b"], doc: agentDoc })
+        }
+        if (whole === 0) {
+          const key: Record<string, unknown> = {}
+          legacyRules(agentDoc, key, nativeForm ? undefined : array)
+          if (Object.keys(key).length > 0) block.permission = { bash: key }
+        }
+        agents[doc][`case${index}`] = block
+      })
+      return { index, written }
+    })
+    const sentinel = { sentinel: { description: "x", permissions: [rule("Read", "sentinel", "deny")] } }
+    const files = {
+      managed: { permissions: native.base, permission: { bash: v1.base }, agents: agents.base },
+      user: {
+        ...shell,
+        permissions: native.user,
+        permission: { bash: v1.user },
+        agents: { ...agents.user, control: { description: "x" } },
+      },
+      project: {
+        permissions: arrays.project,
+        permission: { bash: v1.project },
+        agents: { ...agents.project, ...sentinel },
+      },
+      files: {
+        [DROP_IN]: JSON.stringify({
+          permissions: arrays.dropIn,
+          permission: { bash: v1.dropIn },
+          agents: agents.dropIn,
+        }),
+      },
+    }
+    return { files, cases }
+  }
+
+  const oracle = (written: ReadonlyArray<Written>, probe: "a" | "b", none: string) => {
+    const said = written.filter((item) => item.covers.includes(probe)).map((item) => item.effect)
+    return (["deny", "ask", "allow"] as const).find((effect) => said.includes(effect)) ?? none
+  }
+
+  it.live(`${CASES} seeded cases: a deny any document wrote wins over every allow and ask`, () =>
+    Effect.gen(function* () {
+      const random = seeded(SEED)
+      const found = yield* Effect.forEach(
+        Array.from({ length: CASES / BATCH }, (_, batch) => batch * BATCH),
+        (first) =>
+          Effect.gen(function* () {
+            const generated = generate(random, first)
+            const made = yield* documents(generated.files)
+            return yield* Effect.gen(function* () {
+              const sessions = yield* Session.Service
+              const session = yield* sessions.create({ location: made.location })
+              yield* loaded(session.id, ["sentinel"], [rule("Read", "sentinel", "deny")])
+              const effect = (agent: string, resource: string) =>
+                check({
+                  sessionID: session.id,
+                  agent: Agent.ID.make(agent),
+                  action: "Bash",
+                  resources: [resource],
+                  traits: { readOnly: false, requiresUserInteraction: false, mcp: false },
+                }).pipe(Effect.map((result) => result.effect))
+              const none = yield* effect("control", "control run")
+              return yield* Effect.forEach(generated.cases, (item) =>
+                Effect.forEach(probes, (probe) =>
+                  effect(`case${item.index}`, command(item.index, probe)).pipe(
+                    Effect.map((actual) => ({
+                      index: item.index,
+                      probe,
+                      actual,
+                      expected: oracle(item.written, probe, none),
+                      written: item.written.filter((written) => written.covers.includes(probe)),
+                    })),
+                  ),
+                ),
+              ).pipe(Effect.map((rows) => rows.flat()))
+            }).pipe(Effect.provide(made.stack))
+          }),
+      ).pipe(Effect.map((batches) => batches.flat()))
+      const differing = found.filter((row) => row.actual !== row.expected)
+      expect({ differing: differing.length, first: differing.slice(0, 3) }).toEqual({ differing: 0, first: [] })
+      // The generator reaches the reviewer's cases: one document's legacy deny and its own native allow meet one call,
+      // at the top level and in an agent block, and so do a legacy ask and a native allow of one document.
+      const meets = (doc: (item: Written) => boolean, legacy: string, nativeEffect: string) =>
+        found.filter((row) =>
+          row.written.some(
+            (one) =>
+              doc(one) &&
+              one.effect === legacy &&
+              row.written.some((other) => other.doc === one.doc && other !== one && other.effect === nativeEffect),
+          ),
+        ).length
+      expect({
+        topLevelDeny: meets((item) => !item.doc.endsWith("agents"), "deny", "allow") > 0,
+        agentDeny: meets((item) => item.doc.endsWith("agents"), "deny", "allow") > 0,
+        ask: meets(() => true, "ask", "allow") > 0,
+        outcomes: [...new Set(found.map((row) => row.actual))].toSorted(),
+      }).toEqual({ topLevelDeny: true, agentDeny: true, ask: true, outcomes: ["allow", "ask", "deny"] })
     }),
   )
 })
