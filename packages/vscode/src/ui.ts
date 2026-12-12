@@ -14,13 +14,36 @@ import { checkedMessage, noticeText, shown, type Notice, type Posted, type Shown
 // made (review round 10 of clients-ux-21 part 5). So the guarantee is checked here, at run time, where the text is
 // handed over: each function passes every text VS Code shows through `out` (`outNotice` for a notification, and
 // `checkedMessage` for a post), which hands on text the escape leaves as it is, and writes out any other, naming the
-// field in one line of the log.
+// field in one line of the log. A value whose type is not text (the page's layout, a command, a flag, a number) is
+// checked there too, by `known` or `number`, which hand it on only when it is one its type allows and otherwise drop
+// it, naming the field: a cast to `"editor"` would otherwise carry text into the page's HTML (review round 11).
 
 // Where the check names a field it wrote out: the output channel the extension made last.
 let report: vscode.OutputChannel | undefined
 
 function wrote(field: string) {
   report?.appendLine(shown(`wrote out text in ${field} that was handed over unescaped`))
+}
+
+// Where the check names a value it dropped, because it is not one its type allows.
+function dropped(field: string) {
+  report?.appendLine(shown(`dropped the value in ${field}, which is not one its type allows`))
+}
+
+/** The value, when it is one of `allowed` or absent; any other value is dropped. */
+function known<T>(value: T, allowed: readonly T[], field: string): T | undefined {
+  if (value === undefined || allowed.some((one) => one === value)) return value
+  dropped(field)
+  return undefined
+}
+
+const flags = [true, false]
+
+/** A number VS Code orders or places by (a priority, a column, a terminal's place); any other value is dropped. */
+function number(value: number | undefined, field: string) {
+  if (value === undefined || Number.isFinite(value)) return value
+  dropped(field)
+  return undefined
 }
 
 function out(text: Shown, field: string, shape?: "line" | "lines"): Shown
@@ -71,7 +94,7 @@ export function fail(message: Notice, ...buttons: Shown[]): Thenable<string | un
 export async function dialog<T extends Button>(message: Shown, detail: Shown, ...buttons: T[]) {
   const made = buttons.map((button) => ({
     title: out(button.title, "dialog(buttons)[].title"),
-    isCloseAffordance: button.isCloseAffordance,
+    isCloseAffordance: known(button.isCloseAffordance, flags, "dialog(buttons)[].isCloseAffordance"),
   }))
   const picked = await vscode.window.showWarningMessage(
     out(message, "dialog(message)"),
@@ -124,7 +147,7 @@ function picking(options: Picking, at: string) {
   return {
     title: out(options.title, `${at}(options).title`),
     placeHolder: out(options.placeHolder, `${at}(options).placeHolder`),
-    ignoreFocusOut: options.ignoreFocusOut,
+    ignoreFocusOut: known(options.ignoreFocusOut, flags, `${at}(options).ignoreFocusOut`),
   }
 }
 
@@ -150,7 +173,7 @@ export function input(options: {
     prompt: out(options.prompt, "input(options).prompt"),
     placeHolder: out(options.placeHolder, "input(options).placeHolder"),
     value: out(options.value, "input(options).value"),
-    ignoreFocusOut: options.ignoreFocusOut,
+    ignoreFocusOut: known(options.ignoreFocusOut, flags, "input(options).ignoreFocusOut"),
     validateInput: validate && ((text: string) => out(validate(text), "input(options).validateInput()")),
   })
 }
@@ -180,7 +203,7 @@ export function terminal(options: {
     shellArgs: options.shellArgs,
     cwd: options.cwd,
     env: options.env,
-    location: options.location,
+    location: number(options.location, "terminal(options).location"),
     message: out(options.message, "terminal(options).message"),
   })
 }
@@ -198,7 +221,10 @@ export function line(log: vscode.OutputChannel, text: Shown) {
 
 /** A status bar item on the right, named in the status bar's menu, that runs `command` when clicked. */
 export function statusItem(priority: number, name: Shown, command: string) {
-  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, priority)
+  const item = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    number(priority, "statusItem(priority)"),
+  )
   item.name = out(name, "statusItem(name)")
   item.command = command
   return item
@@ -237,8 +263,13 @@ export function viewDescription(view: vscode.WebviewView, description: Shown) {
   view.description = out(description, "viewDescription(description)")
 }
 
-/** The chat's page, made of the extension's own files; every text it shows arrives by a post. */
-export function attach(webview: vscode.Webview, media: vscode.Uri, layout: "sidebar" | "editor") {
+const layouts = ["sidebar", "editor"] as const
+
+/**
+ * The chat's page, made of the extension's own files; every text it shows arrives by a post. Its layout is a class of
+ * the page's body, so only one of `layouts` is written there: the side bar's when the value given is not one.
+ */
+export function attach(webview: vscode.Webview, media: vscode.Uri, layout: (typeof layouts)[number]) {
   webview.options = { enableScripts: true, localResourceRoots: [media] }
   const nonce = crypto.randomUUID().replaceAll("-", "")
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, "webview.js"))
@@ -252,7 +283,7 @@ export function attach(webview: vscode.Webview, media: vscode.Uri, layout: "side
 <link rel="stylesheet" href="${style}">
 <title>Orbit</title>
 </head>
-<body class="${layout}">
+<body class="${known(layout, layouts, "attach(layout)") ?? "sidebar"}">
 <div id="app"></div>
 <script nonce="${nonce}" src="${script}"></script>
 </body>
@@ -276,7 +307,7 @@ export function post(webview: vscode.Webview | undefined, message: Posted) {
 /** A diff in an editor tab named `title`. Opening the same two sides again brings that tab forward. */
 export function diff(left: vscode.Uri, right: vscode.Uri, title: Shown, column: vscode.ViewColumn) {
   return vscode.commands.executeCommand("vscode.diff", left, right, out(title, "diff(title)"), {
-    viewColumn: column,
+    viewColumn: number(column, "diff(column)"),
     preview: false,
   })
 }
@@ -286,15 +317,24 @@ export function changes(title: Shown, entries: ReadonlyArray<[vscode.Uri, vscode
   return vscode.commands.executeCommand("vscode.changes", out(title, "changes(title)"), entries)
 }
 
-/** A command that takes no text. */
-export function run(
-  command: "workbench.view.explorer" | "orbit.chat.focus" | "orbit.explainSelection" | "orbit.fixDiagnostics",
-) {
-  return vscode.commands.executeCommand(command)
+const commands = [
+  "workbench.view.explorer",
+  "orbit.chat.focus",
+  "orbit.explainSelection",
+  "orbit.fixDiagnostics",
+] as const
+
+/** A command that takes no text, one of `commands`; any other value runs nothing. */
+export async function run(command: (typeof commands)[number]) {
+  const named = known(command, commands, "run(command)")
+  if (named) await vscode.commands.executeCommand(named)
 }
 
-export function setContext(key: "orbit.untrusted", value: boolean) {
-  return vscode.commands.executeCommand("setContext", key, value)
+/** A context key `when` clauses read, set only when the key and the value are both ones their types allow. */
+export async function setContext(key: "orbit.untrusted", value: boolean) {
+  const named = known(key, ["orbit.untrusted"] as const, "setContext(key)")
+  const set = known(value, flags, "setContext(value)")
+  if (named && set !== undefined) await vscode.commands.executeCommand("setContext", named, set)
 }
 
 /** What VS Code says, beside the terminal's environment, that the extension changed in it. */
@@ -323,7 +363,8 @@ export function reviewFiles(
     stat: (uri) => {
       const text = source.readFile(uri.path)
       if (text) return { type: vscode.FileType.File, ctime: 0, mtime: 0, size: text.length }
-      if (source.folder(uri.path)) return { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0 }
+      if (known(source.folder(uri.path), flags, "reviewFiles(source).folder()"))
+        return { type: vscode.FileType.Directory, ctime: 0, mtime: 0, size: 0 }
       throw vscode.FileSystemError.FileNotFound(named(uri))
     },
     readFile: (uri) => {
@@ -375,7 +416,9 @@ export function trees<T>(context: vscode.ExtensionContext, ids: readonly string[
       const item = source.item(entry)
       const tree = new vscode.TreeItem(
         out(item.label, "trees(source).item().label"),
-        item.expandable ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+        known(item.expandable, flags, "trees(source).item().expandable")
+          ? vscode.TreeItemCollapsibleState.Collapsed
+          : vscode.TreeItemCollapsibleState.None,
       )
       tree.id = item.id
       tree.description = out(item.description, "trees(source).item().description")

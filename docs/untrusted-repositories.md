@@ -3740,7 +3740,11 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   guarantee is a run-time check at the sink, backed by the types (coordinator decision of 12 December, after review
   round 10). Each function of `ui.ts` hands VS Code a string only when the escape for its field (`shown` as a line or
   as lines, or `noticeText`) leaves it as it is; any other value it writes out there, as the string it reads as, and
-  names its field in one line of the extension's log. `post` hands VS Code what `checkedMessage` makes of whatever the
+  names its field in one line of the extension's log. A value whose type is not text (the page's layout, a command, a
+  context key, a flag, a number, an enum) is checked there too: it reaches VS Code only when it is one its type allows,
+  and any other value is dropped, its field named in the log, so the page's body gets the side bar's layout in place
+  of a layout cast from text (review round 11 of part 5 cast raw text to `"editor"`, and it reached the page's HTML).
+  `post` hands VS Code what `checkedMessage` makes of whatever the
   `Posted` answers: a copy with every string checked the same way, each one written out named in the log, and nothing
   JSON would not carry as read (a `toJSON`). Besides, a `Posted`, its class and its prototype are frozen, and `sent()`
   answers a frozen copy written out again, so the round-10 shapes throw. One file,
@@ -3776,7 +3780,10 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   raw past the types must hand VS Code the same strings, and the raw run must log every field the surface walker reads
   as branded and the written-out run none; a label object reaches VS Code as a string; and each shape of
   `fixture/shown-sinks/probe-10-sent.ts`, run as it compiles, throws, and what it would have made, answered by a
-  `Posted`, reaches VS Code written out with each field logged. Its
+  `Posted`, reaches VS Code written out with each field logged. Each value of `ui.ts` whose type is not text has a
+  row of its own, by the path the surface walker reads it at (a row fails when `ui.ts` takes one the table lacks):
+  given an allowed value it logs nothing, and given markup, ESC, BEL and U+202E past its type VS Code never gets the
+  text and the log names the field. Its
   `whole` rule reads `ui.ts` and fails on a value whose type is not one `ui.ts` built (a type of the extension's own, a
   generic one, `any`) that is handed to a function `ui.ts` does not declare, spread, asserted to a type `ui.ts` would
   build, or assigned or answered where its type becomes one, with a row per shape in `fixture/shown-sinks/whole.ts`.
@@ -3791,7 +3798,9 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   text, or an object or list that holds a brand, handed where its type is lost (a parameter its own signature types
   generically or without it, as `Reflect.set`, `Object.defineProperty`, `Object.assign` and a setter of Orbit's own
   do, an assertion, or a slot typed without it); a type that names a brand outside `notify.ts` and `ui.ts`; an `any`
-  or `never` value where a brand is expected; a call that answers a brand none of its values carried in; a `ui.ts`
+  or `never` value where a brand, or a value closed to what is not text, is expected; an assertion that makes a value
+  its type does not hold a string literal, a flag, a number or an enum (`text as "editor"`, except a key that only
+  indexes an object), with the shapes of round 11 in `fixture/shown-sinks/probe-11-layout.ts`; a call that answers a brand none of its values carried in; a `ui.ts`
   function named where it is not called; a comment that turns the typecheck off; a call of a value typed `any`; and a
   `Posted`'s `sent` named at all, by a property, a key or a destructuring.
   Only text VS Code does not show (IDs, schemes, a terminal's program, folder and environment, icons and colours, URIs,

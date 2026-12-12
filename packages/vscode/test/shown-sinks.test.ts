@@ -22,12 +22,14 @@ import type { ToView } from "../src/protocol"
 //              parameter its own signature types generically or without it, through an assertion, or into a slot typed
 //              without it (`Reflect.set`, `Object.defineProperty`, `Object.assign`, a generic setter, `as any`)
 //   brand      a type that names a brand outside notify.ts and ui.ts (`as Shown`, `ReturnType<typeof shown>`)
-//   any        an `any` or `never` value where a brand is expected
+//   any        an `any` or `never` value where a brand, or a value closed to what is not text, is expected
 //   forge      a call outside notify.ts and ui.ts that answers a brand none of its values carried in
 //   detached   a function of ui.ts that is not called where it is named
 //   directive  a comment that turns the typecheck off
 //   untyped    a call of a value typed `any`, which no type says is not VS Code's
 //   sent       a `Posted`'s `sent` named at all, read, changed through or replaced (review round 10)
+//   narrow     an assertion that makes a value its type does not hold one closed to what is not text (a string
+//              literal, a flag, a number, an enum), such as `text as "editor"` (review round 11)
 // Only the text VS Code does not show is left out, in `hidden`, each with its reason. The webview's own code
 // (src/webview) runs in the page and draws only what the posts give it, through `textContent`.
 //
@@ -572,6 +574,21 @@ const fixtures: ReadonlyArray<{ file: string; found: ReadonlyArray<string> }> = 
       "sent:posted.sent",
       "brand:Posted",
       "sent:Posted.prototype.sent",
+    ],
+  },
+  // Round 11: raw text cast, as `never` or as `any`, to a value of ui.ts whose type is not text (the page's layout, a
+  // command, a context key, a flag, a number); the controls hold the type already. The run-time rows below check each
+  // such value where ui.ts hands it over.
+  {
+    file: "probe-11-layout.ts",
+    found: [
+      'narrow:text as "editor"',
+      'narrow:<"orbit.chat.focus">text',
+      'narrow:text as "orbit.untrusted"',
+      "narrow:text as unknown as boolean",
+      "narrow:text as unknown as number",
+      "any:text as never",
+      "any:JSON.parse(text)",
     ],
   },
 ]
@@ -1129,11 +1146,23 @@ function guard(file: ts.SourceFile): string[] {
     }
     if (ts.isExpression(node) && !inTypePosition(node) && !isDeclarationName(node)) {
       if (!escapes) widen(node)
-      // any: an `any` or `never` value where a brand is expected.
+      // any: an `any` or `never` value where a brand, or a value closed to what is not text, is expected.
       const type = checker.getTypeAtLocation(node)
       if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never) && !ts.isParenthesizedExpression(node.parent)) {
         const contextual = checker.getContextualType(node)
-        if (contextual && carries(contextual, false)) found.push(`any:${text(node)}`)
+        if (contextual && (carries(contextual, false) || closedType(contextual))) found.push(`any:${text(node)}`)
+      }
+      // narrow: an assertion to a type closed to what is not text, of a value its own type does not hold to it. A key
+      // asserted where it indexes an object (`current[name as keyof typeof current]`) only reads a member.
+      if (
+        !escapes &&
+        (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) &&
+        !ts.isConstTypeReference(node.type) &&
+        !(ts.isElementAccessExpression(node.parent) && node.parent.argumentExpression === node)
+      ) {
+        const target = checker.getTypeFromTypeNode(node.type)
+        if (closedType(target) && !checker.isTypeAssignableTo(checker.getTypeAtLocation(node.expression), target))
+          found.push(`narrow:${text(node)}`)
       }
     }
     ts.forEachChild(node, visit)
@@ -1142,6 +1171,22 @@ function guard(file: ts.SourceFile): string[] {
   // directive: a comment that turns the typecheck off.
   for (const match of file.text.matchAll(/@ts-(?:ignore|expect-error|nocheck)/g)) found.push(`directive:${match[0]}`)
   return found
+}
+
+// Whether a type holds only values that are not text: string literals, flags, numbers, enums, and absence.
+function closedType(type: ts.Type): boolean {
+  if (type.isUnion()) return type.types.every(closedType)
+  return (
+    type.isStringLiteral() ||
+    (type.flags &
+      (ts.TypeFlags.BooleanLike |
+        ts.TypeFlags.NumberLike |
+        ts.TypeFlags.EnumLike |
+        ts.TypeFlags.BigIntLike |
+        ts.TypeFlags.Undefined |
+        ts.TypeFlags.Null)) !==
+      0
+  )
 }
 
 function isDeclarationName(node: ts.Node) {
@@ -1172,27 +1217,19 @@ function isDeclarationName(node: ts.Node) {
 
 // What a function of ui.ts takes that VS Code would show, by the path to it, when it is not a brand: a parameter, a
 // property of an object it takes, what a callback it takes answers. VS Code's own objects and the library's are taken
-// as targets, not text. With `want` "shown", the paths where it takes a brand instead.
-function raw(
-  type: ts.Type | undefined,
-  at: string,
-  seen = new Set<ts.Type>(),
-  want: "raw" | "shown" = "raw",
-): string[] {
+// as targets, not text. With `want` "shown", the paths where it takes a brand instead; with "closed", the paths where it
+// takes a value its type closes to what is not text (a string literal, a flag, a number, an enum), which a cast past
+// the type can still make text (review round 11), each once.
+function raw(type: ts.Type | undefined, at: string, seen = new Set<ts.Type>(), want: Want = "raw"): string[] {
   if (type === undefined) return []
   if (brandedHere(type)) return want === "shown" ? [at] : []
-  if (type.isUnion()) return type.types.flatMap((part) => raw(part, at, seen, want))
+  if (type.isUnion()) return [...new Set(type.types.flatMap((part) => raw(part, at, seen, want)))]
   if (
     type.isStringLiteral() ||
-    type.flags &
-      (ts.TypeFlags.BooleanLike |
-        ts.TypeFlags.NumberLike |
-        ts.TypeFlags.Undefined |
-        ts.TypeFlags.Void |
-        ts.TypeFlags.Null |
-        ts.TypeFlags.EnumLike)
+    type.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.NumberLike | ts.TypeFlags.EnumLike | ts.TypeFlags.BigIntLike)
   )
-    return []
+    return want === "closed" ? [at] : []
+  if (type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null)) return []
   if (type.flags & (ts.TypeFlags.String | ts.TypeFlags.TemplateLiteral | ts.TypeFlags.Any | ts.TypeFlags.Unknown))
     return want === "raw" ? [at] : []
   // An object is read once on each path, so a type that holds itself ends.
@@ -1223,7 +1260,9 @@ function raw(
   ]
 }
 
-function surface(want: "raw" | "shown" = "raw") {
+type Want = "raw" | "shown" | "closed"
+
+function surface(want: Want = "raw") {
   const module = checker.getSymbolAtLocation(program.getSourceFile(ui)!)!
   return checker.getExportsOfModule(module).flatMap((exported) => {
     const type = checker.getTypeOfSymbol(exported)
@@ -1792,6 +1831,187 @@ test("ui.ts hands VS Code a string even for a value past the types that is not o
   ui.statusText(item as never, { label: "raw\u001b]0;x\u0007‮", highlights: [] } as never)
   expect(set).toEqual(["[object Object]"])
   expect(logged).toEqual(["wrote out text in statusText(text) that was handed over unescaped"])
+})
+
+// The run-time half for the values of ui.ts whose type is not text (review round 11): the page's layout, a command, a
+// context key, a flag, a number, an enum. Their types close them to a few values, so neither the brand nor the surface
+// row counted them as text, and a cast (`text as "editor"`) carried raw text past `out` into the page's HTML. Each is now
+// checked where it is handed over, by `known` or `number`, which hand it on only when it is one its type allows. One row
+// per such value, by the path the surface walker reads it at (the row below fails when ui.ts takes one this table has
+// no row for, or the table names one it no longer takes): called once with an allowed value, which nothing logs, and
+// once with markup, ESC, BEL and U+202E past the type, which VS Code never gets and the log names. Mutations:
+// interpolate `layout` into the page again, hand `executeCommand` the command as given, or drop the check of one flag,
+// and that row fails.
+const hostile = '"><img src=x onerror=alert(1)>\u001b]0;x\u0007‮'
+const load = () => import("../src/ui")
+type Wrappers = Awaited<ReturnType<typeof load>>
+type Providers = Array<{ getTreeItem?(entry: string): unknown; stat?(uri: unknown): unknown }>
+const closed: ReadonlyArray<{
+  at: string
+  allowed: unknown
+  // Whether VS Code gets the allowed value as it is, or only in what it decides (a tree item's state, a file's type)
+  // or makes (the page, which `page` reads).
+  reaches: boolean
+  call(ui: Wrappers, value: never, providers: Providers): unknown
+  page?: string
+}> = [
+  {
+    at: "dialog(buttons)[].isCloseAffordance",
+    allowed: true,
+    reaches: true,
+    call: (ui, value) =>
+      ui.dialog(shown("question"), shown("detail"), { title: shown("Not now"), isCloseAffordance: value }),
+  },
+  {
+    at: "pick(options).ignoreFocusOut",
+    allowed: true,
+    reaches: true,
+    call: (ui, value) => ui.pick([{ label: shown("one") }], { ignoreFocusOut: value }),
+  },
+  {
+    at: "pickMany(options).ignoreFocusOut",
+    allowed: true,
+    reaches: true,
+    call: (ui, value) => ui.pickMany([{ label: shown("one") }], { ignoreFocusOut: value }),
+  },
+  {
+    at: "choose(options).ignoreFocusOut",
+    allowed: true,
+    reaches: true,
+    call: (ui, value) => ui.choose([shown("one")], { ignoreFocusOut: value }),
+  },
+  {
+    at: "input(options).ignoreFocusOut",
+    allowed: true,
+    reaches: true,
+    call: (ui, value) => ui.input({ ignoreFocusOut: value }),
+  },
+  {
+    at: "terminal(options).location",
+    allowed: 2,
+    reaches: true,
+    call: (ui, value) =>
+      ui.terminal({ name: shown("Orbit"), shellPath: "/bin/orb", cwd: "/folder", env: {}, location: value }),
+  },
+  {
+    at: "statusItem(priority)",
+    allowed: 100,
+    reaches: true,
+    call: (ui, value) => ui.statusItem(value, shown("Orbit"), "orbit.open"),
+  },
+  {
+    at: "attach(layout)",
+    allowed: "editor",
+    reaches: false,
+    call: (ui, value) =>
+      ui.attach(stub({ cspSource: "csp", asWebviewUri: () => "resource" }) as never, stub() as never, value),
+    // The page names only a layout it knows: the side bar's in place of anything else.
+    page: '<body class="sidebar">',
+  },
+  {
+    at: "diff(column)",
+    allowed: 1,
+    reaches: true,
+    call: (ui, value) => ui.diff(stub() as never, stub() as never, shown("diff"), value),
+  },
+  { at: "run(command)", allowed: "orbit.chat.focus", reaches: true, call: (ui, value) => ui.run(value) },
+  { at: "setContext(key)", allowed: "orbit.untrusted", reaches: true, call: (ui, value) => ui.setContext(value, true) },
+  {
+    at: "setContext(value)",
+    allowed: false,
+    reaches: true,
+    call: (ui, value) => ui.setContext("orbit.untrusted", value),
+  },
+  {
+    at: "trees(source).item().expandable",
+    allowed: true,
+    reaches: false,
+    call: (ui, value, providers) => {
+      const entry = { label: shown("run"), expandable: value }
+      ui.trees(stub() as never, ["orbit.runs"], {
+        onDidChange: stub() as never,
+        item: () => entry,
+        children: async () => [],
+      })
+      return providers[0].getTreeItem!("run")
+    },
+  },
+  {
+    at: "reviewFiles(source).folder()",
+    allowed: true,
+    reaches: false,
+    call: (ui, value, providers) => {
+      ui.reviewFiles("orbit-review", { readFile: () => undefined, folder: () => value, writeFile: async () => {} })
+      const stat = () => providers[0].stat!({ path: "/folder", toString: () => "orbit-review:/folder" })
+      // A folder answer that is not a flag is not a folder: the file is not found.
+      if (value === true) return stat()
+      expect(stat).toThrow()
+    },
+  },
+]
+
+// A stand-in VS Code: every value it is called with, constructed with or has written into it is recorded in `given`.
+let given: unknown[] = []
+function stub(named: Record<string, unknown> = {}): unknown {
+  return new Proxy(function () {}, {
+    get: (_, key) => {
+      if (typeof key === "symbol" || key === "then") return undefined
+      return Object.hasOwn(named, key) ? named[key] : stub()
+    },
+    set: (_, __, value) => (given.push(value), true),
+    apply: (_, __, args) => (given.push(args), stub()),
+    construct: (_, args) => (given.push(args), stub() as object),
+  })
+}
+
+test("each value of ui.ts whose type is not text has a row of its own", () => {
+  expect(closed.map((row) => row.at).sort()).toEqual([...new Set(surface("closed"))].sort())
+})
+
+test.each(closed)("ui.ts hands VS Code $at only as a value its type allows", async (row) => {
+  const run = async (value: unknown) => {
+    given = []
+    const logged: string[] = []
+    const providers: Providers = []
+    const window = stub({
+      createOutputChannel: () => ({ appendLine: (text: string) => logged.push(text) }),
+      createTreeView: (_: string, options: { treeDataProvider: Providers[number] }) => {
+        providers.push(options.treeDataProvider)
+        return stub()
+      },
+    })
+    const workspace = stub({
+      registerFileSystemProvider: (_: string, provider: Providers[number]) => (providers.push(provider), stub()),
+    })
+    mock.module("vscode", () => ({ default: stub({ window, workspace }) }))
+    const ui = await load()
+    ui.outputChannel(shown("Orbit"))
+    await row.call(ui, value as never, providers)
+    const leaves: unknown[] = []
+    const walk = (value: unknown): void => {
+      if (Array.isArray(value)) return value.forEach(walk)
+      if (typeof value === "object" && value !== null) return Object.values(value).forEach(walk)
+      leaves.push(value)
+    }
+    given.forEach(walk)
+    return { leaves, logged }
+  }
+
+  const allowed = await run(row.allowed)
+  expect(allowed.logged).toEqual([])
+  if (row.reaches) expect(allowed.leaves).toContain(row.allowed)
+  const forged = await run(hostile)
+  // Nothing VS Code got holds the value given, or any part of it.
+  expect(forged.leaves.filter((leaf) => typeof leaf === "string" && /onerror|\u001b|‮/.test(leaf))).toEqual([])
+  expect(forged.logged).toEqual([`dropped the value in ${row.at}, which is not one its type allows`])
+  if (row.page) {
+    expect(allowed.leaves.filter((leaf) => typeof leaf === "string" && leaf.includes("<body"))).toEqual([
+      expect.stringContaining(`<body class="${row.allowed}">`),
+    ])
+    expect(forged.leaves.filter((leaf) => typeof leaf === "string" && leaf.includes("<body"))).toEqual([
+      expect.stringContaining(row.page),
+    ])
+  }
 })
 
 // Every kind of message the chat webview gets, at run time (coordinator addendum of 12 December, after review round 9).
