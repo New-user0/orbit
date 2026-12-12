@@ -73,9 +73,9 @@ export const PASTE_NOT_SAVED = "[Pasted text was too large to keep in prompt his
 /**
  * How long the end of the terminal UI waits for another terminal UI's hold on the prompt history lock. A write holds it
  * for an append's time: measured over 600 appends while the tui suite ran in parallel, p50 3.1 ms, p99 37 ms and at
- * most 727 ms. Twice the p99, rounded up to a second.
+ * most 727 ms. Twice the worst, rounded up to a second.
  */
-export const EXIT_LOCK_WAIT_MS = 1_000
+export const EXIT_LOCK_WAIT_MS = 2_000
 
 /**
  * The form of an entry that is written to disk. Pasted images are base64 data URIs and large pastes are whole files,
@@ -265,8 +265,9 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
       const text = await read()
       const lines = parsePromptHistory(text, limit())
       setStore("history", (sent) => [...lines, ...sent].slice(-limit()))
-      // Drop the lines that do not parse and enforce the limits, when the file has any of either. A file with no entry
-      // this version can read is left as it is (it may be another version's), at the load and when the repair runs.
+      // Drop the lines that do not parse and enforce the limits, when the file has any of either. The repair never wipes
+      // a file that has no entry this version can read (it may be another version's history): it checks at the load and
+      // again under the lock, and leaves such a file as it is.
       if (lines.length > 0 && lines.length < text.split("\n").filter(Boolean).length)
         update((current) => {
           const entries = parsePromptHistory(current.join("\n"), limit())

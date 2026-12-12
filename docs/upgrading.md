@@ -3208,9 +3208,11 @@ line: forgetting an interrupted prompt rewrote the file from a copy read a momen
 in between was gone, and a prompt sent before the file had finished loading could be written over by the load. Each
 change to the file now holds a lock (in `locks` beside the file) from its read to its write and applies to the file as it
 is then, the load comes before any other change, and a write that fails (a reader on Windows holding the file for more
-than a few seconds) is made again with the next prompt instead of being dropped. When the terminal UI
-ends, it waits for the history writes still queued, so a prompt sent just before you quit is saved.
-It waits at most a second for a lock another terminal UI holds; past that it quits anyway, leaves that prompt out of
+than a few seconds) is made again with the next prompt instead of being dropped. When you quit (quit or `/exit`,
+Ctrl+C inside the terminal UI, or a closed terminal's SIGHUP), it waits for the history writes still queued, so a prompt
+sent just before you quit is saved. A SIGINT or SIGTERM sent from outside the terminal UI, or a crash, ends it without
+that wait, as before this change, so a prompt whose write had not landed is not saved.
+It waits at most two seconds for a lock another terminal UI holds; past that it quits anyway, leaves that prompt out of
 the history and logs that the history file was locked.
 
 **Affects:** people who run several terminal UIs at once. The lock is taken only by this version and later: a terminal UI
