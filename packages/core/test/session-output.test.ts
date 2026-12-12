@@ -939,6 +939,7 @@ describe("SessionOutput.execute", () => {
   test("refuses a costly check on this thread when the host has no Worker", async () => {
     const words = compiled({ type: "object", properties: { word: { type: "string", pattern: "^[a-z]+$" } } })
     const worker = globalThis.Worker
+    // oxlint-disable-next-line no-restricted-globals -- This test removes the global Worker to be a host without one.
     Reflect.deleteProperty(globalThis, "Worker")
     try {
       const refusal = {
