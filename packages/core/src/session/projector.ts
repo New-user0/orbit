@@ -364,12 +364,15 @@ function copiedData(row: typeof SessionMessageTable.$inferSelect, copiedIDs: Rea
   return first === undefined ? undefined : { ...row.data, tools: [first, ...rest] as const }
 }
 
-/** An output-escalation notice keeps naming the parent's attempt unless it is remapped to that attempt's copy. */
+/**
+ * The runner's output-escalation notice keeps naming the parent's attempt unless it is remapped to that attempt's copy.
+ * A client's synthetic message (one with a delivery) is copied as it was written: its metadata replaces nothing.
+ */
 function replacedToCopy(
   row: typeof SessionMessageTable.$inferSelect,
   copiedIDs: ReadonlyMap<string, SessionMessage.ID>,
 ) {
-  if (row.type !== "synthetic") return row.data
+  if (row.type !== "synthetic" || ("delivery" in row.data && row.data.delivery !== undefined)) return row.data
   const metadata = row.data.metadata
   if (metadata?.notice !== "output-escalation" || typeof metadata.replaces !== "string") return row.data
   const copy = copiedIDs.get(metadata.replaces)

@@ -287,7 +287,7 @@ export class Controller {
     // replaced it, and only the reply that replaced it is shown.
     const replaced = new Set(
       messages.flatMap((message) => {
-        const replaces = message.type === "synthetic" ? replacedBy(message.metadata) : undefined
+        const replaces = message.type === "synthetic" ? replacedBy(message) : undefined
         return replaces ? [replaces] : []
       }),
     )
@@ -300,14 +300,16 @@ export class Controller {
     for (const message of messages) {
       // The runner continues a cut-off stream, whose step failed, after a notice without metadata, and the reply carries
       // on the last text, as the live chat does with the failure it holds. Other senders add notices without metadata too
-      // (the synthetic route, a plugin, a background task), and after a reply that ended they continue nothing. An
-      // attempt that a notice replaced is left out, and the text it carried on goes on to the reply that replaced it.
+      // (the synthetic route, a plugin, a background task), and after a reply that ended they continue nothing. A
+      // client's message, steered or queued (it has a delivery), continues nothing either, as the live chat never sees it
+      // as a runner's notice (FU-M4-201). An attempt that a notice replaced is left out, and the text it carried on goes
+      // on to the reply that replaced it.
       carried =
-        message.type === "synthetic" && message.metadata === undefined
+        message.type === "synthetic" && message.delivery === undefined && message.metadata === undefined
           ? last?.failed
             ? last
             : undefined
-          : message.type === "assistant" || (message.type === "synthetic" && replacedBy(message.metadata))
+          : message.type === "assistant" || (message.type === "synthetic" && replacedBy(message))
             ? carried
             : undefined
       last = undefined
@@ -1290,7 +1292,7 @@ export class Controller {
         if (notice) this.update({ type: "note", id: `notice:${event.id}`, text: notice, tone: "muted" })
         // An attempt that stopped at the output limit, asked again at the model's maximum, is replaced by the new answer.
         // After the notice is drawn, so that the text the replaced attempt carried on goes on to the new answer.
-        const replaces = replacedBy(event.data.metadata)
+        const replaces = replacedBy(event.data)
         if (replaces) this.forget(replaces)
         return
       }
@@ -1403,11 +1405,15 @@ export class Controller {
 }
 
 // The attempt an output-escalation notice replaces: the runner asked again at the model's maximum after that attempt
-// stopped at the output limit. Only that notice replaces anything, as the model's history and the terminal UI read it; a
-// `replaces` in other metadata is its sender's own, since the synthetic route and plugins take any metadata.
-function replacedBy(metadata: Readonly<Record<string, unknown>> | undefined) {
-  return metadata?.notice === "output-escalation" && typeof metadata.replaces === "string"
-    ? metadata.replaces
+// stopped at the output limit. Only that notice replaces anything, and only as the runner recorded it, with no delivery,
+// as the model's history and the terminal UI read it (FU-M4-201): a `replaces` in other metadata is its sender's own,
+// since the synthetic route and plugins take any metadata, and a client's message that copies the notice reaches the
+// history steered or queued, with a delivery, while the model still reads the reply it names.
+function replacedBy(synthetic: { readonly metadata?: Readonly<Record<string, unknown>>; readonly delivery?: string }) {
+  return synthetic.delivery === undefined &&
+    synthetic.metadata?.notice === "output-escalation" &&
+    typeof synthetic.metadata.replaces === "string"
+    ? synthetic.metadata.replaces
     : undefined
 }
 

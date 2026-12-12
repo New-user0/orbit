@@ -1277,7 +1277,8 @@ run) and `truncated`. Besides `sessionID`, `is_error`, `result`, `structured_out
 `form_cancelled` (a form such as an MCP elicitation was cancelled), `incomplete`, `interrupted` for Ctrl-C, or the reason the runner stopped it,
 such as `shutdown`, which is an `interrupted` outcome), `steps`, `duration_ms`,
 `cost`, `tokens` and `rejected` (the requests that were rejected because nobody could approve them). The steps, cost and
-tokens include failed steps and the steps of subagents the run started. `--include-partial-messages` (stream-json only)
+tokens include failed steps and the steps of subagents the run started (no longer: see "Run results report what the
+turn's limits counted"). `--include-partial-messages` (stream-json only)
 adds `text_delta`, `reasoning_delta` (with `--thinking`) and `tool_input_delta` lines. `--verbose` (text format only; a usage error otherwise) implies `--thinking`,
 prints what the tools returned and writes one usage line per step to stderr. With the text format, a run that
 auto-rejected requests ends with one summary line on stderr; its exit code does not change.
@@ -3127,6 +3128,43 @@ folder, runs it as before.
 
 **What to do:** Run the workflow with `--trust`, or trust the folder with `orb trust`.
 
+### `/cost` and `orb stats --cost` say when a cost is estimated
+
+A model the catalog lists without a price is now priced by the server at the default model's rate or at a fixed rate
+(see "A model with no price is counted at the default model's rate, and a cost limit no longer refuses it"), so its cost
+is an estimate. `/cost` in the terminal UI and `orb run "/cost"` now add "(estimated)" to the total and to that model's
+row; a model the catalog prices carries no note (`tui/test/component/dialog-cost.test.tsx`, "cost is marked estimated
+for an unpriced model"; `cli/test/run/cost-run.test.ts`, "the cost of a model listed without a price is marked
+estimated"). The text of `orb stats --cost` adds "(estimated: a model has no price in the catalog)" to its cost line,
+or "(may be estimated: the model catalog could not be read)" when the catalog of the folder it runs in cannot be read
+(`cli/test/limits.test.ts`, "cost is marked estimated for an unpriced model in orb stats"; `cli/test/stats.test.ts`,
+"stats cost estimate"). A counted model that the catalog does not list at all (one removed from config, or one listed
+only in another project's config while `orb stats --all` reads this folder's catalog) is an estimate too, in both
+(`tui/test/component/dialog-cost.test.tsx`, "cost is marked estimated for a model the catalog does not list, and may be
+without a catalog"; `cli/test/stats-estimate.test.ts`). `/cost` for a session that is not loaded reads no catalog, so
+it adds "(may be estimated)" to a cost above $0, as `orb stats` does when it cannot read its catalog (the same dialog
+test). The JSON of each gains no field.
+
+`/cost` and `orb run "/cost"` also gain a `Counted tokens` row: the session's tokens as `--max-tokens` counts them, the
+input, output, reasoning and cache-write tokens of every model, without the tokens read from the cache, which the
+per-model lines still show (`tui/test/component/dialog-cost.test.tsx`, "the dialog shows the counted tokens beside the
+breakdown, labelled as what the token limit counts"; `cli/test/run/cost-run.test.ts`, "costText prints every part of a
+full summary, and drops the parts a bare one lacks").
+
+**Affects:** people who read `/cost` or `orb stats --cost`, and scripts that match those lines.
+
+**What to do:** Nothing. Give the model a price in its provider config to have its own rate used.
+
+### An error line written to a pipe has no colour codes
+
+`orb run` and `orb -p` with the text format wrote the `Error:` label of a failure in colour wherever stderr went. The
+colour is now added only when stderr is a terminal, so a pipe or a file gets the words alone, with no escape sequence in
+them (`cli/test/limits.test.ts`, "a fallback model ID with ESC ] 0 BEL is printed escaped").
+
+**Affects:** scripts that read stderr of `orb run` or `orb -p` and stripped the colour codes.
+
+**What to do:** Nothing.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -4575,6 +4613,203 @@ projects, on every platform.
 
 **What to do:** Nothing.
 
+### Rules can be written as `Tool(pattern)` in allow, ask and deny lists
+
+`permissions` in a config document, in `agents.<id>.permissions` and in an agent file's front matter may now be an
+object of three lists of rule strings instead of the array of `{ action, resource, effect }` objects:
+
+```json
+{ "permissions": { "allow": ["Bash(npm run *)"], "ask": ["Bash(git push:*)"], "deny": ["Bash(npm run danger)"] } }
+```
+
+A rule is `Tool` (the whole tool) or `Tool(pattern)`; inside the parentheses `\(`, `\)` and `\\` stand for a
+parenthesis and a backslash. In one document a deny wins over an ask and an ask over an allow, whatever the order of the
+lists (`config/permission-lists.test.ts`, "N1" and "N2"). The entries of an agent's own list join that agent's rules
+after Orbit's built-in ones, so an allow there can lift a built-in ask, as a legacy entry can ("N16"). The array form
+keeps working as it did.
+
+Each family reads its pattern its own way (`permission/native.test.ts`, test 4, and `permission/web-rules.test.ts`):
+
+| Rule | Matches |
+|---|---|
+| `Bash(npm run build)` | that exact command |
+| `Bash(npm:*)` | `npm` alone, or `npm` followed by a space and more; not `npmx` |
+| `Bash(git * main)`, `Bash(ls *)` | `*` is any text, `\*` a star; a single trailing ` *` also matches the command without it |
+| `PowerShell(Remove-Item *)` | a command that runs in PowerShell, with case ignored |
+| `WebFetch(domain:example.com)`, `WebFetch(domain:*.example.com)` | the host of the URL, however it is spelled (case, a trailing dot, an IDN, an address spelling); `*.` covers the subdomains and not the domain itself; never a write |
+| `WebSearch(query)`, `Agent(explore)`, `Grep(TODO*)` | that exact query, agent or text |
+| `Skill(review)`, `Skill(review:*)` | that skill, or every skill whose name starts with `review`; a leading `/` is ignored |
+| `Read(…)`, `Edit(…)` | the path rules of the earlier note "On Windows, every spelling of a file meets the rules written for it" |
+| `mcp__docs`, `mcp__docs__*`, `mcp__docs__search` | every tool of the MCP server `docs`, or its tool `search` |
+
+A rule names its tool exactly, case included: `READ(x)` and `bash` match nothing and are reported with the name they
+mean, while an old Orbit name such as `read(x)` is read as `Read(x)` (`permission/native.test.ts`, "N4"). So are the
+reference's old names: `Task` is `Agent`, `KillShell` is `TaskStop`, and `AgentOutputTool` and `BashOutputTool` are
+`TaskOutput`, so `Task(explore)` refuses the explore agent and lets general run ("Task(explore) refuses the explore
+agent and lets general run"). A deny of the whole tool (`Glob`) leaves that tool, and the tools that ask under it, out
+of the step and no other tool, for every built-in tool the step offers and every old name ("a whole-tool deny of every tool name and every old name hides that tool").
+
+Write, Patch and NotebookEdit ask as Edit, and Workflow asks as Agent. A rule that names one of them decides that tool's
+own calls beside every Edit or Agent rule: `deny: ["Write"]` leaves Write out of the step while Edit is still offered,
+and `ask: ["Write"]` asks for Write's calls even where `allow: ["Edit"]` lets Edit run ("a deny of Write hides Write and
+leaves Edit", "an ask of Write asks for Write's call, which an allow of Edit lets run without it"). A deny of Edit or
+Agent still covers the tools that ask under it. Such a rule decides only the tool's own question, not another question
+its call asks: `allow: ["Bash"]` does not lift the question a command asks for a folder outside the project ("an allow
+of Bash does not lift the folder question its command asks"). The files a tool writes are named by an Edit rule, so
+`Write(secrets/**)`, `Patch(…)` and `NotebookEdit(…)` are reported at their path with what to write instead and decide
+nothing ("Write(secrets/**) is reported with what to write and decides nothing").
+
+In a session whose shell is PowerShell, a native deny of `PowerShell` leaves the shell tool out of the step, as a legacy
+one does; in a bash session it names no tool, and Bash stays ("native and legacy PowerShell denies hide the shell" and
+"a native PowerShell deny leaves Bash in a bash session").
+
+A rule that names a whole tool decides every call of that tool, whatever the tool asks itself, for every tool the
+registry holds and every tool of an MCP server (`permission/whole-tool.test.ts`, "every registered tool"). A whole-tool
+ask is the tool's own question, so it shows what the call does, as a rule naming everything the call does would: the
+file Read opens, the diff an Edit, Write or NotebookEdit makes (which a person may still revise), the pattern Glob or
+Grep searches for, the URL and method WebFetch fetches, and the command Bash runs. LSP asks as Read, so `ask: ["LSP"]`
+asks with the file LSP reads. A shell command that asks nothing of its own, such as an assignment, a comment or `cd`
+into a folder of the project, is asked about as a whole with the command when a native deny or ask of the shell meets
+it ("the approval of a whole-tool ask shows the file, the diff, the pattern, the URL and the command"): `ask: ["Bash"]`
+and `ask: ["Bash(x=1)"]` ask before `x=1` runs, and `deny: ["Bash(cd:*)"]` refuses `cd sub`, under the Plan agent as
+under build. A native rule the command does not meet (`deny: ["Bash(rm:*)"]`) and a native allow put no question to it,
+so neither the Plan agent's ask nor a legacy `Bash * ask` beside them asks about `cd sub` or `x=1`, as they did not
+without the native rule ("a native rule that does not meet a call that asks nothing puts no question to it, in Plan mode
+too"; for PowerShell, "a whole-tool PowerShell ask asks for a command that asks nothing itself"). Execute, the Code Mode
+tool, puts no question of its own, so a native deny or ask of `Execute` is asked about before the script runs, as the
+registry asks about a tool that does not ask for itself; a legacy rule of `Execute`, a rule with content the call does
+not meet, a native allow (also under an agent that asks about everything) and another tool's rule leave it unasked
+("only a native rule naming its tool asks about a call that puts no question of its own"). No allow rule, grant or mode answers a whole-tool ask without a person: an
+allow in the project's document, an "always" given to the same call before and bypass each still ask, and a deny
+beside the ask refuses ("an allow, a grant or a mode does not answer a whole-tool ask, and a deny beside it refuses").
+
+A rule's tool name must name something: a built-in tool, an old name of one, Orbit's `external_directory`, an
+`mcp__` form, or a tool a plugin or an MCP server registers. A plugin or an MCP server registers its tools after the
+config is read, so a name none of those has is reported once, at the first step after every configured MCP server has
+connected or failed, at the rule's path (`$.permissions.deny.0`, or the agent file and its path), with the rule and the
+name written out. Such a rule decides nothing: `Bassh(rm:*)`, `Wrte`, `MultiEdit` and `ListMcpResourcesTool` are each
+reported, while a plugin's `orbit_models` and an MCP server's `docs_search` are not (`config/permission-lists.test.ts`,
+"a name that resolves to nothing is reported once and decides nothing", at the `permissions`, `agents.<id>`,
+`agent.<id>` and `mode.<id>` keys and in agent and mode files). A step that runs while a server is still starting
+reports nothing, so a name that server registers later is never reported ("a step that runs before a server registers
+its tools reports nothing, and its tool is never reported"), and a server's tools count as soon as it has connected ("a
+connected server's tools count before the registry reads them"). A name that a server which failed to start would have
+given its tool (`gone_search` for the server `gone`) is reported once, saying that server did not start ("a name of a
+server that did not start is reported once, naming the server").
+
+Each entry is checked on its own. One that is not a string, does not parse (an unclosed parenthesis), names a tool in
+the wrong case, gives an MCP rule a pattern, or puts a URL in a WebFetch rule or a wildcard in a WebSearch rule, is
+reported once at its path, such as `$.permissions.deny.1`, with its value
+written out and the characters that act on a terminal escaped, and is left out; the rules beside it, and the other
+lists, still load. The same holds in an agent file, whose report names the file and the path
+(`config/permission-lists.test.ts`, test 7, at the person's and the project's documents, `ORBIT_CONFIG_CONTENT`, a
+`--settings` file and an agent file). `defaultMode`, `additionalDirectories` and `disableBypassPermissionsMode` in the
+object are reported once each, naming the keys Orbit reads instead: `permission_mode`, `additional_directories` and
+`managed.disable_bypass_permissions` ("N14"). An agent file in a folder that is not trusted keeps only the deny list of
+the object (`config/agent-entry-denies.test.ts`, test 10).
+
+**Affects:** anyone who writes permission rules in a config document or an agent file.
+
+**What to do:** Nothing; the array form is unchanged. To use the new form, move rules into `allow`, `ask` and `deny`
+lists and read `orb doctor` or the server log for entries it reports. Write a path rule for Write, Patch or NotebookEdit
+as `Edit(…)`. Fix a rule reported for a name that resolves to nothing, or write an MCP tool's rule as
+`mcp__<server>__<tool>`.
+
+### Host and URL rules no longer allow a write, and a URL deny meets other spellings of its path
+
+A legacy WebFetch pattern now meets the `METHOD url` resource of a write (a POST from Code Mode `fetch`) only when it
+is `*` or starts with a method and a space (`POST https://example.com/*`, `* https://example.com/*`). Before, a pattern
+that started with a wildcard, such as `*example.com/*` or `*://example.com/*`, also allowed a POST
+(`permission/web-rules.test.ts`, "none of *example.com/*, *://example.com/*, http://example.com/* and example.com allows
+the POST"). A deny written for a host or a URL still blocks a write, through the write's URL resource.
+
+A legacy WebFetch deny or ask now also meets the path of the URL with every percent escape decoded, each run of `/`
+made one, the `;` parameters cut from each part and the letters in lower case, so a deny of
+`https://example.com/admin/*` refuses `/%61dmin/x`, `//admin/x`, `/admin;x/y` and `/ADMIN/x`. An allow never meets
+those spellings, and a legacy WebFetch allow now names its URL with its case on Windows too
+(`permission/web-rules.test.ts`, "a legacy deny refuses every spelling", "a legacy ask asks for every spelling" and "a
+legacy allow of /admin/* never sees the other spellings").
+
+**Affects:** people whose WebFetch allows start with a wildcard and who relied on them for a POST, and Windows users
+whose WebFetch allows differ in case from the URLs they meet.
+
+**What to do:** Add an allow that starts with the method (`POST https://example.com/*`) for each write you want to allow
+without a question, and write allows in the case of the URL.
+
+### Tool names in rules are matched with their case
+
+A legacy allow names its action with its case on every platform: on Windows an allow of `GLOB` or `task*` no longer
+covers `Glob` or `TaskOutput`. A legacy deny or ask still matches when only the case differs, so it can cover more than
+was meant but never less, and the first such match is reported once, naming the rule's action and the name it met, such
+as `Shell` and `shell` (`permission/native.test.ts`, "N5: a legacy allow is matched with its case on every platform"
+and "N5: a legacy Shell deny still refuses, with one report"). Native rules always name their tool exactly.
+
+**Affects:** Windows users whose allows spell a tool in another case.
+
+**What to do:** Write each tool name in an allow as the tool is named (`Glob`, `Bash`, `Read`).
+
+### PowerShell rules ignore case on every platform
+
+Every rule for a command that runs in PowerShell, a legacy `Bash` rule or a native `PowerShell` or `Bash` rule, now
+matches with case ignored on Linux and macOS too, as PowerShell reads its commands. Before, a deny of `Remove-Item`
+missed `remove-item` under `pwsh` off Windows (`tool-shell.test.ts`, "permissions-17 test 15", and
+`permission/native.test.ts`, "N9", both needing `pwsh`).
+
+**Affects:** people who run PowerShell on Linux or macOS.
+
+**What to do:** Nothing.
+
+### MCP rules by server and tool
+
+A native `mcp__<server>`, `mcp__<server>__*` or `mcp__<server>__<tool>` rule names the server and the tool apart, so
+server `a` with tool `b_c` and server `a_b` with tool `c` are two tools: `mcp__a` covers the first only and
+`mcp__a_b__c` the second only (`permission/native.test.ts`, test 5). A deny of a whole server leaves its tools out of the
+step and its instructions out of the prompt ("N7"). A legacy rule still matches the joined `<server>_<tool>` action, so a
+legacy `a_*` covers both servers ("N6 control"); the action name itself has not changed, so saved approvals keep
+working.
+
+**Affects:** people with MCP servers whose names share a prefix.
+
+**What to do:** Write MCP rules in the native form to name one server exactly.
+
+### A deny of a whole tool hides it even when a deny with content follows
+
+A deny of a whole tool now leaves the tool out of the step wherever it stands in its list, in either syntax: a deny with
+content after it (`["Bash", "Bash(rm:*)"]` in a `deny` list, or `{ action: "Bash", resource: "*", effect: "deny" }`
+followed by `{ action: "Bash", resource: "rm *", effect: "deny" }` in an array) no longer brings the tool back. Before,
+the legacy array offered Bash to the model, although a rule refused each of its commands
+(`permission/native.test.ts`, test 4, "a whole-tool deny before a deny with content hides the tool" and "a whole-tool
+deny after a deny with content hides the tool", and `permission/legacy-hidden.test.ts`, the same rows for arrays). A deny
+with content alone still hides nothing ("control: a deny with content alone hides nothing" in both files).
+
+**Affects:** people whose arrays deny a whole tool and then deny some of its uses; the model no longer sees that tool.
+
+**What to do:** Nothing; every call of the tool was already refused.
+
+### An `agents.<id>` entry with a v1 `permission` key keeps its rules
+
+An `agents.<id>` entry in a config document that has a v1 `permission` key is now read as a legacy entry whether or not
+it has a `tools` map, as an agent file already was, and its `permission` key is migrated entry by entry: its denies
+hold, and a bad value beside them costs only itself. Before, without a `tools` map, the key was dropped with its denies
+(`config/agent-entry-denies.test.ts`, test 11). Beside a `tools` map the key is laid over the map as before: a key both
+name keeps the map's place and takes the `permission` value, and the other keys follow in their written order, so every
+call is decided as it was (the generated differential and round 3's rows in test 11).
+
+**Affects:** documents that kept a v1 `permission` object inside the v2 `agents` map.
+
+**What to do:** Nothing; consider moving the rules to `permissions`.
+
+### A config document's problems are logged once
+
+Each problem the config loader finds in a document is now logged once while the server runs, not again at each reload or
+when a session's creation reads the folder's config before its services start (`config/permission-lists.test.ts`, test
+7, which counts one line per entry). Every key and name in a problem's path, such as an agent id, is written out with
+the characters that act on a terminal escaped ("user document: agents.<id> with U+202E and U+2066").
+
+**Affects:** people who read the server log for config problems.
+
+**What to do:** Nothing.
+
 ### Flow and eval runs cancel forms at once, and the web search consent form waits for its answer
 
 A form that a node of `orb flow run`, `orb flow resume` or `orb eval` opens, or that one of the node's subagents opens,
@@ -4955,6 +5190,32 @@ for it" and "a folder below a part this user may not search is untrusted and cov
 **Affects:** SDK code that catches the errors of `sessions.move` by their tags.
 
 **What to do:** Catch `SessionNotFoundError`, `InvalidRequestError` and `UntrustedFolderError` instead.
+
+### `GET /api/session/:sessionID/turn/usage` reports what a prompt's turn counted
+
+A new route, `session.turnUsage` in the generated client (`client.session.turnUsage({ sessionID, message })`), answers
+what the turn a user prompt began has spent, as the turn's limits count it: `steps` (the main session's logical steps,
+what `maxSteps` counts: a retry or an output-limit continuation stays in the step it continues, and a subagent's steps
+are its own), `cost` (the session's responses, its subagents' at any depth, and its title, compaction, side-query and
+generation records), `counted` (the counted tokens, what `maxTokens` and `--max-tokens` count, as limits always have:
+the same spend's input, output, reasoning and cache-write tokens) and `breakdown` (the same spend's tokens by kind,
+including the tokens read from the cache, which `counted` does not count). Spend counts from the prompt that set the
+turn's limits, or from the prompt itself when the turn has none, and ends at the person's next turn: the first later
+prompt that was queued, or the first later prompt delivered after an idle marker, including a prompt steered into a
+wake-up. A wake-up does not end the turn, so what it spends counts in the earlier prompt's figure, and so does a prompt
+steered into the running turn, which joins it. A subagent's spend counts until the next turn's prompt was delivered. An
+unknown session is `SessionNotFoundError`, and a message the session does not hold as a user prompt is
+`MessageNotFoundError`. It reads stored rows only (`server/test/session-turn-usage.test.ts`: "turn usage counts
+subagent, title, compaction and side-query spend", "turn usage steps count logical steps", "turn usage reports its
+tokens by kind, and the counted tokens are the sum of the kinds maxTokens counts", "an earlier turn's figure ends at the
+next turn: a prompt after the idle marker", "... a queued prompt with no idle marker", "... a prompt steered into a
+wake-up", "... a prompt steered into the running turn", "... a prompt steered into the running turn after an ended
+turn", "an earlier turn's figure ends at the next turn for subagents and unrecorded responses", "a read right after the
+terminal event includes the last step" and "turn usage refuses an unknown session and an unknown message").
+
+**Affects:** SDK and HTTP callers that want a run's figures.
+
+**What to do:** Nothing.
 
 ## Agent loop
 
@@ -5346,7 +5607,8 @@ gains `subtype` (`success`, `error_max_steps`, `error_max_cost`, `error_max_toke
 ends, so a subagent's spend is not in it; a response that failed part way adds its spend but is not a step) and
 `truncated` (the last step stopped at the output limit, even when a limit then ended the run, which also prints a
 warning). `orb -p` has no `usage`: its result carries the flat `steps`, `cost` and `tokens` described in the note on its
-output envelope, which count failed steps and subagents' steps, so `steps` can exceed what `--max-steps` counted. With `--format json` and `stream-json` every `error` line of a printed run carries the same
+output envelope, which count failed steps and subagents' steps, so `steps` can exceed what `--max-steps` counted (no
+longer: see "Run results report what the turn's limits counted"). With `--format json` and `stream-json` every `error` line of a printed run carries the same
 `subtype`. A `--max-cost` that the model's missing price cannot check fails the run with the session error type
 `limit.cost-unknown`, subtype `error`, instead of running without a bound; it is a refusal, so over ACP it fails the
 turn rather than stopping with `max_turn_requests` (no longer: a model with no price is now priced, see "A model with no
@@ -5998,6 +6260,78 @@ first step retries" and "a subagent's turn starts no title (...)").
 
 **Affects:** people who run with `--max-cost`, `--max-tokens` or `--max-steps`, including wake-ups that find the limit
 already spent.
+
+**What to do:** Nothing.
+
+### Run results report what the turn's limits counted
+
+The `steps`, `cost` and `tokens` of a result line (`orb -p` with `json` or `stream-json`, `orb run --format result`
+under `usage`, and each result of a stream-json input run) used to be the client's own sums: `orb -p` added every step
+event of the run's sessions, subagents included, and `orb run --format result` added the root session's own responses
+only. They are now read from the server's turn usage route once the turn has ended, so `steps` are the main session's
+steps, as `--max-steps` counts them (a subagent's are not, and a run that started a subagent now reports fewer), and
+`cost` is what `--max-cost` counted, the subagents', title, compaction and side-query spend included
+(`cli/test/limits.test.ts`, "max_steps after 2 calls" and "the result cost equals what the limit counted";
+`cli/test/print-output.test.ts`, "the steps of a subagent are not the run's, and its tokens are";
+`cli/test/run/noninteractive.test.ts`, "the result reports the turn usage the server counted for its prompt, not the
+events' sums"). `tokens` are the same spend by kind. The shared cost limit of a stream-json input run counts the same
+figure, so a subagent's spend now uses up the budget of later messages, and a period with none of the run's messages
+(a wake-up after a background task) reports what it added to the turn before it (`cli/test/run/stream-limits.test.ts`,
+"the shared cost limit counts subagent spend" and "a wake-up's result reports what it added to the turn before it").
+A server that cannot report the figure (one from before the route, a refusal, an answer that cannot be read, or no
+answer in time) fails a run that prints a result line with one error and exit 1, and ends a stream-json input run,
+instead of printing figures of the client's own (`cli/test/limits.test.ts`, "an older server's 404 on turn usage prints a
+JSON error, exit 1"; `cli/test/run/noninteractive.test.ts`, "a turn usage read that meets ... fails the run";
+`cli/test/run/stream-limits.test.ts`, "a turn usage read that fails ends the run"). In a stream-json input run, an
+earlier turn that a revert changed since its result costs only itself: a turn whose prompt was reverted adds nothing,
+is no longer read and does not stop the run (a refusal of the period's own prompt still does), and a turn whose
+responses were reverted adds nothing instead of taking spend off the next result and the shared budget
+(`cli/test/run/stream-limits.test.ts`, "a reverted prompt costs only itself: ..." and "a turn a revert changed after its
+result costs only itself: ..."). A runner's notice (an output-limit, fallback or restart notice) that a reconnect finds in the gap
+opens no period of its own, as on the live stream ("a runner's notice in a reconnect gap opens no period"). A run that prints no figure reads
+nothing, so such a server does not fail it: `orb run --format json` and `stream-json`, the text format, and `orb -p
+--json-schema` with text output (`cli/test/limits.test.ts`, "a run that prints no figure does not read turn usage, and an
+older server does not fail it"). The `--max-steps` help now says what it
+counts.
+
+**Affects:** scripts that read `steps`, `cost` or `tokens` from `orb run` or `orb -p` results, and runs against a
+server older than the client.
+
+**What to do:** Update the server with the client. Read a subagent's own steps from its session if you need them.
+
+### `--fallback-model` must differ from `--model`, takes `default`, and `--max-budget-usd` is `--max-cost`
+
+`orb run` and `orb -p` now refuse a `--fallback-model` that names the model of `--model` (another variant of it
+included), with exit 1 and nothing sent, since switching to the model that is overloaded helps nothing. `--fallback-model
+default` names the configured default model, and is refused when none is configured. `--max-budget-usd` is accepted as
+another name for `--max-cost` (`cli/test/limits.test.ts`, "--fallback-model equal to --model is refused",
+"--fallback-model default names the default model" and "--max-budget-usd is --max-cost"; `cli/test/run/fallback-flag.test.ts`).
+
+**Affects:** scripts that pass the same model to both flags, which used to run.
+
+**What to do:** Pass a different fallback model, or leave the flag out.
+
+### A client's synthetic message cannot continue or replace a response
+
+A synthetic message that a client admits (through the synthetic route, with a delivery) and whose metadata names an
+`output-escalation` notice and the response it `replaces` used to take that response out of the next request, and a fork
+remapped it to the copied response, as for the runner's own escalation notice. Only the runner's notices, which carry no
+delivery, do that now: the client's message is sent as written and the response stays (`server/test/session-turn-usage.test.ts`,
+"a delivered output-limit notice does not continue a cut-off: the next request keeps the response it names (steer)",
+"... (queue)" and "... a fork keeps the response a client's notice names"). Such a message never continued a cut-off
+response in the step count either ("a delivered output-limit notice does not continue a cut-off (steer, output-limit)"
+and its three other cells). The clients read it the same way. `orb run` and `orb -p` keep the response's text in the
+answer and the result, and print no `notice` line that names it as replaced; a description on the message prints as that
+of any other synthetic message with a `notice` (`cli/test/limits.test.ts`, "a client's output-escalation message does not
+drop the response it names"). The terminal UI no longer labels the response's step "retried", and a client's
+`output-limit` message no longer holds back the step's "truncated" label (`tui/test/cli/tui/assistant-footer-delivery.test.tsx`).
+An editor that reopens the session over ACP (`session/load`) and the VS Code history keep the reply that a client's
+message names, and VS Code no longer carries a cut-off reply's text across a client's message into the reply after it
+(`cli/test/acp/replay.test.ts`, "only a notice names a replaced attempt: a synthetic with ...";
+`vscode/test/recovery.test.ts`, "opening a session after ... draws what the model reads").
+
+**Affects:** SDK and HTTP callers that admit synthetic messages with `notice` metadata, and people who open such a
+session in an ACP editor or VS Code.
 
 **What to do:** Nothing.
 

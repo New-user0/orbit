@@ -6,6 +6,7 @@ import {
   type SessionMessageAssistantTool,
   type SessionMessageInfo,
   type SessionTurnOptions,
+  type TokenUsageInfo,
 } from "@orbit/client/promise"
 import { EOL } from "node:os"
 import path from "node:path"
@@ -425,6 +426,7 @@ async function run(input: {
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
   messages?: (inboxID: string) => SessionMessageInfo[]
   wait?: () => Promise<void>
+  verbose?: boolean
   terminalDelay?: number
   // How the event stream ends once the events of the turn have been delivered: it finishes, or the connection drops.
   streamEnd?: "done" | "disconnect"
@@ -438,6 +440,10 @@ async function run(input: {
   admit?: boolean
   // The turn options the fake server records instead of the ones it was sent.
   admitTurn?: SessionTurnOptions
+  // What the server's turn usage route answers for the prompt; nothing spent unless a test says so. `usageAnswer` replaces
+  // the answer: a string is the body it returns, anything else is thrown.
+  usage?: { steps: number; cost: number; tokens?: TokenUsageInfo }
+  usageAnswer?: unknown
 }) {
   // A call that no stub covers fails at once and offline. It used to reach DNS for orbit.test, which cost seconds per call and
   // made the file time out whenever the resolver was slow.
@@ -489,6 +495,21 @@ async function run(input: {
   spyOn(sdk.session.form, "cancel").mockImplementation((request) => (input.cancel?.(request) ?? ok(undefined)) as never)
   let promptID = "msg_prompt"
   spyOn(sdk.session, "wait").mockImplementation(() => input.wait?.() ?? wait.promise)
+  spyOn(sdk.session, "turnUsage").mockImplementation(
+    (request) =>
+      (input.usageAnswer !== undefined
+        ? typeof input.usageAnswer === "string"
+          ? ok(input.usageAnswer)
+          : Promise.reject(input.usageAnswer)
+        : request.message === promptID
+        ? ok({
+            steps: input.usage?.steps ?? 0,
+            cost: input.usage?.cost ?? 0,
+            counted: 0,
+            breakdown: input.usage?.tokens ?? { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          })
+        : Promise.reject(new Error(`no turn for ${request.message}`))) as never,
+  )
   spyOn(sdk.message, "list").mockImplementation(async () => {
     await input.historyGate
     return {
@@ -520,6 +541,7 @@ async function run(input: {
     message: "hello",
     files: [],
     thinking: input.thinking ?? false,
+    verbose: input.verbose,
     format: input.format ?? "default",
     jsonSchema: input.jsonSchema,
     envelope: input.envelope,
@@ -581,6 +603,22 @@ afterEach(() => {
 })
 
 describe("runNonInteractivePrompt", () => {
+  // --verbose prints what each step of the run spent, from its step event, in the text format only: the JSON formats
+  // carry the turn's figures in their result instead. Mutations: drop the --verbose check, or drop the text-format check.
+  test("--verbose prints each step's usage in the text format only", async () => {
+    const turn = (inboxID: string) => [prompted(inboxID), stepStarted("msg_a"), stepEnded("msg_a", "stop", 0.25), settled()]
+    const line = "usage: 1 in, 1 out, 0 reasoning, 0 cache read, 0 cache write, cost 0.25"
+    const printed = async (input: { verbose: boolean; format?: "json" }) => {
+      const output = await capture({ turn, ...input })
+      return `${output.stdout}${output.stderr}`.includes(line)
+    }
+    expect({
+      verbose: await printed({ verbose: true }),
+      quiet: await printed({ verbose: false }),
+      json: await printed({ verbose: true, format: "json" }),
+    }).toEqual({ verbose: true, quiet: false, json: false })
+  })
+
   test("result format prints one JSON object with the final answer", async () => {
     const output = await capture({ format: "result", turn: answered("All tests pass.") })
     expect(output.stdout.trim().split("\n")).toHaveLength(1)
@@ -820,7 +858,7 @@ describe("runNonInteractivePrompt", () => {
 
     expect(output.stdout).toBe("")
     expect(output.stderr).toContain("> build · test-model")
-    expect(output.stderr).toContain("Error: \u001b[0mExecution failed")
+    expect(output.stderr).toMatch(/Error: (\u001b\[0m)?Execution failed/)
     expect(output.stderr.indexOf("> build · test-model")).toBeLessThan(output.stderr.indexOf("Execution failed"))
   })
 
@@ -1215,10 +1253,15 @@ describe("runNonInteractivePrompt while the runner recovers", () => {
     }
   })
 
-  test("the result counts the cost, tokens and steps of a failed step too", async () => {
-    const output = await capture({
+  // clients-ux-26 part 3 (D4, D11): the figures of the result are what the server's turn usage route counted for the
+  // prompt, a failed step's spend and the subagents' included, never the sums of the step events this client saw (here
+  // 2 steps, $0.75 and 3 input tokens). Mutation: report the event sums.
+  test("the result reports the turn usage the server counted for its prompt, not the events' sums", async () => {
+    const tokens = { input: 40, output: 9, reasoning: 2, cache: { read: 5, write: 3 } }
+    const output = await record({
       format: "result",
       envelope: { cwd: "/tmp", version: "test" },
+      usage: { steps: 1, cost: 1.25, tokens },
       turn: (messageID) => [
         prompted(messageID),
         stepStarted("msg_one"),
@@ -1229,10 +1272,65 @@ describe("runNonInteractivePrompt while the runner recovers", () => {
       ],
     })
 
+    const sdk = output.sdk!
+    const prompt = (sdk.session.prompt as Mock<typeof sdk.session.prompt>).mock.calls[0][0]
+    const reads = (sdk.session.turnUsage as Mock<typeof sdk.session.turnUsage>).mock.calls.map((call) => call[0])
+    expect(reads).toEqual([{ sessionID: "ses_1", message: prompt.id as string }])
+    expect(JSON.parse(output.stdout)).toMatchObject({ steps: 1, cost: 1.25, tokens })
+  })
+
+  // A prompt that never reached the history began no turn, so there are no figures to read, and the run's own error
+  // is the only one. Mutation: read the turn usage of a prompt that was not promoted.
+  test("a prompt that was not promoted reads no turn usage", async () => {
+    const output = await record({
+      format: "result",
+      turn: (messageID) => [prompted(messageID), settled()],
+      messages: () => [],
+    })
+    expect(output.sdk?.session.turnUsage).not.toHaveBeenCalled()
+    expect(JSON.parse(output.stdout)).toMatchObject({ is_error: true, error: "Prompt was not promoted" })
+  })
+
+  // The text format prints no figures, so it reads none, and a server without the route still answers it.
+  test("the text format reads no turn usage", async () => {
+    const output = await record({ turn: (messageID) => [prompted(messageID), settled()] })
+    expect(output.sdk?.session.turnUsage).not.toHaveBeenCalled()
+    expect(output.exitCode ?? 0).toBe(0)
+  })
+
+  // Classes 7 and 13: a refusal, an answer that is not the figure and no answer in time each fail the run with one
+  // message, in place of figures of the client's own. Mutations: ignore the refusal; take an answer without its
+  // breakdown; read a timeout as any other failure.
+  test.each([
+    [
+      "a refusal",
+      { _tag: "MessageNotFoundError", message: "Message not found: msg_x" },
+      /^Could not read what the turn used: Message not found: msg_x$/,
+    ],
+    ["an answer that is not the figure", "malformed", /^The server's answer about what the turn used could not be read\.$/],
+    // The generated client's error for a 404 with no body, which a server from before the route answers.
+    [
+      "a server from before the route",
+      Object.assign(new Error("UnsupportedContentType"), { name: "ClientError" }),
+      /^The server is older than this client and cannot report what the turn used\./,
+    ],
+    ["no answer in time", new DOMException("The operation timed out.", "TimeoutError"), /^The server did not say in time/],
+    [
+      "a timeout carried as a cause",
+      new Error("fetch failed", { cause: new DOMException("The operation timed out.", "TimeoutError") }),
+      /^The server did not say in time/,
+    ],
+  ] as const)("a turn usage read that meets %s fails the run", async (_name, answer, error) => {
+    const output = await record({
+      format: "result",
+      turn: (messageID) => [prompted(messageID), settled()],
+      usageAnswer: answer,
+    })
+    expect(output.exitCode).toBe(1)
     expect(JSON.parse(output.stdout)).toMatchObject({
-      steps: 2,
-      cost: 0.75,
-      tokens: { input: 3, output: 1 },
+      is_error: true,
+      error: expect.stringMatching(error),
+      usage: { steps: 0, cost: 0 },
     })
   })
 
@@ -1977,7 +2075,7 @@ describe("runNonInteractivePrompt while the runner recovers", () => {
       ],
     })
     expect(failed.stderr).toContain("> build · test-model")
-    expect(failed.stderr).toContain("Error: \u001b[0mboom")
+    expect(failed.stderr).toMatch(/Error: (\u001b\[0m)?boom/)
     expect(failed.stdout).toBe(`recovered${EOL}`)
     expect(failed.exitCode).toBe(1)
 
@@ -2257,64 +2355,8 @@ describe("runNonInteractivePrompt limits and results", () => {
   const oneStepHistory = (cost: number) =>
     history(assistant("msg_one", "tool-calls", undefined, undefined, { cost, tokens: 10 }))
 
-  // FU-M2-078: the step count follows the server's rule, so a reply that its escalation or a resume continued is one
-  // step with what follows it, and a cut-off that called a tool is a step of its own.
-  const notice = (id: string, kind: string): SessionMessageInfo => ({
-    id,
-    type: "synthetic",
-    text: "A notice.",
-    metadata: { notice: kind },
-    time: { created: 2 },
-  })
-  test.each([
-    [
-      "an escalated cut-off",
-      history(
-        assistant("msg_cut", "length", "Part", undefined, { cost: 0.1, tokens: 5 }),
-        notice("msg_note", "output-escalation"),
-        assistant("msg_two", "stop", "Done.", undefined, { cost: 0.2, tokens: 5 }),
-      ),
-      1,
-    ],
-    [
-      "a text-only cut-off and its resume",
-      history(
-        assistant("msg_cut", "length", "Part", undefined, { cost: 0.1, tokens: 5 }),
-        notice("msg_note", "output-limit"),
-        assistant("msg_two", "stop", "Done.", undefined, { cost: 0.2, tokens: 5 }),
-      ),
-      1,
-    ],
-    [
-      "a cut-off that holds a tool part, then a notice",
-      history(
-        {
-          ...assistant("msg_cut", "length", "Part", undefined, { cost: 0.1, tokens: 5 }),
-          content: [
-            { type: "text", text: "Part" },
-            { type: "tool", id: "call_1", name: "echo", state: { status: "error", error: { type: "tool.input-truncated", message: "cut off" } }, time: { created: 2, completed: 3 } },
-          ],
-        } as SessionMessageInfo,
-        notice("msg_note", "output-limit"),
-        assistant("msg_two", "stop", "Done.", undefined, { cost: 0.2, tokens: 5 }),
-      ),
-      2,
-    ],
-    [
-      "a cut-off at the cap",
-      history(assistant("msg_cut", "length", "Part", undefined, { cost: 0.1, tokens: 5 })),
-      1,
-    ],
-  ])("reports %s as the server counts it", async (_name, messages, steps) => {
-    const output = await capture({
-      format: "result",
-      options: { maxSteps: 5 },
-      turn: limitFailure("limit.steps"),
-      messages,
-    })
-    expect(JSON.parse(output.stdout)).toMatchObject({ usage: { steps } })
-  })
-
+  // FU-M2-078, FU-M2-076: the steps a result reports are the server's count, which `server/test/session-turn-usage.test.ts`
+  // pins; the client counts nothing of its own.
   test.each([
     ["limit.steps", "error_max_steps"],
     ["limit.tokens", "error_max_tokens"],
@@ -2325,6 +2367,7 @@ describe("runNonInteractivePrompt limits and results", () => {
       options: { maxSteps: 1, maxCost: 0.5, maxTokens: 10 },
       turn: limitFailure(type),
       messages: oneStepHistory(0.75),
+      usage: { steps: 1, cost: 0.75 },
     })
     expect(JSON.parse(output.stdout)).toMatchObject({
       is_error: true,
@@ -2335,15 +2378,17 @@ describe("runNonInteractivePrompt limits and results", () => {
     expect(output.exitCode).toBe(1)
   })
 
-  // The server counts subagents and compaction spend too, so the root session's own spend can be below the limit.
+  // The server counts subagents and compaction spend too, so the root session's own spend ($0.30) can be below the
+  // limit, and the result reports what the limit counted (FU-M4-004, D4).
   test("a cost limit is reached whatever the root session's own responses cost", async () => {
     const output = await capture({
       format: "result",
       options: { maxCost: 0.5 },
       turn: limitFailure("limit.cost", "The turn reached its cost limit of $0.5 after spending $0.6100."),
       messages: oneStepHistory(0.3),
+      usage: { steps: 1, cost: 0.61 },
     })
-    expect(JSON.parse(output.stdout)).toMatchObject({ is_error: true, subtype: "error_max_cost", usage: { cost: 0.3 } })
+    expect(JSON.parse(output.stdout)).toMatchObject({ is_error: true, subtype: "error_max_cost", usage: { cost: 0.61 } })
   })
 
   test("a cost limit that the server cannot count is a plain error", async () => {
@@ -2451,7 +2496,13 @@ describe("runNonInteractivePrompt limits and results", () => {
 
       // One after the other: each run replaces process.stdout.write.
       for (const row of rows) {
-        const output = await capture({ format, envelope, jsonSchema: row.jsonSchema, turn: row.turn })
+        const output = await capture({
+          format,
+          envelope,
+          jsonSchema: row.jsonSchema,
+          turn: row.turn,
+          usage: { steps: 1, cost: 0.75 },
+        })
         const result = events(output.stdout).find((event) => event.type === "result")
         expect({ row: row.name, ...result }).toMatchObject({
           row: row.name,
@@ -2467,7 +2518,13 @@ describe("runNonInteractivePrompt limits and results", () => {
   )
 
   test("a successful run has the subtype success and counts its steps and tokens", async () => {
-    const output = await capture({ format: "result", options, turn: twoSteps, messages: twoStepHistory })
+    const output = await capture({
+      format: "result",
+      options,
+      turn: twoSteps,
+      messages: twoStepHistory,
+      usage: { steps: 2, cost: 0.4, tokens: { input: 15, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } },
+    })
     expect(JSON.parse(output.stdout)).toEqual({
       type: "result",
       sessionID: "ses_1",
@@ -2478,22 +2535,6 @@ describe("runNonInteractivePrompt limits and results", () => {
       truncated: false,
     })
     expect(output.exitCode).toBe(0)
-  })
-
-  test("usage counts the responses of the history even when the events fell behind, and not a failed partial step", async () => {
-    const output = await capture({
-      format: "result",
-      turn: (id) => [prompted(id), settled()],
-      messages: history(
-        assistant("msg_one", "tool-calls", undefined, undefined, { cost: 0.2, tokens: 10 }),
-        assistant("msg_two", "error", undefined, { type: "provider.stream", message: "cut" }, { cost: 0.1, tokens: 4 }),
-        assistant("msg_three", "stop", "Done.", undefined, { cost: 0.2, tokens: 6 }),
-      ),
-    })
-    expect(JSON.parse(output.stdout)).toMatchObject({
-      subtype: "success",
-      usage: { steps: 2, cost: 0.5, tokens: { input: 20 } },
-    })
   })
 
   test("a final step that stopped at the output limit warns and sets truncated, and the run still succeeds", async () => {
@@ -2659,21 +2700,6 @@ describe("runNonInteractivePrompt limits and results", () => {
       expect(JSON.parse(output.stdout)).toMatchObject({ is_error: true, subtype: "error" })
       expect(output.exitCode).toBe(1)
     })
-  })
-
-  test("usage does not count a response that finished in an unknown way as a step", async () => {
-    const output = await capture({
-      format: "result",
-      turn: (id) => [prompted(id), settled()],
-      messages: history(
-        {
-          ...assistant("msg_one", undefined, undefined, undefined, { cost: 0.1, tokens: 1 }),
-          finish: "unknown",
-        } as never,
-        assistant("msg_two", "stop", "Done.", undefined, { cost: 0.1, tokens: 1 }),
-      ),
-    })
-    expect(JSON.parse(output.stdout)).toMatchObject({ usage: { steps: 1, cost: 0.2 } })
   })
 
   test("a truncated answer warns on stderr in the result format too", async () => {

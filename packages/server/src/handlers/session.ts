@@ -6,6 +6,7 @@ import { SessionTransfer } from "@orbit/core/session/transfer"
 import { SessionAssist } from "@orbit/core/session/assist"
 import { InstructionEntry } from "@orbit/core/session/instruction-entry"
 import { Form } from "@orbit/core/form"
+import { Money } from "@orbit/schema/money"
 import { DateTime, Effect, Stream } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/unstable/httpapi"
 import { Api } from "../api"
@@ -736,6 +737,20 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             }),
           )
           return { data: usage }
+        }),
+      )
+      .handle(
+        "session.turnUsage",
+        Effect.fn(function* (ctx) {
+          // Database rows only, like the cost route: no Location and no folder to trust (class 12).
+          const usage = yield* session
+            .turnUsage({ sessionID: ctx.params.sessionID, messageID: ctx.query.message })
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("Session.MessageNotFoundError", missingMessage),
+              Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
+            )
+          return { data: { ...usage, cost: Money.USD.make(usage.cost) } }
         }),
       )
       .handle(

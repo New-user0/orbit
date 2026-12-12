@@ -1890,7 +1890,14 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
     }).pipe(
       Effect.provide(
         AppNodeBuilder.build(
-          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          LayerNode.group([
+            FileAccess.node,
+            ProjectTrust.node,
+            FSUtil.node,
+            Location.node,
+            PowerShellParse.node,
+            Permission.node,
+          ]),
           [
             Location.node.replace(
               Layer.succeed(
@@ -1986,7 +1993,7 @@ describe("ShellGuard.prepare: a word that climbs after a link", () => {
     }).pipe(
       Effect.provide(
         AppNodeBuilder.build(
-          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node, Permission.node]),
           [
             Location.node.replace(
               Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(cwd) }))),
@@ -2153,7 +2160,7 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
     }).pipe(
       Effect.provide(
         AppNodeBuilder.build(
-          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node, Permission.node]),
           [
             Location.node.replace(
               Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(cwd) }))),
@@ -2313,7 +2320,7 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
     }).pipe(
       Effect.provide(
         AppNodeBuilder.build(
-          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+          LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node, Permission.node]),
           [
             Location.node.replace(
               Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(cwd) }))),
@@ -2541,7 +2548,7 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
         }).pipe(
           Effect.provide(
             AppNodeBuilder.build(
-              LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node]),
+              LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node, Permission.node]),
               [
                 Location.node.replace(
                   Layer.succeed(

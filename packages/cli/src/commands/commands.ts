@@ -96,12 +96,15 @@ const HeadlessParams = {
   maxSteps: Flag.integer("max-steps").pipe(
     Flag.withAlias("max-turns"),
     Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
-    Flag.withDescription("Stop after this many model calls; the result then has subtype error_max_steps"),
+    Flag.withDescription(
+      "Stop after this many steps of the main session; a step is one model response, and retries, continuations and subagents' steps do not count. The result then has subtype error_max_steps",
+    ),
     Flag.optional,
   ),
   maxCost: Flag.float("max-cost").pipe(
+    Flag.withAlias("max-budget-usd"),
     Flag.withSchema(Schema.Finite.check(Schema.isGreaterThan(0))),
-    Flag.withDescription("Stop once the run has cost this many US dollars"),
+    Flag.withDescription("Stop once the run has cost this many US dollars, its subagents' spend included"),
     Flag.optional,
   ),
   maxTokens: Flag.integer("max-tokens").pipe(
@@ -111,7 +114,7 @@ const HeadlessParams = {
   ),
   fallbackModel: Flag.string("fallback-model").pipe(
     Flag.withDescription(
-      "Model to switch to when the main model stays overloaded, in the format provider/model#variant",
+      "Model to switch to when the main model stays overloaded, in the format provider/model#variant, or default for the configured default model. It must be a different model from --model",
     ),
     Flag.optional,
   ),
@@ -134,7 +137,7 @@ const PrintParams = {
   ...HeadlessParams,
   outputFormat: Flag.choice("output-format", ["text", "json", "stream-json"]).pipe(
     Flag.withDescription(
-      'Output format with -p: "text" prints the answer; "json" prints one JSON result object; "stream-json" prints one JSON line per event, starting with an init line {type, protocol: 1, sessionID, cwd, agent, model, version} (a run that fails before its prompt is sent prints only the result line) and ending with the result line. The result object has type "result", sessionID, is_error, subtype, outcome (succeeded, failed or interrupted), reason, result, structured_output, error, steps, duration_ms, cost, tokens and rejected (requests that were rejected because nobody could approve them), and counts the steps of subagents. --tool-labels and --prompt-suggestions add tool_label and prompt_suggestion lines',
+      'Output format with -p: "text" prints the answer; "json" prints one JSON result object; "stream-json" prints one JSON line per event, starting with an init line {type, protocol: 1, sessionID, cwd, agent, model, version} (a run that fails before its prompt is sent prints only the result line) and ending with the result line. The result object has type "result", sessionID, is_error, subtype, outcome (succeeded, failed or interrupted), reason, result, structured_output, error, steps, duration_ms, cost, tokens and rejected (requests that were rejected because nobody could approve them). steps counts the steps of the main session, as --max-steps does, and cost is what the turn spent, as --max-cost counts it, subagents included. --tool-labels and --prompt-suggestions add tool_label and prompt_suggestion lines',
     ),
     Flag.optional,
   ),
@@ -1036,6 +1039,7 @@ export const RootValueFlags = {
     "max-steps",
     "max-turns",
     "max-cost",
+    "max-budget-usd",
     "max-tokens",
     "fallback-model",
     "rewind-files",

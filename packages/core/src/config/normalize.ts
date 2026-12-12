@@ -30,11 +30,14 @@ import { ConfigProviderV1 } from "../v1/config/provider.js"
 import { ConfigV1 } from "../v1/config/config.js"
 import { ConfigMigrateV1 } from "../v1/config/migrate.js"
 import { PositiveInt } from "../schema.js"
+import { ConfigPermissionLists } from "./permission-lists.js"
 
 export interface Diagnostic {
   readonly kind: "conflict" | "invalid" | "unsupported"
   readonly path: readonly string[]
   readonly message: string
+  /** The tool a native rule names that Orbit does not know (`ConfigPermissionLists.Diagnostic.tool`). */
+  readonly tool?: string
 }
 
 export type Result =
@@ -172,16 +175,20 @@ export function normalize(input: unknown): Result {
           prepared.notes.forEach((note) =>
             diagnostics.push({ kind: "unsupported", path: ["agents", id, note.key], message: note.message }),
           )
-          return [id, prepared.entry]
+          return [id, ownRules(prepared.entry, ["agents", id, "permissions"], diagnostics)]
         }),
       )
     : named
+  // A v1 `permission` key makes an entry legacy as a tools map does, with or without one, as an agent file already is.
   const isLegacyEntry = (entry: unknown): entry is Record<string, unknown> =>
-    isRecord(entry) && isPlainRecord(entry.tools)
+    isRecord(entry) && (isPlainRecord(entry.tools) || own(entry, "permission"))
   const entries = isRecord(agentEntries) ? Object.entries(agentEntries) : []
-  // Its legacy half (the map and the keys only that format has) is decoded field by field and migrated; its native half
-  // is decoded on its own and put over the result, so a bad field on either side costs only itself and the deny rules
-  // written beside the map stay.
+  // Its legacy half (the map, the v1 `permission` key and the keys only that format has) is decoded field by field and
+  // migrated; its native half is decoded on its own and put over the result, so a bad field on either side costs only
+  // itself and the deny rules written beside the map stay. The `permission` key stays with the map: the v1 decoder lays
+  // it over the map with `Object.assign` and the migration converts that one object in its key order, so a key both
+  // name keeps the map's place and takes the `permission` value, as the base did and as the `agent.<id>` door does.
+  // `LegacyAgent.prepare` has already dropped each bad entry of either map with its own note.
   const splits = Object.fromEntries(
     entries.flatMap(([id, entry]) => (isLegacyEntry(entry) ? [[id, LegacyAgent.split(entry)] as const] : [])),
   )
@@ -257,9 +264,12 @@ export function normalize(input: unknown): Result {
 
   const toolRules = migrateTools(input.tools, diagnostics)
   const permissionRules = migratePermissions(input.permission, diagnostics)
-  const nativePermissions = decodeList(input.permissions, Permission.Rule, ["permissions"], diagnostics, decodeEncoded)
+  const nativePermissions = ConfigPermissionLists.isLists(input.permissions)
+    ? ConfigPermissionLists.rules(input.permissions, ["permissions"], diagnostics)
+    : decodeList(input.permissions, Permission.Rule, ["permissions"], diagnostics, decodeEncoded)
   const permissions = [...toolRules, ...permissionRules, ...nativePermissions]
-  if (permissions.length || Array.isArray(input.permissions)) encoded.permissions = permissions
+  if (permissions.length || Array.isArray(input.permissions) || ConfigPermissionLists.isLists(input.permissions))
+    encoded.permissions = permissions
 
   const legacyPlugins = decodeList(input.plugin, ConfigPluginV1.Spec, ["plugin"], diagnostics, decodeValue).map(
     (plugin) => (typeof plugin === "string" ? plugin : { package: plugin[0], options: plugin[1] }),
@@ -785,7 +795,9 @@ function legacyDoor(value: unknown, door: "agent" | "mode", diagnostics: Diagnos
     ? Object.fromEntries(
         Object.entries(prepared).map(([id, entry]) => [
           id,
-          isRecord(entry) ? LegacyAgent.split(entry, ConfigAgentV1.KNOWN_KEYS) : { legacy: entry, native: {} },
+          isRecord(entry)
+            ? LegacyAgent.split(ownRules(entry, [door, id, "permissions"], diagnostics), ConfigAgentV1.KNOWN_KEYS)
+            : { legacy: entry, native: {} },
         ]),
       )
     : {}
@@ -819,7 +831,10 @@ function legacyDoor(value: unknown, door: "agent" | "mode", diagnostics: Diagnos
             >)
       return [
         id,
-        canonical(ConfigAgent.Info, LegacyAgent.merge(migrated, (native[id] ?? {}) as Record<string, unknown>)) as Record<string, unknown>,
+        canonical(
+          ConfigAgent.Info,
+          LegacyAgent.merge(migrated, (native[id] ?? {}) as Record<string, unknown>),
+        ) as Record<string, unknown>,
       ]
     }),
   )
@@ -1078,6 +1093,13 @@ function invalid(path: string[], diagnostics: Diagnostic[]) {
 
 function conflict(path: string[], diagnostics: Diagnostic[]) {
   diagnostics.push({ kind: "conflict", path, message: "retained native value over legacy value" })
+}
+
+// An agent entry with an object of native lists in its `permissions` read as rules, entry by entry
+// (`ConfigPermissionLists`); any other value is decoded as it was.
+function ownRules(entry: Record<string, unknown>, path: string[], diagnostics: Diagnostic[]) {
+  if (!ConfigPermissionLists.isLists(entry.permissions)) return entry
+  return { ...entry, permissions: ConfigPermissionLists.rules(entry.permissions, path, diagnostics) }
 }
 
 function isDirectLegacyMcp(value: unknown) {

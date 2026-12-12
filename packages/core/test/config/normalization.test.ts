@@ -482,7 +482,8 @@ describe("ConfigNormalize", () => {
       providers: "invalid",
       references: false,
       agents: 1,
-      permissions: {},
+      // An object is the native form of the lists (permissions-17), so a string stands for a malformed one.
+      permissions: "invalid",
       instructions: {},
     })
     expect(result.encoded).toEqual({})

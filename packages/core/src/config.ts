@@ -15,6 +15,7 @@ import { Credential } from "./credential.js"
 import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@orbit/util/fs-util"
+import { plain, plainPath } from "@orbit/util/plain"
 import { LinkShare } from "@orbit/util/link-share"
 import { Global } from "@orbit/util/global"
 import { Location } from "./location.js"
@@ -110,6 +111,37 @@ export interface Interface {
    * what survived. A reader that must not act on a guess, such as retention, asks it.
    */
   readonly rejected: () => Effect.Effect<readonly Rejected[]>
+  /**
+   * Holds, in place of what `reader` held before, the reports of the rules it read that name a tool Orbit does not know
+   * (`ConfigPermissionLists.Diagnostic.tool`): the agent plugin holds its files' this way, and each load holds the
+   * documents' own. A plugin or an MCP server may still register a tool of that name, so nothing is reported until
+   * `reportNames`.
+   */
+  readonly holdNames?: (reader: string, held: readonly Named[]) => Effect.Effect<void>
+  /**
+   * Reports, once each, the held rules whose tool no tool `known` names has: the rule decides nothing. A held name that
+   * an MCP server which did not start would give its tools (`<server>_…`) says so. `known` is read only while a report
+   * is held, and answers nothing while an MCP server is still starting, since that server may register the name; the
+   * reports then stay held until a later ask. A session asks it at each step, once the tools of the step are known.
+   */
+  readonly reportNames?: (known: Effect.Effect<Known | undefined>) => Effect.Effect<void>
+}
+
+/** The tools a held name is reported against (`reportNames`). */
+export interface Known {
+  /** Every name a tool has: the registry's, the actions they ask under, and every connected MCP server's. */
+  readonly names: ReadonlySet<string>
+  /** The MCP servers that did not start, each with the prefix its tools' names would have. */
+  readonly unstarted: ReadonlyArray<{ readonly server: string; readonly prefix: string }>
+}
+
+/**
+ * A rule's report that waits until the tools are known: the tool it names, and the report, which logs once, with `note`
+ * after it when one is given.
+ */
+export interface Named {
+  readonly tool: string
+  readonly report: (note?: string) => Effect.Effect<void>
 }
 
 export interface Rejected {
@@ -130,6 +162,17 @@ export const Options = Schema.Struct({
 export type Options = typeof Options.Type
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/Config") {}
+
+/**
+ * The normalization diagnostics that the configs of one server's Locations have logged (`LocationServices`), by source,
+ * path, kind and message, so a document is reported once and not again at each load: a session's creation reads its
+ * Location's config alone (`preview`), which logs what it finds and records it, and the Location's own config, started
+ * next, and each reload of it, log only what is new. Without a provider each config keeps its own record.
+ */
+export const Reports = Context.Reference<{ readonly seen?: Set<string>; readonly preview?: boolean }>(
+  "@orbit/Config/Reports",
+  { defaultValue: () => ({}) },
+)
 
 export interface TestInterface extends Interface {
   /** Replaces the entries returned by subsequent entries() calls. */
@@ -209,6 +252,13 @@ export const layer = (options?: Options) =>
       // The documents of the load that is running that were not taken as written, and those of the last load.
       let rejecting: Rejected[] = []
       let rejected: readonly Rejected[] = []
+      // The reports of the rules of the load that is running that name a tool Orbit does not know, and what each reader
+      // holds of them (`holdNames`): this config's own documents as of the last load, and the agent files.
+      let naming: Named[] = []
+      const named = new Map<string, readonly Named[]>()
+      // The normalization diagnostics already logged (`Reports`).
+      const reports = yield* Reports
+      const reported = reports.seen ?? new Set<string>()
       const parseInfo = Effect.fn("Config.parseInfo")(function* (text: string, source: string, scope: Scope) {
         const errors: ParseError[] = []
         const input: unknown = parse(text, errors, { allowTrailingComma: true })
@@ -223,14 +273,27 @@ export const layer = (options?: Options) =>
           return
         }
         const result = ConfigNormalize.normalize(input)
-        yield* Effect.forEach(result.diagnostics, (diagnostic) =>
-          Effect.logWarning("configuration normalization diagnostic", {
-            source,
-            path: diagnostic.path[0] === "$" ? "$" : `$.${diagnostic.path.join(".")}`,
-            kind: diagnostic.kind,
-            action: diagnostic.message,
-          }),
-        )
+        // A document is read again at each load, and more than once for a session, so each diagnostic of a source is
+        // logged once: a reload of an unchanged document reports nothing new (`Reports`). A rule that names a tool Orbit
+        // does not know waits for the tools (`reportNames`): a plugin or an MCP server may have one of that name.
+        yield* Effect.forEach(result.diagnostics, (diagnostic) => {
+          const at = shownPath(diagnostic.path)
+          const key = [source, at, diagnostic.kind, diagnostic.message].join("\0")
+          const report = (note = "") =>
+            Effect.suspend(() => {
+              if (reported.has(key) && !reports.preview) return Effect.void
+              reported.add(key)
+              return Effect.logWarning("configuration normalization diagnostic", {
+                source,
+                path: at,
+                kind: diagnostic.kind,
+                action: `${diagnostic.message}${note}`,
+              })
+            })
+          const tool = diagnostic.tool
+          if (tool === undefined) return report()
+          return Effect.sync(() => naming.push({ tool, report }))
+        })
         // A root that is not an object has no keys, so it counts as a document that did not parse.
         if (result.type === "rejected") {
           rejecting.push({ source, scope })
@@ -418,7 +481,7 @@ export const layer = (options?: Options) =>
           (diagnostic) =>
             Effect.logWarning("configuration normalization diagnostic", {
               source: diagnostic.source,
-              path: diagnostic.path[0] === "$" ? "$" : `$.${diagnostic.path.join(".")}`,
+              path: shownPath(diagnostic.path),
               kind: diagnostic.kind,
               action: diagnostic.message,
             }),
@@ -456,6 +519,7 @@ export const layer = (options?: Options) =>
       const load = Effect.fn("Config.load")(function* (discovered: ConfigDiscovery.Sources) {
         decisions.clear()
         rejecting = []
+        naming = []
         const sources = yield* trustedSources(discovered)
         // The files of a folder that is not trusted are not read, but they stay that folder's: naming one as the explicit
         // file must not load it in the flag scope, where the folder's trust no longer applies (class 4).
@@ -588,6 +652,7 @@ export const layer = (options?: Options) =>
       let restrictions = managedSettings.current().restrictions
       let configs = yield* load(initial)
       rejected = rejecting
+      named.set("documents", naming)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
@@ -628,6 +693,7 @@ export const layer = (options?: Options) =>
           const nextRestrictions = managedSettings.current().restrictions
           const next = yield* load(discovered)
           rejected = rejecting
+          named.set("documents", naming)
           yield* reconcile(discovered, next)
           const compatibilityChanged = !isDeepStrictEqual(
             applicable(sources, configs).compat,
@@ -758,6 +824,25 @@ export const layer = (options?: Options) =>
           Effect.forEach(paths, (file) => PubSub.publish(updates, { type: "update" as const, path: file }), { discard: true }),
         update,
         rejected: () => Effect.sync(() => rejected),
+        holdNames: (reader, held) => Effect.sync(() => void named.set(reader, held)),
+        reportNames: Effect.fnUntraced(function* (known) {
+          const held = [...named.values()].flat()
+          if (held.length === 0) return
+          const tools = yield* known
+          if (tools === undefined) return
+          yield* Effect.forEach(
+            held.filter((item) => !tools.names.has(item.tool)),
+            (item) => {
+              const server = tools.unstarted.find((entry) => item.tool.startsWith(entry.prefix))?.server
+              return item.report(
+                server === undefined
+                  ? undefined
+                  : `; the MCP server ${plain(server)}, which may have it, did not start`,
+              )
+            },
+            { discard: true },
+          )
+        }),
         reload: () =>
           reload().pipe(
             Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause })),
@@ -786,3 +871,9 @@ export function configured(options?: Options) {
 }
 
 export const node = configured()
+
+// The path a diagnostic names, as the log line shows it. Every segment is a key or a name the document chose (an agent
+// id, a server's name), so each is written out on one line (class 9).
+function shownPath(at: readonly string[]) {
+  return at[0] === "$" ? "$" : `$.${at.map(plainPath).join(".")}`
+}

@@ -588,7 +588,8 @@ test("a call's gate and tool read its resolved traits, and its validation none",
     validate: () => read("validate"),
     execute: () => read("execute").pipe(Effect.as({ content: "done" })),
   }
-  for (const write of [false, true]) await Effect.runPromise(execute(tool, { write }, context, () => read("gate")))
+  for (const write of [false, true])
+    await Effect.runPromise(execute(tool, { write }, context, () => read("gate").pipe(Effect.as(false))))
   const traits = (readOnly: boolean) => ({ readOnly, requiresUserInteraction: true, mcp: false })
   expect(seen).toEqual([
     ["validate", undefined],
