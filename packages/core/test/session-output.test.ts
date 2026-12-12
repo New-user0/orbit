@@ -792,20 +792,21 @@ describe("SessionOutput.execute", () => {
     expect(Exit.isSuccess(await run(words, { word: "word" }))).toBe(true)
   })
 
-  // A 40-level `anyOf` chain that `{}` fails takes 2^40 walks to check: the Worker is stopped at the deadline and the
-  // hand-in is rejected for it. Mutations: treat a timeout as any other failure (the reason names no deadline); start
-  // the Worker with the default deadline instead of the one given.
+  // A 20-level `anyOf` chain that `{}` fails takes 2^20 walks to check, about 2 s on a desktop: the Worker is stopped at
+  // a deadline of 300 ms and the hand-in is rejected for it. The chain is no longer, so a check that a mutation leaves on
+  // this thread still ends. Mutations: check inline, treat a timeout as any other failure, or start the Worker with the
+  // default deadline instead of the one given (each gives the chain's own failure).
   test("rejects a hand-in whose check in a Worker passes its deadline", async () => {
     given.length = 0
     const chain = compiled({
       type: "object",
       $ref: "#/$defs/level0",
       $defs: Object.fromEntries([
-        ...Array.from({ length: 40 }, (_, index) => [
+        ...Array.from({ length: 20 }, (_, index) => [
           `level${index}`,
           { anyOf: [{ $ref: `#/$defs/level${index + 1}` }, { $ref: `#/$defs/level${index + 1}` }] },
         ]),
-        ["level40", { required: ["done"] }],
+        ["level20", { required: ["done"] }],
       ]),
     })
 

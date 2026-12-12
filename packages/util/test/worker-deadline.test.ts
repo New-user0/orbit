@@ -96,6 +96,16 @@ test("fails as Timeout when no reply comes within the deadline, and stops the Wo
   }).toEqual({ timeout: true, started: 1, stopped: "terminated" })
 }, 60_000)
 
+// A Worker that fails is Exited with what it failed with, so the one warning about the check can name it. Mutation: no
+// listener for the error (the close that follows gives only "ended").
+test("says why a Worker that failed has exited", async () => {
+  const failed = await check("throw")
+  const error = Exit.findErrorOption(failed.exit)
+  expect(Option.isSome(error) && error.value instanceof Error && error.value.message).toContain(
+    "the worker failed before it answered",
+  )
+}, 60_000)
+
 // The deadline also bounds the start: a Worker that never says it has started is stopped all the same. Mutation: start
 // the clock only on "started" (the wait never ends).
 test("fails as Timeout when the Worker never says it has started", async () => {
