@@ -403,3 +403,47 @@ test("a controller that stops reading standard output ends the run and interrupt
     expect(own.steps).toHaveLength(1)
   })
 }, CLI_STALL_LIMIT)
+
+// A declined call and a dismissed question end the busy period as the person's stop, which the result reports as an
+// interruption with no error: the server releases the execution claim, so no restart resumes the turn. Mutation: put back
+// `reason ?? "shutdown"` in `SessionExecution.terminal`; both rows then report `Session interrupted: shutdown` as an
+// error and the result's reason is `shutdown`.
+test.each([
+  {
+    name: "a permission_reply that rejects",
+    reply: write("declined.txt"),
+    asked: "permission_request",
+    answer: (line: Record<string, any>) => ({
+      type: "permission_reply",
+      requestID: line.request.id,
+      decision: "reject",
+    }),
+  },
+  {
+    name: "a form_cancel without a message",
+    reply: question,
+    asked: "form_request",
+    answer: (line: Record<string, any>) => ({ type: "form_cancel", formID: line.form.id }),
+  },
+])(
+  "$name ends the run as the person's stop, not a shutdown",
+  async (row) => {
+    await scripted([row.reply, "never asked"], async (own, home) => {
+      const run = controller(home, own)
+      run.send({ type: "user", text: "go" })
+      const asked = await run.until((line) => line.type === row.asked)
+      run.send(row.answer(asked.line))
+      await run.until((line) => line.type === "result", asked.next)
+      run.end()
+      await run.finish()
+
+      expect(run.lines.filter((line) => line.type === "error")).toEqual([])
+      expect(results(run.lines)).toHaveLength(1)
+      expect(results(run.lines)[0]).toMatchObject({ outcome: "interrupted", reason: "interrupted" })
+      expect(results(run.lines)[0].error).toBeUndefined()
+      expect(own.steps).toHaveLength(1)
+      expect(await Bun.file(path.join(workspace, "declined.txt")).exists()).toBe(false)
+    })
+  },
+  CLI_STALL_LIMIT,
+)

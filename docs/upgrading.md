@@ -6214,6 +6214,22 @@ session in an ACP editor or VS Code.
 
 **What to do:** Nothing.
 
+### Declining a call or dismissing a question ends the turn as your stop, not a shutdown
+
+A plain "no" to a permission question, or a question form dismissed without a message, used to end the turn as an
+interruption with reason `shutdown`. The turn then kept its execution claim, so the next server start resumed the work
+the person had stopped, and a stream-json run reported the error `Session interrupted: shutdown`. Such a turn now ends
+as an interruption with reason `user`, as an interrupt does: the claim is released, a restart does not resume it, and a
+stream-json run writes no error line and a result with `outcome` and `reason` `interrupted`
+(`session-stop-terminal.test.ts`, "how a busy period ends, by what stopped it", and `stream-input.test.ts`, "... ends the
+run as the person's stop, not a shutdown"). A rejection with feedback and a dismissal with a message still reach the
+model, which carries on.
+
+**Affects:** scripts that read stream-json or `session.execution.interrupted` events and treated `shutdown` after a
+decline as the decline, and people who expected a declined turn to come back after a restart.
+
+**What to do:** Read reason `user` as the person's stop.
+
 ## Prompts and instructions
 
 What the model is told about itself and the place it works in.

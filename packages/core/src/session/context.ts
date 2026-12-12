@@ -33,6 +33,7 @@ import { SessionProviderContext } from "./provider-context.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
+import { SessionRunner } from "./runner/index.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionScratchpad } from "./scratchpad.js"
@@ -226,8 +227,10 @@ const layer = Layer.effect(
     const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+      // The session left this Location while a drain here still ran. Nobody ended its work, so the drain stops as a
+      // shutdown does and keeps the execution claim.
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
-        return yield* Effect.interrupt
+        return yield* SessionRunner.stop("shutdown")
 
       yield* mcpTools.flush
       const agent = yield* agents.select(session.agent)
