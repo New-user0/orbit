@@ -4642,8 +4642,8 @@ decided in this order, the reference's:
 1. A deny refuses it, in every mode, bypass included: a deny written for the whole text or for one of its fragments, or
    a Read or Edit deny of a file one of its words names from any folder the command can reach. Each word, folder target
    and option value is read as the shell reads it: quotes, backslash and PowerShell backtick escapes, `$'...'` and brace
-   expansion are applied first, so `s\.txt`, `s"".txt` and `s{,}.txt` are `s.txt`, and `cd "pl"ain` and `cd pl{a..a}in`
-   go to `plain`. Those folders are the folder it starts in and every folder its plain folder changes lead to, in any
+   expansion are applied first, so `s\.txt`, `s"".txt` and `s{,}.txt` are `s.txt`, `cd "pl"ain` and `cd pl{a..a}in`
+   go to `plain`, and a `$` before a closing quote is itself (`"a$"b` is `a$b`). Those folders are the folder it starts in and every folder its plain folder changes lead to, in any
    order and any number of times, both by the name and where the system opens it (a change into a folder that is not
    there is not followed further). A command's own folder option is such a change: `env -C`/`--chdir`, `git -C`, `make
    -C`/`--directory`, `tar -C`/`--directory`, `npm --prefix`, `pnpm -C`/`--dir`, `yarn --cwd`, `cargo
@@ -4657,7 +4657,10 @@ decided in this order, the reference's:
    `cd "$X"; cat plain/s.txt`, and a deny of a whole folder (`repo/plain/**`) refuses `cd "$X"; cat deep/s.txt`, which
    may name `repo/plain/deep/s.txt`. A word that is still a wildcard once read (`cat s*`, `cat *.txt`) is refused by a
    deny of a file it could match, from each folder it can be opened in or as the end of a path, and so is such a word in
-   any command Orbit places (`cat s*` beside a deny of `s.txt`).
+   any command Orbit places (`cat s*` beside a deny of `s.txt`). A script the shell runs in itself is a file it reads,
+   as in a command Orbit places: a Read deny of `go.sh` or `go.ps1` refuses `. ./go.sh`, `& .\go.ps1` and `.\go.ps1`
+   in input Orbit cannot read too (before, only `source ./go.sh` was refused there). A bash program run by its path
+   (`./go.sh`) is not read, in either.
 2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
 3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
    specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,

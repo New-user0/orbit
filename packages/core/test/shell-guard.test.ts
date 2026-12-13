@@ -803,6 +803,12 @@ describe("ShellGuard.authorize", () => {
     // the command runs leaves them untold (mutation: no `optionMoves(...).lost`, the row is placed from where it starts).
     ["env -C /proc/sys/Device/Mup/host/share cat s", process.platform === "win32", process.platform === "win32"],
     ['env -C "$X" cat s; eval x', true, true],
+    // Test gate on 08332ff8: `.` of the null device runs no code, so the folders stay told (mutation: `pieceKind` taking
+    // every `.` for code run unread in the shell, the root is asked about and `s` is met as a trailing path).
+    ['echo "$Y"; . /dev/null; cat s', false, false],
+    // Test gate on 08332ff8: a script nested deeper than Orbit reads leaves the folders untold, so the root is asked about
+    // (mutation: `callsUnread` without `deep`, the row asks nothing about the root).
+    [`bash -c "sh -c 'bash -c \\"sh -c ls\\"'"`, true, false],
   ] as const)
     it.live(`places a word from the folder its script starts in, or asks: ${command}`, () =>
       Effect.gen(function* () {
@@ -922,6 +928,19 @@ describe("ShellGuard.authorize", () => {
     ["env -C 'sub' cat s", true, true],
     ["for i in 1 2; do cat <s; cd sub; done", true, true],
     [`for i in 1 2; do echo "bash -c 'cat s'" | bash; cd sub; done`, true, true],
+    // Test gate on 08332ff8: `eval` of a word that holds no script runs it as a command Orbit does not read, here `cd`
+    // to the home folder (mutation: `readCode` without the script check, the row is placed from the session folder and
+    // runs).
+    ["for i in 1 2; do cat s; eval cd; done", true, true],
+    // `chroot`'s folder is its first operand, after its options (mutation: `optionValues` taking the first word, the
+    // option, for the folder, so `sub` is not reached).
+    ["chroot --userspec=u sub cat s", true, true],
+    // A short option fused to its value, a long one by a prefix of its name, and a value that is a wildcard, which leaves
+    // the folders untold (mutations: `optionValues` without the fused short form, or without prefixes; `optionMoves`
+    // taking a wildcard value for no change at all; each row is placed from the session folder and runs).
+    ["env -Csub cat s", true, true],
+    ["env --chd=sub cat s", true, true],
+    ["env -C su* cat s", true, true],
   ]
   const placedRows: ReadonlyArray<readonly [string, boolean]> = [
     ["cat s", false],
@@ -1046,6 +1065,13 @@ describe("ShellGuard.authorize", () => {
     // placed); no continuation join (the second asks).
     [String.raw`. .\env; Get-Content s`, true],
     ["Write-Output `\ncd", false],
+    // Test gate on 08332ff8: PowerShell 7's `&&` runs its commands in an order Orbit does not place, though it shows all
+    // the code (mutation: `unreadText` without its `&` rule, the `Set-Location` after `&&` is not read and the row is
+    // placed).
+    ["Get-Content s && Set-Location sub", true],
+    // A script by a path with no program's extension, which PowerShell finds as `<path>.ps1` (mutation: `pieceKind`
+    // without the path rule, the row is placed).
+    [String.raw`.\build; Get-Content s`, true],
   ] as const)
     it.live(`places unread PowerShell only where nothing in it moves: ${command}`, () =>
       Effect.gen(function* () {
@@ -1070,11 +1096,49 @@ describe("ShellGuard.authorize", () => {
     // Windows (`native`: the second row runs on Linux and macOS).
     ["Get-Content s; sl other; Start-Process x -wd sub", true],
     ["Get-Content s; sl other; Start-Process x -WorkingDirectory .\\sub", true],
+    // Test gate on 08332ff8: PowerShell's call operator may run a script in the shell itself, and a .NET call may change
+    // the process's folder, so the folders are untold (mutations: `unreadText` taking every `&` for a job, the first row
+    // runs; `LOCATION_API` without `CurrentDirectory`, the second row runs).
+    ["& .\\go.ps1; Get-Content s", true],
+    ["[System.IO.Directory]::SetCurrentDirectory('sub'); Get-Content s", true],
+    // A folder option of a cmdlet named by its alias (mutation: `folderOptions` by the name as written, `saps` has no
+    // entry and `sub` is not reached).
+    ["Get-Content s; sl other; saps x -wd sub", true],
+    // A parameter by a prefix of its name (mutation: `optionValues` taking PowerShell parameters by their whole names only,
+    // `-Work` names nothing and `sub` is not reached).
+    ["Get-Content s; sl other; Start-Process x -Work sub", true],
     ["Get-Content s", false],
   ] as const)
     it.live(`meets a deny from every folder unread PowerShell can reach: ${command}`, () =>
       Effect.gen(function* () {
         expect(Exit.isFailure(yield* run(command, subS, { shell: "pwsh" }))).toBe(refused)
+      }),
+    )
+  // Test gate on 08332ff8 (classes 3 and 4): a script the shell runs in itself is a file it reads, so a Read deny of it
+  // refuses the command whether Orbit reads the input or not, as the analysis refuses it: bash's `.` and `source`, and
+  // PowerShell's `.`, `&` and a script named by its path. A bash program run by its path is not read, in either reading.
+  // On the head before this, unread input ran each of the `.`, `&` and path rows (the pieces lost the `.` and `&`, and
+  // the program's own word is never a word); mutation: `pieces` dropping them again for `readWords`, or no path rule.
+  const goScript = (input: Permission.AssertInput) =>
+    input.action === "Read" && input.resources.some((resource) => /go\.(?:sh|ps1)$/.test(slash(resource)))
+  for (const [command, shell, parsed, refused] of [
+    ['echo "$Y"; . ./go.sh', "bash", false, true],
+    ['echo "$Y"; source ./go.sh', "bash", false, true],
+    ['echo "$Y"; ./go.sh', "bash", false, false],
+    [". ./go.sh; cat s", "bash", false, true],
+    ["./go.sh; cat s", "bash", false, false],
+    [String.raw`. .\go.ps1; Get-Content s`, "pwsh", false, true],
+    [String.raw`& .\go.ps1; Get-Content s`, "pwsh", false, true],
+    [String.raw`.\go.ps1; Get-Content s`, "pwsh", false, true],
+    ["Get-Content s", "pwsh", false, false],
+    [String.raw`. .\go.ps1; Get-Content s`, "pwsh", true, true],
+    [String.raw`& .\go.ps1; Get-Content s`, "pwsh", true, true],
+    [String.raw`.\go.ps1; Get-Content s`, "pwsh", true, true],
+  ] as const)
+    (parsed ? real : it.live)(`meets a Read deny of a script the shell runs in itself${parsed ? " (parsed)" : ""}: ${command}`, () =>
+      Effect.gen(function* () {
+        const options = parsed ? { shell: host!, real: true } : { shell }
+        expect(Exit.isFailure(yield* run(command, goScript, options))).toBe(refused)
       }),
     )
   // A file such input writes meets an Edit deny from every folder it can reach, and as a trailing path where those
@@ -1180,6 +1244,25 @@ describe("ShellGuard.authorize", () => {
         expect(external.some((resource) => root.test(slash(resource)))).toBe(true)
       }),
     )
+  // Test gate on 08332ff8: `-LiteralPath` takes a wildcard as written, so the change names one folder (here none that is
+  // there) and leaves the folders told (mutation: `changes` reading a wildcard `-LiteralPath` as a pattern, the folders
+  // are untold and the root is asked about).
+  it.live("leaves the folders told after a location change to a -LiteralPath with a wildcard", () =>
+    Effect.gen(function* () {
+      yield* run("foreach ($i in 1,2) { Get-Content s; Set-Location -LiteralPath:pl*n }", () => false, { shell: "pwsh" })
+      const external = asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources)
+      expect(external.some((resource) => root.test(slash(resource)))).toBe(false)
+    }),
+  )
+  // Test gate on 08332ff8: a process PowerShell starts cannot move its shell, so unread input beside it keeps the folders
+  // told and asks nothing about the root (mutation: `pieceKind` taking Start-Process for code run in the shell itself).
+  it.live("leaves the folders told beside a process unread PowerShell starts", () =>
+    Effect.gen(function* () {
+      yield* run("Start-Process notepad; Get-Content s", () => false, { shell: "pwsh" })
+      const external = asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources)
+      expect(external.some((resource) => root.test(slash(resource)))).toBe(false)
+    }),
+  )
   // A null device the script writes to is no file it opens: it adds no question.
   it.live("places no word for the null device of a script Orbit cannot read", () =>
     Effect.gen(function* () {

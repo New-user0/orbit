@@ -1887,9 +1887,15 @@ export function fragmentWords(text: string, ps = false, raw = false) {
 
 // The words of `fragmentWords`, with whether each is still a wildcard after it is read.
 function readWords(text: string, ps: boolean, raw: boolean): Token[] {
-  return pieces(readable(text, ps, raw), ps).flatMap((whole) =>
+  // A script the shell runs in itself is a file it reads, as the analysis reads it (the test gate on 08332ff8): the pieces
+  // keep a leading `.` or `&`, so `. ./go.sh` and `& .\go.ps1` give the script as a word, and a PowerShell script named
+  // by its `.ps1` name or by a path from a folder (`.\go.ps1`, `C:\x\go`) is a word too. A bash program run by its
+  // path is not read (`./go.sh`), and neither is a module-qualified cmdlet (`Microsoft.PowerShell.Management\cd`).
+  return pieces(readable(text, ps, raw), ps, true).flatMap((whole) =>
     variants(whole, ps, raw).flatMap((fragment) => {
-      const words = fragmentTokens(fragment, ps).slice(1)
+      const tokens = fragmentTokens(fragment, ps)
+      const script = ps && /^(?:\S+\.ps[dm]?1|(?:\.{1,2}|~|[A-Za-z]:)?[\\/]\S*)$/i.test(tokens[0]?.value ?? "")
+      const words = script ? tokens : tokens.slice(1)
       const comment = words.findIndex((word) => /^(#|<#)/.test(word.raw))
       return (comment === -1 ? words : words.slice(0, comment)).flatMap((word, index, rest): Token[] => {
         const bound = ps ? colonBound(word, rest[index + 1]) : undefined
@@ -1929,8 +1935,9 @@ const readable = (text: string, ps: boolean, raw: boolean) =>
 // here-string, an apostrophe in a word) can only add words. Bash cuts at a brace only where the brace stands alone (a
 // group, `{ cd x; }`), since inside a word it is an expansion that `ShellWords` makes (`pl{a..a}in` is `plain`);
 // PowerShell cuts at every brace, and a backtick before a line break joins the lines. As `ShellSafety.fragments` does, a
-// piece loses a PowerShell assignment before its command and a leading `&` or `.`.
-function pieces(text: string, ps: boolean) {
+// piece loses a PowerShell assignment before its command and a leading `&` or `.`, which `callee` keeps, so the script
+// they run stays a word of the piece.
+function pieces(text: string, ps: boolean, callee = false) {
   const source = ps ? text.replace(/`\r?\n/g, "") : text.replace(/(^|[\s;&|()])[{}](?=[\s;&|()]|$)/g, "$1;")
   const found: string[] = []
   let quote: string | undefined
@@ -1959,7 +1966,7 @@ function pieces(text: string, ps: boolean) {
     .map((piece) => {
       const rest = piece.trim()
       const command = ps ? rest.replace(/^(?:\$[\w:]+\s*(?:[+\-*/%]?=)\s*)+/, "") : rest
-      return command.replace(/^[&.]\s+/, "").trim()
+      return (callee ? command : command.replace(/^[&.]\s+/, "")).trim()
     })
     .filter((piece) => piece !== "")
 }

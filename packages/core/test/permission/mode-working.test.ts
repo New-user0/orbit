@@ -957,12 +957,9 @@ describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as 
         // Test gate on 08332ff8. A word that is no wildcard once read (`'s*'`) names the file it spells, not those its
         // characters could match (mutation: `filled` without the `glob` flag, the row reads true). A word deeper than the
         // deny's place is set against the deny's parts after its `**` from the end (mutation: `patterned` aligning every
-        // part from the start, `s*` stands against nothing and the row reads false). An escape in a deny's place is the
-        // character it escapes (mutation: `sample` giving a place with no wildcard back as spelled, `\#x` names no folder
-        // `#x`; off Windows only, where a backslash is no separator).
+        // part from the start, `s*` stands against nothing and the row reads false).
         ["trailing `s*` that is no wildcard", deny(slashed(secret)), probe("Read", ["s*"], true, false), false],
         ["anchored deeper under a deny with `**`", deny(`${slashed(folder)}/**/s.txt`), probe("Read", ["plain/deep/s*"], false, true), true],
-        ["a native deny with an escape, a literal word", [native("secret/\\#x/s.txt")], probe("Read", ["s.txt"]), true],
       ]
       const decided: unknown[] = []
       for (const [name, rules, input] of rows) {

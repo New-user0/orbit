@@ -265,7 +265,7 @@ const lifting = (shell: string) =>
     user: { shell },
     allowBypass: true,
     files: {
-      ...tokenFiles(["repo/s.txt", "repo/plain/s.txt", "repo/other.txt", "repo/deep/s.txt"]),
+      ...tokenFiles(["repo/s.txt", "repo/plain/s.txt", "repo/other.txt", "repo/deep/s.txt", "repo/[s].txt"]),
       // Scripts a command may run in the shell itself, each of which changes folder.
       "repo/go.sh": "cd plain\n",
       "repo/go.ps1": "Set-Location plain\n",
@@ -413,6 +413,9 @@ const ROUND7_BASH: ReadonlyArray<string> = [
   // A quoted separator does not end the word after it.
   "for i in 1 2; do cat 'a;b' s.txt; cd plain; done",
   "for i in 1 2; do cat s*; cd plain; done",
+  // The same spelling quoted and not is two words, a name and a wildcard (test gate on 08332ff8; mutation: the words
+  // told apart by their spelling alone, the wildcard is lost behind the name).
+  "for i in 1 2; do cat 's*' s*; cd plain; done",
   'cd "$X"; cat s?txt',
   // The folder-option table: a literal value is a folder the words are placed from, a value built as it runs leaves the
   // folders untold. `timeout` and `nice` pass the folder on.
@@ -449,6 +452,9 @@ const ROUND7_POWERSHELL: ReadonlyArray<string> = [
   "foreach ($i in 1,2) { Get-Content s`.txt; Set-Location plain }",
   "foreach ($i in 1,2) { Get-Content s''.txt; Set-Location plain }",
   "foreach ($i in 1,2) { Get-Content s*; Set-Location plain }",
+  // A value bound with a colon is read as the shell reads it, a wildcard included (test gate on 08332ff8; mutation:
+  // `colonBound` taking the value for a name).
+  "foreach ($i in 1,2) { Get-Content -Path:s*; Set-Location plain }",
   "foreach ($i in 1,2) { Get-Content s.txt; Set-Location p`lain }",
 ]
 
@@ -458,6 +464,7 @@ const ROUND7_CONTROLS = (shell: string): ReadonlyArray<readonly [string, string]
     ? [
         ["for i in 1 2; do cat o*.txt; cd plain; done", "repo/other.txt"],
         ["grep -C 3 . s.txt", "repo/s.txt"],
+        ["cd \"$X\"; cat '[s].txt'", "repo/[s].txt"],
       ]
     : [["foreach ($i in 1,2) { Get-Content o*.txt; Set-Location plain }", "repo/other.txt"]]
 
@@ -489,6 +496,7 @@ const round7 = (shell: string, commands: ReadonlyArray<string>) =>
 const ROUND7_WRITES: ReadonlyArray<string> = [
   "for i in 1 2; do echo x > n\\otes.txt; cd plain; done",
   'for i in 1 2; do echo x > "n"otes.txt; cd plain; done',
+  "rm -f plain/n*.txt",
 ]
 
 const round7Writes = (shell: string) =>
