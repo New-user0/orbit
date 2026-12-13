@@ -3201,6 +3201,26 @@ them (`cli/test/limits.test.ts`, "a fallback model ID with ESC ] 0 BEL is printe
 
 **What to do:** Nothing.
 
+### Prompt history is shared safely between terminal UIs, and a prompt sent at startup is kept
+
+Every terminal UI keeps the prompts you send in one shared history file. Two terminal UIs running at once could lose a
+line: forgetting an interrupted prompt rewrote the file from a copy read a moment earlier, so a prompt the other one sent
+in between was gone, and a prompt sent before the file had finished loading could be written over by the load. Each
+change to the file now holds a lock (in `locks` beside the file) from its read to its write and applies to the file as it
+is then, the load comes before any other change, and a write that fails (a reader on Windows holding the file for more
+than a few seconds) is made again with the next prompt instead of being dropped. When you quit (quit or `/exit`,
+Ctrl+C inside the terminal UI, or a closed terminal's SIGHUP), it waits for the history writes still queued, so a prompt
+sent just before you quit is saved. A SIGINT or SIGTERM sent from outside the terminal UI, or a crash, ends it without
+that wait, as before this change, so a prompt whose write had not landed is not saved.
+It waits at most two seconds for a lock another terminal UI holds; past that it quits anyway, leaves that prompt out of
+the history and logs that the history file was locked.
+
+**Affects:** people who run several terminal UIs at once. The lock is taken only by this version and later: a terminal UI
+of an older version running beside a new one still writes without it, so its prompt can still be lost from the shared
+history as before.
+
+**What to do:** Nothing. Restart older terminal UIs to have every one of them take the lock.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -7791,6 +7811,42 @@ last change that writes the file shows it as written to disk, after the formatte
 **Affects:** models and scripts that send multi-file patches which touch one file more than once.
 
 **What to do:** Nothing. Send one patch per change if a refused patch named a file it had already moved or deleted.
+
+### Turning web search off, or having no search provider, fails as "websearch.not-enabled"
+
+A `WebSearch` call that is refused before anything is sent now fails with the type `websearch.not-enabled` and a fixed
+message that never repeats the query. That covers the answer "Disable web search" on the consent form, any later call
+once that answer is stored, a machine where no search provider is loaded, and a provider chosen on the form that is no
+longer there when the search would run. Before, each of these failed as `tool.execution` with "The web search for
+<query> failed". A session in don't-ask mode that has no provider chosen yet still fails with its own don't-ask
+refusal (`permission.rejected`), and now the raw tool error carries that text too, not the query. A search that was sent
+and failed keeps `tool.execution` and its HTTP text. (Tests: describe "WebSearchTool refusals" and "persists the choice
+to disable web search" in `packages/core/test/tool-websearch.test.ts`.)
+
+**Affects:** clients and hooks that match on the error type of a failed `WebSearch` call.
+
+**What to do:** Nothing. To turn search back on, set `websearch` in your own Orbit config.
+
+### One WebFetch page cache for the server, and a local page is served only while local servers are allowed
+
+The `WebFetch` page cache used to belong to each folder (Location) the server had open, so the same page was fetched
+again for each folder and each copy took its own memory. There is now one cache for the whole server, shared by every
+folder, with the same 15 minute life and a 50 MB bound that now applies to the server as a whole. A page fetched in one
+folder is served from the cache in another, after the same permission questions for the URL and each redirect.
+
+A page whose fetch reached a loopback or private address while `experimental.allow_local_fetch` was on is served from
+the cache only where that setting is on at the time of the call. Before, it was served for up to 15 minutes after the
+setting was turned off. Now such a call fetches again, and the address check refuses it with `webfetch.refused`. The
+setting is read after the permission questions for the URL and each redirect have been answered, so turning it off while
+one of them waits also keeps the page from being served. A page reached through a configured proxy counts as not local,
+since the proxy is the same for every folder. (Tests: describe "WebFetchTool cache" in
+`packages/core/test/tool-webfetch.test.ts`, including "does not serve a local page when local servers are turned off
+while a stored hop's ask of a hit waits", and "WebFetchCache.node" in `packages/core/test/tool-webfetch-cache.test.ts`.)
+
+**Affects:** people who use `WebFetch` from several folders on one server, and people who turn
+`experimental.allow_local_fetch` off.
+
+**What to do:** Nothing.
 
 ## System prompt
 

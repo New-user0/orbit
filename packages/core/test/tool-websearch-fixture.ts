@@ -54,13 +54,14 @@ class Fixture {
 }
 
 // `realForm` keeps the real Form service, so a test answers, cancels or times out a form the way a client does.
-const makeSetup = (realForm: boolean) =>
+// `loaded` false installs no provider, as on a machine where no search integration is set up.
+const makeSetup = (realForm: boolean, loaded = true) =>
   Effect.gen(function* () {
     const fixture = new Fixture()
     const websearch = yield* TestWebSearch.Service
     const kv = yield* KV.Service
     yield* websearch.transform((editor) =>
-      providers.forEach((provider) =>
+      (loaded ? providers : []).forEach((provider) =>
         editor.add({
           ...provider,
           execute: (input) =>
@@ -111,6 +112,7 @@ const makeSetup = (realForm: boolean) =>
   })
 export const setup = makeSetup(false)
 export const setupReal = makeSetup(true)
+export const setupBare = makeSetup(true, false)
 
 export const call = (id: string, query = "effect") =>
   ({ sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "WebSearch", input: { query } } }) as const

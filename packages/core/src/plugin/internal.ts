@@ -65,6 +65,7 @@ import { PermissionPolicy } from "../permission/policy.js"
 import { ProjectTrust } from "../project-trust.js"
 import { Reference } from "../reference.js"
 import { WebSearch } from "../websearch.js"
+import { WebFetchCache } from "../tool/webfetch-cache.js"
 import { Ripgrep } from "../ripgrep.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
@@ -166,6 +167,7 @@ const services = [
   ReadToolFileSystem.Service,
   Reference.Service,
   WebSearch.Service,
+  WebFetchCache.Service,
   Ripgrep.Service,
   Session.Service,
   SessionCompaction.Service,
@@ -229,6 +231,7 @@ export const requirements = LayerNode.group([
   ReadToolFileSystem.node,
   Reference.node,
   WebSearch.node,
+  WebFetchCache.node,
   Ripgrep.node,
   Session.node,
   SessionCompaction.node,
