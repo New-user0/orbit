@@ -8,7 +8,7 @@ import { PdfChild } from "@orbit/core/tool/pdf-child"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNodePlatform } from "@orbit/util/effect/app-node-platform"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, PlatformError, Sink, Stream, type Scope } from "effect"
+import { Deferred, Duration, Effect, Fiber, FileSystem, Layer, Logger, PlatformError, Sink, Stream, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import {
@@ -1472,7 +1472,9 @@ describe("Read parses a PDF in a child that exits after each read", () => {
   // dictionaries or both nested in place, 2, 10, MAX_NESTING, one more, or 12,000 levels deep, in a page, a page-tree
   // node, an object a page names or one nothing names: past the limit the tree is refused, whatever else it holds, and
   // a tree that holds nothing else wrong is counted and cut at the limit. Mutation: drop the nesting check (the fixture's
-  // mismatches name the trees one level past the limit and 12,000 deep).
+  // mismatches name the trees one level past the limit and 12,000 deep). Every answer, the count and a cut together,
+  // comes well within the count's own deadline: the time is one answer's, as one read gives it, not the sum of the up
+  // to twelve answers a tree is asked for.
   test("for 2,000 generated page trees the count is the number of pages every range can cut", async () => {
     const result = await runProgram([process.execPath, fixtureFile("pdf-trees.ts"), "20261213", "2000"])
     expect(result.exitCode).toBe(0)
@@ -1492,7 +1494,8 @@ describe("Read parses a PDF in a child that exits after each read", () => {
         counted: 0,
         refused: true,
       })
-    expect(report.slowestMs).toBeLessThan(10_000)
+    expect(report.slowestMs).toBeGreaterThan(0)
+    expect(report.slowestMs).toBeLessThan(Duration.toMillis(Pdf.COUNT_DEADLINE))
   }, CORE_STALL_LIMIT)
 
   // Supporting, for the cut's copy: a page keeps what it inherits from the node above it; an annotation that names

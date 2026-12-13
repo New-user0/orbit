@@ -5,9 +5,9 @@ import { nested, pageNodes, rawPdf, widths } from "../lib/pdf"
 
 // A child process for the generated page-tree row: it builds `cases` page trees from `seed`, each with up to four pages
 // and some of the malformations below, and gives each to the PDF child's own answer, whole and for every page range.
-// It prints one line of JSON: how many trees were counted and refused, per malformation, and every case where the
-// count and the cut disagree. A tree is counted with the pages it was built with, or refused; a counted tree is cut,
-// for every range, into exactly the pages of that range, in order (each page has a width of its own), and the cut holds
+// It prints one line of JSON: how many trees were counted and refused, per malformation, the longest one answer took,
+// and every case where the count and the cut disagree. A tree is counted with the pages it was built with, or refused;
+// a counted tree is cut, for every range, into exactly the pages of that range, in order (each page has a width of its own), and the cut holds
 // no other page or page-tree node anywhere, whatever a page names; a refused tree is refused for a range too. A tree
 // that holds a value nested in place deeper than the limit is refused; one whose only malformation is a value nested
 // at most that deep is counted.
@@ -68,7 +68,6 @@ const report = {
 
 for (let index = 0; index < Number(casesText); index++) {
   const built = build()
-  const started = performance.now()
   const whole = await answer(built.bytes)
   report.cases++
   const counted = "total" in whole[0]
@@ -114,14 +113,18 @@ for (let index = 0; index < Number(casesText); index++) {
     const past = await answer(built.bytes, { first: total + 1 })
     if (JSON.stringify(past) !== JSON.stringify([{ total }])) mismatch(index, built, { past })
   }
-  report.slowestMs = Math.max(report.slowestMs, performance.now() - started)
 }
 console.log(JSON.stringify(report))
 
-function answer(bytes: Uint8Array, range?: { first: number; last?: number }) {
-  return Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, range, PdfChild.load))) as Promise<
-    Record<string, unknown>[]
-  >
+/** One read's answer. Its time is the one a read's deadline bounds, so the slowest is kept. */
+async function answer(bytes: Uint8Array, range?: { first: number; last?: number }) {
+  const started = performance.now()
+  const lines = (await Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, range, PdfChild.load)))) as Record<
+    string,
+    unknown
+  >[]
+  report.slowestMs = Math.max(report.slowestMs, performance.now() - started)
+  return lines
 }
 
 function mismatch(index: number, built: ReturnType<typeof build>, detail: unknown) {
