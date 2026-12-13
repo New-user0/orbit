@@ -570,7 +570,7 @@ describe("SessionRestart background recovery", () => {
         ])
         const background = (yield* jobs.pendingBackground)[0]
         if (!background) return yield* Effect.die("background record missing")
-        yield* sessions.synthetic({
+        yield* sessions.notice({
           id: background.notificationID,
           sessionID,
           text: "Command already completed",
