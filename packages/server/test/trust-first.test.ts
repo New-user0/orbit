@@ -1154,13 +1154,18 @@ for (const order of ["revoke while the gate's read is held", "release before the
 // sweep-m6-b-trust-2 §2.3, forced, one row per route that maps the core refusal (class 12, class 13): each route asks
 // for its own Location first (the session's, or for a create or an import the folder named), so the core gate's
 // refusal reaches a route only when the folder's trust ends after that check. The held read is core's: the revoke lands
-// while it is held, and the route answers the typed 403 that names the folder, never a 500. The control releases the
-// read before the revoke, and no route answers the trust refusal. Mutation: drop any route's
-// `catchTag("WorkspaceTrust.UntrustedError", refusedFolder)`, and its row answers 500.
+// while it is held, and the route answers the typed 403 that names the folder, never a 500, with no model asked. The
+// control releases the read before the revoke, and each route answers as it does in a trusted folder. The only model is
+// a local recording one. Mutation: drop any route's `catchTag("WorkspaceTrust.UntrustedError", refusedFolder)` (or the
+// trust arm of its `mapError`), and its row answers 500 (or 503).
 for (const order of ["revoke while the gate's read is held", "release before the revoke (control)"] as const)
   it.live(`every session route answers the core gate's refusal as the folder's 403: ${order}`, () =>
     Effect.gen(function* () {
       const folders = yield* layout
+      const llm = yield* recordingModel
+      yield* Effect.promise(() =>
+        Bun.write(path.join(folders.config, "orbit.json"), JSON.stringify(modelConfig(llm.server.port))),
+      )
       const gate = heldGate()
       const handler = yield* ServerFetch.make(
         {
@@ -1233,15 +1238,65 @@ for (const order of ["revoke while the gate's read is held", "release before the
           await Effect.runPromise(Deferred.succeed(gate.hold.release, undefined))
           const answered = await answer
           answers[name] =
-            order === "revoke while the gate's read is held" ? answered : answered.body?._tag !== "UntrustedFolderError"
+            order === "revoke while the gate's read is held"
+              ? answered
+              : { status: answered.status, _tag: answered.body?._tag }
           if (order === "release before the revoke (control)")
             expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
         }
-        expect(answers).toEqual(
-          Object.fromEntries(
-            rows.map(([name]) => [name, order === "revoke while the gate's read is held" ? refusedFor(folders.repo) : true]),
-          ),
-        )
+        if (order === "revoke while the gate's read is held") {
+          expect(answers).toEqual(Object.fromEntries(rows.map(([name]) => [name, refusedFor(folders.repo)])))
+          return expect(llm.bodies).toEqual([])
+        }
+        // The control: each route answers as it does in a trusted folder. A fresh session has nothing to fork, and its
+        // export is already stored, so those two answer their own errors.
+        const ran = (status: number) => ({ status, _tag: undefined })
+        expect(answers).toEqual({
+          create: ran(200),
+          "create a child": ran(200),
+          import: { status: 409, _tag: "ConflictError" },
+          fork: { status: 400, _tag: "InvalidRequestError" },
+          prompt: ran(200),
+          command: ran(204),
+          skill: ran(204),
+          synthetic: ran(200),
+          shell: ran(204),
+          compact: ran(200),
+          generate: ran(200),
+          recap: ran(200),
+          "assist label": ran(200),
+          "assist suggestion": ran(200),
+          instructions: ran(200),
+          "context usage": ran(200),
+        })
       })
     }),
   )
+
+// sweep-m6-b-trust-2: the generate route maps core's trust refusal inside the `mapError` that answers every other
+// failure as an unavailable generation, so in a trusted folder a session whose model names no provider is still a 503
+// there, never the trust refusal and never a 500. The model is one no config defines, so no provider of the machine
+// that runs the test is asked. Mutation: take every error but a missing session for the trust refusal, and this row
+// is no longer the 503.
+it.live("the session generate route answers a model that does not resolve as an unavailable generation", () =>
+  Effect.gen(function* () {
+    const folders = yield* layout
+    const server = yield* startServer(folders.config, untrusted)
+    yield* Effect.promise(async () => {
+      expect((await grant(server, folders.repo)).status).toBe(200)
+      const created = await request(server, "POST", "/api/session", {
+        directory: folders.repo,
+        body: { location: { directory: folders.repo }, model: { providerID: "no-such-provider", id: "no-such-model" } },
+      })
+      expect(created.status).toBe(200)
+      const answer = await request(server, "POST", `/api/session/${created.body?.data?.id}/generate`, {
+        body: { prompt: "hi" },
+      })
+      expect({ status: answer.status, _tag: answer.body?._tag }).toEqual({
+        status: 503,
+        _tag: "ServiceUnavailableError",
+      })
+      expect(answer.body).toMatchObject({ service: "session generation" })
+    })
+  }),
+)

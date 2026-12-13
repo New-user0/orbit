@@ -395,6 +395,22 @@ it.live("answers an unknown session with SessionNotFoundError", () =>
   }).pipe(Effect.scoped),
 )
 
+// The preview resolves the session's agent. One that no config defines leaves nothing to preview, which the route
+// answers as an unavailable preview (503), not as a missing session or the folder's trust refusal. Mutation: answer every
+// error but a missing session with the trust refusal, and this answers 403.
+it.live("answers a session whose agent no config defines with a 503 for the preview", () =>
+  Effect.gen(function* () {
+    const s = yield* server()
+    const response = yield* s.get((yield* s.session(undefined, "gone-agent")).id)
+
+    expect(response.status).toBe(503)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      _tag: "ServiceUnavailableError",
+      service: "instruction preview",
+    })
+  }).pipe(Effect.scoped),
+)
+
 it.live("works with no provider configured and makes no request to one", () =>
   Effect.gen(function* () {
     const s = yield* server({ provider: false })
