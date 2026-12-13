@@ -87,6 +87,7 @@ import {
 } from "@orbit/core/session/sql"
 import { SessionCall } from "@orbit/core/session/call"
 import { SessionRecap } from "@orbit/core/session/recap"
+import { SideQuery } from "@orbit/core/side-query"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
@@ -17510,6 +17511,7 @@ const trustStack = (trusted: boolean) =>
         Bus.node,
         Session.node,
         SessionRecap.node,
+        SideQuery.node,
         LocationServiceMap.node,
         Global.node,
         WorkspaceTrust.node,
@@ -17576,42 +17578,58 @@ describe("clients-ux-26 part 2 untrusted config", () => {
           })
           const sessions = yield* Session.Service
           const llm = yield* TestLLM.Test
+          const trust = yield* WorkspaceTrust.Service
+          const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+          // Core `Session` starts no session in a folder that is not trusted (sweep-m6-b-trust-2), so that session is
+          // started while the folder is trusted and its trust ends before any work, as a person's revoke leaves it.
+          if (!folder.trusted) yield* trust.grant(directory, { persist: false, via: "test" })
           const session = yield* sessions.create({
-            location: { directory: AbsolutePath.make(tmp.path) },
+            location: { directory },
             title: "Trust session",
             agent: Agent.ID.make("build"),
             model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
           })
-          // Three overloads move the turn to the fallback model that config names. In the folder that is not trusted no
-          // turn runs to take them, so they are left out there and the recap gets the next answer; a turn that ran
-          // anyway would get the fixture's unexpected answers and show in the requests.
-          if (folder.trusted)
-            yield* llm.push(...[0, 1, 2].map(() => Stream.fail(overloaded())), TestLLM.text("Done", "trust-done"))
-          yield* sessions.prompt({ sessionID: session.id, text: "Work" })
-          if (folder.trusted) yield* llm.wait(4)
-          yield* sessions.wait(session.id)
-          // A recap is a side query: it runs on the side agent's model.
-          yield* llm.push(TestLLM.text("Recap of the work", "trust-recap"))
+          if (!folder.trusted) yield* trust.revoke(directory)
           const recap = yield* SessionRecap.Service
-          const recapped = yield* recap.generate(session.id)
-          const requests = yield* llm.requests()
 
-          // Since trust-first no turn starts in a folder that is not trusted, so neither its fallback nor its output cap
-          // can reach a request: the prompt waits in the inbox and there is nothing to recap yet.
+          // No work starts in a folder that is not trusted, so neither its fallback nor its output cap can reach a request:
+          // the prompt and the recap are both refused, and nothing waits in the inbox.
           if (!folder.trusted) {
-            expect(requests).toEqual([])
-            expect(recapped).toBeUndefined()
-            expect((yield* sessions.inbox(session.id)).map((item) => item.type)).toEqual(["user"])
-            // A side query has no trust gate of its own: once the prompt is delivered, a recap does reach a provider, and
-            // it runs on the person's side model, never the project's.
-            const db = (yield* Database.Service).db
-            const bus = yield* Bus.Service
-            yield* SessionInbox.promote(db, bus, session.id, "steer")
-            expect((yield* recap.generate(session.id))?.text).toBe("Recap of the work")
+            const refused = (effect: Effect.Effect<unknown, { readonly _tag: string }>) =>
+              effect.pipe(
+                Effect.flip,
+                Effect.map((error) => error._tag),
+              )
+            expect(yield* refused(sessions.prompt({ sessionID: session.id, text: "Work" }))).toBe(
+              "WorkspaceTrust.UntrustedError",
+            )
+            expect(yield* refused(recap.generate(session.id))).toBe("WorkspaceTrust.UntrustedError")
+            expect(yield* llm.requests()).toEqual([])
+            expect(yield* sessions.inbox(session.id)).toEqual([])
+            // A side query has no trust gate of its own: asked directly, it runs on the person's side model, never the
+            // project's.
+            yield* llm.push(TestLLM.text("Recap of the work", "trust-recap"))
+            const side = yield* SideQuery.Service
+            yield* side.text({
+              sessionID: session.id,
+              purpose: "session.away_summary",
+              system: "",
+              prompt: "Recap",
+              model: "small-only",
+            })
             return expect((yield* llm.requests()).map((request) => String(request.model.id))).toEqual([
               `${folder.chosen}-side`,
             ])
           }
+          // Three overloads move the turn to the fallback model that config names.
+          yield* llm.push(...[0, 1, 2].map(() => Stream.fail(overloaded())), TestLLM.text("Done", "trust-done"))
+          yield* sessions.prompt({ sessionID: session.id, text: "Work" })
+          yield* llm.wait(4)
+          yield* sessions.wait(session.id)
+          // A recap is a side query: it runs on the side agent's model.
+          yield* llm.push(TestLLM.text("Recap of the work", "trust-recap"))
+          const recapped = yield* recap.generate(session.id)
+          const requests = yield* llm.requests()
           expect(requests.map((request) => String(request.model.id))).toEqual([
             "parent",
             "parent",
@@ -17673,6 +17691,70 @@ describe("sweep-m6-b-trust-2 subagent after a revoke", () => {
           const call = (yield* sessions.messages({ sessionID: session.id }))
             .flatMap((message) => (message.type === "assistant" ? message.content : []))
             .find((part) => part.type === "tool" && part.id === "call-agent")
+          if (!revoked) {
+            expect(children).toHaveLength(1)
+            expect(childRequests.length).toBeGreaterThan(0)
+            return expect(call?.type === "tool" ? call.state.status : undefined).toBe("completed")
+          }
+          expect(children).toEqual([])
+          expect(childRequests).toEqual([])
+          expect(call?.type === "tool" ? call.state.status : undefined).toBe("error")
+          expect(call?.type === "tool" && call.state.status === "error" ? call.state.error.message : "").toContain(
+            "not trusted",
+          )
+        }),
+      CORE_STALL_LIMIT,
+    )
+})
+
+// sweep-m6-b-trust-2, the Workflow tool's door (class 12, class 13): a workflow's agent is a child made through core
+// `Session` as well, so one started after a revoke mid-turn meets the same gate. The script's agent call throws, the
+// Workflow call ends as a tool error that says the folder is not trusted, and no child is stored or asked. The control
+// is the same turn in a folder never revoked. Mutation: map the workflow's create failure to "Parent session not found"
+// for every error, and the revoked row loses its "not trusted".
+describe("sweep-m6-b-trust-2 workflow agent after a revoke", () => {
+  for (const revoked of [true, false])
+    testEffect(trustStack(false)).live(
+      `a workflow agent started after a revoke gets a typed tool error (${revoked ? "revoked mid-turn" : "never revoked, control"})`,
+      () =>
+        Effect.gen(function* () {
+          const trust = yield* WorkspaceTrust.Service
+          const sessions = yield* Session.Service
+          const llm = yield* TestLLM.Test
+          const tmp = yield* tmpdirScoped()
+          const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+          yield* trust.grant(directory, { persist: false, via: "test" })
+          const session = yield* sessions.create({
+            location: { directory },
+            title: "Workflow session",
+            agent: Agent.ID.make("build"),
+            model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
+          })
+          const brief = "Inspect the module"
+          yield* llm.serve((request) => {
+            if (userTexts(request).some((text) => text.includes(brief))) return TestLLM.text("Child done", "child-done")
+            if (JSON.stringify(request.messages).includes("call-workflow"))
+              return TestLLM.text("Parent done", "parent-done")
+            return TestLLM.tool("call-workflow", "Workflow", {
+              description: "Child workflow",
+              script: `return await tools.agent({ description: "Child task", prompt: "${brief}" })`,
+            })
+          })
+          const gate = yield* llm.gate()
+          yield* sessions.prompt({ sessionID: session.id, text: "Delegate" })
+          yield* gate.started
+          if (revoked) yield* trust.revoke(directory)
+          yield* gate.release
+          yield* llm.wait(2)
+          yield* sessions.wait(session.id).pipe(Effect.timeoutOption("30 seconds"))
+
+          const children = (yield* sessions.list({ parentID: session.id })).data
+          const childRequests = (yield* llm.requests()).filter((request) =>
+            userTexts(request).some((text) => text.includes(brief)),
+          )
+          const call = (yield* sessions.messages({ sessionID: session.id }))
+            .flatMap((message) => (message.type === "assistant" ? message.content : []))
+            .find((part) => part.type === "tool" && part.id === "call-workflow")
           if (!revoked) {
             expect(children).toHaveLength(1)
             expect(childRequests.length).toBeGreaterThan(0)

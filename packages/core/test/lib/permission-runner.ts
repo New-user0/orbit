@@ -9,9 +9,11 @@ import { Config } from "@orbit/core/config"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { Permission } from "@orbit/core/permission"
+import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
@@ -126,6 +128,12 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
   )
   const sessions = Context.get(context, Session.Service)
   const directory = AbsolutePath.make(path.join(root, setup.directory ?? "repo"))
+  // Core `Session` starts no session in a folder that is not trusted, such as a home folder, so a session there starts as
+  // one whose folder's trust ended: trusted for the create, then revoked, which leaves the folder as it was.
+  const here = Context.get(context, LocationServiceMap.Service).get(Location.Ref.make({ directory }))
+  const trusted = yield* ProjectTrust.Service.use((trust) => trust.trusted()).pipe(Effect.provide(here))
+  if (!trusted)
+    yield* ProjectTrust.Service.use((trust) => trust.grant({ persist: false, via: "test" })).pipe(Effect.provide(here))
   const created = yield* sessions.create({
     location: Location.Ref.make({ directory }),
     // A title, so that no title request reaches the scripted model.
@@ -133,6 +141,7 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     agent: Agent.ID.make(setup.agent ?? "build"),
     ...(setup.permissions === undefined ? {} : { permissions: [...setup.permissions] }),
   })
+  if (!trusted) yield* ProjectTrust.Service.use((trust) => trust.revoke()).pipe(Effect.provide(here))
   const sessionID = created.id
   const inLocation = Context.get(context, Instance.Service).provide(created)
   const permission = yield* inLocation(Permission.Service.use(Effect.succeed))

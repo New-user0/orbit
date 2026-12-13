@@ -1589,9 +1589,10 @@ function buildExecution(
         const execution = yield* SessionExecution.Service
         return Session.Service.of({
           ...sessions,
-          synthetic: (input) =>
+          // Recovery admits its notices of work that already ran through `notice`.
+          notice: (input) =>
             sessions
-              .synthetic({ ...input, resume: false })
+              .notice({ ...input, resume: false })
               .pipe(Effect.tap(() => (input.resume === false ? Effect.void : execution.wake(input.sessionID)))),
         })
       }),

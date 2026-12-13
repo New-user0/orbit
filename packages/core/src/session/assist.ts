@@ -16,6 +16,8 @@ import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { SessionTrust } from "./trust.js"
+import type { WorkspaceTrust } from "../workspace-trust.js"
 
 export interface LabelInput {
   readonly sessionID: SessionSchema.ID
@@ -28,12 +30,16 @@ export interface Interface {
    * A short label for a finished batch of the session's tool calls, written by the side model from each call's name,
    * input and output and from the last text of the message that made the calls. Nothing is stored or sent to the session.
    */
-  readonly label: (input: LabelInput) => Effect.Effect<SessionAssist.Label, NotFoundError>
+  readonly label: (
+    input: LabelInput,
+  ) => Effect.Effect<SessionAssist.Label, NotFoundError | WorkspaceTrust.UntrustedError>
   /**
    * What the person might type next, written by the session's own model from its history. One request runs per
    * session: a newer one, or a prompt admitted meanwhile, cancels it. Nothing is stored or sent to the session.
    */
-  readonly suggestion: (sessionID: SessionSchema.ID) => Effect.Effect<SessionAssist.Suggestion, NotFoundError>
+  readonly suggestion: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<SessionAssist.Suggestion, NotFoundError | WorkspaceTrust.UntrustedError>
 }
 
 /** Answers clients that ask for a tool label or a prompt suggestion, beside the session and never through it. */
@@ -56,9 +62,12 @@ export const layer = Layer.effect(
     // The cancel signal of the suggestion each session is writing.
     const writing = new Map<SessionSchema.ID, Deferred.Deferred<void>>()
 
+    // The session, once its folder is trusted: both answers come from a model asked about the folder's content (tool
+    // output, history and instruction files), so nothing is asked for a folder that is not (trust-first, class 12).
     const requireSession = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* new NotFoundError({ sessionID })
+      yield* SessionTrust.require(session).pipe(Effect.provideService(Instance.Service, instances))
       return session
     })
 

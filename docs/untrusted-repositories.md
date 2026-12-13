@@ -4391,6 +4391,20 @@ already guarded elsewhere.
   `packages/tui/src/context/trust.tsx`), so a key typed ahead is neither sent nor an answer to the question, which
   starts on Trust only while they are closed (`packages/tui/test/trust-first.test.ts`, 'typing ahead into Home before
   the question opens …').
+- Core `Session` holds the gate for sessions itself, so a caller that no route stands in front of (the embedded SDK
+  host's `sessions`, a plugin's session doors, the model's Agent and Workflow tools, any later in-core caller) meets the
+  refusal the routes give. `SessionTrust.require` (a session's own folder, asked in its Location) and
+  `SessionTrust.requireAt` (a folder where no session works yet, by its project's canonical root) in
+  `packages/core/src/session/trust.ts` run first in `create`, `fork`, `prompt`, `command`, `skill`, `synthetic`, `shell`,
+  `compact`, `resume`, `generate`, `instructions`, `contextUsage`, `SessionTransfer.import`, the assist label and
+  suggestion and the recap, and fail with `WorkspaceTrust.UntrustedError`; the server maps it to `UntrustedFolderError`
+  on each route, and the history reads are not gated. `Session.notice`, which records the outcome of work that already
+  ran (a shell command, a subagent), asks nothing: it starts no work, and the drain check in `SessionExecution` keeps
+  that notice waiting until the folder is trusted. Proof: `packages/core/test/session-trust.test.ts` (every operation,
+  trusted and revoked), `packages/core/test/session-runner.test.ts` 'a subagent started after a revoke gets a typed
+  tool error' and 'a workflow agent started after a revoke ...', `packages/sdk/test/host-session-trust.test.ts`,
+  `packages/core/test/plugin/host-session-trust.test.ts` and `packages/server/test/trust-first.test.ts` 'a prompt is
+  decided by the folder's trust when the gate reads it ...'.
 - `--trust` forces a private server and trusts for its lifetime without storing the grant (it rejects `--server`).
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and

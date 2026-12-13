@@ -122,6 +122,8 @@ const sessionLayer = (
       Tool.node,
       PluginHooks.node,
       ProjectTrust.node,
+      WorkspaceTrust.node,
+      Project.node,
       SessionInstructions.node,
       InstructionTriggers.node,
       InstructionDiscovery.node,
@@ -570,7 +572,7 @@ describe("SessionInstructions in a project that is not trusted", () => {
       const registry = yield* Tool.Service
       const trust = yield* ProjectTrust.Service
       const instructions = yield* SessionInstructions.Service
-      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+      const sessionID = yield* sessionIn(dir)
 
       // A read through the link is outside the project, so it asks about the folder first, and the walk for instruction
       // files does not start from it: external reads are skipped.
@@ -625,7 +627,7 @@ describe("SessionInstructions in a project that is not trusted", () => {
       const session = yield* Session.Service
       const registry = yield* Tool.Service
       const trust = yield* ProjectTrust.Service
-      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+      const sessionID = yield* sessionIn(dir)
 
       yield* executeTool(registry, readCall(sessionID, "call-sub", "sub/file.txt"))
       expect(yield* synthetics(sessionID)).toHaveLength(0)
@@ -697,7 +699,7 @@ describe("SessionInstructions in a project that is not trusted", () => {
 
       const session = yield* Session.Service
       const registry = yield* Tool.Service
-      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+      const sessionID = yield* sessionIn(dir)
 
       yield* executeTool(registry, readCall(sessionID, "call-sub", "sub/file.txt"))
 
@@ -731,10 +733,19 @@ const providerText = (sessionID: Session.ID) =>
     return JSON.stringify(toLLMMessages(yield* store.context(sessionID), model))
   })
 
+// Core `Session` starts no session in a folder that is not trusted, so a session of such a folder is started as one whose
+// folder's trust ended: trusted for the create, then revoked, which leaves the folder as untrusted as before.
 const sessionIn = (directory: string) =>
   Effect.gen(function* () {
     const session = yield* Session.Service
-    return (yield* session.create({ location: Location.Ref.make({ directory: AbsolutePath.make(directory) }) })).id
+    const trust = yield* WorkspaceTrust.Service
+    const projects = yield* Project.Service
+    const root = (yield* projects.resolve(AbsolutePath.make(directory))).canonical
+    const trusted = (yield* trust.status(root)).trusted
+    if (!trusted) yield* trust.grant(root, { persist: false, via: "test" })
+    const created = yield* session.create({ location: Location.Ref.make({ directory: AbsolutePath.make(directory) }) })
+    if (!trusted) yield* trust.revoke(root)
+    return created.id
   })
 
 const excludesSub = Config.testLayer([excluding(["**/excluded/**", "**/sub/ORBIT.md"])])

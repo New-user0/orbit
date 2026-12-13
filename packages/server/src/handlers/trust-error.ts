@@ -2,6 +2,7 @@ import { FileAccess } from "@orbit/core/file-access"
 import { Project } from "@orbit/core/project"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
+import { SessionTrust } from "@orbit/core/session/trust"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { InvalidRequestError, UntrustedFolderError } from "@orbit/protocol/errors"
 import { untrustedMessage } from "@orbit/util/trust-advice"
@@ -32,18 +33,19 @@ export const requireTrusted = Effect.fnUntraced(function* () {
 })
 
 /**
- * `requireTrusted` for a folder other than the request's own, such as where a session is created or moved to. It decides
- * for the same folder `ProjectTrust` does, the project's canonical root, without building that folder's Location: a
- * session that is created is not started yet.
+ * `requireTrusted` for a folder other than the request's own, such as where a session is created or moved to: core's
+ * `SessionTrust.requireAt`, which decides for the same folder `ProjectTrust` does, the project's canonical root, without
+ * building that folder's Location, answered as a route answers a folder that is not trusted.
  */
-export const requireTrustedAt = Effect.fnUntraced(function* (
+export const requireTrustedAt = (
   services: { readonly projects: Project.Interface; readonly trust: WorkspaceTrust.Interface },
   directory: AbsolutePath,
-) {
-  const project = yield* services.projects.resolve(directory)
-  const state = yield* services.trust.status(project.canonical)
-  if (!state.trusted) return yield* untrustedFolder(state)
-})
+) =>
+  SessionTrust.requireAt(directory).pipe(
+    Effect.provideService(Project.Service, services.projects),
+    Effect.provideService(WorkspaceTrust.Service, services.trust),
+    Effect.catchTag("WorkspaceTrust.UntrustedError", (error) => Effect.fail(untrustedFolder(error))),
+  )
 
 /**
  * A folder or file that the request names besides its Location, read once from `base`, a folder the route names (the

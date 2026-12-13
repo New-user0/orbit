@@ -3,6 +3,7 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@orbit/ai"
 import type { Context } from "@orbit/plugin/effect/plugin"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
@@ -16,6 +17,7 @@ import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import type { Tool } from "../../tool.js"
+import { WorkspaceTrust } from "../../workspace-trust.js"
 
 export const name = "Agent"
 
@@ -306,7 +308,15 @@ export const Plugin = {
                   })
                   .pipe(
                     Effect.mapError(
-                      (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
+                      (error) =>
+                        new ToolFailure({
+                          // Core refuses a child once the folder's trust has ended, as a revoke mid-turn leaves it.
+                          message:
+                            error instanceof WorkspaceTrust.UntrustedError
+                              ? untrustedMessage(error)
+                              : `Parent session not found: ${context.sessionID}`,
+                          error,
+                        }),
                     ),
                   ))
 
@@ -326,7 +336,14 @@ export const Plugin = {
                 })
                 .pipe(
                   Effect.mapError(
-                    (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
+                    (error) =>
+                      new ToolFailure({
+                        message:
+                          error instanceof WorkspaceTrust.UntrustedError
+                            ? untrustedMessage(error)
+                            : `Failed to prompt subagent: ${child.id}`,
+                        error,
+                      }),
                   ),
                 )
 

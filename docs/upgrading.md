@@ -5248,6 +5248,30 @@ terminal event includes the last step" and "turn usage refuses an unknown sessio
 
 **What to do:** Nothing.
 
+### Core session operations refuse a folder that is not trusted themselves
+
+Core `Session` now asks whether a session's folder is trusted before each operation that starts work, reads the folder
+or asks a model, and fails with `WorkspaceTrust.UntrustedError`, which names the folder, when it is not. That covers
+`create` (the folder named, or the parent's folder for a child), `fork`, `prompt`, `command`, `skill`, `synthetic`,
+`shell`, `compact`, `resume`, `generate`, `instructions` and `contextUsage`, `SessionTransfer.import` for the folder the
+session lands in, the assist label and suggestion, and the recap. The trust store is read at every call, so a revoke
+stops the next one. Reading what a session holds (`get`, `list`, `messages`, `log`, `diff`, `cost`, `inbox`) and
+`rename`, `remove`, `interrupt`, `wait` and `background` are unchanged. Before, only the server routes, the plugin
+host's session doors and the Effect SDK's `sessions.create` refused; the embedded SDK host's other `sessions`
+operations, and code that called core `Session` directly, ran in such a folder. A session created with an ID that is
+already taken is now adopted only once its folder is trusted, and after its parent is found.
+
+The model's subagent and workflow tools meet the same refusal when a folder's trust ends during a turn: the call ends
+as a tool error that says the folder is not trusted and how to trust it, and no child session is made.
+
+Over HTTP nothing changes: the routes already answered `UntrustedFolderError` (HTTP 403) for these operations.
+
+**Affects:** code that embeds Orbit through the SDK host's `sessions` or drives core `Session` itself in a folder that
+is not trusted.
+
+**What to do:** trust the folder first, with `orb trust`, `POST /api/location/trust` or `trust: { implicit: true }` on
+the host you embed, and handle `WorkspaceTrust.UntrustedError` where you call these operations.
+
 ## Agent loop
 
 Changes to how a turn runs: what a response may call, and how its failures are told apart.

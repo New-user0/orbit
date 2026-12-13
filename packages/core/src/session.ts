@@ -26,6 +26,7 @@ import path from "path"
 import { SessionRunner } from "./session/runner/index.js"
 import { SessionStore } from "./session/store.js"
 import { SessionExecution } from "./session/execution.js"
+import { SessionTrust } from "./session/trust.js"
 import {
   AttachmentError,
   BusyError,
@@ -127,6 +128,13 @@ type CreateInput = CreateBaseInput &
 
 type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: SessionSchema.ID }
 
+/** A handle operation that the trust gate stands in front of: it fails as the handle does, or for an untrusted folder. */
+type Gated<T extends Effect.Effect<unknown, unknown>> = Effect.Effect<
+  Effect.Success<T>,
+  Effect.Error<T> | WorkspaceTrust.UntrustedError
+>
+type SyntheticInput = Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID }
+
 type ForkInput = {
   sessionID: SessionSchema.ID
   before?: SessionMessage.ID
@@ -166,11 +174,18 @@ export interface Interface {
     input: CreateInput,
   ) => Effect.Effect<
     SessionSchema.Info,
-    NotFoundError | PermissionMode.UnavailableError | PermissionMode.BypassInUseError | WorkingDirectories.InvalidError
+    | NotFoundError
+    | PermissionMode.UnavailableError
+    | PermissionMode.BypassInUseError
+    | WorkingDirectories.InvalidError
+    | WorkspaceTrust.UntrustedError
   >
   readonly fork: (
     input: ForkInput,
-  ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError>
+  ) => Effect.Effect<
+    SessionSchema.Info,
+    NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError | WorkspaceTrust.UntrustedError
+  >
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
   /** The fallback model this Session's running turn moved to after repeated overloads, if it has moved. */
   readonly turnFallback: (
@@ -236,20 +251,26 @@ export interface Interface {
   readonly destination: SessionMove.Interface["destination"]
   readonly prompt: (
     input: Parameters<Session.Handle["prompt"]>[0] & { sessionID: SessionSchema.ID },
-  ) => ReturnType<Session.Handle["prompt"]>
+  ) => Gated<ReturnType<Session.Handle["prompt"]>>
   /** Generates text from current Session context without admitting input or mutating history. */
   readonly generate: (input: {
     sessionID: SessionSchema.ID
     prompt: string
-  }) => Effect.Effect<string, NotFoundError | SessionGenerate.Error>
+  }) => Effect.Effect<string, NotFoundError | SessionGenerate.Error | WorkspaceTrust.UntrustedError>
   /** The loaded instruction files and the baseline and pending update the next step would send, without mutating the Session. */
   readonly instructions: (
     sessionID: SessionSchema.ID,
-  ) => Effect.Effect<SessionInstructionPreview.Result, NotFoundError | SessionInstructionPreview.Error>
+  ) => Effect.Effect<
+    SessionInstructionPreview.Result,
+    NotFoundError | SessionInstructionPreview.Error | WorkspaceTrust.UntrustedError
+  >
   /** What the next request would carry, by category, without recording or sending anything; main sessions only. */
   readonly contextUsage: (
     sessionID: SessionSchema.ID,
-  ) => Effect.Effect<SessionContextUsage.Info, Effect.Error<ReturnType<typeof SessionContextUsage.analyze>>>
+  ) => Effect.Effect<
+    SessionContextUsage.Info,
+    Effect.Error<ReturnType<typeof SessionContextUsage.analyze>> | WorkspaceTrust.UntrustedError
+  >
   /**
    * What the turn a user prompt of the Session began has spent, as its limits count it: counted from the prompt that set
    * the turn's limits, or from the prompt itself when the turn has none (`SessionTurn.usage`), up to the prompt that
@@ -271,20 +292,25 @@ export interface Interface {
     agents?: PromptInput.Prompt["agents"]
     skills?: PromptInput.Prompt["skills"]
     delivery?: SessionInbox.Delivery
-  }) => Effect.Effect<void, NotFoundError | Command.NotFoundError | Command.ExecutionError>
+  }) => Effect.Effect<
+    void,
+    NotFoundError | Command.NotFoundError | Command.ExecutionError | WorkspaceTrust.UntrustedError
+  >
   readonly shell: (
     input: Parameters<Session.Handle["shell"]>[0] & { sessionID: SessionSchema.ID },
-  ) => ReturnType<Session.Handle["shell"]>
+  ) => Gated<ReturnType<Session.Handle["shell"]>>
   readonly skill: (
     input: Parameters<Session.Handle["skill"]>[0] & { sessionID: SessionSchema.ID },
-  ) => ReturnType<Session.Handle["skill"]>
+  ) => Gated<ReturnType<Session.Handle["skill"]>>
   readonly compact: (
     input: CompactInput,
-  ) => Effect.Effect<SessionInbox.Compaction, NotFoundError | CompactionConflictError>
+  ) => Effect.Effect<SessionInbox.Compaction, NotFoundError | CompactionConflictError | WorkspaceTrust.UntrustedError>
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<void, NotFoundError | SessionRunner.RunError | WorkspaceTrust.UntrustedError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
   /**
    * Kills every shell command the Session still has running in its Location, for the end of the run that started them:
@@ -292,9 +318,14 @@ export interface Interface {
    * commands excepted).
    */
   readonly abandonShells: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
-  readonly synthetic: (
-    input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
-  ) => ReturnType<Session.Handle["synthetic"]>
+  readonly synthetic: (input: SyntheticInput) => Gated<ReturnType<Session.Handle["synthetic"]>>
+  /**
+   * Admits the outcome of work that already ran, such as a finished shell command or subagent, as `synthetic` does but
+   * without the trust gate: it records what happened, and a drain still starts only in a trusted folder, so a notice for
+   * a folder whose trust ended waits in the inbox until it is trusted again. Not for new work: that goes through
+   * `synthetic`.
+   */
+  readonly notice: (input: SyntheticInput) => ReturnType<Session.Handle["synthetic"]>
   readonly revert: {
     readonly stage: (input: {
       sessionID: SessionSchema.ID
@@ -336,19 +367,35 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const policy = yield* ManagedPolicy.Service
     const host = yield* PermissionMode.Probe
+    const trust = yield* WorkspaceTrust.Service
     const sessions = yield* Session.make()
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
+    // The session, once its folder is known to be trusted now. Every operation that admits work, reads the folder or asks
+    // a model starts with it; history reads do not (trust-first, class 12).
+    const trusted = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const session = yield* result.get(sessionID)
+      yield* SessionTrust.require(session).pipe(Effect.provideService(Instance.Service, instances))
+      return session
+    })
 
     const result = Service.of({
       create: Effect.fn("Session.create")(function* (input) {
         const sessionID = input.id ?? SessionSchema.ID.create()
-        const recorded = yield* store.get(sessionID)
-        if (recorded) return recorded
         const parent = input.parentID ? yield* store.get(input.parentID) : undefined
         if (input.parentID && parent === undefined) return yield* new NotFoundError({ sessionID: input.parentID })
         const location = parent?.location ?? input.location
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
+        // The folder the session will work in, its own or its parent's, is trusted before its config is read for the mode
+        // and before a session of a reused ID is adopted, for every door (trust-first, class 12).
+        yield* parent === undefined
+          ? SessionTrust.requireAt(location.directory).pipe(
+              Effect.provideService(Project.Service, projects),
+              Effect.provideService(WorkspaceTrust.Service, trust),
+            )
+          : SessionTrust.require(parent).pipe(Effect.provideService(Instance.Service, instances))
+        const recorded = yield* store.get(sessionID)
+        if (recorded) return recorded
         // Decided before anything is written, so a requested mode that policy turns off leaves no session behind. Bypass
         // with bypass taken away is refused as a selection refuses it, before availability, for every door (class 12).
         if (input.permissionMode === "bypass" && input.allowBypass === false)
@@ -435,7 +482,7 @@ const layer = Layer.effect(
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
       fork: Effect.fn("Session.fork")(function* (input) {
-        const parent = yield* result.get(input.sessionID)
+        const parent = yield* trusted(input.sessionID)
         const sessionID = SessionSchema.ID.create()
         const inherited = yield* db
           .transaction(() =>
@@ -566,9 +613,9 @@ const layer = Layer.effect(
               Bus.isSynced(item) || isDurableSessionEvent(item),
           ),
         ),
-      prompt: (input) => sessions.forSession(input.sessionID).prompt(input),
+      prompt: (input) => trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).prompt(input))),
       generate: Effect.fn("Session.generate")(function* (input) {
-        const session = yield* result.get(input.sessionID)
+        const session = yield* trusted(input.sessionID)
         return yield* SessionGenerate.generate({ session, prompt: input.prompt }).pipe(
           Effect.provideService(Bus.Service, bus),
           Effect.provideService(Instance.Service, instances),
@@ -577,17 +624,21 @@ const layer = Layer.effect(
         )
       }),
       instructions: Effect.fn("Session.instructions")(function* (sessionID) {
-        const session = yield* result.get(sessionID)
+        const session = yield* trusted(sessionID)
         return yield* SessionInstructionPreview.preview(session).pipe(
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
         )
       }),
       contextUsage: (sessionID) =>
-        SessionContextUsage.analyze(sessionID).pipe(
-          Effect.provideService(SessionStore.Service, store),
-          Effect.provideService(Instance.Service, instances),
-          Effect.provideService(Database.Service, database),
+        trusted(sessionID).pipe(
+          Effect.andThen(
+            SessionContextUsage.analyze(sessionID).pipe(
+              Effect.provideService(SessionStore.Service, store),
+              Effect.provideService(Instance.Service, instances),
+              Effect.provideService(Database.Service, database),
+            ),
+          ),
         ),
       turnUsage: Effect.fn("Session.turnUsage")(function* (input) {
         yield* result.get(input.sessionID)
@@ -616,13 +667,13 @@ const layer = Layer.effect(
       }),
       cost: (sessionID) => SessionCost.summary(sessionID).pipe(Effect.provideService(Database.Service, database)),
       command: Effect.fn("Session.command")(function* (input) {
-        const session = yield* result.get(input.sessionID)
+        const session = yield* trusted(input.sessionID)
         return yield* SessionCommand.execute({ ...input, session }).pipe(
           Effect.provideService(Instance.Service, instances),
         )
       }),
-      shell: (input) => sessions.forSession(input.sessionID).shell(input),
-      skill: (input) => sessions.forSession(input.sessionID).skill(input),
+      shell: (input) => trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).shell(input))),
+      skill: (input) => trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).skill(input))),
       switchAgent: (input) => sessions.forSession(input.sessionID).switchAgent(input),
       switchModel: (input) => sessions.forSession(input.sessionID).switchModel(input),
       rename: (input) => sessions.forSession(input.sessionID).rename(input),
@@ -630,15 +681,17 @@ const layer = Layer.effect(
       setPermissions: (input) => sessions.forSession(input.sessionID).setPermissions(input),
       move: moves.move,
       destination: moves.destination,
-      compact: (input) => sessions.forSession(input.sessionID).compact(input),
+      compact: (input) =>
+        trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).compact(input))),
       wait: (sessionID) => sessions.forSession(sessionID).wait(),
       active: execution.active,
       background: Effect.fn("Session.background")(function* (sessionID) {
         yield* result.get(sessionID)
         const backgrounded = yield* jobs.backgroundAll({ sessionID })
         if (backgrounded.length === 0) return
+        // A notice about work already running, which waits in the inbox like any other while the folder is not trusted.
         yield* result
-          .synthetic({
+          .notice({
             sessionID,
             text: [
               "User requested that active blocking work be moved to the background.",
@@ -651,8 +704,10 @@ const layer = Layer.effect(
           })
           .pipe(Effect.catchTag("Session.SyntheticConflictError", Effect.die))
       }),
-      resume: (sessionID) => sessions.forSession(sessionID).resume(),
-      synthetic: (input) => sessions.forSession(input.sessionID).synthetic(input),
+      resume: (sessionID) => trusted(sessionID).pipe(Effect.andThen(sessions.forSession(sessionID).resume())),
+      synthetic: (input) =>
+        trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).synthetic(input))),
+      notice: (input) => sessions.forSession(input.sessionID).synthetic(input),
       interrupt: (sessionID, options) => sessions.forSession(sessionID).interrupt(options),
       abandonShells: Effect.fn("Session.abandonShells")(function* (sessionID) {
         const session = yield* result.get(sessionID)
@@ -709,5 +764,6 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     PermissionMode.probeNode,
     FSUtil.node,
     App.node,
+    WorkspaceTrust.node,
   ],
 })
