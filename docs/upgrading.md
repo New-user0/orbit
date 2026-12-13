@@ -7699,13 +7699,18 @@ every file name, has its control characters (but tabs), DEL, C1 controls and for
 right-to-left override, written out as text (`\x1b`, `\u{202e}`), whatever ripgrep took the file for. A file whose
 name holds a line break or a carriage return is one row in files and count mode, with the break written out (`\n`,
 `\x0d`), where those modes split the name into several rows that named files that are not there, and a Read deny is
-decided on the whole name. A search whose
-every result ripgrep wrote could not be read fails and says so, where it said "No matches found", and a page that left
-some out says how many.
+decided on the whole name. A search whose every result ripgrep wrote could not be read fails and says so, where it said
+"No matches found", and a page that left some out says how many.
+
+Glob reads ripgrep's file list the same way. A file whose name holds a line break or a carriage return is one row, where
+Glob split it into rows that named files that are not there, and a Read deny is decided on the whole name. Every name
+Glob lists has its control characters, DEL, C1 controls and format characters written out as text (`\n`, `\x0d`, `\x1b`,
+`\u{202e}`). Outside Windows, a `\` in a file's name is part of the name in Grep and Glob, where both read it as a
+folder separator. The @ file picker lists such a file as one entry too.
 
 **Affects:** models, scripts and plugins that call Grep without `outputMode` and read lines from the result, read the
 numbers of `"count"`, rely on Grep's 30 second deadline, read a binary file's lines through Grep, or expect a line's
-control characters as they are in the file.
+or a file name's control characters, in Grep or Glob, as they are in the file.
 
 **What to do:** Set `outputMode: "content"` where you need the lines. Read a binary file's content, or a line's
 exact bytes, another way.
