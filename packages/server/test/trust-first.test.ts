@@ -1055,7 +1055,7 @@ it.live("a session's own folder decides its work, though the request names a tru
 
 // sweep-m6-b-trust-2 T14 and T15, forced (§2a "Work on an existing session"): the core gate reads the folder's trust
 // when the operation runs and caches nothing. A wrapped trust store holds the gate's own status read, the one made
-// inside `SessionTrust.require`, on a Deferred; the route's check for its Location has already passed. In T14 a revoke
+// inside `SessionTrust.requireFor`, on a Deferred; the route's check for its Location has already passed. In T14 a revoke
 // lands while the read is held, so the released read sees it and the prompt is refused with nothing admitted. T15, the
 // control, releases the read before the revoke, and the prompt is admitted once. Mutation: read the status before the
 // hold (a cached read), and T14 admits.
@@ -1065,7 +1065,7 @@ const heldGate = () => {
     reached: Deferred.makeUnsafe<void>(),
     release: Deferred.makeUnsafe<void>(),
   }
-  // Whether this read is the gate's: a span named `SessionTrust.require` (or `requireAt`) encloses it.
+  // Whether this read is the gate's: a span named `SessionTrust.requireFor` (or `requireAt`) encloses it.
   const inGate = Effect.currentSpan.pipe(
     Effect.map((span) => {
       let current: Tracer.AnySpan | undefined = span

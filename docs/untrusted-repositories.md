@@ -4394,7 +4394,7 @@ already guarded elsewhere.
   the question opens …').
 - Core `Session` holds the gate for sessions itself, so a caller that no route stands in front of (the embedded SDK
   host's `sessions`, a plugin's session doors, the model's Agent and Workflow tools, any later in-core caller) meets the
-  refusal the routes give. `SessionTrust.require` (a session's own folder, asked in its Location) and
+  refusal the routes give. `SessionTrust.requireFor` (a session's own folder, asked in its Location) and
   `SessionTrust.requireAt` (a folder where no session works yet, by its project's canonical root) in
   `packages/core/src/session/trust.ts` run first in `create`, `fork`, `prompt`, `command`, `skill`, `synthetic`, `shell`,
   `compact`, `resume`, `generate`, `instructions`, `contextUsage`, `SessionTransfer.import`, the assist label and

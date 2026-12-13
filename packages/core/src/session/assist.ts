@@ -67,7 +67,7 @@ export const layer = Layer.effect(
     const requireSession = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* new NotFoundError({ sessionID })
-      yield* SessionTrust.require(session).pipe(Effect.provideService(Instance.Service, instances))
+      yield* SessionTrust.requireFor(session).pipe(Effect.provideService(Instance.Service, instances))
       return session
     })
 

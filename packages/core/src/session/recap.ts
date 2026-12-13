@@ -98,7 +98,7 @@ export const layer = Layer.effect(
     const generate: Interface["generate"] = Effect.fn("SessionRecap.generate")(function* (sessionID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* new NotFoundError({ sessionID })
-      yield* SessionTrust.require(session).pipe(Effect.provideService(Instance.Service, instances))
+      yield* SessionTrust.requireFor(session).pipe(Effect.provideService(Instance.Service, instances))
       if (writing.has(sessionID)) return undefined
       writing.add(sessionID)
       return yield* write(sessionID).pipe(Effect.ensuring(Effect.sync(() => writing.delete(sessionID))))

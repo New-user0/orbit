@@ -14,7 +14,7 @@ import { WorkspaceTrust } from "../workspace-trust.js"
  * that no server route stands in front of (a plugin, an SDK host, a tool) meets the same refusal the routes give
  * (trust-first, class 12). It reads the trust store at every call: a revoke is seen by the next operation.
  */
-export const require = Effect.fn("SessionTrust.require")(function* (session: Session.Info) {
+export const requireFor = Effect.fn("SessionTrust.requireFor")(function* (session: Session.Info) {
   const instances = yield* Instance.Service
   return yield* Effect.gen(function* () {
     const trust = yield* ProjectTrust.Service
@@ -25,7 +25,7 @@ export const require = Effect.fn("SessionTrust.require")(function* (session: Ses
 })
 
 /**
- * `require` for a folder where no session works yet, such as one a session is created in or imported to. It decides for
+ * `requireFor` for a folder where no session works yet, such as one a session is created in or imported to. It decides for
  * the folder a Location there would ask about, its project's canonical root, without building that Location, so nothing
  * the folder holds is read before it is trusted.
  */

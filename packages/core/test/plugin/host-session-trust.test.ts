@@ -3,7 +3,7 @@
 // that admits work or asks a model refuses with the typed `WorkspaceTrust.UntrustedError` naming the folder and admits
 // nothing: create in that folder, a child of that session, prompt, generate, command, compact and synthetic. The host
 // drops its own duplicate checks for these doors, so the core gate is what refuses them. The control is the same doors
-// while the folder is trusted. Mutation: remove the `SessionTrust.require` call from core `generate`, and the generate
+// while the folder is trusted. Mutation: remove the `SessionTrust.requireFor` call from core `generate`, and the generate
 // row runs.
 import { expect } from "bun:test"
 import fs from "node:fs/promises"

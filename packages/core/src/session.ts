@@ -374,7 +374,7 @@ const layer = Layer.effect(
     // a model starts with it; history reads do not (trust-first, class 12).
     const trusted = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const session = yield* result.get(sessionID)
-      yield* SessionTrust.require(session).pipe(Effect.provideService(Instance.Service, instances))
+      yield* SessionTrust.requireFor(session).pipe(Effect.provideService(Instance.Service, instances))
       return session
     })
 
@@ -393,7 +393,7 @@ const layer = Layer.effect(
               Effect.provideService(Project.Service, projects),
               Effect.provideService(WorkspaceTrust.Service, trust),
             )
-          : SessionTrust.require(parent).pipe(Effect.provideService(Instance.Service, instances))
+          : SessionTrust.requireFor(parent).pipe(Effect.provideService(Instance.Service, instances))
         const recorded = yield* store.get(sessionID)
         if (recorded) return recorded
         // Decided before anything is written, so a requested mode that policy turns off leaves no session behind. Bypass
@@ -613,7 +613,8 @@ const layer = Layer.effect(
               Bus.isSynced(item) || isDurableSessionEvent(item),
           ),
         ),
-      prompt: (input) => trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).prompt(input))),
+      prompt: (input) =>
+        trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).prompt(input))),
       generate: Effect.fn("Session.generate")(function* (input) {
         const session = yield* trusted(input.sessionID)
         return yield* SessionGenerate.generate({ session, prompt: input.prompt }).pipe(
@@ -672,8 +673,10 @@ const layer = Layer.effect(
           Effect.provideService(Instance.Service, instances),
         )
       }),
-      shell: (input) => trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).shell(input))),
-      skill: (input) => trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).skill(input))),
+      shell: (input) =>
+        trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).shell(input))),
+      skill: (input) =>
+        trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).skill(input))),
       switchAgent: (input) => sessions.forSession(input.sessionID).switchAgent(input),
       switchModel: (input) => sessions.forSession(input.sessionID).switchModel(input),
       rename: (input) => sessions.forSession(input.sessionID).rename(input),
