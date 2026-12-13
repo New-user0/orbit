@@ -258,7 +258,7 @@ export const ErrorCode = {
   EditAmbiguous: "edit.ambiguous",
   /**
    * The user has not agreed to send queries to a search provider (the consent form was cancelled, timed out or could not
-   * be shown), so nothing was searched.
+   * be shown), or the user turned web search off, or no search provider is available, so nothing was searched.
    */
   WebSearchNotEnabled: "websearch.not-enabled",
   /** A web search call that was refused before anything was asked or sent: the query is too short, or both domain lists were given. */

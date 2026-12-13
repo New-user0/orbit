@@ -21,6 +21,14 @@ const httpErrors = new Map([
 export const NOT_ENABLED =
   'Web search is not enabled: the user has not agreed to it, so nothing was searched. The user can turn it on by answering the web search prompt in an interactive client, or by setting `websearch` in their own Orbit config (for example { "provider": "random" } or { "provider": "<provider ID>" }). Only the user can turn it on: do not change any Orbit config or settings file yourself, and do not send the query to a search service some other way. Do not call WebSearch again in this run; carry on without it, or tell the user how to turn it on.'
 
+// Fixed for the same reason: the user answered "Disable web search", now or on an earlier call.
+export const DISABLED =
+  "Web search is turned off: the user chose to disable it, so nothing was searched. Only the user can turn it back on, by setting `websearch` in their own Orbit config: do not change any Orbit config or settings file yourself, and do not send the query to a search service some other way. Do not call WebSearch again in this run; carry on without it, or tell the user how to turn it on."
+
+// Fixed, and it names no provider, so an ID that came from the model or a form answer is not repeated either.
+export const UNAVAILABLE =
+  "Web search is not available: no search provider is set up, or the chosen one is no longer available, so nothing was searched. Only the user can set one up, by adding a search integration or setting `websearch` in their own Orbit config: do not change any Orbit config or settings file yourself, and do not send the query to a search service some other way. Do not call WebSearch again in this run; carry on without it, or tell the user how to set it up."
+
 const notEnabled = () => new ToolFailure({ message: NOT_ENABLED, code: Tool.ErrorCode.WebSearchNotEnabled })
 
 // Placed before the first result: the session runner keeps the head of an oversized result, so a trailing line is lost.
@@ -216,6 +224,13 @@ export const Plugin = {
             }).pipe(
               Effect.mapError((error) => {
                 if (error instanceof ToolFailure && error.code !== undefined) return error
+                // Refusals before anything was sent: the code tells them from a search that failed, and the text is fixed.
+                if (Schema.is(WebSearch.DisabledError)(error))
+                  return new ToolFailure({ message: DISABLED, code: Tool.ErrorCode.WebSearchNotEnabled })
+                if (Schema.is(WebSearch.ProviderRequiredError)(error) || Schema.is(WebSearch.ProviderNotFoundError)(error))
+                  return new ToolFailure({ message: UNAVAILABLE, code: Tool.ErrorCode.WebSearchNotEnabled })
+                // A don't-ask refusal keeps its own text and type, which is the permission's and not the query.
+                if (error instanceof Permission.BlockedError) return new ToolFailure({ message: error.message, error })
                 const fallback = `The web search for ${input.query} failed`
                 if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
                 const status = HttpClientError.isHttpClientError(error.cause) ? error.cause.response?.status : undefined

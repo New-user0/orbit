@@ -85,9 +85,14 @@ export interface Interface extends State.Transformable<Editor> {
    * Checks where a web request to `host` may go, with the settings of `fetch` in Code Mode, and answers with the addresses
    * it must connect to instead of the host (none for a host that is an address). Resolving a name is a request to the
    * network, so ask permission for the host first. It fails for an address that is not public (unless the configuration
-   * allows local servers), for any link-local or metadata address, and for a name that resolves to nothing.
+   * allows local servers), for any link-local or metadata address, and for a name that resolves to nothing. `local` is
+   * whether this check let loopback and private addresses through, by the setting it read as it began.
    */
-  readonly resolveWeb: (host: string) => Effect.Effect<ReadonlyArray<string>, Error>
+  readonly resolveWeb: (
+    host: string,
+  ) => Effect.Effect<{ readonly connect: ReadonlyArray<string>; readonly local: boolean }, Error>
+  /** Whether web requests may reach loopback and private addresses now: the setting `resolveWeb` checks with. */
+  readonly webAllowsLocal: () => Effect.Effect<boolean>
 }
 
 /** The context of a call before `execute` resolves its tool's traits and adds them. */
@@ -288,21 +293,23 @@ const layer = Layer.effect(
     // host until then. The answer is the addresses that were checked, which the request connects to instead of the
     // host: the host would be resolved again when it connects, and a name can answer differently each time. A name that
     // resolves to nothing has no place to check, so it is refused too.
-    const resolve: CodeModeTool.Resolve = (host) =>
-      Effect.promise(() =>
-        AddressGuard.check(host, {
-          allow: state.get().web.allowLocal ? ["loopback", "private"] : [],
-          lookup: state.get().web.lookup,
-        }),
-      ).pipe(
-        Effect.flatMap((checked) =>
-          checked.allowed
-            ? Effect.succeed(checked.connect)
-            : Effect.fail(
-                new Tool.Error({ message: refusedMessage(host, checked.refusal), code: Tool.ErrorCode.WebFetchRefused }),
-              ),
-        ),
-      )
+    // The answer also says which setting the check used. It is read once, before the lookup, so a change made while a
+    // name resolves does not relabel a check that already ran under the old one.
+    const resolveWeb = (host: string) =>
+      Effect.gen(function* () {
+        const web = state.get().web
+        const local = web.allowLocal
+        const checked = yield* Effect.promise(() =>
+          AddressGuard.check(host, { allow: local ? ["loopback", "private"] : [], lookup: web.lookup }),
+        )
+        if (!checked.allowed)
+          return yield* new Tool.Error({
+            message: refusedMessage(host, checked.refusal),
+            code: Tool.ErrorCode.WebFetchRefused,
+          })
+        return { connect: checked.connect, local }
+      })
+    const resolve: CodeModeTool.Resolve = (host) => resolveWeb(host).pipe(Effect.map((checked) => checked.connect))
 
     // Fail closed: a function the Code Mode runtime exposes is callable only once it is listed here. It runs for a
     // program's own call and again for each redirect that call follows, so every request is asked about on its own.
@@ -436,7 +443,8 @@ const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      resolveWeb: resolve,
+      resolveWeb,
+      webAllowsLocal: () => Effect.sync(() => state.get().web.allowLocal),
       list: () => Effect.sync(() => Array.from(state.get().tools.values())),
       snapshot: Effect.fn("Tool.snapshot")((given, sessionID) =>
         Effect.gen(function* () {
