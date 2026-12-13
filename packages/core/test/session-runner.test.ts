@@ -12150,7 +12150,11 @@ describe("SessionRunnerLLM saved tool results", () => {
     )
     yield* s.admit("Find the needles")
     yield* s.llm.push(
-      TestLLM.tool("call_grep", "Grep", { pattern: "needle", path: path.join(folder, "notes.txt") }),
+      TestLLM.tool("call_grep", "Grep", {
+        pattern: "needle",
+        path: path.join(folder, "notes.txt"),
+        outputMode: "content",
+      }),
       TestLLM.text("Found them", "done-grep"),
     )
     yield* s.resume

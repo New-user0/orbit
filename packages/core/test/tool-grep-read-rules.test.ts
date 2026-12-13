@@ -205,7 +205,7 @@ describe("permissions-3-p2 G1 to G18: a file under a Read deny is never returned
   it.live("a deny written between steps", () =>
     Effect.gen(function* () {
       const s = yield* runner(tree)
-      expect(yield* grepOne(s, "first", {})).toContain(`${TOKEN} env`)
+      expect(yield* grepOne(s, "first", { outputMode: "content" })).toContain(`${TOKEN} env`)
       yield* Effect.promise(() =>
         fs.writeFile(
           path.join(s.config, "orbit.json"),
@@ -213,7 +213,7 @@ describe("permissions-3-p2 G1 to G18: a file under a Read deny is never returned
         ),
       )
       yield* s.reloadConfig
-      const second = yield* grepOne(s, "second", {})
+      const second = yield* grepOne(s, "second", { outputMode: "content" })
       const last = (yield* s.requests).at(-1)
       expect(resultOf(last, "first")).toContain(`${TOKEN} env`)
       expect(second).toContain("readable.txt")
@@ -253,16 +253,18 @@ describe("permissions-3-p2 G4: a denied file does not count toward a page", () =
     )
 })
 
-describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
-  // Test 14 (forced timing): ripgrep answers the first fetch at once with only denied rows, a full page of them, and never
-  // answers the second. No row of a denied file is ever returned, and the call fails with the timeout message (until
-  // sweep-m6-b-grep returns the kept rows on a timeout, which then filters them too). Glob, called in the same step, is
-  // answered the same way and fails with its own timeout message. Mutations: apply the timeout to the first fetch only
-  // (the call then never ends), in Grep's `gather` or in Glob's `list`; skip the filter on the timeout path (a denied row
-  // is returned).
-  it.live("a timeout with denied rows fetched first returns no denied row", () =>
+describe("permissions-3-p2 G5: a search that reaches its deadline returns no denied row", () => {
+  // Test 14 (forced timing), rewritten by sweep-m6-b-grep, which keeps the rows that arrived when Grep's deadline passes.
+  // Ripgrep hands over a page of rows as they arrive, every one in a denied file, and then never finishes. Grep passes
+  // the rows it kept through the Read rules, so none is returned, and with nothing left in the call fails with its
+  // timeout message rather than reading as no matches. Ripgrep is asked once, with no bound. Glob, called in the same
+  // step, is answered by a first fetch of denied entries and never again, and fails with its own timeout message.
+  // Mutations: return the rows that arrived without the filter (a denied row is returned); answer a timeout with nothing
+  // left in as a page (the call reads "No matches found"); apply Glob's timeout to its first fetch only (the call never
+  // ends).
+  it.live("a timeout with denied rows arrived first returns no denied row", () =>
     Effect.gen(function* () {
-      const fetches: number[] = []
+      const fetches: Array<number | undefined> = []
       const globFetches: number[] = []
       const deniedRow = (index: number) =>
         FileSystem.Match.make({
@@ -288,9 +290,10 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
         grep: (input) =>
           Effect.suspend(() => {
             fetches.push(input.limit)
-            return fetches.length === 1
-              ? Effect.succeed(Array.from({ length: input.limit }, (_, index) => deniedRow(index)))
-              : Effect.never
+            return Effect.forEach(
+              Array.from({ length: 12 }, (_, index) => deniedRow(index)),
+              (row) => input.onRow?.(row) ?? Effect.void,
+            ).pipe(Effect.andThen(Effect.never))
           }),
         files: () => Effect.never,
         count: () => Effect.never,
@@ -303,7 +306,7 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
       const before = (yield* s.requests).length
       yield* s.push(
         calls(
-          { id: "held", name: "Grep", input: { pattern: TOKEN, limit: 5 } },
+          { id: "held", name: "Grep", input: { pattern: TOKEN, limit: 5, outputMode: "content" } },
           { id: "held-glob", name: "Glob", input: { pattern: "*", limit: 5 } },
         ),
         done("held-done"),
@@ -313,8 +316,9 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
       const result = resultOf(next, "held") ?? ""
       const listed = resultOf(next, "held-glob") ?? ""
       expect(result).not.toContain("held0")
-      expect(result).toContain("Search timed out after 30 seconds")
-      expect(fetches.length).toBeGreaterThanOrEqual(2)
+      expect(result).toMatch(/Search timed out after \d+ seconds/)
+      expect(result).not.toContain("No matches found")
+      expect(fetches).toEqual([undefined])
       expect(listed).not.toContain("held0")
       expect(listed).toContain("The search ran out of time after 30 seconds")
       expect(globFetches.length).toBeGreaterThanOrEqual(2)
@@ -322,7 +326,7 @@ describe("permissions-3-p2 G5: the timeout covers the refetch loop", () => {
   )
 })
 
-describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold more", () => {
+describe("permissions-3-p2 G4: every result is checked before a page is cut", () => {
   const row = (file: string, line: number, match: boolean) =>
     FileSystem.Match.make({
       entry: FileSystem.Entry.make({ path: file as FileSystem.Entry["path"], type: "file" }),
@@ -331,8 +335,8 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       text: match ? `${TOKEN} ${file}` : "context",
       submatches: match ? [{ text: TOKEN, start: 0, end: TOKEN.length }] : [],
     })
-  /** A ripgrep whose content search answers `answer(limit)` and records each limit it is asked for in `fetches`. */
-  const scripted = (fetches: number[], answer: (limit: number) => FileSystem.Match[]) =>
+  /** A ripgrep whose content search answers `rows` and records each limit it is asked for in `fetches`. */
+  const scripted = (fetches: Array<number | undefined>, rows: FileSystem.Match[]) =>
     Ripgrep.node.replace(
       Layer.succeed(
         Ripgrep.Service,
@@ -342,7 +346,7 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
           grep: (input) =>
             Effect.sync(() => {
               fetches.push(input.limit)
-              return answer(input.limit)
+              return rows
             }),
           files: () => Effect.succeed([]),
           count: () => Effect.succeed([]),
@@ -350,58 +354,46 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       ),
     )
 
-  // Ripgrep is given room for the context rows of every match it is asked for, so an answer with fewer rows than that
-  // room is its whole answer. Here it answers 3 matches, each with a row of context before and after: 9 rows, more than
-  // the 6 matches asked for but fewer than the 18 rows of room, so it is not asked again, although the page is not full.
-  // Mutation: count one row per match asked for (the 9 rows then look like a full answer and ripgrep is asked again).
-  it.live("an answer shorter than the room for its context rows is not fetched again", () =>
+  // sweep-m6-b-grep (D5) collects ripgrep's whole answer once a call, with no bound, and pages it here; these replace
+  // the rows that pinned the refetch loop's fetch sizes. Ripgrep answers 3 matches with a row of context on each side,
+  // fewer than the page of 5: the page holds the 3 matches and is the end of the search; and ripgrep answers 6 matches
+  // for a page of 5: the page names offset 5. Mutation: give ripgrep a bound (the fetches are then not `[undefined]`).
+  it.live("ripgrep is asked once a call, with no bound", () =>
     Effect.gen(function* () {
-      const fetches: number[] = []
+      const fetches: Array<number | undefined> = []
       const s = yield* runner({
         replace: [
-          scripted(fetches, () =>
-            ["a.txt", "b.txt", "c.txt"].flatMap((file) => [
+          scripted(fetches, [
+            ...["a.txt", "b.txt", "c.txt"].flatMap((file) => [
               row(file, 1, false),
               row(file, 2, true),
               row(file, 3, false),
             ]),
-          ),
+            ...Array.from({ length: 3 }, (_, index) => row(`f${index}.txt`, 1, true)),
+          ]),
         ],
       })
-      const result = yield* grepOne(s, "dry", { limit: 5, context: 1 })
-      expect(result).toContain("Found 3 matches")
-      expect(fetches).toEqual([6])
+      const short = yield* grepOne(s, "short", { limit: 10, context: 1, outputMode: "content" })
+      expect(short).toContain("Found 6 matches")
+      expect(short).not.toContain("offset:")
+      const full = yield* grepOne(s, "full", { limit: 5, outputMode: "content" })
+      expect(full).toContain("offset: 5")
+      expect(fetches).toEqual([undefined, undefined])
     }),
   )
 
-  // A first answer whose kept rows already hold the page and the one result after it is enough: ripgrep is not asked
-  // again. Mutation: ask again until the kept rows hold more than that (a second fetch for the same page).
-  it.live("a first answer that fills the page is not fetched again", () =>
-    Effect.gen(function* () {
-      const fetches: number[] = []
-      const s = yield* runner({
-        replace: [
-          scripted(fetches, (limit) => Array.from({ length: limit }, (_, index) => row(`f${index}.txt`, 1, true))),
-        ],
-      })
-      const result = yield* grepOne(s, "full", { limit: 5 })
-      expect(result).toContain("offset: 5")
-      expect(fetches).toEqual([6])
-    }),
-  )
-
-  // Only a match row is a result: the context rows around a kept match do not fill the page. The first answer is full
-  // (6 matches with a context row on each side, 18 rows), and its first 3 matches are in a denied file, so the 9 rows
-  // left in hold 3 results; ripgrep is asked again and the page holds 5 readable matches. Mutation: count every kept row
-  // as a result (the 9 rows then fill the page of 6, and the page holds 3 matches).
+  // Only a match row is a result: the context rows around a kept match do not fill the page. Ripgrep answers 9 matches
+  // with a context row on each side, and its first 3 are in a denied file, so the page of 5 holds the 5 readable matches
+  // after them. Mutation: count every kept row as a result (the page then holds 2 matches).
   it.live("the context rows of a kept match do not count toward the page", () =>
     Effect.gen(function* () {
-      const fetches: number[] = []
+      const fetches: Array<number | undefined> = []
       const s = yield* runner({
         user: { permissions: [rule("Read", "denied.txt", "deny")] },
         replace: [
-          scripted(fetches, (limit) =>
-            Array.from({ length: limit }, (_, index) => (index < 3 ? "denied.txt" : `f${index}.txt`)).flatMap(
+          scripted(
+            fetches,
+            Array.from({ length: 9 }, (_, index) => (index < 3 ? "denied.txt" : `f${index}.txt`)).flatMap(
               (file, index) => [
                 row(file, 3 * index + 1, false),
                 row(file, 3 * index + 2, true),
@@ -411,27 +403,24 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
           ),
         ],
       })
-      const result = yield* grepOne(s, "context", { limit: 5, context: 1 })
-      expect(fetches).toEqual([6, 12])
+      const result = yield* grepOne(s, "context", { limit: 5, context: 1, outputMode: "content" })
+      expect(fetches).toEqual([undefined])
       expect(["f3.txt", "f4.txt", "f5.txt", "f6.txt", "f7.txt"].filter((file) => result.includes(file))).toHaveLength(5)
       expect(result).not.toContain("denied.txt")
     }),
   )
 
-  // Each found file is checked once a call: a file that a fetch already decided is not checked again when ripgrep is
-  // asked again and names it a second time. Here the first 8 matches are in denied files, so the page of 5 takes three
-  // fetches (6, 12, 24), and the denied files of the first fetch come back in each later one. Mutation: check every file
-  // of each fetch (the first fetch's files are then checked three times).
+  // Each found file is checked once a call, however many rows ripgrep gives for it. Here ripgrep names each of 24 files
+  // three times, the first 8 under a deny. Mutation: check every row (each file is then checked three times).
   it.live("a file is checked once a call however often ripgrep names it", () =>
     Effect.gen(function* () {
-      const fetches: number[] = []
+      const fetches: Array<number | undefined> = []
+      const files = Array.from({ length: 24 }, (_, index) =>
+        index < 8 ? `d${index}.s1` : `r${String(index).padStart(2, "0")}.txt`,
+      )
       const s = yield* runner({
         user: { permissions: [rule("Read", "*.s1", "deny")] },
-        replace: [
-          scripted(fetches, (limit) =>
-            Array.from({ length: limit }, (_, index) => row(index < 8 ? `d${index}.s1` : `r${index}.txt`, 1, true)),
-          ),
-        ],
+        replace: [scripted(fetches, files.flatMap((file) => [1, 2, 3].map((line) => row(file, line, true))))],
       })
       const checks = new Map<string, number>()
       const permission = s.permission as { -readonly [K in keyof Permission.Interface]: Permission.Interface[K] }
@@ -441,31 +430,23 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
           for (const resource of input.resources) checks.set(resource, (checks.get(resource) ?? 0) + 1)
         return check(input)
       }
-      const result = yield* grepOne(s, "once", { limit: 5 })
-      expect(fetches).toEqual([6, 12, 24])
-      expect(result).toContain("r12.txt")
+      const result = yield* grepOne(s, "once", { limit: 5, outputMode: "content" })
+      expect(fetches).toEqual([undefined])
+      expect(result).toContain("r08.txt")
       expect(result).not.toContain(".s1")
-      expect(
-        Array.from({ length: 24 }, (_, index) => checks.get(index < 8 ? `d${index}.s1` : `r${index}.txt`)),
-      ).toEqual(Array.from({ length: 24 }, () => 1))
+      expect(files.map((file) => checks.get(file))).toEqual(files.map(() => 1))
       expect([...checks.values()].every((count) => count === 1)).toBe(true)
     }),
   )
 
-  // Ripgrep is asked again only until a fetch has asked it for `SearchFilter.MAX_FETCH` (5,000) results or more, however
-  // full its answers are. Here every answer of Grep's content search and of Glob is full and every row is in one denied
-  // file, so each asks for 6, then twice as many up to 6,144, and returns nothing found. A fetch past that never answers,
-  // so a search that went on would end in the 30 s timeout. Mutations: drop the cap from Grep's refetch (`gather`) or
-  // from Glob's (`list`).
-  it.live("a search whose every answer is full and denied stops at the fetch cap", () =>
+  // A search whose output passed ripgrep's bound (`Ripgrep.MAX_OUTPUT_BYTES`) has not been read to its end, so its page
+  // is never shown as the end of the search, here when every result read is in a denied file. Glob keeps its own refetch:
+  // every answer of it is full and in one denied file, so it asks for 6, then twice as many up to 6,144, and stops there.
+  // Mutations: leave `capped` out of a Grep mode's note; drop the cap from Glob's refetch (`list`).
+  it.live("a search cut short with only denied results says so", () =>
     Effect.gen(function* () {
-      const grepFetches: number[] = []
+      const grepFetches: Array<number | undefined> = []
       const globFetches: number[] = []
-      const full = <A>(fetches: number[], limit: number, make: () => A) =>
-        Effect.suspend(() => {
-          fetches.push(limit)
-          return limit > 6_144 ? Effect.never : Effect.succeed(Array.from({ length: limit }, make))
-        })
       const s = yield* runner({
         user: { permissions: [rule("Read", "*.s1", "deny")] },
         replace: [
@@ -475,10 +456,23 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
               Ripgrep.Service.of({
                 find: () => Effect.succeed([]),
                 glob: (input) =>
-                  full(globFetches, input.limit, () =>
-                    FileSystem.Entry.make({ path: "d.s1" as FileSystem.Entry["path"], type: "file" }),
-                  ),
-                grep: (input) => full(grepFetches, input.limit, () => row("d.s1", 1, true)),
+                  Effect.suspend(() => {
+                    globFetches.push(input.limit)
+                    return input.limit > 6_144
+                      ? Effect.never
+                      : Effect.succeed(
+                          Array.from({ length: input.limit }, () =>
+                            FileSystem.Entry.make({ path: "d.s1" as FileSystem.Entry["path"], type: "file" }),
+                          ),
+                        )
+                  }),
+                grep: (input) =>
+                  Effect.suspend(() => {
+                    grepFetches.push(input.limit)
+                    return (input.onCapped?.() ?? Effect.void).pipe(
+                      Effect.as(Array.from({ length: 6_144 }, () => row("d.s1", 1, true))),
+                    )
+                  }),
                 files: () => Effect.succeed([]),
                 count: () => Effect.succeed([]),
               }),
@@ -489,15 +483,22 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       const before = (yield* s.requests).length
       yield* s.push(
         calls(
-          { id: "grep-cap", name: "Grep", input: { pattern: TOKEN, limit: 5 } },
+          { id: "grep-cap", name: "Grep", input: { pattern: TOKEN, limit: 5, outputMode: "content" } },
           { id: "glob-cap", name: "Glob", input: { pattern: "*", limit: 5 } },
         ),
         done("cap-done"),
       )
       yield* s.prompt("search")
       const next = (yield* s.requests)[before + 1]
-      const expected = [6, 12, 24, 48, 96, 192, 384, 768, 1_536, 3_072, 6_144]
-      expect({ grep: grepFetches, glob: globFetches }).toEqual({ grep: expected, glob: expected })
+      expect({ grep: grepFetches, glob: globFetches }).toEqual({
+        grep: [undefined],
+        glob: [6, 12, 24, 48, 96, 192, 384, 768, 1_536, 3_072, 6_144],
+      })
+      const grep = resultOf(next, "grep-cap") ?? ""
+      expect({ stopped: grep.includes("the search stopped early"), denied: grep.includes("d.s1") }).toEqual({
+        stopped: true,
+        denied: false,
+      })
       for (const id of ["grep-cap", "glob-cap"]) {
         const result = resultOf(next, id) ?? ""
         expect({ id, timedOut: /timed out|ran out of time/.test(result), denied: result.includes("d.s1") }).toEqual({
@@ -510,23 +511,31 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
   )
 
   /**
-   * A ripgrep whose every answer, in each Grep mode and in Glob, fills the room it is given: its first `denied` results
-   * are in `denied.txt` and the later ones in files of 100 results each, `r<index / 100>.txt`, the result at `index` on
-   * line `index + 1`. A few files hold them all, because each file found is checked once and many thousands of checks
-   * would outlast the search timeout. Each limit it is asked for is recorded by mode.
+   * A ripgrep whose Grep modes answer `size` results, telling the caller first when `capped`, and whose Glob fills every
+   * room it is given: the first `denied` results are in `denied.txt` and the later ones in files of 100 results each,
+   * `r<index / 100>.txt` (two digits, so path order is index order), the result at `index` on line `index + 1`. A few files
+   * hold them all, because each file found is checked once and many thousands of checks would outlast the search
+   * timeout. Each limit it is asked for is recorded by mode.
    */
-  const full = (denied: number) => {
-    const fetches: Record<(typeof MODES)[number] | "glob", number[]> = {
+  const scriptedModes = (input: { readonly denied: number; readonly size: number; readonly capped: boolean }) => {
+    const fetches: Record<(typeof MODES)[number] | "glob", Array<number | undefined>> = {
       content: [],
       files_with_matches: [],
       count: [],
       glob: [],
     }
-    const answer = <A>(mode: keyof typeof fetches, limit: number, make: (file: RelativePath, index: number) => A) =>
-      Effect.sync(() => {
+    const file = (index: number) =>
+      RelativePath.make(index < input.denied ? "denied.txt" : `r${String(Math.floor(index / 100)).padStart(2, "0")}.txt`)
+    const answer = <A>(
+      mode: keyof typeof fetches,
+      limit: number | undefined,
+      onCapped: (() => Effect.Effect<void>) | undefined,
+      make: (file: RelativePath, index: number) => A,
+    ) =>
+      Effect.suspend(() => {
         fetches[mode].push(limit)
-        return Array.from({ length: limit }, (_, index) =>
-          make(RelativePath.make(index < denied ? "denied.txt" : `r${Math.floor(index / 100)}.txt`), index),
+        return (input.capped && onCapped ? onCapped() : Effect.void).pipe(
+          Effect.as(Array.from({ length: limit ?? input.size }, (_, index) => make(file(index), index))),
         )
       })
     const layer = Ripgrep.node.replace(
@@ -534,31 +543,31 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
         Ripgrep.Service,
         Ripgrep.Service.of({
           find: () => Effect.succeed([]),
-          glob: (input) => answer("glob", input.limit, (file) => FileSystem.Entry.make({ path: file, type: "file" })),
-          grep: (input) => answer("content", input.limit, (file, index) => row(file, index + 1, true)),
-          files: (input) => answer("files_with_matches", input.limit, (file) => file),
-          count: (input) => answer("count", input.limit, (file) => ({ path: file, count: 1 })),
+          glob: (each) =>
+            answer("glob", each.limit, undefined, (path) => FileSystem.Entry.make({ path, type: "file" })),
+          grep: (each) => answer("content", each.limit, each.onCapped, (path, index) => row(path, index + 1, true)),
+          files: (each) => answer("files_with_matches", each.limit, each.onCapped, (path) => path),
+          count: (each) => answer("count", each.limit, each.onCapped, (path) => ({ path, count: 1 })),
         }),
       ),
     )
     return { fetches, layer }
   }
 
-  // A search that stops at the fetch cap while ripgrep's last answer was full has not seen everything, so its page is
-  // never shown as the end of the search. The page is 5, so each Grep mode and Glob ask for 6, then twice as many up to
-  // 6,144. When the first 9,000 results are in a denied file, no result is left in: each Grep mode says the search
-  // stopped early, where it said only "No matches found", and Glob says its list stops at 0 results. When the first
-  // 6,142 are, the last two results fetched (in r61.txt) are left in: each Grep mode shows them with the offset after
-  // them, 2, and Glob says its list stops at 2 results. Mutations: give the rows at the cap as the whole search
-  // (`capped: false` in Grep's `gather`, or in Glob's `list`); leave `capped` out of a mode's `truncated` or of the
-  // content page's `more`; name the offset after a full page (`offset + limit`) for a short one.
+  // A search whose output passed ripgrep's bound has not been read to its end, so its page is never shown as the end of
+  // the search, in each Grep mode. Ripgrep's answer holds 6,144 results. When the first 9,000 results are in a denied
+  // file, no result is left in: each Grep mode says the search stopped early, where it said only "No matches found".
+  // When the first 6,142 are, the last two results (in r61.txt) are left in: each Grep mode shows them with the offset
+  // after them, 2. Glob keeps its own refetch: it asks for 6, then twice as many up to 6,144, and says its list stops at
+  // 0 or 2 results. Mutations: leave `capped` out of a mode's `truncated` or of the content page's `more`; name the offset
+  // after a full page (`offset + limit`) for a short one; give the rows at Glob's cap as its whole list.
   for (const cut of [
     { denied: 9_000, kept: 0, notes: ["the search stopped early", "The list stops at 0 results"] },
     { denied: 6_142, kept: 2, notes: ["offset: 2", "The list stops at 2 results"] },
   ])
-    it.live(`a search that stops at the cap with ${cut.kept} results left in says it was cut short`, () =>
+    it.live(`a search cut short with ${cut.kept} results left in says so`, () =>
       Effect.gen(function* () {
-        const scripted = full(cut.denied)
+        const scripted = scriptedModes({ denied: cut.denied, size: 6_144, capped: true })
         const s = yield* runner({
           user: { permissions: [rule("Read", "denied.txt", "deny")] },
           replace: [scripted.layer],
@@ -568,12 +577,11 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
         yield* s.push(calls({ id: "glob", name: "Glob", input: { pattern: "*", limit: 5 } }), done("glob-done"))
         yield* s.prompt("list")
         const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
-        const expected = [6, 12, 24, 48, 96, 192, 384, 768, 1_536, 3_072, 6_144]
         expect(scripted.fetches).toEqual({
-          content: expected,
-          files_with_matches: expected,
-          count: expected,
-          glob: expected,
+          content: [undefined],
+          files_with_matches: [undefined],
+          count: [undefined],
+          glob: [6, 12, 24, 48, 96, 192, 384, 768, 1_536, 3_072, 6_144],
         })
         for (const mode of MODES)
           expect({
@@ -604,15 +612,14 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       }),
     )
 
-  // The cap is counted past the page, so a page far into the results is fetched as far beyond it as a page at the start.
-  // Here the first 300 results are in a denied file and the page is 100 from offset 5,000: each Grep mode asks for
-  // 5,101, then for 10,202, and shows the 5,001st to the 5,100th readable results (the results 5,300 to 5,399, all in
-  // r53.txt, on lines 5,301 to 5,400) with the offset after them. Glob, with a list of 5,000, asks for 5,001 and then
-  // 10,002, and so lists the results 300 to 5,299. Mutation: count the cap from nothing
-  // (`fetched >= SearchFilter.MAX_FETCH`: one fetch, and the Grep page is empty) in Grep's `gather` or in Glob's `list`.
-  it.live("a page far into the results is fetched past the denied rows before it", () =>
+  // A page far into the results counts only readable results before it. Here ripgrep answers 5,500 results whose first
+  // 300 are in a denied file, and the page is 100 from offset 5,000: each Grep mode shows the 5,001st to the 5,100th
+  // readable results (the results 5,300 to 5,399, all in r53.txt, on lines 5,301 to 5,400) with the offset after them.
+  // Glob, with a list of 5,000, asks for 5,001 and then 10,002. Mutations: filter after the page is cut (the page then
+  // starts 300 results early, in r50.txt); count the cap from nothing in Glob's `list`.
+  it.live("a page far into the results counts only readable results before it", () =>
     Effect.gen(function* () {
-      const scripted = full(300)
+      const scripted = scriptedModes({ denied: 300, size: 5_500, capped: false })
       const s = yield* runner({
         user: { permissions: [rule("Read", "denied.txt", "deny")] },
         replace: [scripted.layer],
@@ -623,9 +630,9 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
       yield* s.prompt("list")
       const listed = resultOf((yield* s.requests)[before + 1], "glob") ?? ""
       expect(scripted.fetches).toEqual({
-        content: [5_101, 10_202],
-        files_with_matches: [5_101, 10_202],
-        count: [5_101, 10_202],
+        content: [undefined],
+        files_with_matches: [undefined],
+        count: [undefined],
         glob: [5_001, 10_002],
       })
       for (const mode of MODES)
@@ -643,6 +650,7 @@ describe("permissions-3-p2 G4: ripgrep is asked again only while it may hold mor
     }),
   )
 })
+
 
 describe("permissions-3-p2 G7: a check that fails drops its file", () => {
   // Test 15 (§4.1): the Read check of one found file fails (forced: the session's own Permission answers that one
@@ -905,4 +913,51 @@ describe("permissions-3-p2: a folder searched through a link", () => {
       expect(yield* s.permission.forSession(s.sessionID)).toEqual([])
     }),
   )
+})
+
+// sweep-m6-b-grep T15, row 23 (row 27 of m6-ownership; classes 8 and 9): the line that stands for a binary file goes
+// through the same Read rules as every other row. Named as the path, a binary file under a Read deny is refused as a Read
+// of it is, and nothing about it is shown. Found in a searched folder (a match, then NUL bytes past ripgrep's first
+// buffer, so ripgrep reports the file and its `end` record names the binary offset), it shows one "binary file matches"
+// line and none of its text with no deny (the control), and nothing at all under one. Mutation: skip the filter for the
+// binary entry (the denied file's line is then shown).
+describe("sweep-m6-b-grep T15: the binary-file line under a Read deny", () => {
+  const blob = new Uint8Array([
+    ...new TextEncoder().encode(`${TOKEN} BINLINE\n${"filler line\n".repeat(30_000)}`),
+    0,
+    0,
+    0,
+    0,
+  ])
+
+  it.live("a binary file named as the path under a Read deny is refused", () =>
+    Effect.gen(function* () {
+      const s = yield* runner({ files: { "repo/blob.bin": blob }, user: { permissions: [rule("Read", "*.bin", "deny")] } })
+      const result = yield* grepOne(s, "named", { path: "blob.bin", outputMode: "content" })
+      expect(result).toMatch(/"type":"permission\.rejected"/)
+      expect(result).not.toContain("binary file matches")
+      expect(result).not.toContain("BINLINE")
+    }),
+  )
+
+  for (const denied of [false, true])
+    it.live(
+      `a binary file found in a searched folder ${denied ? "under a Read deny shows nothing" : "shows one line (control)"}`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* runner({
+            files: { "repo/blob.bin": blob, "repo/readable.txt": `${TOKEN} readable\n` },
+            user: { permissions: denied ? [rule("Read", "*.bin", "deny")] : [] },
+          })
+          const result = yield* grepOne(s, "folder", { outputMode: "content" })
+          expect(result).toContain(`${TOKEN} readable`)
+          expect(result).not.toContain("BINLINE")
+          if (denied) {
+            expect(result).not.toContain("blob.bin")
+            expect(result).not.toContain("binary file matches")
+            return
+          }
+          expect(result).toContain("blob.bin: binary file matches")
+        }),
+    )
 })
