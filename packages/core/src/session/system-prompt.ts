@@ -140,7 +140,7 @@ export const GUIDANCE = [
   {
     tool: "Grep",
     lines: [
-      "- Use Grep, rather than `grep` or `rg` through Bash, to search file contents with a regular expression. Set `outputMode` to list matching files or counts when you do not need the lines themselves, and ask for context lines when you need surrounding code.",
+      "- Use Grep, rather than `grep` or `rg` through Bash, to search file contents with a regular expression. It lists the matching files unless you set `outputMode`: use \"content\" to see the matching lines, with context lines when you need the code around them, or \"count\" for how many lines match in each file.",
     ],
   },
   {
