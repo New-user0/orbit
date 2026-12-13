@@ -395,13 +395,14 @@ const layer = Layer.effect(
             )
           : SessionTrust.requireFor(parent).pipe(Effect.provideService(Instance.Service, instances))
         const recorded = yield* store.get(sessionID)
-        if (recorded) return recorded
         // Decided before anything is written, so a requested mode that policy turns off leaves no session behind. Bypass
         // with bypass taken away is refused as a selection refuses it, before availability, for every door (class 12).
         if (input.permissionMode === "bypass" && input.allowBypass === false)
           return yield* new PermissionMode.BypassInUseError({ sessionID })
+        // A taken ID still has a requested mode checked, but not the configured one: that decides only how a new session
+        // starts, and its fallback notice would land on the session being adopted.
         const start =
-          input.parentID === undefined
+          input.parentID === undefined && (recorded === undefined || input.permissionMode !== undefined)
             ? yield* PermissionMode.starting(locations, policy, host, location, {
                 sessionID,
                 requested: input.permissionMode,
@@ -427,6 +428,9 @@ const layer = Layer.effect(
           directories.length === 0
             ? []
             : [[SessionEvent.DirectoriesUpdated, { sessionID, directories: [...directories] }, { location }]]
+        // A reused ID is adopted last, once the request's mode and directories pass, so a taken ID never answers a
+        // request those checks refuse (spec §2a step 5).
+        if (recorded) return recorded
         const project = yield* projects.resolve(location.directory)
         const projected = yield* bus
           .publishAll([

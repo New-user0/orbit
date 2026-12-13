@@ -17852,14 +17852,18 @@ describe("sweep-m6-b-trust-2 notice after a revoke", () => {
     )
 })
 
-// sweep-m6-b-trust-2 §2a "Creating a session", in core (class 12): `Session.create` decides the folder's trust before it
-// adopts a session whose ID is taken and before it reads the requested mode, so a revoked folder answers the trust
-// refusal for both, and nothing of it is adopted. The control is the same folder trusted again: the taken ID is adopted,
-// and bypass with bypass taken away is refused as a mode. Mutations: adopt a taken ID before the gate, and the first
-// row returns the session; check the bypass request before the gate, and the second row is the mode's refusal.
+// sweep-m6-b-trust-2 §2a "Creating a session", in core (class 12): `Session.create` decides the folder's trust (step 2)
+// before anything else, then the requested mode (3), then the directories (4), and adopts a session whose ID is taken
+// only last (5). A revoked folder answers the trust refusal for every row, and nothing of it is adopted. Trusted again,
+// a plain taken ID is adopted, while a taken ID sent with a mode or directories those checks refuse gets their refusal,
+// and the session count stays one. Mutations: adopt a taken ID before the gate, and the "adopted" row returns the
+// session while untrusted; check the bypass request before the gate, and the "mode" row is the mode's refusal while
+// untrusted; adopt before the mode checks, and the "takenBypass" and "takenAuto" rows return the session; adopt before
+// the directories check, and the "takenDirectories" row returns the session; skip the requested mode's check for a taken
+// ID, and the "takenAuto" row returns the session.
 describe("sweep-m6-b-trust-2 create order in core", () => {
   testEffect(trustStack(false)).live(
-    "core create decides the folder's trust before it adopts a taken ID or reads a requested mode",
+    "core create decides the folder's trust, then the mode and the directories, and adopts a taken ID last",
     () =>
       Effect.gen(function* () {
         const trust = yield* WorkspaceTrust.Service
@@ -17870,22 +17874,73 @@ describe("sweep-m6-b-trust-2 create order in core", () => {
         const session = yield* sessions.create({ location: { directory }, title: "Taken" })
         yield* trust.revoke(directory)
         const tags = Effect.fnUntraced(function* () {
-          const adopted = yield* sessions.create({ id: session.id, location: { directory } }).pipe(Effect.exit)
-          const mode = yield* sessions
-            .create({ location: { directory }, permissionMode: "bypass", allowBypass: false })
-            .pipe(Effect.flip)
+          const create = (input: {
+            readonly id?: typeof session.id
+            readonly permissionMode?: "bypass" | "auto"
+            readonly allowBypass?: boolean
+            readonly directories?: readonly string[]
+          }) =>
+            sessions.create({ ...input, location: { directory } }).pipe(
+              Effect.map((created) => created.id as string),
+              Effect.catch((error) => Effect.succeed(error._tag)),
+            )
           return {
-            adopted: Exit.isSuccess(adopted) ? adopted.value.id : Cause.squash(adopted.cause),
-            mode: mode._tag,
+            adopted: yield* create({ id: session.id }),
+            mode: yield* create({ permissionMode: "bypass", allowBypass: false }),
+            takenBypass: yield* create({ id: session.id, permissionMode: "bypass", allowBypass: false }),
+            takenAuto: yield* create({ id: session.id, permissionMode: "auto" }),
+            takenDirectories: yield* create({ id: session.id, directories: [path.join(directory, "missing")] }),
           }
         })
-        const refused = yield* tags()
-        expect(refused.adopted).toBeInstanceOf(WorkspaceTrust.UntrustedError)
-        expect(refused.mode).toBe("WorkspaceTrust.UntrustedError")
+        expect(yield* tags()).toEqual({
+          adopted: "WorkspaceTrust.UntrustedError",
+          mode: "WorkspaceTrust.UntrustedError",
+          takenBypass: "WorkspaceTrust.UntrustedError",
+          takenAuto: "WorkspaceTrust.UntrustedError",
+          takenDirectories: "WorkspaceTrust.UntrustedError",
+        })
 
         yield* trust.grant(directory, { persist: false, via: "test" })
-        expect(yield* tags()).toEqual({ adopted: session.id, mode: "PermissionMode.BypassInUseError" })
+        expect(yield* tags()).toEqual({
+          adopted: session.id,
+          mode: "PermissionMode.BypassInUseError",
+          takenBypass: "PermissionMode.BypassInUseError",
+          takenAuto: "PermissionMode.UnavailableError",
+          takenDirectories: "WorkingDirectories.InvalidError",
+        })
         expect((yield* sessions.list()).data.map((item) => item.id)).toEqual([session.id])
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // A taken ID is adopted without the folder's configured mode being decided again: that decides only how a new session
+  // starts, so its fallback notice never lands on the adopted session. The control is a new session in the same folder,
+  // which starts in default with the notice. Mutation: decide the configured mode for a taken ID too, and the adopted
+  // session gets the notice.
+  testEffect(trustStack(false)).live(
+    "core create adopts a taken ID without a configured mode's fallback notice",
+    () =>
+      Effect.gen(function* () {
+        const trust = yield* WorkspaceTrust.Service
+        const sessions = yield* Session.Service
+        const first = yield* tmpdirScoped()
+        const configured = yield* tmpdirScoped()
+        const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(first.path)))
+        const other = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(configured.path)))
+        yield* Effect.promise(() =>
+          Bun.write(path.join(other, "orbit.json"), JSON.stringify({ permission_mode: "auto" })),
+        )
+        yield* trust.grant(directory, { persist: false, via: "test" })
+        yield* trust.grant(other, { persist: false, via: "test" })
+        const session = yield* sessions.create({ location: { directory }, title: "Taken" })
+
+        const adopted = yield* sessions.create({ id: session.id, location: { directory: other } })
+        expect(adopted.id).toBe(session.id)
+        expect(PermissionMode.notice(session.id)).toBeUndefined()
+
+        const control = yield* sessions.create({ location: { directory: other } })
+        expect(control.permissionMode).toBe("default")
+        expect(PermissionMode.notice(control.id)).toEndWith(", so the session started in default.")
       }),
     CORE_STALL_LIMIT,
   )
