@@ -1836,9 +1836,13 @@ describe("the count's nesting walk keeps a wide array off its stack", () => {
     const parse = await run("parse")
     const load = await run("load")
     expect({ parse: parse.outcome, load: load.outcome }).toEqual({ parse: "pages:1", load: "pages:1" })
-    expect({ parse: parse.growth, load: load.growth, under: load.growth < parse.growth * 1.5 }).toMatchObject({
-      under: true,
-    })
+    // The control's growth shows that the peak was measured: the parse alone raises it by about 220 MiB.
+    expect({
+      parse: parse.growth,
+      load: load.growth,
+      measured: parse.growth > 100,
+      under: load.growth < parse.growth * 1.5,
+    }).toMatchObject({ measured: true, under: true })
   }, CORE_STALL_LIMIT)
 })
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { Effect } from "effect"
 import { PDFDocument } from "pdf-lib"
 import { PdfChild } from "@orbit/core/tool/pdf-child"
@@ -19,7 +20,15 @@ const bytes = rawPdf([
   `[${"0 ".repeat(Number(count))}]`,
   "42",
 ])
-const peak = () => Math.round(process.resourceUsage().maxRSS / 1024)
+// On Linux the peak that getrusage reports starts at the spawning process's own peak, because Bun spawns with a
+// vfork-like clone that shares its memory until exec, and the test worker's peak can be above anything this process
+// reaches. VmHWM is the peak of this process's memory alone. Both are in KiB.
+const peak = () =>
+  Math.round(
+    (process.platform === "linux"
+      ? Number(/^VmHWM:\s+(\d+) kB$/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1])
+      : process.resourceUsage().maxRSS) / 1024,
+  )
 Bun.gc(true)
 const before = peak()
 const outcome =
