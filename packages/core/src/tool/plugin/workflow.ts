@@ -181,14 +181,7 @@ export const Plugin = {
                         })
                         .pipe(
                           Effect.mapError(
-                            (error) =>
-                              new ToolFailure({
-                                message:
-                                  error instanceof WorkspaceTrust.UntrustedError
-                                    ? untrustedMessage(error)
-                                    : `Failed to prompt subagent: ${child.id}`,
-                                error,
-                              }),
+                            (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
                           ),
                         )
                       const recovery = {

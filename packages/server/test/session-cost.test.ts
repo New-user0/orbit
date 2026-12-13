@@ -27,6 +27,7 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
 import { LanguageModel, LLMClient } from "../../ai/src"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
+import { createSession } from "../../core/test/fixture/untrusted-session"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createEmbeddedRoutes } from "../src/routes"
@@ -99,13 +100,14 @@ const server = (options: { readonly trusted: boolean }) =>
       db,
       llm,
       sessions,
+      // In a folder that is not trusted, where core `Session` starts none, the session is one an earlier release left.
       session: () =>
-        sessions.create({
+        createSession({
           id: Session.ID.create(),
           agent: Agent.ID.make("build"),
           model: model.ref,
           location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
-        }),
+        }).pipe(Effect.provide(Layer.succeedContext(context))),
       cost: (id: string) =>
         Effect.promise(async () => {
           const response = await handler(new Request(`http://orbit.local/api/session/${id}/cost`))

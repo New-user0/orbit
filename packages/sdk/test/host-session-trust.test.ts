@@ -151,3 +151,23 @@ test(
   },
   SDK_STALL_LIMIT,
 )
+
+// The SDK host hands out core's session operations, but not `notice`, which asks no trust: it records the outcome of work
+// core already ran and is not a door for an embedder. Mutation: hand out core `sessions` whole, and the key is there.
+test("an SDK host's sessions do not include the ungated notice", async () => {
+  await using directory = await tmpdir("orbit-sdk-host-notice-")
+  const host = await Effect.runPromise(
+    EmbeddedHost.create({
+      config: { directory: directory.path, content: "{}" },
+      models: { fetch: false },
+      fs: { filewatcher: false },
+      trust: { implicit: false },
+    }),
+  )
+  try {
+    expect("notice" in host.sessions).toBe(false)
+    expect(typeof host.sessions.synthetic).toBe("function")
+  } finally {
+    await host.close()
+  }
+})
