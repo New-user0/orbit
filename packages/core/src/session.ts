@@ -187,6 +187,14 @@ export interface Interface {
     NotFoundError | MessageNotFoundError | ForkEmptyError | ForkBoundaryError | WorkspaceTrust.UntrustedError
   >
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  /**
+   * The session, once its folder is trusted now: the gate that each operation which starts work, reads the folder or
+   * asks a model asks first. A caller that changes a session before it hands it work, as the Agent tool switches a child's
+   * agent before its prompt, asks it first, so a folder whose trust ended has nothing written (trust-first, class 12).
+   */
+  readonly trusted: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<SessionSchema.Info, NotFoundError | WorkspaceTrust.UntrustedError>
   /** The fallback model this Session's running turn moved to after repeated overloads, if it has moved. */
   readonly turnFallback: (
     sessionID: SessionSchema.ID,
@@ -557,6 +565,7 @@ const layer = Layer.effect(
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
       get: (sessionID) => sessions.forSession(sessionID).get(),
+      trusted,
       turnFallback: Effect.fn("Session.turnFallback")(function* (sessionID) {
         yield* result.get(sessionID)
         return (yield* SessionTurn.current(db, sessionID)).fallback

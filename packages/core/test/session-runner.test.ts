@@ -17778,6 +17778,94 @@ describe("sweep-m6-b-trust-2 workflow agent after a revoke", () => {
     )
 })
 
+// sweep-m6-b-trust-2, the Agent tool's continue arm (class 12, class 13): continuing a child asks the core gate for the
+// child's folder before anything is switched, reported or prompted. Turn 1 runs in a trusted folder and starts a child
+// as `general`. Turn 2 asks the Agent tool to continue that child as `explore`; the folder is revoked while that request
+// is in flight. The call ends as a tool error that says the folder is not trusted, the child keeps its agent and model,
+// the call reports no progress and the child is asked nothing. The control is the same two turns in a folder never
+// revoked: the child is switched to `explore` and answers. Mutation: drop the early `sessions.trusted` gate from the
+// Agent tool, and the revoked row records `explore` as the child's agent and a running call.
+describe("sweep-m6-b-trust-2 continued subagent after a revoke", () => {
+  for (const revoked of [true, false])
+    testEffect(trustStack(false)).live(
+      `a subagent continued after a revoke gets a typed tool error and keeps its agent (${revoked ? "revoked mid-turn" : "never revoked, control"})`,
+      () =>
+        Effect.gen(function* () {
+          const trust = yield* WorkspaceTrust.Service
+          const sessions = yield* Session.Service
+          const llm = yield* TestLLM.Test
+          const tmp = yield* tmpdirScoped()
+          const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+          yield* trust.grant(directory, { persist: false, via: "test" })
+          const session = yield* sessions.create({
+            location: { directory },
+            title: "Delegating session",
+            agent: Agent.ID.make("build"),
+            model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
+          })
+          const first = "Inspect the module"
+          const second = "Look again at the module"
+          const continued: { id?: Session.ID } = {}
+          // The child answers each brief; the parent starts the child in turn 1 and continues it in turn 2, then answers
+          // whatever each call returned. The child's second request carries both briefs, so the second is matched first.
+          yield* llm.serve((request) => {
+            const texts = userTexts(request)
+            if (texts.some((text) => text.includes(second))) return TestLLM.text("Child again", "child-again")
+            if (texts.some((text) => text.includes(first))) return TestLLM.text("Child done", "child-done")
+            const history = JSON.stringify(request.messages)
+            if (history.includes("call-continue")) return TestLLM.text("Parent done again", "parent-done-again")
+            if (continued.id !== undefined)
+              return TestLLM.tool("call-continue", "Agent", {
+                agent: "explore",
+                description: "Child task",
+                prompt: second,
+                sessionID: continued.id,
+              })
+            if (history.includes("call-agent")) return TestLLM.text("Parent done", "parent-done")
+            return TestLLM.tool("call-agent", "Agent", { agent: "general", description: "Child task", prompt: first })
+          })
+          yield* sessions.prompt({ sessionID: session.id, text: "Delegate" })
+          yield* llm.wait(3)
+          yield* sessions.wait(session.id).pipe(Effect.timeoutOption("30 seconds"))
+          const child = (yield* sessions.list({ parentID: session.id })).data[0]
+          if (child === undefined) throw new Error("Expected the child of turn 1")
+          expect(child.agent).toBe(Agent.ID.make("general"))
+          continued.id = child.id
+          const asked = (yield* llm.requests()).length
+
+          const gate = yield* llm.gate()
+          yield* sessions.prompt({ sessionID: session.id, text: "Continue" })
+          yield* gate.started
+          if (revoked) yield* trust.revoke(directory)
+          yield* gate.release
+          // Bounded, so a child that waits in a folder no longer trusted fails the rows below rather than the runner.
+          yield* llm.wait(asked + 2)
+          yield* sessions.wait(session.id).pipe(Effect.timeoutOption("30 seconds"))
+
+          const after = yield* sessions.get(child.id)
+          const childRequests = (yield* llm.requests()).filter((request) =>
+            userTexts(request).some((text) => text.includes(second)),
+          )
+          const call = (yield* sessions.messages({ sessionID: session.id }))
+            .flatMap((message) => (message.type === "assistant" ? message.content : []))
+            .find((part) => part.type === "tool" && part.id === "call-continue")
+          if (!revoked) {
+            expect(after.agent).toBe(Agent.ID.make("explore"))
+            expect(childRequests.length).toBeGreaterThan(0)
+            return expect(call?.type === "tool" ? call.state.status : undefined).toBe("completed")
+          }
+          expect({ agent: after.agent, model: after.model }).toEqual({ agent: child.agent, model: child.model })
+          expect(childRequests).toEqual([])
+          expect(call?.type === "tool" ? call.state.status : undefined).toBe("error")
+          expect(call?.type === "tool" && call.state.status === "error" ? call.state.error.message : "").toContain(
+            "not trusted",
+          )
+          expect(call?.type === "tool" && call.state.status === "error" ? call.state.metadata : "no error").toBeUndefined()
+        }),
+      CORE_STALL_LIMIT,
+    )
+})
+
 // sweep-m6-b-trust-2, notices of work that already ran (class 12): a background shell command started in a turn that
 // outlives the folder's trust still records its notice, because `Session.notice` asks no trust. The notice is the
 // outcome of work already done; it waits in the inbox, as the drain check starts nothing in a folder that is not

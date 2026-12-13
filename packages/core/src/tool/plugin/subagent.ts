@@ -22,16 +22,13 @@ import { WorkspaceTrust } from "../../workspace-trust.js"
 export const name = "Agent"
 
 /**
- * The tool error for a child session that core did not create under `parentID`: core refuses a child once the folder's
- * trust has ended, as a revoke mid-turn leaves it, and otherwise the parent is gone. The Agent and Workflow tools both
- * make children this way.
+ * The tool error for a child session that core refused to make, continue or prompt. Core refuses each of them once the
+ * folder's trust has ended, as a revoke mid-turn leaves it, and that error names the folder and how to trust it; any
+ * other refusal gets `fallback`, the call site's own message. The Agent and Workflow tools both answer this way.
  */
-export const childRefused = (parentID: SessionSchema.ID) => (error: unknown) =>
+export const refused = (fallback: string) => (error: unknown) =>
   new ToolFailure({
-    message:
-      error instanceof WorkspaceTrust.UntrustedError
-        ? untrustedMessage(error)
-        : `Parent session not found: ${parentID}`,
+    message: error instanceof WorkspaceTrust.UntrustedError ? untrustedMessage(error) : fallback,
     error,
   })
 
@@ -267,6 +264,12 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
+              // A child's folder is trusted before anything is asked, switched or reported for it, so a continuation after
+              // a revoke leaves the child's agent and model as they were (trust-first, class 12).
+              if (existing !== undefined)
+                yield* sessions
+                  .trusted(existing.id)
+                  .pipe(Effect.mapError(refused(`Subagent session not found: ${existing.id}`)))
               // A child still running, by its job or its execution, takes the prompt into the turn it is in, on its own
               // agent and model. Admission checks the agent the call names, so a call that names another agent is
               // refused before anything is checked, asked or queued: the prompt reaches only an agent admission checked.
@@ -320,7 +323,7 @@ export const Plugin = {
                     agent: Agent.ID.make(input.agent),
                     model: override ?? agent.model ?? (yield* inherited),
                   })
-                  .pipe(Effect.mapError(childRefused(context.sessionID))))
+                  .pipe(Effect.mapError(refused(`Parent session not found: ${context.sessionID}`))))
 
               // With background tasks off a background request runs in the foreground, and nothing moves it later.
               const tasks = Config.latest(yield* config.entries(), "background_tasks") !== false
@@ -336,11 +339,7 @@ export const Plugin = {
                   metadata: { origin: "agent" },
                   ...(background && existing === undefined ? { resume: false } : {}),
                 })
-                .pipe(
-                  Effect.mapError(
-                    (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
-                  ),
-                )
+                .pipe(Effect.mapError(refused(`Failed to prompt subagent: ${child.id}`)))
 
               const recovery = {
                 kind: "subagent" as const,
