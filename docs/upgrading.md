@@ -7710,6 +7710,46 @@ the whole document into a one-page cut. A compiled `orb` starts itself again for
 **What to do:** Nothing for an ordinary PDF. Ask for fewer pages when a range takes too long to cut, and repair a file
 that is refused as not well formed.
 
+### Grep lists matching files by default, and a slow search returns what it found
+
+A Grep call that names no `outputMode` now lists the files that match, newest first, where it returned the matching
+lines. `"content"` still returns the lines. `"count"` now counts the lines that match in each file, where it counted
+every match, so a line with a pattern on it twice counts once ("2 matching lines in 1 file"). `limit: 0` now returns
+every result from `offset` on (a content page still ends at its token budget and names the next offset), where 0 was
+refused. `context` now wins over `before` and `after`, where the one-sided values overrode it.
+
+Ripgrep now searches in parallel, and Grep sorts what it found itself, so pages stay in the same order: content and
+count by path, files by modification time, newest first, then by path, with a file whose time cannot be read last.
+Ripgrep's output is read up to 20 MB; a search cut there says its results are truncated. A ripgrep that cannot start
+its threads is run once more with one thread. Grep's deadline is 20 seconds, or 60 under WSL, where it was 30. A search
+that reaches it returns the results that had arrived, with a note that the search stopped and may be incomplete and
+`metadata.incomplete: true`; with nothing found by then, the call fails with the timeout message as before. Glob keeps
+its 30 seconds.
+
+A binary file that Grep finds a match in (a file named as `path`, or a file in a searched folder whose first NUL byte
+ripgrep meets only after a match) shows in content mode as one line, `<path>: binary file matches`, and none of its
+text, when ripgrep reaches the end of the file. A file that ripgrep was still reading when its output passed 20 MB
+shows the lines read before the cut, with a note that the file was cut and may be binary. Every line Grep shows, and
+every file name, has its control characters (but tabs), DEL, C1 controls and format characters, such as a
+right-to-left override, written out as text (`\x1b`, `\u{202e}`), whatever ripgrep took the file for. A file whose
+name holds a line break or a carriage return is one row in files and count mode, with the break written out (`\n`,
+`\x0d`), where those modes split the name into several rows that named files that are not there, and a Read deny is
+decided on the whole name. A search whose every result ripgrep wrote could not be read fails and says so, where it said
+"No matches found", and a page that left some out says how many.
+
+Glob reads ripgrep's file list the same way. A file whose name holds a line break or a carriage return is one row, where
+Glob split it into rows that named files that are not there, and a Read deny is decided on the whole name. Every name
+Glob lists has its control characters, DEL, C1 controls and format characters written out as text (`\n`, `\x0d`, `\x1b`,
+`\u{202e}`). Outside Windows, a `\` in a file's name is part of the name in Grep and Glob, where both read it as a
+folder separator. The @ file picker lists such a file as one entry too.
+
+**Affects:** models, scripts and plugins that call Grep without `outputMode` and read lines from the result, read the
+numbers of `"count"`, rely on Grep's 30 second deadline, read a binary file's lines through Grep, or expect a line's
+or a file name's control characters, in Grep or Glob, as they are in the file.
+
+**What to do:** Set `outputMode: "content"` where you need the lines. Read a binary file's content, or a line's
+exact bytes, another way.
+
 ### Turning web search off, or having no search provider, fails as "websearch.not-enabled"
 
 A `WebSearch` call that is refused before anything is sent now fails with the type `websearch.not-enabled` and a fixed

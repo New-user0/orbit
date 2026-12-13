@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { findHashImport, verifyArtifact } from "../script/verify-artifact"
 import { makePdf, pageWidth, widths } from "../../core/test/lib/pdf"
+import { removeTree } from "../../core/test/fixture/remove-tree"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 import { isolatedEnv } from "./fixture/environment"
@@ -32,7 +33,8 @@ const clean = [
 ]
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-verify-artifact-"))
-afterAll(() => fs.rm(root, { recursive: true, force: true }))
+// The binary this file builds and runs can hold its folder for a moment after it exits on Windows (EBUSY).
+afterAll(() => removeTree(root))
 const bundle = async (source: string, minify: boolean) => {
   const entry = path.join(root, `entry-${Bun.hash(source)}.ts`)
   await Bun.write(entry, source)
