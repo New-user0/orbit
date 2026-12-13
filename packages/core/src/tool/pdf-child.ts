@@ -28,11 +28,10 @@ export const answer = (
         const total = loaded.pages.length
         const count = Stream.make({ total })
         if (range === undefined || range.first > total) return count
-        const last = Math.min(range.last ?? total, total)
         return count.pipe(
           Stream.concat(
             Stream.fromEffect(
-              cut(loaded, range.first, last).pipe(
+              cut(loaded, range.first, range.last).pipe(
                 Effect.map((pdf) => ({ cut: Buffer.from(pdf).toString("base64") })),
                 Effect.catchTag("Pdf.Error", (error) => Effect.succeed({ refused: error.reason })),
               ),
@@ -125,12 +124,13 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
 type Inherited = Map<PDFName, PDFObject>
 
 /**
- * Copies pages `first` to `last` (1-based, inclusive, already within the document) of the walk into a new PDF. A page
- * is copied with what it inherits and without its /Parent, as the library copies one. Every object a copy refers to is
- * copied once, later, by the loop below rather than inside the copy that met it, so a long chain of references costs
- * no call stack, and no page that a copied object names is ever followed up its /Parent.
+ * Copies pages `first` (1-based, already within the document) to `last` (inclusive; to the walk's last page when it is
+ * left out or past the end) of the walk into a new PDF. A page is copied with what it inherits and without its /Parent,
+ * as the library copies one. Every object a copy refers to is copied once, later, by the loop below rather than inside
+ * the copy that met it, so a long chain of references costs no call stack, and no page that a copied object names is
+ * ever followed up its /Parent. A reference to an object the file does not hold is kept as it is: it reads as null.
  */
-const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, last: number) =>
+const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, last: number | undefined) =>
   Effect.tryPromise({
     try: async () => {
       // `load` imported the library already, so this import is the same module, at no cost.

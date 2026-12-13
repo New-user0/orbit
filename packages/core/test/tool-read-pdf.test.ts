@@ -11,7 +11,18 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Deferred, Effect, Fiber, FileSystem, Layer, Logger, PlatformError, Sink, Stream, type Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
-import { PDFArray, PDFContext, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFStream, PDFString } from "pdf-lib"
+import {
+  PDFArray,
+  PDFContext,
+  PDFDict,
+  PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFRef,
+  PDFStream,
+  PDFString,
+} from "pdf-lib"
 import { Config } from "@orbit/core/config"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { FileAccess } from "@orbit/core/file-access"
@@ -1311,9 +1322,10 @@ describe("Read parses a PDF in a child that exits after each read", () => {
 
   // Supporting, for the cut's copy: a page keeps what it inherits from the node above it; an annotation that names
   // another page of the range names that page's copy; a content stream keeps its bytes, and an object its dictionary
-  // names is copied with it; and a cut page brings no other page of the source along, as its /Parent would.
-  // Mutations: drop the inherited entries; leave the pages' own references unmapped; copy a stream without following
-  // its dictionary; keep a page's /Parent when it is copied.
+  // names is copied with it; a reference to an object the file does not hold is kept, not refused; and a cut page
+  // brings no other page of the source along, as its /Parent would. Mutations: drop the inherited entries; leave the
+  // pages' own references unmapped; copy a stream without following its dictionary; copy a missing object (the cut is
+  // refused); keep a page's /Parent when it is copied.
   test("a cut page keeps what it inherits, links to the cut's own pages, and leaves the rest of the source behind", async () => {
     // Random bytes, so that the object streams of the cut cannot compress them away.
     const heavy = Buffer.from(crypto.getRandomValues(new Uint8Array(100_000))).toString("hex")
@@ -1321,7 +1333,7 @@ describe("Read parses a PDF in a child that exits after each read", () => {
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 150 200] >>",
       "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] /Contents 7 0 R >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 200] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 200] /Missing 99 0 R >>",
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 130 200] /Heavy <${heavy}> >>`,
       "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Dest [4 0 R /Fit] >>",
       "<< /Length 9 /Extra 8 0 R >>\nstream\nBT ET q Q\nendstream",
@@ -1341,6 +1353,8 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     const contents = first.node.lookup(PDFName.of("Contents"), PDFStream)
     expect(Buffer.from(contents.getContents()).toString("latin1")).toBe("BT ET q Q")
     expect(contents.dict.lookup(PDFName.of("Extra"), PDFDict).get(PDFName.of("Marker"))).toEqual(PDFNumber.of(42))
+    expect(second.node.get(PDFName.of("Missing"))).toBeInstanceOf(PDFRef)
+    expect(second.node.lookup(PDFName.of("Missing"))).toBeUndefined()
   })
 
   // P12, row 15: the child starts from an absolute program, in the temporary folder, and is given bytes, never a path.
