@@ -1382,14 +1382,15 @@ describe("sweep-m6-b-grep", () => {
           Effect.gen(function* () {
             const handle = yield* host.spawner.spawn(command)
             if (!isRipgrep(command)) return handle
-            const lines = yield* handle.stdout.pipe(Stream.decodeText, Stream.splitLines, Stream.runCollect)
+            // Files mode writes each path and a NUL.
+            const records = (yield* handle.stdout.pipe(Stream.decodeText, Stream.runCollect)).join("").split("\0")
             const stdout = Stream.make(
               new TextEncoder().encode(
-                lines
-                  .filter((line) => line !== "")
+                records
+                  .filter((record) => record !== "")
                   .toSorted()
                   .toReversed()
-                  .map((line) => `${line}\n`)
+                  .map((record) => `${record}\0`)
                   .join(""),
               ),
             )
@@ -1908,6 +1909,87 @@ describe("sweep-m6-b-grep", () => {
           }),
         )
       }),
+    )
+
+  // Class 9, file names with a line break or a carriage return: files and count mode read ripgrep's `--null` records, so
+  // the folder `notes\nsrc` that holds `auth.ts` and the file `a\rb.txt` are one row each, written out, and never the
+  // made-up rows `notes`, `src/auth.ts` (a real file that does not match), `a` and `b.txt`. A Read deny of `notes*` is
+  // decided on the whole name, so that file is left out and `src/auth.ts` is not shown in its place. Files mode is the
+  // call that names no mode. On Linux and macOS ripgrep really runs on those files; Windows cannot hold the names, so
+  // the forced runner, on every platform, answers as ripgrep does: with `--null`, each path and a NUL (count: a path, a
+  // NUL, the count and a line break), and without it, a line for each. Mutations: drop `--null`; split on lines.
+  const brokenNames = ["a\rb.txt", path.join("notes\nsrc", "auth.ts")]
+  const nullOutput = environmentWith({
+    spawn: (command, host) => {
+      if (!isRipgrep(command) || command._tag !== "StandardCommand") return host.spawner.spawn(command)
+      const args = command.args
+      const nul = args.includes("--null")
+      const count = args.includes("--count")
+      const output = ["./a\rb.txt", "./notes\nsrc/auth.ts"]
+        .map((name) => (count ? (nul ? `${name}\u00001\n` : `${name}:1\n`) : nul ? `${name}\0` : `${name}\n`))
+        .join("")
+      return Effect.succeed(
+        fakeHandle({
+          stdout: Stream.make(new TextEncoder().encode(output)),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        }),
+      )
+    },
+  })
+  for (const row of [
+    ...(["files_with_matches", "count"] as const).flatMap((outputMode) =>
+      (process.platform === "win32" ? (["forced"] as const) : (["ripgrep", "forced"] as const)).flatMap((runner) =>
+        [false, true].map((denied) => ({ outputMode, runner, denied })),
+      ),
+    ),
+  ])
+    it.live(
+      `a file name with a line break or a carriage return is one row: ${row.outputMode}, ${row.runner}${row.denied ? ", Read deny" : ""}`,
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          if (row.runner === "ripgrep")
+            yield* write(tmp.path, {
+              "a\rb.txt": "needle\n",
+              "notes\nsrc/auth.ts": "needle\n",
+              "src/auth.ts": "haystack\n",
+            })
+          const kept = row.denied ? brokenNames.slice(0, 1) : brokenNames
+          const shown = kept.map(
+            (name) =>
+              `${path.join(tmp.path, name).replace("\r", "\\x0d").replace("\n", "\\n")}${row.outputMode === "count" ? ": 1" : ""}`,
+          )
+          yield* withTools(
+            tmp.path,
+            (registry) =>
+              Effect.gen(function* () {
+                const result = yield* executeTool(
+                  registry,
+                  call("Grep", { pattern: "needle", ...(row.outputMode === "count" ? { outputMode: "count" } : {}) }),
+                )
+                expect({ status: result.status, text: text(result) }).toMatchObject({ status: "completed" })
+                expect(
+                  row.outputMode === "count"
+                    ? (result.output as { counts: { path: string; count: number }[] }).counts
+                    : (result.output as { files: string[] }).files.toSorted(),
+                ).toEqual(row.outputMode === "count" ? kept.map((name) => ({ path: name, count: 1 })) : kept)
+                const lines = text(result).split("\n")
+                expect(lines.filter((line) => line.startsWith(tmp.path)).toSorted()).toEqual(shown)
+                expect(text(result)).not.toContain("\r")
+                expect(text(result)).not.toContain(`${path.join(tmp.path, "src", "auth.ts")}`)
+                if (row.denied) expect(text(result)).not.toContain("auth.ts")
+              }),
+            undefined,
+            true,
+            row.denied
+              ? [
+                  { action: "*", resource: "*", effect: "allow" },
+                  { action: "Read", resource: "notes*", effect: "deny" },
+                ]
+              : [],
+            row.runner === "forced" ? [nullOutput] : [],
+          )
+        }),
     )
 
   // T15, row 22 (row 27 of m6-ownership, class 8), forced: the rows a deadline keeps go through the Read-deny filter

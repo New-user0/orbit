@@ -7696,7 +7696,10 @@ ripgrep meets only after a match) shows in content mode as one line, `<path>: bi
 text, when ripgrep reaches the end of the file. A file that ripgrep was still reading when its output passed 20 MB
 shows the lines read before the cut, with a note that the file was cut and may be binary. Every line Grep shows, and
 every file name, has its control characters (but tabs), DEL, C1 controls and format characters, such as a
-right-to-left override, written out as text (`\x1b`, `\u{202e}`), whatever ripgrep took the file for. A search whose
+right-to-left override, written out as text (`\x1b`, `\u{202e}`), whatever ripgrep took the file for. A file whose
+name holds a line break or a carriage return is one row in files and count mode, with the break written out (`\n`,
+`\x0d`), where those modes split the name into several rows that named files that are not there, and a Read deny is
+decided on the whole name. A search whose
 every result ripgrep wrote could not be read fails and says so, where it said "No matches found", and a page that left
 some out says how many.
 

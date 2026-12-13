@@ -272,6 +272,29 @@ const normalizePath = (value: string) =>
     .replace(/^[\\/]+/u, "")
     .replaceAll("\\", "/")
 
+/**
+ * Splits ripgrep's text into records, each running to the last character of a match of `end` (a global pattern), that
+ * character left out. Text after the last match is not a whole record, so it is never passed on.
+ */
+const splitRecords =
+  (end: RegExp) =>
+  <E>(text: Stream.Stream<string, E>) =>
+    text.pipe(
+      Stream.mapAccum(
+        () => "",
+        (rest, chunk): readonly [string, ReadonlyArray<string>] => {
+          const buffer = rest + chunk
+          const records: string[] = []
+          let from = 0
+          for (const match of buffer.matchAll(end)) {
+            records.push(buffer.slice(from, match.index + match[0].length - 1))
+            from = match.index + match[0].length
+          }
+          return [buffer.slice(from), records]
+        },
+      ),
+    )
+
 const isInvalidPattern = (stderr: string) =>
   stderr.includes("regex parse error") || stderr.includes("error parsing regex")
 
@@ -354,8 +377,13 @@ const layer = Layer.effect(
       readonly args: string[]
       readonly limit?: number
       readonly signal?: AbortSignal
-      /** Turns ripgrep's lines into results. `capped` says, once the lines end, whether the bound cut them short. */
-      readonly parse: <E>(lines: Stream.Stream<string, E>, capped: () => boolean) => Stream.Stream<A, E | Error>
+      /**
+       * Where a record ends, in output written with `--null`: a record runs to the last character of a match, and that
+       * character is left out. With none, each line is a record.
+       */
+      readonly end?: RegExp
+      /** Turns ripgrep's records into results. `capped` says, once the records end, whether the bound cut them short. */
+      readonly parse: <E>(records: Stream.Stream<string, E>, capped: () => boolean) => Stream.Stream<A, E | Error>
       readonly pattern?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
       readonly onCapped?: () => Effect.Effect<void>
@@ -377,10 +405,10 @@ const layer = Layer.effect(
             let read = 0
             const items = input.parse(
               Stream.decodeText(handle.stdout).pipe(
-                Stream.splitLines,
-                Stream.filter((line) => line.length > 0),
-                // Whole lines only, so the last line read is never cut short.
-                Stream.takeWhile((line) => (read += Buffer.byteLength(line) + 1) <= MAX_OUTPUT_BYTES),
+                input.end ? splitRecords(input.end) : Stream.splitLines,
+                Stream.filter((record) => record.length > 0),
+                // Whole records only, so the last record read is never cut short.
+                Stream.takeWhile((record) => (read += Buffer.byteLength(record) + 1) <= MAX_OUTPUT_BYTES),
               ),
               () => read > MAX_OUTPUT_BYTES,
             ).pipe(
@@ -537,28 +565,33 @@ const layer = Layer.effect(
           ),
         )
       },
+      // A clone names its files as it likes, a line break or a carriage return included, so these two modes read the
+      // records ripgrep writes with `--null`, never lines: each file is one row, never several made-up ones (class 9).
       files: (input) =>
         run<RelativePath>({
           ...input,
-          args: [...searchArgs(input), "--files-with-matches", "--", input.pattern, input.file ?? "."],
-          parse: (lines) => lines.pipe(Stream.map((line) => RelativePath.make(normalizePath(line)))),
+          args: [...searchArgs(input), "--files-with-matches", "--null", "--", input.pattern, input.file ?? "."],
+          // A path and a NUL.
+          end: /\0/g,
+          parse: (records) => records.pipe(Stream.map((record) => RelativePath.make(normalizePath(record)))),
           onItem: input.onRow,
         }),
       count: (input) =>
         run<FileCount>({
           ...input,
           // `--count` counts matching lines, not every match on them.
-          args: [...searchArgs(input), "--count", "--with-filename", "--", input.pattern, input.file ?? "."],
-          // Paths may contain colons; the count is always after the last one.
-          parse: (lines) =>
-            lines.pipe(
-              Stream.map((line) => {
-                const split = line.lastIndexOf(":")
-                const count = Number(line.slice(split + 1))
-                if (split < 0 || !Number.isInteger(count)) return undefined
-                return { path: RelativePath.make(normalizePath(line.slice(0, split))), count }
+          args: [...searchArgs(input), "--count", "--with-filename", "--null", "--", input.pattern, input.file ?? "."],
+          // A path, a NUL, the count and a line break, so a record ends with a NUL and the count.
+          end: /\0\d+\n/g,
+          parse: (records) =>
+            records.pipe(
+              Stream.map((record) => {
+                const split = record.lastIndexOf("\0")
+                return {
+                  path: RelativePath.make(normalizePath(record.slice(0, split))),
+                  count: Number(record.slice(split + 1)),
+                }
               }),
-              Stream.filter((row) => row !== undefined),
             ),
           onItem: input.onRow,
         }),
