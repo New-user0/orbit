@@ -7,17 +7,25 @@ import { rawPdf } from "../lib/pdf"
 
 // A process of its own for tool-read-pdf.test.ts, so that its peak memory is one load's and nothing else's. Arguments:
 // "load" (the PDF child's load, the page count's parse and walks) or "parse" (the library's parse alone, the control),
-// then how many numbers the one wide array holds. It builds a one-page PDF whose page names that array and a number
-// written as an object of its own, collects garbage, loads it once and prints one line of JSON: the peak RSS in MiB
-// before and after the load, and its outcome.
+// then the shape of the one-page PDF, then a count. "array": the page names an array of that many numbers and a number
+// written as an object of its own. "numbers": the root's /Kids lists the page and then that many numbers. "repeats": the
+// root's /Kids lists the page that many times. It builds the PDF, collects garbage, parses or loads it once and prints
+// one line of JSON: the peak RSS in MiB before and after, and the outcome.
 ProgramLookup.install()
 
-const [mode, count] = process.argv.slice(2)
+const [mode, shape, count] = process.argv.slice(2)
+const page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Wide 4 0 R /Number 5 0 R >>"
+const kids = {
+  array: "3 0 R",
+  numbers: `3 0 R ${"0 ".repeat(Number(count))}`,
+  repeats: "3 0 R ".repeat(Number(count)),
+}[shape]
+if (kids === undefined) throw new Error(`unknown shape ${shape}`)
 const bytes = rawPdf([
   "<< /Type /Catalog /Pages 2 0 R >>",
-  "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-  "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Wide 4 0 R /Number 5 0 R >>",
-  `[${"0 ".repeat(Number(count))}]`,
+  `<< /Type /Pages /Kids [${kids}] /Count 1 >>`,
+  page,
+  shape === "array" ? `[${"0 ".repeat(Number(count))}]` : "[]",
   "42",
 ])
 // On Linux the peak that getrusage reports starts at the spawning process's own peak, because Bun spawns with a
@@ -31,6 +39,7 @@ const peak = () =>
   )
 Bun.gc(true)
 const before = peak()
+// The control parses only: the library's own page walk would visit the page once per listing.
 const outcome =
   mode === "load"
     ? await Effect.runPromise(
@@ -39,7 +48,9 @@ const outcome =
           Effect.catchTag("Pdf.Error", (error) => Effect.succeed(`refused:${error.reason}`)),
         ),
       )
-    : await PDFDocument.load(bytes, { ignoreEncryption: false, updateMetadata: false, throwOnInvalidObject: true }).then(
-        (document) => `pages:${document.getPageCount()}`,
-      )
+    : await PDFDocument.load(bytes, {
+        ignoreEncryption: false,
+        updateMetadata: false,
+        throwOnInvalidObject: true,
+      }).then(() => "parsed")
 console.log(JSON.stringify({ before, after: peak(), outcome }))

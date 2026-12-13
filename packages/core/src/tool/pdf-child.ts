@@ -2,7 +2,7 @@ export * as PdfChild from "./pdf-child.js"
 
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { Effect, Option, Schema, Stream } from "effect"
-import type { PDFArray, PDFDict, PDFName, PDFObject, PDFPageLeaf, PDFRef, PDFStream } from "pdf-lib"
+import type { PDFArray, PDFDict, PDFName, PDFObject, PDFPageLeaf, PDFPageTree, PDFRef, PDFStream } from "pdf-lib"
 import { Pdf } from "./pdf.js"
 
 // The PDF child that Pdf.read starts once per read. It takes a header line ({ first?, last? }) and the PDF's bytes on
@@ -74,68 +74,93 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
       }),
   })
   // The count and the cut share these walks: what they accept is what a range can cut, and what they refuse is refused
-  // whole. Both keep a stack of their own, so nothing a file nests costs call stack, and both stop at MAX_NESTING.
+  // whole. Both keep a stack of their own, so nothing a file nests costs call stack, and both stop at MAX_NESTING. A
+  // frame on either stack is a value and the index of the next child to read, and each step reads one child: no walk
+  // puts every child of a value on its stack before it looks at the first, so a wide array costs it one frame.
   const pages = yield* Effect.try({
     try: () => {
-      const { PDFName, PDFPageTree, PDFPageLeaf, PDFDict, PDFArray, PDFStream } = library
+      const { PDFName, PDFPageTree, PDFPageLeaf, PDFDict, PDFArray, PDFStream, PDFRef } = library
       // First every object the file holds, a stream's dictionary included, down through the arrays and dictionaries
       // written in place in it. A page can name any object, and the cut copies what it names, so the depth of each
-      // object counts, not only of those a page reaches. Only a value that holds others goes on the stack: a wide
-      // array of numbers would otherwise put one entry per number on it at once.
-      const holds = (value: PDFObject): value is PDFDict | PDFArray | PDFStream =>
-        value instanceof PDFDict || value instanceof PDFArray || value instanceof PDFStream
-      const values = document.context
-        .enumerateIndirectObjects()
-        .flatMap(([, value]) => (holds(value) ? [{ value, depth: 1 }] : []))
-      for (let item = values.pop(); item !== undefined; item = values.pop()) {
-        if (item.depth > MAX_NESTING) throw new globalThis.Error("object nested too deep")
-        const value = item.value instanceof PDFStream ? item.value.dict : item.value
-        const depth = item.depth + 1
-        ;(value instanceof PDFDict ? value.values() : value.asArray()).forEach((child) => {
-          if (holds(child)) values.push({ value: child, depth })
-        })
+      // object counts, not only of those a page reaches. The library gives a dictionary's values only as one array, so
+      // a dictionary's frame reads that array, and an array's frame reads the array itself.
+      const values: {
+        readonly child: (index: number) => PDFObject
+        readonly size: number
+        next: number
+        depth: number
+      }[] = []
+      const open = (value: PDFObject, depth: number) => {
+        const holder = value instanceof PDFStream ? value.dict : value
+        if (!(holder instanceof PDFDict || holder instanceof PDFArray)) return
+        if (depth > MAX_NESTING) throw new globalThis.Error("object nested too deep")
+        if (holder instanceof PDFArray)
+          return values.push({ child: (index) => holder.get(index), size: holder.size(), next: 0, depth })
+        const children = holder.values()
+        return values.push({ child: (index) => children[index], size: children.length, next: 0, depth })
       }
+      document.context.enumerateIndirectObjects().forEach(([, object]) => {
+        open(object, 1)
+        for (let frame = values.at(-1); frame !== undefined; frame = values.at(-1)) {
+          if (frame.next === frame.size) {
+            values.pop()
+            continue
+          }
+          open(frame.child(frame.next++), frame.depth + 1)
+        }
+      })
       // Then the page tree, down from the root through /Kids: the pages it finds are the pages counted, and the only
-      // ones `cut` copies. Each node may be reached once: the library's own walk visits a node once per time it is
-      // listed, so a few KB of nodes that each list the same child twice would make it visit 2^depth leaves.
+      // ones `cut` copies. Each node is entered once. A /Kids entry that names a node already reached, or that is no
+      // dictionary (a number, a reference to an object the file does not hold), is passed over where it is read and
+      // costs the walk nothing. The library's own walk visits a node once per time it is listed, so a few KB of nodes
+      // that each list the same child twice would make it visit 2^depth leaves.
       const inheritable = PDFPageLeaf.InheritableEntries.map((key) => PDFName.of(key))
-      const visited = new Set<unknown>()
-      const found: { entry: unknown; node: PDFPageLeaf; inherited: Inherited }[] = []
-      const pending: { entry: unknown; parent: unknown; depth: number; inherited: Inherited }[] = [
-        { entry: document.catalog.get(PDFName.of("Pages")), parent: undefined, depth: 0, inherited: new Map() },
-      ]
-      for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
-        if (visited.has(item.entry)) throw new globalThis.Error("page tree node reached twice")
-        visited.add(item.entry)
-        if (item.depth > MAX_NESTING) throw new globalThis.Error("page tree too deep")
-        const node = document.context.lookup(item.entry as never)
-        if (item.depth === 0 && !(node instanceof PDFPageTree)) throw new globalThis.Error("root is not a page tree")
-        if (!(node instanceof PDFDict)) throw new globalThis.Error("page tree entry is not a dictionary")
-        // Each node and page names as its /Parent the node that lists it, and the root names none. A chain that loops,
-        // passes through a plain dictionary or a node outside the tree, or is missing, is refused, so the tree read
-        // here is also the one a reader that follows /Parent up from a page finds.
-        const parent = node.get(PDFName.of("Parent"))
-        const listed = item.depth === 0 ? parent === undefined : document.context.lookup(parent) === item.parent
+      // Kept by entry: the library gives each object one reference, so an entry names one node, and a reference already
+      // reached is passed over before it is looked up.
+      const visited = new Set<PDFObject>()
+      const found: { entry: PDFObject; node: PDFPageLeaf; inherited: Inherited }[] = []
+      const frames: { node: PDFPageTree; kids: PDFArray; next: number; depth: number; inherited: Inherited }[] = []
+      const enter = (node: PDFPageTree, depth: number, above: Inherited) => {
+        const inherited = new Map(above)
+        inheritable.forEach((key) => {
+          const value = node.get(key)
+          if (value !== undefined) inherited.set(key, value)
+        })
+        frames.push({ node, kids: node.Kids(), next: 0, depth, inherited })
+      }
+      // Each node and page names as its /Parent the node that lists it, and the root names none.
+      const rootEntry = document.catalog.get(PDFName.of("Pages"))
+      const root = document.context.lookup(rootEntry)
+      if (!(root instanceof PDFPageTree) || rootEntry === undefined)
+        throw new globalThis.Error("root is not a page tree")
+      if (root.has(PDFName.of("Parent"))) throw new globalThis.Error("root names a parent")
+      visited.add(rootEntry)
+      enter(root, 0, new Map())
+      for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
+        if (frame.next === frame.kids.size()) {
+          frames.pop()
+          continue
+        }
+        const entry = frame.kids.get(frame.next++)
+        if (visited.has(entry)) continue
+        // Only a reference is looked up: the library's lookup builds an array on every call, which for each of
+        // millions of numbers in /Kids came to more memory than the parse of the file.
+        const node = entry instanceof PDFRef ? document.context.lookup(entry) : entry
+        if (!(node instanceof PDFDict)) continue
+        visited.add(entry)
+        if (frame.depth + 1 > MAX_NESTING) throw new globalThis.Error("page tree too deep")
+        // A chain that loops, passes through a plain dictionary or a node outside the tree, or is missing, is refused,
+        // so the tree read here is also the one a reader that follows /Parent up from a page finds.
+        const listed = document.context.lookup(node.get(PDFName.of("Parent"))) === frame.node
         if ((node instanceof PDFPageTree || node instanceof PDFPageLeaf) && !listed)
           throw new globalThis.Error("page tree parent is not the node that lists it")
         if (node instanceof PDFPageTree) {
-          const inherited = new Map(item.inherited)
-          inheritable.forEach((key) => {
-            const value = node.get(key)
-            if (value !== undefined) inherited.set(key, value)
-          })
-          const depth = item.depth + 1
-          // Pushed last kid first, so that the stack gives the kids back in their order.
-          node
-            .Kids()
-            .asArray()
-            .toReversed()
-            .forEach((kid) => pending.push({ entry: kid, parent: node, depth, inherited }))
+          enter(node, frame.depth + 1, frame.inherited)
           continue
         }
         // The library counts no page under a node it does not know as a page tree, and a viewer counts them all.
         if (node.has(PDFName.of("Kids"))) throw new globalThis.Error("page tree node without its type")
-        if (node instanceof PDFPageLeaf) found.push({ entry: item.entry, node, inherited: item.inherited })
+        if (node instanceof PDFPageLeaf) found.push({ entry, node, inherited: frame.inherited })
       }
       return found
     },
@@ -150,8 +175,9 @@ type Inherited = Map<PDFName, PDFObject>
 /**
  * Copies pages `first` (1-based, already within the document) to `last` (inclusive; to the walk's last page when it is
  * left out or past the end) of the walk into a new PDF. A page is copied with what it inherits. Every object a copy
- * refers to is copied once, and every array and dictionary written in place is filled, later, by the loop below rather
- * than inside the copy that met it, so a long chain of references or deep nesting costs no call stack. A reference to
+ * refers to is copied once, and every array and dictionary written in place is filled, later, one value at a time, by
+ * the loop below rather than inside the copy that met it, so a long chain of references or deep nesting costs no call
+ * stack. A reference to
  * one of the range's pages names its copy, and every other page or page-tree node the copy meets, named by a reference
  * or written in place (the page's own /Parent, a link, an annotation's page, a form's private entry), is written as
  * null: the cut holds the range's pages and nothing of any other. A reference to an object the file does not hold is
@@ -167,8 +193,22 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
       const target = await PDFDocument.create({ updateMetadata: false })
       const copies = new Map<PDFRef, PDFRef>()
       // The work left: a source object to copy into its reference in the cut, or a copied array or dictionary whose
-      // values are still the source's.
-      const pending: (PDFRef | PDFDict | PDFArray)[] = []
+      // values from `next` on are still the source's, filled one value at a time.
+      const pending: (PDFRef | { readonly fill: (index: number) => void; readonly size: number; next: number })[] = []
+      const fill = (value: PDFDict | PDFArray) => {
+        if (value instanceof PDFArray)
+          return pending.push({
+            fill: (index) => value.set(index, copy(value.get(index))),
+            size: value.size(),
+            next: 0,
+          })
+        const entries = value.entries()
+        return pending.push({
+          fill: (index) => value.set(entries[index][0], copy(entries[index][1])),
+          size: entries.length,
+          next: 0,
+        })
+      }
       const isPage = (value: PDFObject | undefined) => value instanceof PDFPageLeaf || value instanceof PDFPageTree
       // The value the cut holds in place of `value`. An array or dictionary is copied one level here and its values
       // later, as a reference's object is, so neither nesting nor a chain of references costs any call stack.
@@ -185,12 +225,12 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
         if (isPage(value)) return PDFNull
         if (value instanceof PDFStream) {
           const stream = value.clone(target.context)
-          pending.push(stream.dict)
+          fill(stream.dict)
           return stream
         }
         if (value instanceof PDFDict || value instanceof PDFArray) {
           const shallow = value.clone(target.context)
-          pending.push(shallow)
+          fill(shallow)
           return shallow
         }
         return value.clone()
@@ -209,23 +249,22 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
           page.inherited.forEach((value, key) => {
             if (!node.has(key)) node.set(key, value)
           })
-          pending.push(node)
+          fill(node)
           target.context.assign(ref, node)
           return PDFPage.of(node, ref, target)
         })
-      for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+      for (let item = pending.at(-1); item !== undefined; item = pending.at(-1)) {
         if (item instanceof PDFRef) {
+          pending.pop()
           const object = loaded.document.context.lookup(item)
           if (object !== undefined) target.context.assign(copies.get(item)!, copy(object))
           continue
         }
-        if (item instanceof PDFArray) {
-          const array = item
-          array.asArray().forEach((value, index) => array.set(index, copy(value)))
+        if (item.next === item.size) {
+          pending.pop()
           continue
         }
-        const dict = item
-        dict.entries().forEach(([key, value]) => dict.set(key, copy(value)))
+        item.fill(item.next++)
       }
       pages.forEach((page) => target.addPage(page))
       return await target.save()

@@ -7691,8 +7691,12 @@ The page count and the page range now come from one walk of the page tree, down 
 page that was counted. The walk refuses, as not a well-formed PDF, a tree it cannot read the same way from both ends:
 a root that is not a page-tree node, or that names a parent of its own; a node or a page whose `/Parent` is not the node
 that lists it (one that is missing, names a missing object, a plain dictionary, itself, or a node outside the tree); a
-node that is listed twice; a node that lists pages without being marked as a page tree (its pages used to be counted as
-none); and a tree more than 1,000 levels deep. A file that holds an array or a dictionary nested in place more than
+node that lists pages without being marked as a page tree (its pages used to be counted as none); and a tree more than
+1,000 levels deep. An entry of `/Kids` that names a page or node the walk has already reached, names an object the file
+does not hold, or is not a dictionary at all (a number, a name) is passed over, and the pages beside it are counted
+and cut; before, a page or node listed twice, and such an entry, made the whole file refused. The walk reads one entry
+of `/Kids` at a time, so a `/Kids` that lists millions of numbers, or the same page millions of times, costs the reader
+about what parsing the file costs. A file that holds an array or a dictionary nested in place more than
 1,000 levels deep, in any object, whether a page names it or not, is refused the same way, whole and for every range.
 Before, some of these were counted and the range then failed: a page whose parent chain climbed through 100,000 nodes
 outside the tree, and a page that held arrays nested 12,000 deep, were counted and could not be cut. A page that the

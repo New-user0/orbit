@@ -375,7 +375,7 @@ describe("the PDF child's cut", () => {
   )
 })
 
-describe("a PDF is refused when a few bytes would make the parser stall", () => {
+describe("a PDF whose few bytes would make the parser stall is read once per node, or refused", () => {
   const probe = fixtureFile("pdf-count.ts")
   const run = async (bytes: Uint8Array, ...range: number[]) => {
     const file = path.join(os.tmpdir(), `orbit-pdf-probe-${crypto.randomUUID()}.pdf`)
@@ -389,12 +389,15 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
     return { code, result: code === 0 ? JSON.parse(stdout.trim().split("\n").at(-1) ?? "null") : undefined }
   }
 
+  // Coordinator addendum (13 Dec, after review round 6): a /Kids entry that names a node already reached is passed over
+  // where it is read. The tree lists each level's next node twice, 40 levels down to one page: a walk per listing
+  // would visit 2^40 leaves, and this one reads the second listing of each node and goes on.
   test("a page tree that lists a child twice at every level, read whole and by range", async () => {
     const shared = pageTreePdf(40, true)
     expect(shared.length).toBeLessThan(10_000)
 
-    expect(await run(shared)).toEqual({ code: 0, result: { refused: "corrupt" } })
-    expect(await run(shared, 1, 2)).toEqual({ code: 0, result: { refused: "corrupt" } })
+    expect(await run(shared)).toEqual({ code: 0, result: { total: 1 } })
+    expect(await run(shared, 1, 2)).toEqual({ code: 0, result: { total: 1, cut: 1 } })
   }, CORE_STALL_LIMIT)
 
   test("a page tree that lists itself as a child", async () => {
@@ -402,7 +405,7 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [2 0 R] /Count 1 >>",
     ])
-    expect(await run(loop)).toEqual({ code: 0, result: { refused: "corrupt" } })
+    expect(await run(loop)).toEqual({ code: 0, result: { total: 0 } })
   })
 
   test("control: a deep tree that lists every node once is read, whole and by range", async () => {
@@ -412,14 +415,33 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
     expect(await run(nested, 2, 4)).toEqual({ code: 0, result: { total: 40, cut: 3 } })
   }, CORE_STALL_LIMIT)
 
-  test("a page tree entry that is missing or not a dictionary", async () => {
-    for (const kids of ["[9 0 R]", "[42]", "[]"]) {
-      const bad = rawPdf(["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Kids ${kids} /Count 1 >>`])
-      const { result } = await run(bad)
-      // An empty tree is a PDF with no pages; the others are damaged.
-      expect(result).toEqual(kids === "[]" ? { total: 0 } : { refused: "corrupt" })
+  // Coordinator addendum (13 Dec, after review round 6), class 7: one bad /Kids entry costs only itself. An entry that
+  // names an object the file does not hold, one that is no dictionary, and one that names a node already reached (the
+  // page again, or the root) is passed over where it is read; the page beside it is counted and cut, whole and by range.
+  // Mutation: refuse such an entry (each row but the empty tree is refused).
+  test("a page tree entry that is missing, not a dictionary or reached before is passed over", async () => {
+    const page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>"
+    const rows = [
+      { kids: "[]", total: 0 },
+      { kids: "[9 0 R]", total: 0 },
+      { kids: "[42]", total: 0 },
+      { kids: "[2 0 R]", total: 0 },
+      { kids: "[3 0 R 9 0 R]", total: 1 },
+      { kids: "[42 3 0 R (text) [3 0 R] /Name]", total: 1 },
+      { kids: "[3 0 R 3 0 R]", total: 1 },
+      { kids: "[3 0 R 2 0 R]", total: 1 },
+    ]
+    for (const row of rows) {
+      const bytes = rawPdf(["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Kids ${row.kids} /Count 1 >>`, page])
+      expect({ kids: row.kids, ...(await run(bytes)) }).toEqual({ kids: row.kids, code: 0, result: { total: row.total } })
+      if (row.total === 0) continue
+      expect({ kids: row.kids, ...(await run(bytes, 1, 1)) }).toEqual({
+        kids: row.kids,
+        code: 0,
+        result: { total: 1, cut: 1 },
+      })
     }
-  })
+  }, CORE_STALL_LIMIT)
 
   test("a root that is not a page tree is refused instead of counted as one page", async () => {
     const page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>"
@@ -1808,16 +1830,19 @@ describe("a hostile PDF costs the reading process no memory", () => {
   }, CORE_STALL_LIMIT)
 })
 
-// Review round 5: the count's nesting walk puts only arrays, dictionaries and streams on its stack, so a page that names
-// an array of 4,000,000 numbers costs the PDF child's load little more peak memory than the library's parse of it, each
-// in a process of its own. Measured on Windows (Bun 1.4.5): the parse alone raises the peak by about 220 MiB, the load
-// by about 250 MiB, and by about 450 MiB when every number went on the stack. The file also names a number written as
-// an object of its own, which the walk skips as it does one in place. Mutation: push every child and skip a scalar when
-// it is popped (the load's growth passes 1.5 times the parse's); start the stack with every object of the file (the
-// load is refused).
-describe("the count's nesting walk keeps a wide array off its stack", () => {
-  const run = async (mode: "load" | "parse") => {
-    const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), mode, "4000000"], {
+// Review rounds 5 and 6, and the coordinator addendum (13 Dec, after review round 6): every walk keeps frames of a value
+// and the index of its next child and reads one child at a time, so the PDF child's load costs little more peak memory
+// than the library's parse of the same file, each in a process of its own. The files: a page that names an array of
+// 4,000,000 numbers (and a number written as an object of its own, which the walk skips as it does one in place); a
+// root whose /Kids lists the page and then 15,000,000 numbers (30 MB, under the 32 MiB source cap); and a root whose
+// /Kids lists the page 5,000,000 times. Each is counted as its one page. Growth of the peak in MiB measured on Windows
+// (Bun 1.4.5), parse and load: array 225 and 224, numbers 722 and 726 to 746, repeats 192 and 191. Mutations, load
+// against parse: push every kid of a node before reading the first (numbers 1,330 against 722, repeats 409 against
+// 191); look up every /Kids entry, where the library builds an array per lookup (numbers 1,584 against 726); copy every
+// child of an array into its frame (array 384 against 223, and the other two fail as well).
+describe("the count's walks read one child at a time, so a wide array or /Kids costs about the parse alone", () => {
+  const run = async (mode: "load" | "parse", shape: string, count: number) => {
+    const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), mode, shape, String(count)], {
       deadline: CORE_STALL_LIMIT - 10_000,
     })
     expect({ code: result.exitCode, stderr: result.exitCode === 0 ? "" : result.stderr.toString() }).toEqual({
@@ -1832,16 +1857,21 @@ describe("the count's nesting walk keeps a wide array off its stack", () => {
     return { growth: peak.after - peak.before, outcome: peak.outcome }
   }
 
-  test("the load's peak memory grows less than 1.5 times the parse's", async () => {
-    const parse = await run("parse")
-    const load = await run("load")
-    expect({ parse: parse.outcome, load: load.outcome }).toEqual({ parse: "pages:1", load: "pages:1" })
-    // The control's growth shows that the peak was measured: the parse alone raises it by about 220 MiB.
+  test.each([
+    { shape: "array", count: 4_000_000 },
+    { shape: "numbers", count: 15_000_000 },
+    { shape: "repeats", count: 5_000_000 },
+  ])("$shape: the load counts the one page, and its peak grows less than 1.2 times the parse's", async (row) => {
+    const parse = await run("parse", row.shape, row.count)
+    const load = await run("load", row.shape, row.count)
+    expect({ parse: parse.outcome, load: load.outcome }).toEqual({ parse: "parsed", load: "pages:1" })
+    // The control's growth shows that the peak was measured: the parse alone raises it by 190 MiB or more.
     expect({
+      ...row,
       parse: parse.growth,
       load: load.growth,
       measured: parse.growth > 100,
-      under: load.growth < parse.growth * 1.5,
+      under: load.growth < parse.growth * 1.2,
     }).toMatchObject({ measured: true, under: true })
   }, CORE_STALL_LIMIT)
 })

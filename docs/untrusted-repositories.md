@@ -4880,8 +4880,12 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   the host's own spawner, never the spawner of a Location placed on a workspace, and a host that can start no process
   refuses the read as one whose reader could not be started. The count and the cut share one walk of the page tree,
   down from the root through `/Kids` on a stack of its own and at most 1,000 levels deep: a root that is not a page-tree
-  node or names a parent, a node reached twice, a node with kids but no `/Type /Pages`, and a node or page whose
-  `/Parent` is not the node that lists it are refused as corrupt. The same limit, `MAX_NESTING`, holds for arrays and
+  node or names a parent, a node with kids but no `/Type /Pages`, and a node or page whose `/Parent` is not the node
+  that lists it are refused as corrupt. A `/Kids` entry that names a node already reached, names a missing object or is
+  no dictionary is passed over where it is read (class 7: one bad entry costs only itself). Every walk keeps frames of
+  a value and the index of its next child, and reads one child at a time, so a `/Kids` or an array of millions of
+  entries costs the child about what the parse costs (measured in `tool-read-pdf.test.ts`). The same limit,
+  `MAX_NESTING`, holds for arrays and
   dictionaries nested in place: a file with one deeper in any object is refused as corrupt by the count, so for every
   range too, because the library's parse and its save of a cut go down nested values on the call stack (measured on
   Windows, the smallest stack: they fail past about 13,000 levels). The cut copies the pages of the range that walk
