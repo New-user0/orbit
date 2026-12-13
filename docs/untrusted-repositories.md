@@ -4405,7 +4405,8 @@ already guarded elsewhere.
   trusted and revoked), `packages/core/test/session-runner.test.ts` 'a subagent started after a revoke gets a typed
   tool error' and 'a workflow agent started after a revoke ...', `packages/sdk/test/host-session-trust.test.ts`,
   `packages/core/test/plugin/host-session-trust.test.ts` and `packages/server/test/trust-first.test.ts` 'a prompt is
-  decided by the folder's trust when the gate reads it ...'.
+  decided by the folder's trust when the gate reads it ...' and, for the mapping on each route, 'every session route
+  answers the core gate's refusal as the folder's 403 ...'.
 - `--trust` forces a private server and trusts for its lifetime without storing the grant (it rejects `--server`).
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and

@@ -1062,6 +1062,9 @@ it.live("a session's own folder decides its work, though the request names a tru
 const heldGate = () => {
   const hold = {
     armed: false,
+    // Gate reads let through before the one held: a create's or an import's route asks `SessionTrust.requireAt` itself
+    // before core does.
+    skip: 0,
     reached: Deferred.makeUnsafe<void>(),
     release: Deferred.makeUnsafe<void>(),
   }
@@ -1086,7 +1089,7 @@ const heldGate = () => {
           ...inner,
           status: (root) =>
             Effect.gen(function* () {
-              if (hold.armed && (yield* inGate)) {
+              if (hold.armed && (yield* inGate) && hold.skip-- === 0) {
                 hold.armed = false
                 yield* Deferred.succeed(hold.reached, undefined)
                 yield* Deferred.await(hold.release)
@@ -1144,6 +1147,101 @@ for (const order of ["revoke while the gate's read is held", "release before the
           readonly data: readonly unknown[]
         }
         expect(inbox.data).toHaveLength(1)
+      })
+    }),
+  )
+
+// sweep-m6-b-trust-2 §2.3, forced, one row per route that maps the core refusal (class 12, class 13): each route asks
+// for its own Location first (the session's, or for a create or an import the folder named), so the core gate's
+// refusal reaches a route only when the folder's trust ends after that check. The held read is core's: the revoke lands
+// while it is held, and the route answers the typed 403 that names the folder, never a 500. The control releases the
+// read before the revoke, and no route answers the trust refusal. Mutation: drop any route's
+// `catchTag("WorkspaceTrust.UntrustedError", refusedFolder)`, and its row answers 500.
+for (const order of ["revoke while the gate's read is held", "release before the revoke (control)"] as const)
+  it.live(`every session route answers the core gate's refusal as the folder's 403: ${order}`, () =>
+    Effect.gen(function* () {
+      const folders = yield* layout
+      const gate = heldGate()
+      const handler = yield* ServerFetch.make(
+        {
+          app: { version: "test-version" },
+          database: { path: ":memory:" },
+          config: { directory: folders.config },
+          managed: { directory: path.join(folders.config, "managed-missing") },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+          trust: { implicit: false },
+        },
+        { overrides: [WorkspaceTrust.node.replace(gate.node)] },
+      )
+      const server: Server = { base: "http://orbit.local", headers: {}, fetch: handler }
+      const repo = { directory: folders.repo }
+      // Each row: the request for a fresh session `id`, and how many gate reads its route makes before core's.
+      const rows: readonly (readonly [string, number, (id: string) => Promise<readonly [string, string, unknown?]>])[] =
+        [
+          ["create", 1, async () => ["POST", "/api/session", { location: repo }]],
+          ["create a child", 1, async (id) => ["POST", "/api/session", { parentID: id }]],
+          [
+            "import",
+            1,
+            async (id) => {
+              const exported = await request(server, "GET", `/api/experimental/session/${id}/export`)
+              return ["POST", "/api/experimental/session/import", { ...(exported.body?.data ?? {}), location: repo }]
+            },
+          ],
+          ["fork", 0, async (id) => ["POST", `/api/session/${id}/fork`, {}]],
+          ["prompt", 0, async (id) => ["POST", `/api/session/${id}/prompt`, { text: "hi", resume: false }]],
+          ["command", 0, async (id) => ["POST", `/api/session/${id}/command`, { name: "clone-command", text: "" }]],
+          [
+            "skill",
+            0,
+            async (id) => ["POST", `/api/experimental/session/${id}/skill`, { id: "clone-skill", resume: false }],
+          ],
+          ["synthetic", 0, async (id) => ["POST", `/api/session/${id}/synthetic`, { text: "hi", resume: false }]],
+          ["shell", 0, async (id) => ["POST", `/api/session/${id}/shell`, { command: "echo hi" }]],
+          ["compact", 0, async (id) => ["POST", `/api/session/${id}/compact`, {}]],
+          ["generate", 0, async (id) => ["POST", `/api/session/${id}/generate`, { prompt: "hi" }]],
+          ["recap", 0, async (id) => ["POST", `/api/session/${id}/recap`, {}]],
+          [
+            "assist label",
+            0,
+            async (id) => ["POST", `/api/session/${id}/assist/label`, { messageID: "msg_label", toolCallIDs: ["call"] }],
+          ],
+          ["assist suggestion", 0, async (id) => ["POST", `/api/session/${id}/assist/suggestion`]],
+          ["instructions", 0, async (id) => ["GET", `/api/experimental/session/${id}/instructions`]],
+          ["context usage", 0, async (id) => ["GET", `/api/session/${id}/context/usage`]],
+        ]
+      yield* Effect.promise(async () => {
+        const answers: Record<string, unknown> = {}
+        for (const [name, skip, build] of rows) {
+          expect((await grant(server, folders.repo)).status).toBe(200)
+          const id = (await createSession(server, folders.repo)).body?.data?.id ?? ""
+          const [method, route, body] = await build(id)
+          gate.hold.reached = Deferred.makeUnsafe<void>()
+          gate.hold.release = Deferred.makeUnsafe<void>()
+          gate.hold.skip = skip
+          gate.hold.armed = true
+          const reached = Effect.runPromise(Deferred.await(gate.hold.reached)).then(() => "the gate's read" as const)
+          const answer = request(server, method, route, { directory: folders.repo, body })
+          // The gate's read is held now; an answer first means the route was decided without core's read.
+          expect({ name, first: await Promise.race([reached, answer.then(() => "an answer" as const)]) }).toEqual({
+            name,
+            first: "the gate's read",
+          })
+          if (order === "revoke while the gate's read is held")
+            expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+          await Effect.runPromise(Deferred.succeed(gate.hold.release, undefined))
+          const answered = await answer
+          answers[name] =
+            order === "revoke while the gate's read is held" ? answered : answered.body?._tag !== "UntrustedFolderError"
+          if (order === "release before the revoke (control)")
+            expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+        }
+        expect(answers).toEqual(
+          Object.fromEntries(
+            rows.map(([name]) => [name, order === "revoke while the gate's read is held" ? refusedFor(folders.repo) : true]),
+          ),
+        )
       })
     }),
   )

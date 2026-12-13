@@ -735,9 +735,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           // `system_prompt_file`, so nothing is analysed before the session's own folder is trusted (classes 1 and 12).
           yield* requireTrusted()
           const usage = yield* session.contextUsage(ctx.params.sessionID).pipe(
-            Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
             Effect.mapError((error) => {
               if (error._tag === "Session.NotFoundError") return missingSession(error)
+              // Core refuses a folder whose trust ended after the check above (class 12).
+              if (error._tag === "WorkspaceTrust.UntrustedError") return untrustedFolder(error)
               if (error._tag === "Session.MainSessionOnlyError")
                 return new MainSessionOnlyError({
                   sessionID: error.sessionID,
@@ -834,12 +835,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const preview = yield* session
             .instructions(ctx.params.sessionID)
             .pipe(
-              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
-              Effect.mapError((error) =>
-                error._tag === "Session.NotFoundError"
-                  ? missingSession(error)
-                  : new ServiceUnavailableError({ message: error.message, service: "instruction preview" }),
-              ),
+              Effect.mapError((error) => {
+                if (error._tag === "Session.NotFoundError") return missingSession(error)
+                // Core refuses a folder whose trust ended after the check above (class 12).
+                if (error._tag === "WorkspaceTrust.UntrustedError") return untrustedFolder(error)
+                return new ServiceUnavailableError({ message: error.message, service: "instruction preview" })
+              }),
             )
           return { data: preview }
         }),
@@ -874,12 +875,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const text = yield* session
             .generate({ sessionID: ctx.params.sessionID, prompt: ctx.payload.prompt })
             .pipe(
-              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
-              Effect.mapError((error) =>
-                error._tag === "Session.NotFoundError"
-                  ? missingSession(error)
-                  : new ServiceUnavailableError({ message: error.message, service: "session generation" }),
-              ),
+              Effect.mapError((error) => {
+                if (error._tag === "Session.NotFoundError") return missingSession(error)
+                // Core refuses a folder whose trust ended after the check above (class 12).
+                if (error._tag === "WorkspaceTrust.UntrustedError") return untrustedFolder(error)
+                return new ServiceUnavailableError({ message: error.message, service: "session generation" })
+              }),
             )
           return { data: { text } }
         }),
