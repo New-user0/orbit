@@ -2313,14 +2313,28 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
         yield* writeAgents(path.resolve(levels[0]!, ".orbit", "rules", "a.md"), "OUTER RULE MARKER")
         yield* writeAgents(path.resolve(levels[3]!, "x.txt"), "x")
         const sessionID = yield* sessionIn(dir)
+        const warnings: unknown[] = []
+        const skipped = Logger.layer([
+          Logger.make((entry) => {
+            const message = Array.isArray(entry.message) ? entry.message[0] : entry.message
+            if (message === "instruction rules skipped") warnings.push(entry.message)
+          }),
+        ])
+        const inRules = () => entered.filter((target) => roots.some((root) => FSUtil.contains(root, target)))
+        // Row 13: 1,600 empty folders wait under the eight rules folders; the read enters no more than the cap of them and
+        // warns once, and the folders it enters are these (the count is not vacuous).
         entered.length = 0
-        yield* read(sessionID, "l1/l2/l3/l4/x.txt")
-        const listed = entered.filter((target) => roots.some((root) => FSUtil.contains(root, target)))
-        // 1,600 empty folders wait under the eight rules folders; the read enters no more than the cap of them, and the
-        // folders it enters are these (the count is not vacuous).
+        yield* read(sessionID, "l1/l2/l3/l4/x.txt").pipe(Effect.provide(skipped))
+        const listed = inRules()
         expect(listed.length).toBeLessThanOrEqual(ConfigInstructionRules.MAX_FOLDERS)
         expect(listed.length).toBeGreaterThan(ConfigInstructionRules.MAX_FOLDERS / 2)
+        expect(warnings).toHaveLength(1)
         expect((yield* texts(sessionID)).join("\n")).toContain("OUTER RULE MARKER")
+        // Row 14: the same read again. What the first read listed is answered from what it remembered, and no folder of
+        // it is entered again.
+        entered.length = 0
+        yield* read(sessionID, "l1/l2/l3/l4/x.txt", "call-again")
+        expect(inRules().filter((target) => listed.includes(target))).toEqual([])
       }),
     120_000,
   )
