@@ -981,7 +981,9 @@ it.live("a plugin of a trusted folder starts no session work in a folder that is
 // sweep-m6-b-trust-2 T4 (§2a "Creating a session"): one order for every create. A Location that is not absolute is a
 // 400 before anything is decided; then the folder's trust, so an untrusted folder answers 403 whatever mode it asks for;
 // then the mode (clients-ux-18's error); then the directories (clients-ux-3-p2's 400). Nothing is stored for any
-// refusal. Mutation: ask the mode before the gate, and the untrusted cell answers with the mode error.
+// refusal. A create that reuses a taken ID is checked the same way and gets the same refusal, not the session that holds
+// the ID; alone, the ID is adopted. Mutations: ask the mode before the gate, and the untrusted cell answers with the mode
+// error; adopt a taken ID before the mode and directories checks, and the taken-ID cells answer 200 with the session.
 it.live("a session is created in one order: the Location, the folder's trust, the mode, then the directories", () =>
   Effect.gen(function* () {
     const folders = yield* layout
@@ -1012,7 +1014,26 @@ it.live("a session is created in one order: the Location, the folder's trust, th
       const listed = await request(server, "GET", "/api/session", { directory: folders.repo })
       expect(listed.body).toEqual(expect.objectContaining({ data: [] }))
       // The control: the same folder, no mode and no directories, creates the session.
-      expect((await createSession(server, folders.repo)).status).toBe(200)
+      const control = await createSession(server, folders.repo)
+      expect(control.status).toBe(200)
+      const reused = { location: { directory: folders.repo }, id: control.body?.data?.id }
+      const taken = [
+        ["taken ID, unavailable mode", { ...reused, permission_mode: "auto" }],
+        ["taken ID, bypass taken away", { ...reused, permission_mode: "bypass", allow_bypass: false }],
+        ["taken ID, bad directories", { ...reused, directories: [path.join(folders.other, "missing")] }],
+        ["taken ID alone", reused],
+      ] as const
+      const reusedAnswers: Record<string, unknown> = {}
+      for (const [name, body] of taken) {
+        const answer = await create(body)
+        reusedAnswers[name] = { status: answer.status, _tag: answer.body?._tag, id: answer.body?.data?.id }
+      }
+      expect(reusedAnswers).toEqual({
+        "taken ID, unavailable mode": { status: 400, _tag: "PermissionModeUnavailableError", id: undefined },
+        "taken ID, bypass taken away": { status: 400, _tag: "InvalidRequestError", id: undefined },
+        "taken ID, bad directories": { status: 400, _tag: "InvalidRequestError", id: undefined },
+        "taken ID alone": { status: 200, _tag: undefined, id: reused.id },
+      })
     })
   }),
 )

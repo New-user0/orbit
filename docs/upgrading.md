@@ -5258,16 +5258,26 @@ session lands in, the assist label and suggestion, and the recap. The trust stor
 stops the next one. Reading what a session holds (`get`, `list`, `messages`, `log`, `diff`, `cost`, `inbox`) and
 `rename`, `remove`, `interrupt`, `wait` and `background` are unchanged. Before, only the server routes, the plugin
 host's session doors and the Effect SDK's `sessions.create` refused; the embedded SDK host's other `sessions`
-operations, and code that called core `Session` directly, ran in such a folder. A session created with an ID that is
-already taken is now adopted only once its folder is trusted.
+operations, and code that called core `Session` directly, ran in such a folder.
+
+A create that reuses an ID that is already taken is now checked like a new create, in the same order: the folder's
+trust, then the requested mode (`permission_mode`, and bypass when `allow_bypass` is false), then `directories`. It gets
+that refusal instead of the existing session: over HTTP a 403 `UntrustedFolderError`, the mode's refusal, or a 400
+`InvalidRequestError` for bypass or a bad directory, where `POST /api/session` used to answer 200 with the session that
+holds the ID. A reused ID with nothing to refuse is still adopted. The core test "core create decides the folder's
+trust, then the mode and the directories, and adopts a taken ID last" (`packages/core/test/session-runner.test.ts`) and
+the server test "a session is created in one order: the Location, the folder's trust, the mode, then the directories"
+(`packages/server/test/trust-first.test.ts`) pin this.
 
 The model's subagent and workflow tools meet the same refusal when a folder's trust ends during a turn: the call ends
-as a tool error that says the folder is not trusted and how to trust it, and no child session is made.
+as a tool error that says the folder is not trusted and how to trust it. A new child is not made. A child the Agent tool
+continues keeps its agent and model, and is sent nothing. A revoke that lands after a child is made but before its
+prompt gets the same tool error, and the child is sent nothing.
 
-Over HTTP nothing changes: the routes already answered `UntrustedFolderError` (HTTP 403) for these operations.
+The other HTTP routes are unchanged: they already answered `UntrustedFolderError` (HTTP 403) for these operations.
 
 **Affects:** code that embeds Orbit through the SDK host's `sessions` or drives core `Session` itself in a folder that
-is not trusted.
+is not trusted, and clients that create a session with an ID that may be taken.
 
 **What to do:** trust the folder first, with `orb trust`, `POST /api/location/trust` or `trust: { implicit: true }` on
 the host you embed, and handle `WorkspaceTrust.UntrustedError` where you call these operations.
