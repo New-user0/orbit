@@ -2081,6 +2081,51 @@ describe("sweep-m6-b-grep", () => {
       CORE_STALL_LIMIT,
     )
 
+  // The cut note names only a cut file the page shows. Here a.txt's 240 long rows pass the page's token budget before
+  // the 250 matches the page asks for run out, so the page ends inside a.txt while the matches it covers reach big.log,
+  // the file the bound cut: the page shows no row of big.log and no note for it. The page that starts at big.log shows
+  // its rows under the note. Mutation: note every cut file among the page's matches rather than the rows it shows.
+  it.effect(
+    "a page that ends before the file the output bound cut has no note for that file",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const records = [
+          ...Array.from({ length: 240 }, (_, index) => matchRecord("a.txt", index + 1, `needle a ${"y".repeat(450)}`)),
+          endRecord("a.txt"),
+          ...pastTheBound(),
+        ]
+        yield* withTools(
+          tmp.path,
+          (registry) =>
+            Effect.gen(function* () {
+              const first = yield* executeTool(registry, call("Grep", { pattern: "needle", outputMode: "content" }))
+              expect({ status: first.status, text: text(first).slice(0, 200) }).toMatchObject({ status: "completed" })
+              expect(text(first)).toStartWith(`Found `)
+              expect(text(first)).toContain(`${path.join(tmp.path, "a.txt")}:\n  Line 1: needle a`)
+              expect(text(first)).toMatch(/\(Results are truncated: showing matches 1-\d+\. /)
+              expect(text(first)).not.toContain("big.log")
+              expect(text(first)).not.toContain("was cut at")
+              const later = yield* executeTool(
+                registry,
+                call("Grep", { pattern: "needle", outputMode: "content", offset: 240 }),
+              )
+              expect(later.status).toBe("completed")
+              expect(text(later)).toContain(`${path.join(tmp.path, "big.log")}:\n  Line 1: needle 1`)
+              expect(text(later)).toContain(
+                `(${path.join(tmp.path, "big.log")} was cut at ripgrep's 20 MB output bound before ripgrep finished reading it, so it may be a binary file.)`,
+              )
+              expect(text(later)).not.toContain("a.txt")
+            }),
+          undefined,
+          true,
+          [],
+          [writing(records)],
+        )
+      }),
+    CORE_STALL_LIMIT,
+  )
+
   // Coordinator decision of 13 Dec (class 9): the file ripgrep was writing when its output passed the bound has no `end`
   // record, so whether it is binary is not known, and a NUL in a row is no sign of it either way: ripgrep writes a NUL
   // only in a line that holds one, and a folder search stops a file at its first NUL without writing that line. Wherever
