@@ -2,7 +2,7 @@ export * as PdfChild from "./pdf-child.js"
 
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { Effect, Option, Schema, Stream } from "effect"
-import type { PDFArray, PDFDict, PDFName, PDFObject, PDFPageLeaf, PDFRef } from "pdf-lib"
+import type { PDFArray, PDFDict, PDFName, PDFObject, PDFPageLeaf, PDFRef, PDFStream } from "pdf-lib"
 import { Pdf } from "./pdf.js"
 
 // The PDF child that Pdf.read starts once per read. It takes a header line ({ first?, last? }) and the PDF's bytes on
@@ -80,16 +80,20 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
       const { PDFName, PDFPageTree, PDFPageLeaf, PDFDict, PDFArray, PDFStream } = library
       // First every object the file holds, a stream's dictionary included, down through the arrays and dictionaries
       // written in place in it. A page can name any object, and the cut copies what it names, so the depth of each
-      // object counts, not only of those a page reaches.
-      const values: { value: PDFObject; depth: number }[] = document.context
+      // object counts, not only of those a page reaches. Only a value that holds others goes on the stack: a wide
+      // array of numbers would otherwise put one entry per number on it at once.
+      const holds = (value: PDFObject): value is PDFDict | PDFArray | PDFStream =>
+        value instanceof PDFDict || value instanceof PDFArray || value instanceof PDFStream
+      const values = document.context
         .enumerateIndirectObjects()
-        .map(([, value]) => ({ value, depth: 1 }))
+        .flatMap(([, value]) => (holds(value) ? [{ value, depth: 1 }] : []))
       for (let item = values.pop(); item !== undefined; item = values.pop()) {
-        const value = item.value instanceof PDFStream ? item.value.dict : item.value
-        if (!(value instanceof PDFDict) && !(value instanceof PDFArray)) continue
         if (item.depth > MAX_NESTING) throw new globalThis.Error("object nested too deep")
+        const value = item.value instanceof PDFStream ? item.value.dict : item.value
         const depth = item.depth + 1
-        ;(value instanceof PDFDict ? value.values() : value.asArray()).forEach((child) => values.push({ value: child, depth }))
+        ;(value instanceof PDFDict ? value.values() : value.asArray()).forEach((child) => {
+          if (holds(child)) values.push({ value: child, depth })
+        })
       }
       // Then the page tree, down from the root through /Kids: the pages it finds are the pages counted, and the only
       // ones `cut` copies. Each node may be reached once: the library's own walk visits a node once per time it is

@@ -1808,6 +1808,40 @@ describe("a hostile PDF costs the reading process no memory", () => {
   }, CORE_STALL_LIMIT)
 })
 
+// Review round 5: the count's nesting walk puts only arrays, dictionaries and streams on its stack, so a page that names
+// an array of 4,000,000 numbers costs the PDF child's load little more peak memory than the library's parse of it, each
+// in a process of its own. Measured on Windows (Bun 1.4.5): the parse alone raises the peak by about 220 MiB, the load
+// by about 250 MiB, and by about 450 MiB when every number went on the stack. The file also names a number written as
+// an object of its own, which the walk skips as it does one in place. Mutation: push every child and skip a scalar when
+// it is popped (the load's growth passes 1.5 times the parse's); start the stack with every object of the file (the
+// load is refused).
+describe("the count's nesting walk keeps a wide array off its stack", () => {
+  const run = async (mode: "load" | "parse") => {
+    const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), mode, "4000000"], {
+      deadline: CORE_STALL_LIMIT - 10_000,
+    })
+    expect({ code: result.exitCode, stderr: result.exitCode === 0 ? "" : result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    })
+    const peak = JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!) as {
+      before: number
+      after: number
+      outcome: string
+    }
+    return { growth: peak.after - peak.before, outcome: peak.outcome }
+  }
+
+  test("the load's peak memory grows less than 1.5 times the parse's", async () => {
+    const parse = await run("parse")
+    const load = await run("load")
+    expect({ parse: parse.outcome, load: load.outcome }).toEqual({ parse: "pages:1", load: "pages:1" })
+    expect({ parse: parse.growth, load: load.growth, under: load.growth < parse.growth * 1.5 }).toMatchObject({
+      under: true,
+    })
+  }, CORE_STALL_LIMIT)
+})
+
 // Supporting rows that the CI coverage of this process can see: the child's program for each runtime, the child's
 // answers to a file the library refuses, a refusal the library's absence gives, and a request whose header line is
 // missing or is not one.
