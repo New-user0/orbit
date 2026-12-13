@@ -17517,6 +17517,7 @@ const trustStack = (trusted: boolean) =>
         LocationServiceMap.node,
         Global.node,
         WorkspaceTrust.node,
+        Job.node,
       ]),
       [
         Global.node.replace(tempGlobalLayer),
@@ -17838,4 +17839,74 @@ describe("sweep-m6-b-trust-2 notice after a revoke", () => {
         }),
       CORE_STALL_LIMIT,
     )
+})
+
+// sweep-m6-b-trust-2 §2a "Creating a session", in core (class 12): `Session.create` decides the folder's trust before it
+// adopts a session whose ID is taken and before it reads the requested mode, so a revoked folder answers the trust
+// refusal for both, and nothing of it is adopted. The control is the same folder trusted again: the taken ID is adopted,
+// and bypass with bypass taken away is refused as a mode. Mutations: adopt a taken ID before the gate, and the first
+// row returns the session; check the bypass request before the gate, and the second row is the mode's refusal.
+describe("sweep-m6-b-trust-2 create order in core", () => {
+  testEffect(trustStack(false)).live(
+    "core create decides the folder's trust before it adopts a taken ID or reads a requested mode",
+    () =>
+      Effect.gen(function* () {
+        const trust = yield* WorkspaceTrust.Service
+        const sessions = yield* Session.Service
+        const tmp = yield* tmpdirScoped()
+        const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+        yield* trust.grant(directory, { persist: false, via: "test" })
+        const session = yield* sessions.create({ location: { directory }, title: "Taken" })
+        yield* trust.revoke(directory)
+        const tags = Effect.fnUntraced(function* () {
+          const adopted = yield* sessions.create({ id: session.id, location: { directory } }).pipe(Effect.exit)
+          const mode = yield* sessions
+            .create({ location: { directory }, permissionMode: "bypass", allowBypass: false })
+            .pipe(Effect.flip)
+          return {
+            adopted: Exit.isSuccess(adopted) ? adopted.value.id : Cause.squash(adopted.cause),
+            mode: mode._tag,
+          }
+        })
+        const refused = yield* tags()
+        expect(refused.adopted).toBeInstanceOf(WorkspaceTrust.UntrustedError)
+        expect(refused.mode).toBe("WorkspaceTrust.UntrustedError")
+
+        yield* trust.grant(directory, { persist: false, via: "test" })
+        expect(yield* tags()).toEqual({ adopted: session.id, mode: "PermissionMode.BypassInUseError" })
+        expect((yield* sessions.list()).data.map((item) => item.id)).toEqual([session.id])
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-b-trust-2, the person's background request (class 12): moving running work to the background is not new work,
+// so it still works once the folder's trust has ended, and its notice is recorded through `Session.notice`, waiting in the
+// inbox while the folder is not trusted; no model is asked. Mutation: admit the notice through the gated `synthetic`, and
+// the request fails with the trust refusal after the work has moved.
+describe("sweep-m6-b-trust-2 background after a revoke", () => {
+  testEffect(trustStack(false)).live("moving work to the background after a revoke records its notice and asks no model", () =>
+    Effect.gen(function* () {
+      const trust = yield* WorkspaceTrust.Service
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const llm = yield* TestLLM.Test
+      const tmp = yield* tmpdirScoped()
+      const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+      yield* trust.grant(directory, { persist: false, via: "test" })
+      const session = yield* sessions.create({ location: { directory }, title: "Blocking session" })
+      yield* jobs.start({ id: "job-blocking", type: "shell", title: "Long command", run: Effect.never })
+      const blocked = yield* jobs
+        .block({ id: "job-blocking", sessionID: session.id })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* trust.revoke(directory)
+
+      yield* sessions.background(session.id)
+      expect((yield* Fiber.join(blocked))?.type).toBe("backgrounded")
+      expect((yield* sessions.inbox(session.id)).map((item) => item.type)).toEqual(["synthetic"])
+      expect(yield* llm.requests()).toEqual([])
+      yield* jobs.cancel("job-blocking")
+    }),
+    CORE_STALL_LIMIT,
+  )
 })
