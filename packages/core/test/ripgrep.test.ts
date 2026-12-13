@@ -696,4 +696,57 @@ describe("Ripgrep: what a search reads", () => {
         expect(run.result).toEqual(["a.txt"])
       }),
     )
+
+  // An empty record names no file and holds no JSON, so it is no result and does not fail the search (class 7): two NULs
+  // in a row in a list of paths, or a blank line between ripgrep's JSON records. A count record always holds its count,
+  // so it is never empty. Mutation: pass on empty records (a path list gains the result "", a search fails on its JSON).
+  const json = (record: object) => JSON.stringify(record)
+  const emptyRecords = [
+    ...listModes
+      .filter((row) => row.mode !== "count")
+      .map((row) => ({
+        mode: row.mode,
+        stdout: `${row.record("a.txt")}\0${row.record("b.txt")}`,
+        search: (ripgrep: Ripgrep.Interface, cwd: string) => row.search(ripgrep, cwd),
+      })),
+    {
+      mode: "grep",
+      stdout: [
+        json({ type: "begin", data: { path: { text: "a.txt" } } }),
+        "",
+        json({
+          type: "match",
+          data: {
+            path: { text: "a.txt" },
+            lines: { text: "needle\n" },
+            line_number: 1,
+            absolute_offset: 0,
+            submatches: [{ match: { text: "needle" }, start: 0, end: 6 }],
+          },
+        }),
+        "",
+        json({ type: "end", data: { path: { text: "a.txt" }, binary_offset: null, stats: {} } }),
+        "",
+      ].join("\n"),
+      search: (ripgrep: Ripgrep.Interface, cwd: string) =>
+        ripgrep
+          .grep({ cwd, pattern: "needle" })
+          .pipe(Effect.map((rows) => rows.map((row) => `${row.entry.path}:${row.line}`))),
+    },
+  ]
+  for (const row of emptyRecords)
+    live.live(`${row.mode}: an empty record from ripgrep is not a result`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const run = yield* withSpawner(
+          () =>
+            handle({
+              stdout: Stream.make(new TextEncoder().encode(row.stdout)),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            }),
+          (ripgrep) => row.search(ripgrep, tmp.path),
+        )
+        expect(run.result).toEqual(row.mode === "grep" ? ["a.txt:1"] : ["a.txt", "b.txt"])
+      }),
+    )
 })
