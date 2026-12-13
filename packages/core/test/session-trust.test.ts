@@ -34,6 +34,7 @@ import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
 import { Cause, Effect, Exit, Layer } from "effect"
+import { initRepo } from "./fixture/git"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
@@ -208,3 +209,79 @@ for (const revoked of [false, true])
       }),
     CORE_STALL_LIMIT,
   )
+
+// The refusal each gate gives, as a client gets it: the folder named and whether it can be trusted for good.
+const refusal = (effect: Effect.Effect<unknown, unknown>) =>
+  effect.pipe(
+    Effect.exit,
+    Effect.map((exit) => {
+      if (Exit.isSuccess(exit)) return "ran"
+      const error = Cause.squash(exit.cause)
+      return error instanceof WorkspaceTrust.UntrustedError
+        ? { directory: error.directory, persistent: error.persistent }
+        : Cause.pretty(exit.cause)
+    }),
+  )
+
+// A folder below a project is decided for the project's root, as a Location there decides (`ProjectTrust`): a grant for
+// the folder below alone starts no session there, and the refusal names the root, the folder to trust (class 3). The
+// control grants the root, and the session starts below it. Mutation: decide `requireAt` for the folder named, and the
+// create and the import run.
+it.live("a create and an import below a project are decided for the project's root, not the folder named", () =>
+  Effect.gen(function* () {
+    const trust = yield* WorkspaceTrust.Service
+    const sessions = yield* Session.Service
+    const transfer = yield* SessionTransfer.Service
+    const tmp = yield* tmpdirScoped("orbit-session-trust-root-")
+    const root = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+    const below = AbsolutePath.make(path.join(root, "packages", "app"))
+    yield* Effect.promise(async () => {
+      await initRepo(root)
+      await fs.mkdir(below, { recursive: true })
+    })
+
+    yield* trust.grant(root, { persist: false, via: "test" })
+    const session = yield* sessions.create({ location: { directory: below }, title: "Below the root" })
+    const exported = yield* transfer.export({ sessionID: session.id })
+    yield* trust.revoke(root)
+    yield* trust.grant(below, { persist: false, via: "test" })
+
+    const refused = { directory: root, persistent: true }
+    expect(yield* refusal(sessions.create({ location: { directory: below }, title: "Another" }))).toEqual(refused)
+    expect(
+      yield* refusal(
+        transfer.import({
+          data: { info: { ...exported.info, id: Session.ID.create() }, messages: [] },
+          location: { directory: below },
+        }),
+      ),
+    ).toEqual(refused)
+    expect(yield* refusal(sessions.prompt({ sessionID: session.id, text: "Admitted?", resume: false }))).toEqual(
+      refused,
+    )
+    expect((yield* sessions.list()).data.map((item) => item.id)).toEqual([session.id])
+    expect(yield* sessions.inbox(session.id)).toEqual([])
+  }),
+)
+
+// A home directory is never trusted for good, so both gates say so (`persistent` false) and its advice offers no
+// `orb trust`, which could not trust it (class 13). The folder below the project above is the control, refused with
+// `persistent` true. Mutation: answer `persistent` true from either gate.
+it.live("a session in a home directory is refused as a folder that is never trusted for good", () =>
+  Effect.gen(function* () {
+    const global = yield* Global.Service
+    const trust = yield* WorkspaceTrust.Service
+    const sessions = yield* Session.Service
+    const home = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(global.home)))
+    const refused = { directory: home, persistent: false }
+
+    expect(yield* refusal(sessions.create({ location: { directory: home }, title: "Home" }))).toEqual(refused)
+    yield* trust.grant(home, { persist: false, via: "test" })
+    const session = yield* sessions.create({ location: { directory: home }, title: "Home" })
+    yield* trust.revoke(home)
+    expect(yield* refusal(sessions.prompt({ sessionID: session.id, text: "Admitted?", resume: false }))).toEqual(
+      refused,
+    )
+    expect(yield* sessions.inbox(session.id)).toEqual([])
+  }),
+)
