@@ -1260,6 +1260,27 @@ describe("ShellGuard.authorize", () => {
         expect(seen.filter(noFile)).toEqual([])
       }),
     )
+  // Test gate on daf69966: the raw-fragment scan (the decision of 13 Dec after review round 8) reads a name that only it
+  // finds, in an assignment Orbit does not place, in each of its spellings: as PowerShell joins two strings (a quote is a
+  // cut: mutation, the reading with quotes as cuts left out), with PowerShell's backtick escape (mutation: only the
+  // backslash read as an escape), with a bash escape beside quotes (mutation: the reading with quotes taken out keeps
+  // its escapes), and a wildcard as a pattern of names (mutation: a wildcard fragment probed as a plain name).
+  for (const [command, shell, name, glob] of [
+    ["foreach ($i in 1,2) { $f = 's.txt'+''; Get-Content $f; Set-Location sub }", "pwsh", "s.txt", false],
+    ['foreach ($i in 1,2) { $f = "s`.txt"; Get-Content $f; Set-Location sub }', "pwsh", "s.txt", false],
+    ["for i in 1 2; do X='s'\\.txt; cat \"$X\"; cd sub; done", "sh", "s.txt", false],
+    ["for i in 1 2; do X='s.t*'; cat $X; cd sub; done", "sh", "s.t*", true],
+  ] as const)
+    it.live(`meets a fragment only the raw scan reads: ${command}`, () =>
+      Effect.gen(function* () {
+        const met = (input: Permission.AssertInput) =>
+          input.action === "Read" &&
+          input.trailing === true &&
+          (input.glob === true) === glob &&
+          input.resources.some((resource) => slash(resource) === name)
+        expect(Exit.isFailure(yield* run(command, met, { shell }))).toBe(true)
+      }),
+    )
   // PowerShell input Orbit cannot read (no parse host here): `Pop-Location`, `Set-Location -` and `Set-Location +` lead
   // somewhere unknown, and so does `$PWD`, which is wherever an earlier change led.
   for (const command of [
@@ -2634,6 +2655,30 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
     ["foreach ($i in 1,2) { Get-Content s; Set-Location sub; Set-Location }", "pwsh", false],
     ["foreach ($i in 1,2) { Get-Content s; Set-Location -Path (Join-Path . sub) }", "pwsh", false],
     ["foreach ($i in 1,2) { Get-Content s; Invoke-Frob; Set-Location sub }", "pwsh", false],
+    // Test gate on daf69966 (mutations of fix round 8's lines that the rows above left alive, each killed by its row):
+    // `--` ends a PowerShell change's parameters (`psTargets` not reading `--`); an alias leads to its cmdlet (`sl` read
+    // by its own name); a program run by its Windows path with `.exe` runs in a process of its own (the path rule
+    // refusing it, or the name read with its path: the `/bin/cat` row off Windows); a redirection whose target is the
+    // next word is skipped with it (`peeled` stopping at `/dev/null`); a piece of assignments alone runs no command (an
+    // empty piece taken as unknown); a parameter that names no path takes no target (`-ErrorAction Stop` read as the
+    // folder `Stop`); an empty target is no plain folder; a substitution inside a PowerShell string leaves them untold
+    // (no `$(` check in PowerShell); a script `trap` runs is held to the list as `eval`'s is (`trap` left out); and
+    // `${HOME:=sub}` and `PWD=` assign what a later `cd` reads (each left out of `CD_STATE`). The wildcard rows are
+    // also held by `changes`, which leaves a wildcard target untold first.
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location -- sub }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; sl sub }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; C:\\tools\\git.exe status; Set-Location sub }", "pwsh", process.platform === "win32"],
+    ["for i in 1 2; do cat s; 2> /dev/null cd sub; done", "sh", true],
+    ["for i in 1 2; do cat s; X=1; cd sub; done", "sh", true],
+    ["for i in 1 2; do /bin/cat s; cd sub; done", "sh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location -ErrorAction Stop }", "pwsh", false],
+    ["for i in 1 2; do cat s; cd ''; done", "sh", false],
+    ["for i in 1 2; do cat s; cd su*; done", "sh", false],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location su* }", "pwsh", false],
+    ['foreach ($i in 1,2) { Get-Content s; Write-Output "$(Set-Location sub)" }', "pwsh", false],
+    ["for i in 1 2; do cat s; trap 'frob x' EXIT; cd sub; done", "sh", false],
+    ["for i in 1 2; do cat s; : ${HOME:=sub}; cd ~; done", "sh", false],
+    ["for i in 1 2; do cat s; PWD=sub; cd a; done", "sh", false],
   ] as const)
     it.live(`keeps the folders told only for changes it knows (trusted): ${command}`, () =>
       Effect.gen(function* () {
