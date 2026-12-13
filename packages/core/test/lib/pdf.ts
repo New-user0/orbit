@@ -97,6 +97,22 @@ export const pageTreePdf = (depth: number, shared: boolean) => {
   ])
 }
 
+/**
+ * A value written in place, `depth` levels of arrays or dictionaries deep: all arrays, all dictionaries, or both in
+ * turn with an array outermost.
+ */
+export const nested = (kind: "array" | "dict" | "mixed", depth: number) => {
+  const dicts = Array.from({ length: depth }, (_, level) => kind === "dict" || (kind === "mixed" && level % 2 === 1))
+  return (
+    dicts.map((dict) => (dict ? "<< /A " : "[")).join("") +
+    "1" +
+    dicts
+      .toReversed()
+      .map((dict) => (dict ? " >>" : "]"))
+      .join("")
+  )
+}
+
 /** A one-page PDF whose page content is a stream of `bytes` bytes. */
 export const heavyPagePdf = async (bytes: number) => {
   const document = await PDFDocument.create({ updateMetadata: false })

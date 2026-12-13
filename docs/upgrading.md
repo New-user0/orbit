@@ -7680,7 +7680,8 @@ last change that writes the file shows it as written to disk, after the formatte
 Read used to count and cut the pages of a PDF inside the Orbit server, so a crafted file could hold the server busy and
 leave it holding memory it never gave back. Each Read of a PDF now runs the parse in a child process that
 exits when the read is done; the server only reads the bytes. The child always runs on the machine of the Orbit server,
-also for a session whose folder is on a workspace: the bytes are read from the workspace and parsed there. A PDF whose
+also for a session whose folder is on a workspace: the bytes are read from the workspace, and parsed in a local child
+process on the server's machine. A PDF whose
 pages are not counted within 10 seconds, or whose page range is not cut within 120 seconds of the count, is refused with
 "the PDF took too long to read"; a child that stops before it answers gives "the PDF reader stopped before it
 finished", and one that cannot be started, as on a host that cannot start processes, gives "the PDF reader could not be
@@ -7691,8 +7692,10 @@ page that was counted. The walk refuses, as not a well-formed PDF, a tree it can
 a root that is not a page-tree node, or that names a parent of its own; a node or a page whose `/Parent` is not the node
 that lists it (one that is missing, names a missing object, a plain dictionary, itself, or a node outside the tree); a
 node that is listed twice; a node that lists pages without being marked as a page tree (its pages used to be counted as
-none); and a tree more than 1,000 levels deep. Before, some of these were counted and the range then failed, and a
-page whose parent chain climbed through 100,000 nodes outside the tree was counted and could not be cut. A page that the
+none); and a tree more than 1,000 levels deep. A file that holds an array or a dictionary nested in place more than
+1,000 levels deep, in any object, whether a page names it or not, is refused the same way, whole and for every range.
+Before, some of these were counted and the range then failed: a page whose parent chain climbed through 100,000 nodes
+outside the tree, and a page that held arrays nested 12,000 deep, were counted and could not be cut. A page that the
 cut copies keeps what it inherits from the nodes above it, and a link from it to another page of the range leads to
 that page in the cut. A link, annotation, action or other entry that names a page outside the range, or a page-tree
 node, now names nothing (null) in the cut, so a cut holds only the pages asked for; before, such an entry could bring

@@ -1,19 +1,25 @@
 import { Effect, Stream } from "effect"
 import { PdfChild } from "@orbit/core/tool/pdf-child"
 import { ProgramLookup } from "@orbit/util/program-lookup"
-import { pageNodes, rawPdf, widths } from "../lib/pdf"
+import { nested, pageNodes, rawPdf, widths } from "../lib/pdf"
 
 // A child process for the generated page-tree row: it builds `cases` page trees from `seed`, each with up to four pages
 // and some of the malformations below, and gives each to the PDF child's own answer, whole and for every page range.
 // It prints one line of JSON: how many trees were counted and refused, per malformation, and every case where the
 // count and the cut disagree. A tree is counted with the pages it was built with, or refused; a counted tree is cut,
 // for every range, into exactly the pages of that range, in order (each page has a width of its own), and the cut holds
-// no other page or page-tree node anywhere, whatever a page names; a refused tree is refused for a range too.
+// no other page or page-tree node anywhere, whatever a page names; a refused tree is refused for a range too. A tree
+// that holds a value nested in place deeper than the limit is refused; one whose only malformation is a value nested
+// at most that deep is counted.
 ProgramLookup.install()
 const [seedText, casesText] = process.argv.slice(2)
 const random = mulberry32(Number(seedText))
 const pick = <T>(items: readonly T[]) => items[Math.floor(random() * items.length)]
 const chance = (probability: number) => random() < probability
+// The nested values draw from a stream of their own, so that the trees the seed makes are the ones it made before
+// they were added, with a nested value added to some.
+const nestingRandom = mulberry32(Number(seedText) ^ 0x5bd1e995)
+const pickNesting = <T>(items: readonly T[]) => items[Math.floor(nestingRandom() * items.length)]
 
 /** What can be wrong with a tree. The first group breaks the tree itself; the second adds objects beside it. */
 const malformations = [
@@ -29,6 +35,7 @@ const malformations = [
   "unreferenced-chain",
   "reference-to-page",
   "referenced-plain-chain",
+  "in-place-nesting",
 ] as const
 type Malformation = (typeof malformations)[number]
 
@@ -54,6 +61,8 @@ const report = {
   ranges: 0,
   slowestMs: 0,
   kinds: Object.fromEntries(malformations.map((kind) => [kind, { counted: 0, refused: 0 }])),
+  /** For the trees with a nested value, by its depth: how many were counted and refused. */
+  nesting: {} as Record<number, { counted: number; refused: number }>,
   mismatches: [] as unknown[],
 }
 
@@ -64,6 +73,13 @@ for (let index = 0; index < Number(casesText); index++) {
   report.cases++
   const counted = "total" in whole[0]
   built.kinds.forEach((kind) => report.kinds[kind][counted ? "counted" : "refused"]++)
+  if (built.nesting > 0) {
+    report.nesting[built.nesting] ??= { counted: 0, refused: 0 }
+    report.nesting[built.nesting][counted ? "counted" : "refused"]++
+    const alone = built.kinds.length === 1
+    if (counted ? built.nesting > PdfChild.MAX_NESTING : alone && built.nesting <= PdfChild.MAX_NESTING)
+      mismatch(index, built, { nesting: built.nesting, whole })
+  }
   if (!counted) {
     report.refused++
     // A refused tree is refused whatever range is asked.
@@ -182,7 +198,10 @@ function build() {
       )) &&
     (inner.length > 0 || kind !== "node-parent") &&
     (nodes.length > 1 || kind !== "listed-twice")
-  const kinds = malformations.filter((kind) => chance(0.12) && applies(kind))
+  const kinds = malformations.filter((kind) => kind !== "in-place-nesting" && chance(0.12) && applies(kind))
+  if (nestingRandom() < 0.12) kinds.push("in-place-nesting")
+  // The depth of the deepest value nested in place, counted from the object that holds it; 0 when there is none.
+  let nesting = 0
   kinds.forEach((kind) => {
     if (kind === "page-parent") {
       const page = pick(leaves)
@@ -237,6 +256,19 @@ function build() {
       Array.from({ length }, (_, step) => add(step + 1 === length ? "<< /End true >>" : `<< /Next ${first + step + 1} 0 R >>`))
       pick(leaves).extra += ` /OrbitChain ${first} 0 R`
     }
+    if (kind === "in-place-nesting") {
+      // A value of arrays, dictionaries or both nested in place, from a few levels to past the limit, in a page, in a
+      // page-tree node, in an object a page names, or in an object nothing names.
+      nesting = pickNesting([2, 10, PdfChild.MAX_NESTING, PdfChild.MAX_NESTING + 1, 12_000])
+      const value = nested(pickNesting(["array", "dict", "mixed"] as const), nesting - 1)
+      const holder = pickNesting(leaves.length > 0 ? leaves : [root])
+      pickNesting([
+        () => (holder.extra += ` /OrbitDeep ${value}`),
+        () => (pickNesting([root, ...inner]).extra += ` /OrbitDeep ${value}`),
+        () => (holder.extra += ` /OrbitDeep ${add(`<< /Deep ${value} >>`)} 0 R`),
+        () => add(`<< /Deep ${value} >>`),
+      ])()
+    }
   })
 
   nodes.forEach((node) => {
@@ -255,7 +287,7 @@ function build() {
     }
     objects[node.number - 1] = `<< /Foo 1${parentText} >>`
   })
-  return { bytes: rawPdf(objects), widths: expected, kinds }
+  return { bytes: rawPdf(objects), widths: expected, kinds, nesting }
 }
 
 function mulberry32(seed: number) {

@@ -52,6 +52,7 @@ import {
   encryptedPdf,
   heavyPagePdf,
   makePdf,
+  nested,
   pageNodes,
   pageTreePdf,
   pageWidth,
@@ -1280,17 +1281,17 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     CORE_STALL_LIMIT,
   )
 
-  // Coordinator decision (13 Dec): the walk stops at a depth of its own. A page MAX_PAGE_TREE_DEPTH levels below the
+  // Coordinator decision (13 Dec): the walk stops at a depth of its own. A page MAX_NESTING levels below the
   // root is read by range; one level further is refused, and the cut never runs. Mutation: drop the depth bound.
   it.effect("reads a page tree as deep as the walk goes, and refuses one level deeper", () =>
     Effect.gen(function* () {
-      for (const depth of [PdfChild.MAX_PAGE_TREE_DEPTH, PdfChild.MAX_PAGE_TREE_DEPTH + 1]) {
+      for (const depth of [PdfChild.MAX_NESTING, PdfChild.MAX_NESTING + 1]) {
         const written: Uint8Array[] = []
         yield* withReadTool(teeing([], written), (tool) =>
           Effect.gen(function* () {
             yield* tool.put("deep.pdf", pageTreePdf(depth, false))
             const result = yield* tool.read("deep.pdf", "1")
-            if (depth === PdfChild.MAX_PAGE_TREE_DEPTH) {
+            if (depth === PdfChild.MAX_NESTING) {
               expect({ depth, result }).toMatchObject({ result: { status: "completed", output: { pages: { total: depth } } } })
               return
             }
@@ -1302,6 +1303,140 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     CORE_STALL_LIMIT,
   )
 
+  // Coordinator decision (13 Dec, after review round 4), class 7: the same limit holds for arrays and dictionaries
+  // written in place. A file that holds one nested deeper than MAX_NESTING, in any object, is refused in the count line,
+  // whole and by range, and the cut never runs; one at the limit is counted, and a range is cut from it. Each place a
+  // page reaches such a value from (in place, in arrays, dictionaries or both in turn; an object it names; a form
+  // XObject's stream dictionary; what it inherits; an object inside an object stream) and an object no page names, at
+  // the limit and one past it, plus the reviewer's file with 12,000 nested arrays in its first page: before, that was
+  // counted, and every range that held the first page was refused. Mutation: drop the nesting check (every case one
+  // past the limit and the reviewer's file are counted).
+  it.effect("refuses a value nested deeper than the limit whole and by range, and cuts a range from one at the limit", () =>
+    Effect.gen(function* () {
+      const limit = PdfChild.MAX_NESTING
+      // Two pages; the first holds `page`, the root holds `root`, and `rest` follows from object 5 on.
+      const file = (page: string, root = "", ...rest: string[]) =>
+        rawPdf([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          `<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2${root} >>`,
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 101 200]${page} >>`,
+          "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 102 200] >>",
+          ...rest,
+        ])
+      // An object stream that holds object 6.
+      const objectStream = (body: string) => {
+        const content = `6 0 ${body}`
+        return `<< /Type /ObjStm /N 1 /First 4 /Length ${content.length} >>\nstream\n${content}\nendstream`
+      }
+      // Each case holds a value `depth` levels deep, counted from the object that holds it.
+      const cases = {
+        "page-array": (depth: number) => file(` /Deep ${nested("array", depth - 1)}`),
+        "page-dict": (depth: number) => file(` /Deep ${nested("dict", depth - 1)}`),
+        "page-mixed": (depth: number) => file(` /Deep ${nested("mixed", depth - 1)}`),
+        "named-object": (depth: number) => file(" /Deep 5 0 R", "", nested("dict", depth)),
+        "form-stream": (depth: number) =>
+          file(
+            " /Resources << /XObject << /Fm 5 0 R >> >>",
+            "",
+            `<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 3 /Deep ${nested("array", depth - 1)} >>\nstream\nq Q\nendstream`,
+          ),
+        inherited: (depth: number) => file("", ` /Resources ${nested("dict", depth - 1)}`),
+        "object-stream": (depth: number) => file(" /Deep 6 0 R", "", objectStream(nested("mixed", depth))),
+        unnamed: (depth: number) => file("", "", nested("array", depth)),
+      }
+      const files = Object.entries(cases).flatMap(([name, make]) => [
+        { name: `${name}-at.pdf`, bytes: make(limit), counted: true },
+        { name: `${name}-past.pdf`, bytes: make(limit + 1), counted: false },
+      ])
+      files.push({ name: "reviewer.pdf", bytes: file(` /Deep ${nested("array", 12_000)}`), counted: false })
+      for (const entry of files) {
+        for (const pages of [undefined, "1"]) {
+          const written: Uint8Array[] = []
+          yield* withReadTool(teeing([], written), (tool) =>
+            Effect.gen(function* () {
+              yield* tool.put(entry.name, entry.bytes)
+              const result = yield* tool.read(entry.name, pages)
+              const lines = answerLines(written)
+              if (!entry.counted) {
+                expect({ name: entry.name, pages, result }).toMatchObject({
+                  result: { status: "error", error: { message: expect.stringContaining("the file is not a well-formed PDF") } },
+                })
+                expect({ name: entry.name, pages, lines }).toEqual({ name: entry.name, pages, lines: [{ refused: "corrupt" }] })
+                return
+              }
+              expect({ name: entry.name, pages, total: lines[0] }).toEqual({ name: entry.name, pages, total: { total: 2 } })
+              if (pages === undefined) {
+                expect({ name: entry.name, result }).toMatchObject({ result: { status: "completed", output: { type: "file" } } })
+                return
+              }
+              expect({ name: entry.name, result }).toMatchObject({
+                result: { status: "completed", output: { pages: { first: 1, last: 1, total: 2 } } },
+              })
+              if (result.status === "completed")
+                expect({ name: entry.name, widths: yield* Effect.promise(() => widths(decode(result.output as never))) }).toEqual({
+                  name: entry.name,
+                  widths: [101],
+                })
+            }),
+          )
+        }
+      }
+      // The child's own answer, run in this process, gives the same lines, whole and for each range.
+      for (const entry of files) {
+        for (const range of [undefined, { first: 1, last: 1 }, { first: 1 }]) {
+          const lines = yield* Stream.runCollect(PdfChild.answer(entry.bytes, range, PdfChild.load))
+          const expected = !entry.counted ? [["refused"]] : range === undefined ? [["total"]] : [["total"], ["cut"]]
+          expect({ name: entry.name, range, lines: lines.map((line) => Object.keys(line)) }).toEqual({
+            name: entry.name,
+            range,
+            lines: expected,
+          })
+        }
+      }
+    }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Supporting, for the same decision: the cut fills the arrays and dictionaries it copies in its own loop, so a value
+  // at the limit costs it no more call stack than a shallow one. Measured as the deepest call stack under which the cut
+  // clones an array or a dictionary, for a page that holds a value nested 10 levels and one nested to the limit.
+  // Mutation: copy the values in place recursively (the deep page's clones run thousands of frames deeper).
+  test("the cut copies a value nested to the limit on no more call stack than a shallow one", async () => {
+    const deepest = async (depth: number) => {
+      const bytes = rawPdf([
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 101 200] /Deep ${nested("mixed", depth - 1)} >>`,
+      ])
+      const frames: number[] = []
+      const spies = [PDFArray.prototype, PDFDict.prototype].map((prototype) => {
+        const clone = prototype.clone
+        return spyOn(prototype, "clone").mockImplementation(function (this: never, ...args: never[]) {
+          frames.push(new globalThis.Error().stack!.split("\n").length)
+          return (clone as (...args: never[]) => never).apply(this, args)
+        })
+      })
+      const limit = globalThis.Error.stackTraceLimit
+      globalThis.Error.stackTraceLimit = Number.POSITIVE_INFINITY
+      const lines = await Effect.runPromise(
+        Stream.runCollect(PdfChild.answer(bytes, { first: 1 }, PdfChild.load)).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              globalThis.Error.stackTraceLimit = limit
+              spies.forEach((spy) => spy.mockRestore())
+            }),
+          ),
+        ),
+      )
+      expect(lines.map((line) => Object.keys(line))).toEqual([["total"], ["cut"]])
+      expect(frames.length).toBeGreaterThan(depth / 2)
+      return Math.max(...frames)
+    }
+    const shallow = await deepest(10)
+    const deep = await deepest(PdfChild.MAX_NESTING)
+    expect({ shallow, deep: deep - shallow < 20 }).toEqual({ shallow, deep: true })
+  })
+
   // Coordinator decision (13 Dec): the count and the cut share one walk. 2,000 page trees from a fixed seed, with loops,
   // nodes outside the tree, wrong parents and chains of up to 20,000 nodes, go through the child's own answer whole and
   // for every page range, in a child process with a deadline: a counted tree is cut, for every range, into exactly the
@@ -1311,7 +1446,11 @@ describe("Read parses a PDF in a child that exits after each read", () => {
   // page: those are the ones the library's own copy of a page cannot cut, or cuts with other pages in it. Mutations:
   // cut the pages the library's walk finds, with its copy (fixture's mismatches name the annotation and chain cases);
   // copy each reference where it is met (the 20,000-link plain chains overflow the stack); copy a page node written in
-  // place (the cut holds a page it was not asked for).
+  // place (the cut holds a page it was not asked for). After review round 4, some trees also hold a value of arrays,
+  // dictionaries or both nested in place, 2, 10, MAX_NESTING, one more, or 12,000 levels deep, in a page, a page-tree
+  // node, an object a page names or one nothing names: past the limit the tree is refused, whatever else it holds, and
+  // a tree that holds nothing else wrong is counted and cut at the limit. Mutation: drop the nesting check (the fixture's
+  // mismatches name the trees one level past the limit and 12,000 deep).
   test("for 2,000 generated page trees the count is the number of pages every range can cut", async () => {
     const result = await runProgram([process.execPath, fixtureFile("pdf-trees.ts"), "20261213", "2000"])
     expect(result.exitCode).toBe(0)
@@ -1322,6 +1461,15 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     expect(report.ranges).toBeGreaterThan(2000)
     for (const kind of ["annotation-to-detached-page", "referenced-chain", "reference-to-page", "referenced-plain-chain"])
       expect({ kind, counted: report.kinds[kind].counted > 50 }).toEqual({ kind, counted: true })
+    const limit = PdfChild.MAX_NESTING
+    for (const depth of [2, 10, limit])
+      expect({ depth, counted: report.nesting[depth].counted > 10 }).toEqual({ depth, counted: true })
+    for (const depth of [limit + 1, 12_000])
+      expect({ depth, ...report.nesting[depth], refused: report.nesting[depth].refused > 20 }).toEqual({
+        depth,
+        counted: 0,
+        refused: true,
+      })
     expect(report.slowestMs).toBeLessThan(10_000)
   }, CORE_STALL_LIMIT)
 
