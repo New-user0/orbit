@@ -4399,14 +4399,21 @@ already guarded elsewhere.
   `packages/core/src/session/trust.ts` run first in `create`, `fork`, `prompt`, `command`, `skill`, `synthetic`, `shell`,
   `compact`, `resume`, `generate`, `instructions`, `contextUsage`, `SessionTransfer.import`, the assist label and
   suggestion and the recap, and fail with `WorkspaceTrust.UntrustedError`; the server maps it to `UntrustedFolderError`
-  on each route, and the history reads are not gated. `Session.notice`, which records the outcome of work that already
+  on each route, and the history reads are not gated. A session route runs in the session's own Location
+  (`sessionLocationMiddleware`), whatever Location the request names, so its own `requireTrusted()` refuses an
+  untrusted session folder before core is reached; the core refusal reaches a route only when the folder's trust ends
+  between the two checks, and that is the case the per-route mapping answers. `Session.notice`, which records the outcome of work that already
   ran (a shell command, a subagent), asks nothing: it starts no work, and the drain check in `SessionExecution` keeps
   that notice waiting until the folder is trusted. Proof: `packages/core/test/session-trust.test.ts` (every operation,
   trusted and revoked), `packages/core/test/session-runner.test.ts` 'a subagent started after a revoke gets a typed
   tool error' and 'a workflow agent started after a revoke ...', `packages/sdk/test/host-session-trust.test.ts`,
   `packages/core/test/plugin/host-session-trust.test.ts` and `packages/server/test/trust-first.test.ts` 'a prompt is
   decided by the folder's trust when the gate reads it ...' and, for the mapping on each route, 'every session route
-  answers the core gate's refusal as the folder's 403 ...'.
+  answers the core gate's refusal as the folder's 403 ...', which holds core's own trust read in each of its 16 rows
+  (create, a child, import, fork, prompt, command, skill, synthetic, shell, compact, generate, recap, assist label and
+  suggestion, instructions, context usage), revokes, releases, and expects the 403 naming the folder with no session
+  stored, nothing in the inbox and no model asked; its control releases before the revoke. 'a session's own folder
+  decides its work, though the request names a trusted Location' pins the route's own check, not the core mapping.
 - `--trust` forces a private server and trusts for its lifetime without storing the grant (it rejects `--server`).
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and

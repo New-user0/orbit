@@ -1019,7 +1019,10 @@ it.live("a session is created in one order: the Location, the folder's trust, th
 
 // sweep-m6-b-trust-2 T9: a request whose own Location is trusted reaches a session whose folder is not. The session's
 // folder decides (class 3), and the refusal is the typed 403 that names that folder, with no model asked and nothing
-// admitted (class 13).
+// admitted (class 13). The answer comes from the route's own check: a session route runs in the session's Location
+// (`sessionLocationMiddleware`), whatever Location the request names, so its `requireTrusted()` refuses before core is
+// reached, and the core gate would refuse the same folder after it. This row therefore does not pin the core mapping;
+// the forced table below does ('every session route answers the core gate's refusal as the folder's 403 ...').
 it.live("a session's own folder decides its work, though the request names a trusted Location", () =>
   Effect.gen(function* () {
     const folders = yield* layout
@@ -1154,7 +1157,8 @@ for (const order of ["revoke while the gate's read is held", "release before the
 // sweep-m6-b-trust-2 §2.3, forced, one row per route that maps the core refusal (class 12, class 13): each route asks
 // for its own Location first (the session's, or for a create or an import the folder named), so the core gate's
 // refusal reaches a route only when the folder's trust ends after that check. The held read is core's: the revoke lands
-// while it is held, and the route answers the typed 403 that names the folder, never a 500, with no model asked. The
+// while it is held, and the route answers the typed 403 that names the folder, never a 500, with no model asked, no
+// session stored and nothing in the inbox. The
 // control releases the read before the revoke, and each route answers as it does in a trusted folder. The only model is
 // a local recording one. Mutation: drop any route's `catchTag("WorkspaceTrust.UntrustedError", refusedFolder)` (or the
 // trust arm of its `mapError`), and its row answers 500 (or 503).
@@ -1216,12 +1220,24 @@ for (const order of ["revoke while the gate's read is held", "release before the
           ["instructions", 0, async (id) => ["GET", `/api/experimental/session/${id}/instructions`]],
           ["context usage", 0, async (id) => ["GET", `/api/session/${id}/context/usage`]],
         ]
+      // Every session the server holds (a list names no parent, so children count too) and what waits in one session's
+      // inbox, read for the folder after the revoke: history reads are not gated.
+      const stored = () =>
+        request(server, "GET", "/api/session?limit=200", repo).then(
+          (listed) => (listed.body as unknown as { readonly data: readonly unknown[] }).data.length,
+        )
+      const waiting = (id: string) =>
+        request(server, "GET", `/api/session/${id}/inbox`).then(
+          (listed) => (listed.body as unknown as { readonly data: readonly unknown[] }).data.length,
+        )
       yield* Effect.promise(async () => {
         const answers: Record<string, unknown> = {}
+        const admitted: Record<string, unknown> = {}
         for (const [name, skip, build] of rows) {
           expect((await grant(server, folders.repo)).status).toBe(200)
           const id = (await createSession(server, folders.repo)).body?.data?.id ?? ""
           const [method, route, body] = await build(id)
+          const before = await stored()
           gate.hold.reached = Deferred.makeUnsafe<void>()
           gate.hold.release = Deferred.makeUnsafe<void>()
           gate.hold.skip = skip
@@ -1243,13 +1259,25 @@ for (const order of ["revoke while the gate's read is held", "release before the
               : { status: answered.status, _tag: answered.body?._tag }
           if (order === "release before the revoke (control)")
             expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+          admitted[name] = { sessions: (await stored()) - before, inbox: await waiting(id) }
         }
         if (order === "revoke while the gate's read is held") {
           expect(answers).toEqual(Object.fromEntries(rows.map(([name]) => [name, refusedFor(folders.repo)])))
+          // Nothing was stored or admitted for any refusal, and no model was asked.
+          expect(admitted).toEqual(Object.fromEntries(rows.map(([name]) => [name, { sessions: 0, inbox: 0 }])))
           return expect(llm.bodies).toEqual([])
         }
         // The control: each route answers as it does in a trusted folder. A fresh session has nothing to fork, and its
-        // export is already stored, so those two answer their own errors.
+        // export is already stored, so those two answer their own errors. The counts above see what a route stores or
+        // admits: here a create stores a session and a prompt that does not resume waits in the inbox.
+        expect(admitted).toEqual(
+          expect.objectContaining({
+            create: { sessions: 1, inbox: 0 },
+            "create a child": { sessions: 1, inbox: 0 },
+            prompt: { sessions: 0, inbox: 1 },
+            synthetic: { sessions: 0, inbox: 1 },
+          }),
+        )
         const ran = (status: number) => ({ status, _tag: undefined })
         expect(answers).toEqual({
           create: ran(200),
