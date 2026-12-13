@@ -51,6 +51,7 @@ import { ToolOutput } from "@orbit/core/tool-output"
 import { Tool } from "@orbit/core/tool"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
+import { createSession } from "./fixture/untrusted-session"
 import { tempGlobalLayer } from "./fixture/global"
 import { ShellSandbox } from "@orbit/core/shell/sandbox"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
@@ -298,9 +299,8 @@ const progressOverflowCommand = (bytes: number, release: string) =>
 
 const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    const sessions = yield* Session.Service
     const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
-    yield* sessions.create({
+    yield* createSession({
       id: sessionID,
       title: "shell test",
       location,

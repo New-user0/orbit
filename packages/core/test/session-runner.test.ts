@@ -17652,7 +17652,7 @@ describe("clients-ux-26 part 2 untrusted config", () => {
 // revoked while that request is in flight, so the parent's turn is already running and the call comes after the revoke.
 // The call ends as a tool error naming the refusal, no child session is stored and no child request reaches the model;
 // the parent's turn goes on with the error. The control is the same turn in a folder never revoked: the child runs.
-// Mutation: drop `require(parent)` from `Session.create`, and the child is created.
+// Mutation: drop `requireFor(parent)` from `Session.create`, and the child is created.
 describe("sweep-m6-b-trust-2 subagent after a revoke", () => {
   for (const revoked of [true, false])
     testEffect(trustStack(false)).live(
@@ -17797,14 +17797,24 @@ describe("sweep-m6-b-trust-2 notice after a revoke", () => {
             agent: Agent.ID.make("build"),
             model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
           })
+          // The command ends only once the turn that started it has ended, so its notice always meets a session with no
+          // drain running: one that came sooner would be steered into the running turn, which a revoke does not stop.
+          const release = path.join(tmp.path, "release")
           yield* llm.serve((request) =>
             JSON.stringify(request.messages).includes("call-shell")
               ? TestLLM.text("Parent done", "parent-done")
-              : TestLLM.tool("call-shell", process.platform === "win32" ? "PowerShell" : "Bash", {
-                  command: "echo finished",
-                  description: "Echo a word",
-                  run_in_background: true,
-                }),
+              : TestLLM.tool(
+                  "call-shell",
+                  process.platform === "win32" ? "PowerShell" : "Bash",
+                  {
+                    command:
+                      process.platform === "win32"
+                        ? `while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 50 }; 'finished'`
+                        : `while [ ! -e '${release}' ]; do sleep 0.05; done; echo finished`,
+                    description: "Echo a word once released",
+                    run_in_background: true,
+                  },
+                ),
           )
           const gate = yield* llm.gate()
           yield* sessions.prompt({ sessionID: session.id, text: "Run it in the background" })
@@ -17813,6 +17823,7 @@ describe("sweep-m6-b-trust-2 notice after a revoke", () => {
           yield* gate.release
           yield* llm.wait(2)
           yield* sessions.wait(session.id).pipe(Effect.timeoutOption("30 seconds"))
+          yield* Effect.promise(() => fs.writeFile(release, ""))
 
           // The notice, wherever it is now: waiting in the inbox, or delivered into the history.
           const notice = Effect.gen(function* () {
