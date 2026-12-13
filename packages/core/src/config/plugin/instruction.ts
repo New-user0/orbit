@@ -297,6 +297,7 @@ export const Plugin = define({
         names: readonly string[],
         patterns: readonly string[],
         visited: Set<string>,
+        folders: ConfigInstructionRules.FolderBudget,
       ) {
         if (!discovery.global) return nothing
         // An excluded file is as good as absent, so the next name takes its place.
@@ -321,6 +322,7 @@ export const Plugin = define({
           allow: () => Effect.succeed(true),
           patterns,
           visited,
+          folders,
         })
         return available(userRules) ? merge([file, userRules]) : file
       })
@@ -339,6 +341,8 @@ export const Plugin = define({
         readonly allow: (real: string, spelling?: string) => Effect.Effect<boolean>
         readonly patterns: readonly string[]
         readonly visited: Set<string>
+        /** The folders this pass may still enter, shared by the scans that spend from the same budget. */
+        readonly folders: ConfigInstructionRules.FolderBudget
       }) {
         const scanned = yield* Effect.forEach(input.directories, (directory) =>
           Effect.gen(function* () {
@@ -350,7 +354,7 @@ export const Plugin = define({
               ruleRoots.add(real)
               yield* watchDirectory(real)
             }
-            return yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow })
+            return yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow, folders: input.folders })
           }),
         )
         const wanted = scanned
@@ -386,6 +390,7 @@ export const Plugin = define({
       const managedSource = Effect.fn("ConfigInstructionPlugin.managedSource")(function* (
         file: string | undefined,
         visited: Set<string>,
+        folders: ConfigInstructionRules.FolderBudget,
       ) {
         const loaded =
           file === undefined || !(yield* fs.isFile(file))
@@ -404,6 +409,7 @@ export const Plugin = define({
           allow: () => Effect.succeed(true),
           patterns: [],
           visited,
+          folders,
         })
         return available(managedRules) ? merge([loaded, managedRules]) : managedRules
       })
@@ -413,6 +419,7 @@ export const Plugin = define({
         globalFiles: readonly string[],
         patterns: readonly string[],
         visited: Set<string>,
+        folders: ConfigInstructionRules.FolderBudget,
       ) {
         if (!project) return nothing
         // The files and rules of this pass that are links and were left out for leading outside, which a person is told
@@ -518,6 +525,7 @@ export const Plugin = define({
                 ),
               patterns,
               visited,
+              folders,
             })
             if (!available(folderRules)) return Instructions.unavailable
             contributions.push(folderRules)
@@ -566,10 +574,14 @@ export const Plugin = define({
           // The files handled so far in this pass, which the global file and the project's share, so that a file that is
           // imported and also found by the walk is loaded once, where it comes first. The sources load one after the other.
           const visited = new Set<string>()
+          // The rules folders a pass may enter, which a repository chooses the number of. The person's and the project's
+          // share one budget, and the person's are scanned first; the administrator's have one of their own, so no folder a
+          // repository holds can keep policy or the person's rules from loading.
+          const folders = ConfigInstructionRules.folderBudget()
           const sources = yield* Effect.all({
-            managed: isolate("managed", managedSource(managedFile, visited)),
-            global: isolate("global", globalSource(names, patterns, visited)),
-            project: isolate("project", projectSource(compat, globalFiles, patterns, visited)),
+            managed: isolate("managed", managedSource(managedFile, visited, ConfigInstructionRules.folderBudget())),
+            global: isolate("global", globalSource(names, patterns, visited, folders)),
+            project: isolate("project", projectSource(compat, globalFiles, patterns, visited, folders)),
           })
           loaded.current =
             available(sources.managed) && available(sources.global) && available(sources.project)

@@ -10,10 +10,21 @@ import { ConfigInstructionFile } from "./instruction-file.js"
 export const MAX_FILES = 256
 
 /**
- * The most folders one scan enters, the rules folder itself included. Each one costs a walk of its path and several trust
+ * The most folders one scan enters, or several scans that share a `FolderBudget`, each rules folder itself included. Each one costs a walk of its path and several trust
  * questions, and a repository chooses how many it holds, empty ones too: the rest are not entered.
  */
 export const MAX_FOLDERS = 256
+
+/**
+ * The folders a caller may still enter over several scans, such as every rules folder of one refresh or of one read, and
+ * whether the one warning for running out was logged.
+ */
+export interface FolderBudget {
+  left: number
+  warned: boolean
+}
+
+export const folderBudget = (): FolderBudget => ({ left: MAX_FOLDERS, warned: false })
 
 /** A rule file the scan found: the path as the walk built it, and where it really is. */
 export interface Found {
@@ -42,15 +53,17 @@ export const scan = Effect.fn("ConfigInstructionRules.scan")(function* (input: {
   readonly platform?: NodeJS.Platform
   /** Fewer files than `MAX_FILES`, for a caller that spends one budget over several scans. */
   readonly max?: number
+  /** A folder budget shared with other scans. Without one, this scan enters at most `MAX_FOLDERS` folders of its own. */
+  readonly folders?: FolderBudget
 }) {
   const limit = Math.min(input.max ?? MAX_FILES, MAX_FILES)
+  const budget = input.folders ?? folderBudget()
   const nocase = (input.platform ?? process.platform) !== "linux"
   const key = (value: string) => (nocase ? value.toLowerCase() : value)
   const folders = new Set<string>()
   const files = new Set<string>()
   const found: Found[] = []
   let capped = false
-  let entered = 0
 
   // A path that names a share or a device, or links that were never followed to their end, is not handed to the file system.
   const unreachable = (path: string) => /^[\\/]{2}/.test(path) || LinkShare.isUnresolved(path)
@@ -58,11 +71,15 @@ export const scan = Effect.fn("ConfigInstructionRules.scan")(function* (input: {
   const visit = (spelled: string): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (capped || unreachable(spelled)) return
-      if (entered++ >= MAX_FOLDERS) {
-        yield* Effect.logWarning("instruction rules skipped", { path: input.directory, reason: `more than ${MAX_FOLDERS} folders` })
+      if (budget.left <= 0) {
+        // Once for the budget, so a pass or a read that runs out warns once whatever the number of scans it makes.
+        if (!budget.warned)
+          yield* Effect.logWarning("instruction rules skipped", { path: input.directory, reason: `more than ${MAX_FOLDERS} folders` })
+        budget.warned = true
         capped = true
         return
       }
+      budget.left--
       const real = yield* input.leads(spelled)
       if (unreachable(real) || folders.has(key(real))) return
       folders.add(key(real))

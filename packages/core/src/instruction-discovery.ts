@@ -433,7 +433,9 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
       if (old.kind !== after.kind) return replacement
       const patch = createPatch(after.path, old.content, after.content, "", "", { context: 3 })
       const diff = [
-        `The instructions from ${after.path} changed. Here's the diff:`,
+        // The header names the file with the label the baseline gives it, so a local file a repository ships is still told
+        // from the person's own. The path is one line of harness text, so a line break or a look-alike tag in it is defused.
+        `The instructions from ${ReminderText.oneLine(after.path)}${after.kind === undefined ? "" : ` (${labels[after.kind]})`} changed. Here's the diff:`,
         "```diff",
         ReminderText.neutralize(patch.slice(patch.indexOf("@@")).trimEnd()),
         "```",

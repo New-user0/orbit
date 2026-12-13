@@ -4567,6 +4567,31 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
       240_000,
     )
 
+  // Class 15: the person's rules folders spend from the same budget as the project's, so the pass as a whole, and not each
+  // source of it, enters at most `MAX_FOLDERS` folders. The person's come first, so here they spend it all and the project's
+  // rules folder is not entered.
+  it.live("spends the person's rules folders and the project's from one budget for the pass", () =>
+    Effect.gen(function* () {
+      const where = yield* folders
+      const user = path.join(where.global, "rules")
+      const project = rulesOf(where.directory)
+      yield* Effect.promise(() =>
+        Promise.all([
+          ...Array.from({ length: 300 }, (_, n) => fs.mkdir(path.join(user, `d${String(n).padStart(3, "0")}`), { recursive: true })),
+          ...Array.from({ length: 10 }, (_, n) => fs.mkdir(path.join(project, `d${n}`), { recursive: true })),
+        ]),
+      )
+      const asked = { stat: 0, list: 0 }
+      const warnings: unknown[] = []
+      yield* baseline().pipe(
+        Effect.provide(layerFor(where, { filesystemLayer: counting([user, project], asked) })),
+        Effect.provide(Logger.layer([skippedRules(warnings)])),
+      )
+      expect(asked.list).toBe(ConfigInstructionRules.MAX_FOLDERS)
+      expect(warnings).toHaveLength(1)
+    }),
+  )
+
   // Class 15, decision D2 and the order of a pass (rows 11 and 12): the administrator's rules folder spends from a budget of
   // its own, and the person's rules folders are scanned before the project's, so whatever a repository's rules folders hold
   // never stops the administrator's or the person's rules from reaching the first request. The administrator's folders

@@ -89,8 +89,11 @@ const layer = Layer.effect(
       readonly listing: boolean
       /** The files this read has handed over, shared by all its rules so that a file many rules import is walked once. */
       readonly visited: Set<string>
-      /** The rule files this read may still look at, shared by all its folders. */
-      readonly budget: { spent: number; warned: boolean }
+      /**
+       * The rule files this read may still look at, and the folders it may still enter, shared by all its folders. A scan
+       * answered from what a recent read remembered spends no folder.
+       */
+      readonly budget: { spent: number; warned: boolean; readonly folders: ConfigInstructionRules.FolderBudget }
       readonly open: boolean
     }) {
       const allow = (real: string) => trust.importable(real, real)
@@ -109,7 +112,11 @@ const layer = Layer.effect(
         join(input.folder, ".orbit", "rules"),
       ]
       const scanned = (yield* Effect.forEach(directories, (directory) =>
-        remembered(scans, `${input.open}|${directory}`, ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow })),
+        remembered(
+          scans,
+          `${input.open}|${directory}`,
+          ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow, folders: input.budget.folders }),
+        ),
       )).flat()
       const eligible = scanned.filter((item) => !ConfigInstructionFile.excluded(input.patterns, [item.file, item.real]))
       const found = eligible.slice(0, remaining)
@@ -226,8 +233,9 @@ const layer = Layer.effect(
       const picked = ConfigInstructionFile.pick(candidates, { compat, file: (item) => item.file }).filter(
         (item) => item.real !== real,
       )
-      // The rule files are counted over all the folders of the read, not folder by folder.
-      const budget = { spent: 0, warned: false }
+      // The rule files, and the folders under the rules folders, are counted over all the folders of the read, not folder by
+      // folder.
+      const budget = { spent: 0, warned: false, folders: ConfigInstructionRules.folderBudget() }
       // One set of handled files for the read, so that a file two rules import is handed over once.
       const visited = new Set<string>()
       const open = yield* trust.trusted()
