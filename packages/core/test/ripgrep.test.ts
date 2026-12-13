@@ -574,7 +574,7 @@ describe("Ripgrep: what a search reads", () => {
       const run = yield* withSpawner(
         () =>
           handle({
-            stdout: Stream.make(new TextEncoder().encode("a.txt\nb.txt\nc.txt\n")).pipe(Stream.concat(Stream.never)),
+            stdout: Stream.make(new TextEncoder().encode("a.txt\0b.txt\0c.txt\0")).pipe(Stream.concat(Stream.never)),
             exitCode: Effect.never,
           }),
         (ripgrep) =>
@@ -607,22 +607,59 @@ describe("Ripgrep: what a search reads", () => {
       }),
     )
 
-  // Files and count read the records ripgrep writes with `--null` (class 9), in whole records up to the bound: records of
-  // 1,000 bytes come in chunks of 1 MiB from a ripgrep that never exits, so records run across chunks, and more than the
-  // bound is written. Each record names a file with a line break and a carriage return in it, so it is one result and
-  // never several. Mutations: split on lines; start each chunk afresh (a record across two chunks is lost or cut); read
-  // past the bound; count a record's bytes without its end; leave the caller untold.
-  for (const mode of ["files", "count"] as const)
-    live.live(`${mode}: output past the bound is not read, and the caller is told`, () =>
+  // Every reader of a ripgrep file list (class 9; coordinator decision of 13 Dec, after review round 4): Grep's files and
+  // count modes, Glob's `glob` and the file picker's `find`. Each one is a list mode of the table below: its search, how
+  // ripgrep writes one record of it with `--null`, and that record's result as a string.
+  const listModes = [
+    {
+      mode: "files",
+      record: (name: string) => `${name}\0`,
+      search: (ripgrep: Ripgrep.Interface, cwd: string, onCapped?: () => Effect.Effect<void>) =>
+        ripgrep.files({ cwd, pattern: "needle", onCapped }).pipe(Effect.map((rows) => rows.map(String))),
+    },
+    {
+      mode: "count",
+      record: (name: string) => `${name}\u00007\n`,
+      search: (ripgrep: Ripgrep.Interface, cwd: string, onCapped?: () => Effect.Effect<void>) =>
+        ripgrep
+          .count({ cwd, pattern: "needle", onCapped })
+          .pipe(Effect.map((rows) => rows.map((row) => (row.count === 7 ? row.path : `${row.path} (${row.count})`)))),
+    },
+    {
+      mode: "glob",
+      record: (name: string) => `${name}\0`,
+      search: (ripgrep: Ripgrep.Interface, cwd: string) =>
+        ripgrep
+          .glob({ cwd, pattern: "*", limit: Number.MAX_SAFE_INTEGER })
+          .pipe(Effect.map((rows) => rows.map((row) => row.path))),
+    },
+    {
+      mode: "find",
+      record: (name: string) => `${name}\0`,
+      search: (ripgrep: Ripgrep.Interface, cwd: string) =>
+        ripgrep
+          .find({ cwd, pattern: "*", limit: Number.MAX_SAFE_INTEGER })
+          .pipe(Effect.map((rows) => rows.map((row) => row.path))),
+    },
+  ] as const
+
+  // Each list mode reads ripgrep's `--null` records in whole records up to the bound: records of 1,000 bytes come in
+  // chunks of 1 MiB from a ripgrep that never exits, so records run across chunks, and more than the bound is written.
+  // Each record names a file with a line break, a carriage return, an escape and a right-to-left override in it, so it is
+  // one result and never several. Files and count tell their caller of the bound. Mutations: read one mode by lines (or
+  // drop `--null`); start each chunk afresh (a record across two chunks is lost or cut); read past the bound; count a
+  // record's bytes without its end; leave the caller untold.
+  for (const row of listModes)
+    live.live(`${row.mode}: output past the bound is not read, and a record is one result`, () =>
       Effect.gen(function* () {
         const tmp = yield* tmpdirScoped()
-        const name = `x\ny\rz${"x".repeat(mode === "files" ? 990 : 988)}.txt`
-        const record = mode === "files" ? `${name}\0` : `${name}\u00007\n`
+        const stem = "x\ny\rz\u001b[2J‮"
+        const name = `${stem}${"x".repeat(1_000 - Buffer.byteLength(row.record(`${stem}.txt`)))}.txt`
+        const record = row.record(name)
         expect(Buffer.byteLength(record)).toBe(1_000)
         const output = new TextEncoder().encode(record.repeat(Ripgrep.MAX_OUTPUT_BYTES / 1_000 + 1_100))
         const size = 1024 * 1024
         let capped = 0
-        const onCapped = () => Effect.sync(() => void capped++)
         const run = yield* withSpawner(
           () =>
             handle({
@@ -633,21 +670,10 @@ describe("Ripgrep: what a search reads", () => {
               ),
               exitCode: Effect.never,
             }),
-          (ripgrep) =>
-            mode === "files"
-              ? ripgrep
-                  .files({ cwd: tmp.path, pattern: "needle", onCapped })
-                  .pipe(Effect.map((rows) => rows.map(String)))
-              : ripgrep
-                  .count({ cwd: tmp.path, pattern: "needle", onCapped })
-                  .pipe(
-                    Effect.map((rows) =>
-                      rows.map((row) => (row.count === 7 ? row.path : `${row.path} (${row.count})`)),
-                    ),
-                  ),
+          (ripgrep) => row.search(ripgrep, tmp.path, () => Effect.sync(() => void capped++)),
         ).pipe(Effect.timeout("20 seconds"))
         expect(run.starts[0]).toContain("--null")
-        expect(capped).toBe(1)
+        if (row.mode === "files" || row.mode === "count") expect(capped).toBe(1)
         expect(run.result.length).toBe(Math.floor(Ripgrep.MAX_OUTPUT_BYTES / 1_000))
         expect(run.result.filter((file) => file !== name)).toEqual([])
       }),
@@ -655,26 +681,19 @@ describe("Ripgrep: what a search reads", () => {
 
   // A record ripgrep did not finish, as when it is stopped, is not a result: only whole records are. Mutation: pass on
   // the text after the last record.
-  for (const mode of ["files", "count"] as const)
-    live.live(`${mode}: the text after ripgrep's last whole record is not a result`, () =>
+  for (const row of listModes)
+    live.live(`${row.mode}: the text after ripgrep's last whole record is not a result`, () =>
       Effect.gen(function* () {
         const tmp = yield* tmpdirScoped()
         const run = yield* withSpawner(
           () =>
             handle({
-              stdout: Stream.make(
-                new TextEncoder().encode(mode === "files" ? "a.txt\0b." : "a.txt\u00002\nb.txt\u00003"),
-              ),
+              stdout: Stream.make(new TextEncoder().encode(`${row.record("a.txt")}${row.record("b.txt").slice(0, -1)}`)),
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
             }),
-          (ripgrep) =>
-            mode === "files"
-              ? ripgrep.files({ cwd: tmp.path, pattern: "needle" }).pipe(Effect.map((rows) => rows.map(String)))
-              : ripgrep
-                  .count({ cwd: tmp.path, pattern: "needle" })
-                  .pipe(Effect.map((rows) => rows.map((row) => `${row.path}: ${row.count}`))),
+          (ripgrep) => row.search(ripgrep, tmp.path),
         )
-        expect(run.result).toEqual([mode === "files" ? "a.txt" : "a.txt: 2"])
+        expect(run.result).toEqual(["a.txt"])
       }),
     )
 })

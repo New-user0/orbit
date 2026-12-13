@@ -11,6 +11,7 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Environment } from "@orbit/core/environment/index"
 import { FileSystem } from "@orbit/core/filesystem"
+import { FileSystemSearch } from "@orbit/core/filesystem/search"
 import { Location } from "@orbit/core/location"
 import { FileAccess } from "@orbit/core/file-access"
 import { Permission } from "@orbit/core/permission"
@@ -1911,22 +1912,54 @@ describe("sweep-m6-b-grep", () => {
       }),
     )
 
-  // Class 9, file names with a line break or a carriage return: files and count mode read ripgrep's `--null` records, so
-  // the folder `notes\nsrc` that holds `auth.ts` and the file `a\rb.txt` are one row each, written out, and never the
-  // made-up rows `notes`, `src/auth.ts` (a real file that does not match), `a` and `b.txt`. A Read deny of `notes*` is
-  // decided on the whole name, so that file is left out and `src/auth.ts` is not shown in its place. Files mode is the
-  // call that names no mode. On Linux and macOS ripgrep really runs on those files; Windows cannot hold the names, so
-  // the forced runner, on every platform, answers as ripgrep does: with `--null`, each path and a NUL (count: a path, a
-  // NUL, the count and a line break), and without it, a line for each. Mutations: drop `--null`; split on lines.
-  const brokenNames = ["a\rb.txt", path.join("notes\nsrc", "auth.ts")]
-  const nullOutput = environmentWith({
+  // Class 9 with class 8, every reader of a ripgrep file list (coordinator decision of 13 Dec, after review round 4): a
+  // clone names its files as it likes. The folder `notes\nsrc` holding `auth.ts`, the file `a\rb.txt`, the file
+  // `a<ESC>[2Jb<U+202E>.txt` and, outside Windows, the file `c\d.txt` are one row each, whatever the caller, and every
+  // name is written out: never the made-up rows `notes`, `src/auth.ts`, `a`, `b.txt` or `c/d.txt`, and never a raw
+  // carriage return, escape or right-to-left override. A Read deny of `notes*` is decided on the whole name, so that file
+  // is left out and `src/auth.ts` is not shown in its place. The callers are Grep in each mode (files mode is the call
+  // that names no mode) and Glob, each called through the registry. On Linux and macOS ripgrep really runs on those
+  // files; Windows cannot hold the names, so the forced runner, on every platform, answers as ripgrep does for the
+  // arguments it was given: with `--null`, each path and a NUL (with `--count`, a path, a NUL, the count and a line
+  // break); with `--json`, a match and an end record for each; with neither, a line for each. Mutations: read one
+  // caller's records by lines again (Glob, files, count); drop `--null`; show Glob's names as read; read `\` as a
+  // separator outside Windows.
+  const hostileNames = [
+    "a\rb.txt",
+    "notes\nsrc/auth.ts",
+    "a\u001b[2Jb\u202e.txt",
+    ...(process.platform === "win32" ? [] : ["c\\d.txt"]),
+  ]
+  /** A name as Orbit shows it: each character that `progress` writes out, written out. */
+  const writtenOut = (name: string) =>
+    name.replace("\r", "\\x0d").replace("\n", "\\n").replace("\u001b", "\\x1b").replace("\u202e", "\\u{202e}")
+  const hostileOutput = environmentWith({
     spawn: (command, host) => {
       if (!isRipgrep(command) || command._tag !== "StandardCommand") return host.spawner.spawn(command)
       const args = command.args
       const nul = args.includes("--null")
-      const count = args.includes("--count")
-      const output = ["./a\rb.txt", "./notes\nsrc/auth.ts"]
-        .map((name) => (count ? (nul ? `${name}\u00001\n` : `${name}:1\n`) : nul ? `${name}\0` : `${name}\n`))
+      const output = hostileNames
+        .map((name) => `./${name}`)
+        .map((name) => {
+          if (args.includes("--json"))
+            return [
+              {
+                type: "match",
+                data: {
+                  path: { text: name },
+                  lines: { text: "needle\n" },
+                  line_number: 1,
+                  absolute_offset: 0,
+                  submatches: [{ match: { text: "needle" }, start: 0, end: 6 }],
+                },
+              },
+              { type: "end", data: { path: { text: name }, binary_offset: null, stats: {} } },
+            ]
+              .map((record) => `${JSON.stringify(record)}\n`)
+              .join("")
+          if (args.includes("--count")) return nul ? `${name}\u00001\n` : `${name}:1\n`
+          return nul ? `${name}\0` : `${name}\n`
+        })
         .join("")
       return Effect.succeed(
         fakeHandle({
@@ -1936,47 +1969,56 @@ describe("sweep-m6-b-grep", () => {
       )
     },
   })
-  for (const row of [
-    ...(["files_with_matches", "count"] as const).flatMap((outputMode) =>
-      (process.platform === "win32" ? (["forced"] as const) : (["ripgrep", "forced"] as const)).flatMap((runner) =>
-        [false, true].map((denied) => ({ outputMode, runner, denied })),
-      ),
+  const listers = [
+    { tool: "Grep", mode: "files_with_matches", input: { pattern: "needle" }, suffix: "" },
+    { tool: "Grep", mode: "count", input: { pattern: "needle", outputMode: "count" }, suffix: ": 1" },
+    { tool: "Grep", mode: "content", input: { pattern: "needle", outputMode: "content" }, suffix: ":" },
+    { tool: "Glob", mode: "", input: { pattern: "**/*" }, suffix: "" },
+  ] as const
+  for (const row of listers.flatMap((lister) =>
+    (process.platform === "win32" ? (["forced"] as const) : (["ripgrep", "forced"] as const)).flatMap((runner) =>
+      [false, true].map((denied) => ({ ...lister, runner, denied })),
     ),
-  ])
+  ))
     it.live(
-      `a file name with a line break or a carriage return is one row: ${row.outputMode}, ${row.runner}${row.denied ? ", Read deny" : ""}`,
+      `a clone's file name is one row, written out: ${row.tool}${row.mode ? ` ${row.mode}` : ""}, ${row.runner}${row.denied ? ", Read deny" : ""}`,
       () =>
         Effect.gen(function* () {
           const tmp = yield* tmpdirScoped()
           if (row.runner === "ripgrep")
             yield* write(tmp.path, {
-              "a\rb.txt": "needle\n",
-              "notes\nsrc/auth.ts": "needle\n",
-              "src/auth.ts": "haystack\n",
+              ...Object.fromEntries(hostileNames.map((name) => [name, "needle\n"])),
+              // What a made-up row would name, real but not a match; Glob would list it, so it has none.
+              ...(row.tool === "Grep" ? { "src/auth.ts": "haystack\n", "c/d.txt": "haystack\n" } : {}),
             })
-          const kept = row.denied ? brokenNames.slice(0, 1) : brokenNames
-          const shown = kept.map(
-            (name) =>
-              `${path.join(tmp.path, name).replace("\r", "\\x0d").replace("\n", "\\n")}${row.outputMode === "count" ? ": 1" : ""}`,
-          )
+          const kept = hostileNames
+            .filter((name) => !(row.denied && name.startsWith("notes")))
+            .map((name) => path.join(name))
+            .toSorted()
           yield* withTools(
             tmp.path,
             (registry) =>
               Effect.gen(function* () {
-                const result = yield* executeTool(
-                  registry,
-                  call("Grep", { pattern: "needle", ...(row.outputMode === "count" ? { outputMode: "count" } : {}) }),
-                )
+                const result = yield* executeTool(registry, call(row.tool, row.input))
                 expect({ status: result.status, text: text(result) }).toMatchObject({ status: "completed" })
+                const output = result.output as
+                  | { files: string[] }
+                  | { counts: { path: string; count: number }[] }
+                  | ({ path: string } | { entry: { path: string } })[]
                 expect(
-                  row.outputMode === "count"
-                    ? (result.output as { counts: { path: string; count: number }[] }).counts
-                    : (result.output as { files: string[] }).files.toSorted(),
-                ).toEqual(row.outputMode === "count" ? kept.map((name) => ({ path: name, count: 1 })) : kept)
+                  Array.isArray(output)
+                    ? output.map((item) => ("entry" in item ? item.entry.path : item.path)).toSorted()
+                    : "files" in output
+                      ? output.files.toSorted()
+                      : output.counts.map((item) => `${item.path} (${item.count})`).toSorted(),
+                ).toEqual(row.mode === "count" ? kept.map((name) => `${name} (1)`) : kept)
                 const lines = text(result).split("\n")
-                expect(lines.filter((line) => line.startsWith(tmp.path)).toSorted()).toEqual(shown)
-                expect(text(result)).not.toContain("\r")
-                expect(text(result)).not.toContain(`${path.join(tmp.path, "src", "auth.ts")}`)
+                expect(lines.filter((line) => line.startsWith(tmp.path)).toSorted()).toEqual(
+                  kept.map((name) => `${writtenOut(path.join(tmp.path, name))}${row.suffix}`).toSorted(),
+                )
+                expect(text(result)).not.toMatch(/[\r\u001b\u202e]/)
+                for (const made of ["notes", "a", "b.txt", path.join("src", "auth.ts"), path.join("c", "d.txt")])
+                  expect(lines).not.toContain(`${path.join(tmp.path, made)}${row.suffix}`)
                 if (row.denied) expect(text(result)).not.toContain("auth.ts")
               }),
             undefined,
@@ -1987,9 +2029,47 @@ describe("sweep-m6-b-grep", () => {
                   { action: "Read", resource: "notes*", effect: "deny" },
                 ]
               : [],
-            row.runner === "forced" ? [nullOutput] : [],
+            row.runner === "forced" ? [hostileOutput] : [],
           )
         }),
+    )
+
+  // The same names reach the person's own @ picker through the file search the server's `fs.find` answers from, which
+  // reads `ripgrep.find` (the fff index is off, as on Windows). Each name is one entry, whole: a search for `auth` finds
+  // only the file under `notes\nsrc`, and one for `txt` only the whole `.txt` names, never `src/auth.ts`, `b.txt` or
+  // `c/d.txt`. The picker draws them through `plain` (packages/tui/test/prompt/autocomplete-hostile.test.tsx). The
+  // picker is the person's own listing, so no Read rule applies to it. Mutations: read `find`'s records by lines; drop
+  // `--null`.
+  for (const runner of process.platform === "win32" ? (["forced"] as const) : (["ripgrep", "forced"] as const))
+    it.live(`a clone's file name is one row: the file picker's find, ${runner}`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        if (runner === "ripgrep")
+          yield* write(tmp.path, Object.fromEntries(hostileNames.map((name) => [name, "needle\n"])))
+        const found = yield* Effect.gen(function* () {
+          const search = yield* FileSystemSearch.Service
+          return {
+            auth: (yield* search.find({ query: "auth", type: "file", limit: 50 })).map((entry) => String(entry.path)),
+            txt: (yield* search.find({ query: "txt", type: "file", limit: 50 })).map((entry) => String(entry.path)).toSorted(),
+          }
+        }).pipe(
+          Effect.provide(
+            AppNodeBuilder.build(FileSystemSearch.configured({ fff: false }), [
+              Location.node.replace(
+                Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+                ),
+              ),
+              ...(runner === "forced" ? [hostileOutput] : []),
+            ]),
+          ),
+        )
+        expect(found).toEqual({
+          auth: ["notes\nsrc/auth.ts"],
+          txt: hostileNames.filter((name) => name.endsWith(".txt")).toSorted(),
+        })
+      }),
     )
 
   // T15, row 22 (row 27 of m6-ownership, class 8), forced: the rows a deadline keeps go through the Read-deny filter

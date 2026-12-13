@@ -5,6 +5,7 @@ import { Tool } from "../../tool.js"
 import type { Context } from "@orbit/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import path from "path"
+import { progress } from "@orbit/util/plain"
 import { Environment } from "../../environment/index.js"
 import { FileSystem } from "../../filesystem.js"
 import { Location } from "../../location.js"
@@ -33,9 +34,13 @@ export const Output = Schema.Array(FileSystem.Entry)
 
 type EncodedOutput = typeof Output.Encoded
 
-/** Format raw search results into the concise line-oriented output models expect. */
+/**
+ * Format raw search results into the concise line-oriented output models expect. A clone names its files as it likes,
+ * so each name is written out as `progress` does: a line break in it cannot pass for a second row, and an escape
+ * sequence or a right-to-left override cannot act on what shows it (class 9).
+ */
 export const toModelContent = (entries: EncodedOutput, truncated = false) => {
-  const lines = entries.length === 0 ? ["No files found"] : entries.map((item) => item.path)
+  const lines = entries.length === 0 ? ["No files found"] : entries.map((item) => progress(item.path))
   if (truncated)
     lines.push(
       "",

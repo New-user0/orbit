@@ -266,11 +266,30 @@ const decodeText = (field: typeof RawText.Type, submatches: readonly Span[] = []
 
 const failure = (message: string, cause?: unknown) => new Error({ message, cause })
 
+// Outside Windows a `\` is part of a file's name, which a clone chooses: the file `a\b.txt` is not `b.txt` in a folder
+// `a` (class 9). Only Windows reads it as a separator.
 const normalizePath = (value: string) =>
-  value
-    .replace(/^(?:\.[\\/])+/u, "")
-    .replace(/^[\\/]+/u, "")
-    .replaceAll("\\", "/")
+  process.platform === "win32"
+    ? value
+        .replace(/^(?:\.[\\/])+/u, "")
+        .replace(/^[\\/]+/u, "")
+        .replaceAll("\\", "/")
+    : value.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
+
+/**
+ * How ripgrep is asked to write its output, and where each record of it ends. A clone names its files as it likes, a
+ * line break or a carriage return included, so no output that names a file is read by lines: a list of paths and a list
+ * of counts are written with `--null`, and a search with `--json`, which writes a line break or a carriage return inside
+ * a string as an escape (class 9). Every run takes one of these, so there is no reading by lines to fall back to.
+ */
+const framings = {
+  // A path and a NUL.
+  paths: { flag: "--null", end: /\0/g },
+  // A path, a NUL, the count and a line break.
+  counts: { flag: "--null", end: /\0\d+\n/g },
+  // One JSON object and a line break.
+  json: { flag: "--json", end: /\n/g },
+} as const
 
 /**
  * Splits ripgrep's text into records, each running to the last character of a match of `end` (a global pattern), that
@@ -377,11 +396,8 @@ const layer = Layer.effect(
       readonly args: string[]
       readonly limit?: number
       readonly signal?: AbortSignal
-      /**
-       * Where a record ends, in output written with `--null`: a record runs to the last character of a match, and that
-       * character is left out. With none, each line is a record.
-       */
-      readonly end?: RegExp
+      /** How ripgrep writes its output. `run` passes the flag that asks for it. */
+      readonly framing: keyof typeof framings
       /** Turns ripgrep's records into results. `capped` says, once the records end, whether the bound cut them short. */
       readonly parse: <E>(records: Stream.Stream<string, E>, capped: () => boolean) => Stream.Stream<A, E | Error>
       readonly pattern?: string
@@ -405,7 +421,7 @@ const layer = Layer.effect(
             let read = 0
             const items = input.parse(
               Stream.decodeText(handle.stdout).pipe(
-                input.end ? splitRecords(input.end) : Stream.splitLines,
+                splitRecords(framings[input.framing].end),
                 Stream.filter((record) => record.length > 0),
                 // Whole records only, so the last record read is never cut short.
                 Stream.takeWhile((record) => (read += Buffer.byteLength(record) + 1) <= MAX_OUTPUT_BYTES),
@@ -442,8 +458,9 @@ const layer = Layer.effect(
           }),
         )
       // A ripgrep that could not start its threads is run once more with one thread, for this search only.
-      const program = attempt(input.args).pipe(
-        Effect.catchTag("Ripgrep.ThreadError", () => attempt(["--threads=1", ...input.args])),
+      const args = [framings[input.framing].flag, ...input.args]
+      const program = attempt(args).pipe(
+        Effect.catchTag("Ripgrep.ThreadError", () => attempt(["--threads=1", ...args])),
         Effect.catchTag("Ripgrep.ThreadError", (error) => Effect.fail(failure(error.message))),
       )
       const abortable = input.signal ? program.pipe(Effect.raceFirst(waitForAbort(input.signal))) : program
@@ -474,6 +491,7 @@ const layer = Layer.effect(
           cwd: input.cwd,
           limit: input.limit,
           signal: input.signal,
+          framing: "paths",
           args: [
             "--no-config",
             "--files",
@@ -489,7 +507,7 @@ const layer = Layer.effect(
             ...vcsGlobs,
             ".",
           ],
-          parse: (lines) => lines.pipe(Stream.map(normalizePath)),
+          parse: (records) => records.pipe(Stream.map(normalizePath)),
         }).pipe(
           Effect.map((result) =>
             result.map((relative) =>
@@ -506,6 +524,7 @@ const layer = Layer.effect(
           cwd: input.cwd,
           limit: input.limit,
           signal: input.signal,
+          framing: "paths",
           args: [
             "--no-config",
             "--files",
@@ -516,8 +535,10 @@ const layer = Layer.effect(
             ...vcsGlobs,
             ".",
           ],
-          parse: (lines) =>
-            lines.pipe(Stream.map((line) => Entry.make({ path: RelativePath.make(normalizePath(line)), type: "file" }))),
+          parse: (records) =>
+            records.pipe(
+              Stream.map((record) => Entry.make({ path: RelativePath.make(normalizePath(record)), type: "file" })),
+            ),
           onItem: input.onEntry,
         }).pipe(Effect.catchTag("Ripgrep.InvalidPatternError", (cause) => Effect.fail(failure(cause.message, cause)))),
       grep: (input) => {
@@ -526,20 +547,20 @@ const layer = Layer.effect(
           ...input,
           // Context rows count toward the row limit too, so leave room for them around every match.
           limit: input.limit === undefined ? undefined : input.limit * (1 + (input.before ?? 0) + (input.after ?? 0)),
+          framing: "json",
           args: [
             ...searchArgs(input),
-            "--json",
             ...(input.before ? [`--before-context=${input.before}`] : []),
             ...(input.after ? [`--after-context=${input.after}`] : []),
             "--",
             input.pattern,
             input.file ?? ".",
           ],
-          parse: (lines, capped) =>
+          parse: (records, capped) =>
             groupFiles(
-              lines.pipe(
-                Stream.mapEffect((line) =>
-                  decodeJsonRecord(line).pipe(Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause))),
+              records.pipe(
+                Stream.mapEffect((record) =>
+                  decodeJsonRecord(record).pipe(Effect.mapError((cause) => failure("Invalid ripgrep JSON output", cause))),
                 ),
               ),
               capped,
@@ -565,14 +586,11 @@ const layer = Layer.effect(
           ),
         )
       },
-      // A clone names its files as it likes, a line break or a carriage return included, so these two modes read the
-      // records ripgrep writes with `--null`, never lines: each file is one row, never several made-up ones (class 9).
       files: (input) =>
         run<RelativePath>({
           ...input,
-          args: [...searchArgs(input), "--files-with-matches", "--null", "--", input.pattern, input.file ?? "."],
-          // A path and a NUL.
-          end: /\0/g,
+          framing: "paths",
+          args: [...searchArgs(input), "--files-with-matches", "--", input.pattern, input.file ?? "."],
           parse: (records) => records.pipe(Stream.map((record) => RelativePath.make(normalizePath(record)))),
           onItem: input.onRow,
         }),
@@ -580,9 +598,8 @@ const layer = Layer.effect(
         run<FileCount>({
           ...input,
           // `--count` counts matching lines, not every match on them.
-          args: [...searchArgs(input), "--count", "--with-filename", "--null", "--", input.pattern, input.file ?? "."],
-          // A path, a NUL, the count and a line break, so a record ends with a NUL and the count.
-          end: /\0\d+\n/g,
+          framing: "counts",
+          args: [...searchArgs(input), "--count", "--with-filename", "--", input.pattern, input.file ?? "."],
           parse: (records) =>
             records.pipe(
               Stream.map((record) => {

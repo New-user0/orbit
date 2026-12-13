@@ -569,3 +569,56 @@ if (Bun.which("rg"))
         ),
       APPROVAL_ROW_LIMIT,
     )
+
+// Class 9, the coordinator decision of 13 Dec after review round 4: a Glob over a real `orb acp` in a trusted folder. A
+// clone names its files as it likes, so the folder `notes\nsrc` holding `auth.ts`, the file `a\rb.txt` and the file
+// `a<ESC>[2Jb<U+202E>.txt` are each one row, written out, in what the client is told and in what the model is sent, and
+// no row names `src/auth.ts`, `notes`, `a` or `b.txt`. Linux and macOS only: Windows cannot hold the names, and the
+// forced runner of core/test/tool-search.test.ts pins the same rows there. Mutations: read ripgrep's file list by lines;
+// show Glob's names as read.
+const hostileNames = ["a\rb.txt", "notes\nsrc/auth.ts", "a\u001b[2Jb‮.txt"]
+if (Bun.which("rg") && process.platform !== "win32")
+  test.concurrent(
+    "a trusted Glob: a clone's file names are one row each, written out",
+    () =>
+      approval(
+        {
+          tool: "Glob",
+          trusted: true,
+          permissions: [{ action: "*", resource: "*", effect: "allow" }],
+          args: () => ({ pattern: "**/*" }),
+          setup: async (root) => {
+            for (const name of hostileNames) {
+              await fs.mkdir(path.dirname(path.join(root, "workspace", name)), { recursive: true })
+              await Bun.write(path.join(root, "workspace", name), "x\n")
+            }
+          },
+        },
+        (run) => {
+          const shown = strings(
+            run.updates.filter((item) => item.sessionUpdate === "tool_call" || item.sessionUpdate === "tool_call_update"),
+          )
+          const sent = strings(JSON.parse(toolResult(run)))
+          for (const [where, values] of [
+            ["shown", shown],
+            ["sent", sent],
+          ] as const) {
+            expect({ where, controls: values.filter((value) => CONTROL.test(value)) }).toEqual({ where, controls: [] })
+            const lines = values.flatMap((value) => value.split("\n"))
+            for (const name of ["a\\x0db.txt", "notes\\nsrc/auth.ts", "a\\x1b[2Jb\\u{202e}.txt"])
+              expect({ where, name, shown: lines.some((line) => line.endsWith(`/workspace/${name}`)) }).toEqual({
+                where,
+                name,
+                shown: true,
+              })
+            for (const made of ["src/auth.ts", "notes", "a", "b.txt"])
+              expect({ where, made, shown: lines.some((line) => line.endsWith(`/workspace/${made}`)) }).toEqual({
+                where,
+                made,
+                shown: false,
+              })
+          }
+        },
+      ),
+    APPROVAL_ROW_LIMIT,
+  )
