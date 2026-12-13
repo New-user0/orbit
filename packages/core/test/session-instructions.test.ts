@@ -2336,7 +2336,7 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
         yield* read(sessionID, "l1/l2/l3/l4/x.txt", "call-again")
         expect(inRules().filter((target) => listed.includes(target))).toEqual([])
       }),
-    120_000,
+    CORE_STALL_LIMIT,
   )
   for (const mode of ["folder", "file"] as const)
     (canLinkFile ? recorded.live : recorded.live.skip)(`never lists or reads a nested rules ${mode} that is a link out of the project`, () =>

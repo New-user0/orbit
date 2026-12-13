@@ -4564,7 +4564,7 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
           expect(asked.stat).toBeLessThanOrEqual(ConfigInstructionRules.MAX_FOLDERS + 2 * layout.roots.length)
           expect(warnings).toHaveLength(1)
         }),
-      240_000,
+      CORE_STALL_LIMIT,
     )
 
   // Class 15: the person's rules folders spend from the same budget as the project's, so the pass as a whole, and not each
@@ -4616,7 +4616,7 @@ describe("ConfigInstructionPlugin.Plugin loads rule files", () => {
       yield* startIn(crowdedLayer(layout, none))
       expect(policy.list).toBe(none.list)
     },
-    240_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -4680,7 +4680,7 @@ describe("InstructionDiscovery tells the next request of a change to a file it h
       )
       for (const name of Object.keys(files)) expect(third).toContain(`+- ${name} rule 100: keep the code tidy during.`)
     },
-    120_000,
+    CORE_STALL_LIMIT,
   )
 
   // Class 9, row 8: a folder name can hold a look-alike of an envelope tag on Linux and macOS (Windows forbids it). The path
@@ -4711,6 +4711,6 @@ describe("InstructionDiscovery tells the next request of a change to a file it h
       expect(unchanged[0]!.startsWith(`The instructions from ${plain} `)).toBe(true)
       expect(unchanged[0]).toContain("Here's the diff")
     },
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })
