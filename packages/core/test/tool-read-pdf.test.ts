@@ -1843,9 +1843,14 @@ describe("a hostile PDF costs the reading process no memory", () => {
 // against parse: push every kid of a node before reading the first (numbers 1,330 against 722, repeats 409 against
 // 191); look up every /Kids entry, where the library builds an array per lookup (numbers 1,584 against 726); copy every
 // child of an array into its frame (array 384 against 223, and the other two fail as well).
+// Both processes run with the engine's concurrent collector off, so that a collection runs when the allocations call
+// for it and not when its threads are scheduled: with it on, the peak depended on how its threads ran. With one marker
+// thread (Windows, idle), the repeats file's parse grew 239 to 336 MiB and the load 243 to 348, and a Windows runner
+// gave the parse 132 against the load's 185 (CI run 49073513953); with it off, 186 to 189 for both, one marker or many.
 describe("the count's walks read one child at a time, so a wide array or /Kids costs about the parse alone", () => {
   const run = async (mode: "load" | "parse", shape: string, count: number) => {
     const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), mode, shape, String(count)], {
+      env: { ...process.env, BUN_JSC_useConcurrentGC: "0" },
       deadline: CORE_STALL_LIMIT - 10_000,
     })
     expect({ code: result.exitCode, stderr: result.exitCode === 0 ? "" : result.stderr.toString() }).toEqual({
