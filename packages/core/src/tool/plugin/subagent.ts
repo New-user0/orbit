@@ -21,6 +21,20 @@ import { WorkspaceTrust } from "../../workspace-trust.js"
 
 export const name = "Agent"
 
+/**
+ * The tool error for a child session that core did not create under `parentID`: core refuses a child once the folder's
+ * trust has ended, as a revoke mid-turn leaves it, and otherwise the parent is gone. The Agent and Workflow tools both
+ * make children this way.
+ */
+export const childRefused = (parentID: SessionSchema.ID) => (error: unknown) =>
+  new ToolFailure({
+    message:
+      error instanceof WorkspaceTrust.UntrustedError
+        ? untrustedMessage(error)
+        : `Parent session not found: ${parentID}`,
+    error,
+  })
+
 const backgroundResult = (sessionID: SessionSchema.ID) => ({
   sessionID,
   status: "running" as const,
@@ -306,19 +320,7 @@ export const Plugin = {
                     agent: Agent.ID.make(input.agent),
                     model: override ?? agent.model ?? (yield* inherited),
                   })
-                  .pipe(
-                    Effect.mapError(
-                      (error) =>
-                        new ToolFailure({
-                          // Core refuses a child once the folder's trust has ended, as a revoke mid-turn leaves it.
-                          message:
-                            error instanceof WorkspaceTrust.UntrustedError
-                              ? untrustedMessage(error)
-                              : `Parent session not found: ${context.sessionID}`,
-                          error,
-                        }),
-                    ),
-                  ))
+                  .pipe(Effect.mapError(childRefused(context.sessionID))))
 
               // With background tasks off a background request runs in the foreground, and nothing moves it later.
               const tasks = Config.latest(yield* config.entries(), "background_tasks") !== false

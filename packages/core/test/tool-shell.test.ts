@@ -4021,6 +4021,27 @@ describe("ShellTool timeouts", () => {
       { timeout: CORE_STALL_LIMIT },
     )
 
+    // sweep-m6-b-trust-2: both notices report a command that already runs, so they go through `Session.notice`, which
+    // asks no trust, and a session in a folder that is not trusted still gets them (they wait in its inbox, as no drain
+    // starts there). Mutation: send the waiting notice through the gated `synthetic`, and none is admitted.
+    untrustedIt.effect(
+      "posts the waiting notice and the completion of a background command in a folder that is not trusted",
+      () =>
+        inFolder(undefined, ({ registry }) =>
+          Effect.gen(function* () {
+            const seen = yield* collect
+            const shell = yield* Shell.Service
+            const shellID = yield* start(registry, promptThenIdle, "call-stall-untrusted")
+            yield* advance(50)
+            yield* settle(seen, 1)
+            yield* shell.kill(ID.make(shellID))
+            yield* untilCount(seen, 2)
+            expect(seen.map((entry) => entry.metadata.state)).toEqual(["waiting", "completed"])
+          }),
+        ),
+      { timeout: CORE_STALL_LIMIT },
+    )
+
     it.effect(
       "stays silent for a quiet command that is not at a prompt",
       () =>

@@ -3,7 +3,6 @@ export * as WorkflowTool from "./workflow.js"
 import { ToolFailure } from "@orbit/ai"
 import { CodeMode, Tool } from "@orbit/codemode"
 import type { Context } from "@orbit/plugin/effect/plugin"
-import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Effect, Ref, Schema, Semaphore } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeTool } from "../../codemode/tool.js"
@@ -13,7 +12,6 @@ import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentJob } from "../../session/subagent-job.js"
-import { WorkspaceTrust } from "../../workspace-trust.js"
 import { SubagentTool } from "./subagent.js"
 
 // The calling agent writes a short program that delegates to subagents, each in its own child session, and only the
@@ -148,19 +146,7 @@ export const Plugin = {
                           agent: admitted.agent.id,
                           model,
                         })
-                        .pipe(
-                          Effect.mapError(
-                            (error) =>
-                              new ToolFailure({
-                                // Core refuses a child once the folder's trust has ended, as a revoke mid-run leaves it.
-                                message:
-                                  error instanceof WorkspaceTrust.UntrustedError
-                                    ? untrustedMessage(error)
-                                    : `Parent session not found: ${context.sessionID}`,
-                                error,
-                              }),
-                          ),
-                        )
+                        .pipe(Effect.mapError(SubagentTool.childRefused(context.sessionID)))
                       yield* record(child.id, (list) => [
                         ...list,
                         {

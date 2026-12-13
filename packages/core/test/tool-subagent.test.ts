@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Deferred, Duration, Effect, Fiber, Layer, Schedule, Schema, Stream } from "effect"
 import { sql } from "drizzle-orm"
 import { LanguageModel } from "@orbit/ai"
@@ -36,6 +36,8 @@ import { PluginSupervisor } from "@orbit/core/plugin/supervisor"
 import { Permission } from "@orbit/core/permission"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
 import { SubagentTool } from "@orbit/core/tool/plugin/subagent"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { ShellTool } from "@orbit/core/tool/plugin/shell"
 import { Shell } from "@orbit/core/shell"
 import { ShellSelect } from "@orbit/core/shell/select"
@@ -2063,4 +2065,18 @@ describe("SubagentTool and the child's shell notifications", () => {
       ),
     CORE_STALL_LIMIT,
   )
+})
+
+// sweep-m6-b-trust-2: the Agent and Workflow tools both answer a child that core did not create with this error. A
+// folder whose trust ended names that folder and how to trust it; any other refusal names the parent, which is gone.
+// Mutations: answer every error with the untrusted message, and the missing-parent row fails; or with the missing
+// parent, and the untrusted row fails (as do the subagent and workflow rows of session-runner.test.ts).
+test("a child core did not create is answered with the untrusted folder, or else the missing parent", () => {
+  const parentID = Session.ID.make("ses_parent")
+  const untrusted = new WorkspaceTrust.UntrustedError({ directory: AbsolutePath.make("/clone"), persistent: true })
+  const missing = new Session.NotFoundError({ sessionID: parentID })
+  expect([untrusted, missing].map((error) => SubagentTool.childRefused(parentID)(error))).toEqual([
+    expect.objectContaining({ message: untrustedMessage(untrusted), error: untrusted }),
+    expect.objectContaining({ message: "Parent session not found: ses_parent", error: missing }),
+  ])
 })
