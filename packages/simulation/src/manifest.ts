@@ -2,6 +2,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { Config, Effect, FileSystem, Schema } from "effect"
 import { PositiveInt } from "@orbit/core/schema"
+import { xdgBase } from "@orbit/util/path"
 
 const InstanceName = Schema.String.check(
   Schema.makeFilter((value) =>
@@ -70,12 +71,10 @@ export const resolve = Effect.fn("DriveManifest.resolve")(function* () {
   const name = yield* Config.schema(InstanceName, "ORBIT_DRIVE").pipe(Effect.mapError(configError))
   if (name === "1") return defaults
 
-  const state = yield* Config.string("XDG_STATE_HOME").pipe(
-    Config.withDefault(join(homedir(), ".local", "state")),
-    Effect.mapError(configError),
-  )
+  // A relative XDG_STATE_HOME is ignored (`xdgBase`), as Orbit's own state folder ignores it.
+  const state = yield* Config.string("XDG_STATE_HOME").pipe(Config.withDefault(""), Effect.mapError(configError))
   const directory = yield* Config.string("DRIVE_REGISTRY_DIR").pipe(
-    Config.withDefault(join(state, "orbit-drive", "instances")),
+    Config.withDefault(join(xdgBase(state) ?? join(homedir(), ".local", "state"), "orbit-drive", "instances")),
     Effect.mapError(configError),
   )
   const file = join(directory, `${name}.json`)

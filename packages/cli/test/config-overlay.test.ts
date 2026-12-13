@@ -1,4 +1,5 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import { randomUUID } from "node:crypto"
@@ -10,6 +11,7 @@ import { Effect } from "effect"
 import { ConfigOverlay } from "../src/config-overlay"
 import { ServiceConfig } from "../src/services/service-config"
 import { ORBIT_VERSION } from "../src/version"
+import { canMapDrive, mapDrive } from "../../core/test/fixture/mapped-drive"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-overlay-")))
@@ -348,6 +350,235 @@ test("an agent's rules in a flag add to the inherited rules of the same agent, a
 
   expect(merged.agents.helper).toEqual({ permissions: [deny, allow], system: "inherited" })
   expect(merged.agents.other.permissions).toEqual([allow])
+})
+
+// clients-ux-3-p2: the --add-dir folders add to the working directories of an inherited ORBIT_CONFIG_CONTENT, as each
+// scope's list adds to the others, and the appended text replaces an inherited one, as the highest scope that sets it
+// decides. Mutation: let the flag's list replace the inherited one (the inherited folder is gone).
+test("--add-dir folders add to the inherited working directories, and the appended text replaces the inherited text", async () => {
+  const inherited = path.join(root, "inherited-folder")
+  const added = path.join(root, "added-folder")
+  await Promise.all([fs.mkdir(inherited, { recursive: true }), fs.mkdir(added, { recursive: true })])
+
+  const merged = await built({
+    inherited: JSON.stringify({ additional_directories: [inherited], append_system_prompt: "INHERITED" }),
+    addDir: [added],
+    appendSystemPrompt: "FLAG",
+  })
+
+  expect(merged.additional_directories).toEqual([inherited, added])
+  expect(merged.append_system_prompt).toBe("FLAG")
+})
+
+// clients-ux-3-p2: a blank --append-system-prompt-file name is no file, as a blank --mcp-config or --agents value is none
+// (a script that passes an unset variable): alone it adds no private server, so it does not meet the --server conflict,
+// and beside another flag nothing is read for it. Mutations: count the blank name as given (the --server conflict is
+// reported); read it (the run fails on a file named " ").
+test("a blank --append-system-prompt-file name is skipped", async () => {
+  const applied = await Effect.runPromise(
+    ConfigOverlay.apply({ appendSystemPromptFile: " ", server: "http://127.0.0.1:1" }).pipe(Effect.scoped),
+  )
+  expect(applied).toBe(false)
+
+  const added = path.join(root, "blank-append-folder")
+  await fs.mkdir(added, { recursive: true })
+  expect(await built({ appendSystemPromptFile: " ", addDir: [added] })).toEqual({ additional_directories: [added] })
+})
+
+// clients-ux-3-p2: a blank --add-dir value is no folder, for the same reason: alone it adds no private server, and beside
+// a folder it adds nothing (an empty name would otherwise be read as the start folder). Mutations: count a blank value
+// as given (the --server conflict is reported); read blank values as folders (the start folder is added).
+test("a blank --add-dir value is skipped", async () => {
+  const applied = await Effect.runPromise(
+    ConfigOverlay.apply({ addDir: ["", " "], server: "http://127.0.0.1:1" }).pipe(Effect.scoped),
+  )
+  expect(applied).toBe(false)
+
+  const added = path.join(root, "blank-add-dir-folder")
+  await fs.mkdir(added, { recursive: true })
+  expect(await built({ addDir: ["", added, " "] })).toEqual({ additional_directories: [added] })
+})
+
+// clients-ux-3-p2: the appended file is read with the overlay's limit, so one byte over it is refused, naming the flag,
+// and a file of exactly the limit is read. Mutation: read it with a larger limit (the larger file is taken).
+test("an appended file over the overlay's limit is refused, and one at the limit is read", async () => {
+  await Bun.write(path.join(root, "append-over.txt"), Buffer.alloc(ConfigOverlay.MAX_BYTES + 1, "a"))
+  await Bun.write(path.join(root, "append-at.txt"), Buffer.alloc(ConfigOverlay.MAX_BYTES, "b"))
+  expect(await refused({ appendSystemPromptFile: "append-over.txt" })).toBe(
+    `--append-system-prompt-file: append-over.txt is ${ConfigOverlay.MAX_BYTES + 1} bytes, more than the ${ConfigOverlay.MAX_BYTES} bytes it may have`,
+  )
+  const read = await ConfigOverlay.build({ cwd: root, appendSystemPromptFile: "append-at.txt" }).then(
+    (document) => document?.content?.length ?? 0,
+    (error: Error) => error.message,
+  )
+  // The text alone is the limit, so the document around it is over the limit and refused as a whole.
+  expect(read).toContain("The config given with --append-system-prompt-file is ")
+  expect(read).toContain("the most one run takes is")
+})
+
+// clients-ux-3-p2 (spec §2a.3): a value that is wrong in itself is a usage error reported before the --server conflict,
+// and both forms of the appended text are one. Mutation: check the conflict first (the --server line is reported).
+test.each([
+  ["an --add-dir name holding *", { addDir: [path.join(root, "a*")] }, "--add-dir:"],
+  [
+    "both forms of the appended text",
+    { appendSystemPrompt: "x", appendSystemPromptFile: "x.txt" },
+    "--append-system-prompt and --append-system-prompt-file cannot be used together",
+  ],
+] as const)("%s is reported before the --server conflict", async (_label, input, expected) => {
+  const error = await Effect.runPromise(
+    ConfigOverlay.apply({ ...input, server: "http://127.0.0.1:1" }).pipe(Effect.scoped, Effect.flip),
+  )
+  expect(error.message).toContain(expected)
+  expect(error.message).not.toContain("--server")
+})
+
+// clients-ux-3-p2 (§2a.3 step 2): an --add-dir value is checked as read as well as as typed, so a plain relative name
+// read from a start folder whose name holds `*` is refused: the folder it names would hold the wildcard. Nothing is read
+// for it, so the start folder need not exist. Mutation: check the value only as typed (the name is taken and skipped as
+// missing).
+test("an --add-dir name read from a start folder holding * is a usage error", async () => {
+  expect(await refused({ cwd: path.join(root, "star*folder"), addDir: ["sub"] })).toStartWith(
+    '--add-dir: sub holds "*", "?" or',
+  )
+})
+
+// clients-ux-3-p2 (§2a.3 step 2): of several --add-dir values that cannot name a folder, the first one given is the one
+// the usage error names. Mutation: report another (the last).
+test("the first --add-dir value that cannot name a folder is the one reported", async () => {
+  const message = await refused({ addDir: [root, path.join(root, "first*"), path.join(root, "second?")] })
+  expect(message).toStartWith("--add-dir: ")
+  expect(message).toContain("first*")
+  expect(message).not.toContain("second?")
+})
+
+// clients-ux-3-p2 (§2a.3): `build` checks the values itself, so a caller that does not come through `apply` gets the
+// same usage error before anything is read. Mutation: drop the check in `build` (it then fails reading folders it never
+// got, with a message that names no flag).
+test("build refuses a value that is wrong in itself, as apply does", async () => {
+  expect(await refused({ addDir: [path.join(root, "a*")] })).toStartWith("--add-dir: ")
+  expect(await refused({ appendSystemPrompt: "x", appendSystemPromptFile: "x.txt" })).toBe(
+    "--append-system-prompt and --append-system-prompt-file cannot be used together; give the text or the file",
+  )
+})
+
+// clients-ux-3-p2 (§2a.3 step 2, class 4), in this process: add-dir.test.ts pins these through the real `orb` child; here
+// the test run records which lines ran. A share or a device spelling is refused on Windows as one, and elsewhere for the
+// backslashes it holds; a null byte names no folder, nor does, on Windows, a name relative to a drive other than the
+// start folder's (its working folder there is the process's own). Mutations: pass a share or device on (Windows), a
+// null byte, or a drive-relative name.
+test.each([
+  ["a share", "\\\\orbit-add-dir.invalid\\share\\x", "is a network share or device path"],
+  ["a device", "\\\\.\\pipe\\orbit-add-dir", "is a network share or device path"],
+  ["a name holding a null byte", "folder\0name", "holds a null byte or is relative to another drive"],
+  ...(process.platform === "win32"
+    ? [
+        [
+          "a name relative to another drive",
+          `${process.cwd().slice(0, 1).toUpperCase() === "Q" ? "R" : "Q"}:outside`,
+          "holds a null byte or is relative to another drive",
+        ] as const,
+      ]
+    : []),
+] as const)("--add-dir %s is a usage error before anything is read", async (_label, value, windowsMessage) => {
+  const error = await Effect.runPromise(
+    ConfigOverlay.apply({ addDir: [value], server: undefined }).pipe(Effect.scoped, Effect.flip),
+  )
+  expect(error.message).toStartWith("--add-dir: ")
+  expect(error.message).toContain(
+    process.platform === "win32" || windowsMessage.includes("null byte") ? windowsMessage : 'holds "*", "?" or',
+  )
+})
+
+// clients-ux-3-p2 (§2a.3 step 2), in this process: a folder that is not there is skipped with no line, and a file is
+// skipped with one line that names the folder holding it; the folder that is there is the only one written. Mutations:
+// skip a file with no line; refuse the run for a missing folder; keep the file.
+test("--add-dir skips a missing folder silently and a file with one line naming its folder", async () => {
+  const folder = path.join(root, "add-dir-there")
+  const file = path.join(root, "add-dir-file.txt")
+  await fs.mkdir(folder, { recursive: true })
+  await Bun.write(file, "not a folder")
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const merged = await built({ addDir: [path.join(root, "add-dir-missing"), file, folder] }).finally(() =>
+    stderr.mockRestore(),
+  )
+  expect(merged.additional_directories).toEqual([folder])
+  expect(written).toEqual([`--add-dir: ${file} is a file, not a folder, so it is skipped; its folder is ${root}\n`])
+})
+
+// clients-ux-3-p2 round 4 (classes 3 and 7), in this process: add-dir.test.ts pins these through the real `orb` child.
+// The server's `WorkingDirectories` refuses where a folder really leads, so this door asks it too and never hands the
+// server a folder it would skip with a line only in its own log. On Windows a folder on a mapped network drive has the
+// share as its real path; elsewhere a link can lead to a folder whose name holds `*`. Each is a one-line usage error
+// naming the value as typed; the control, the same folder by its own local path, is written. Mutation: drop the
+// `FolderName.refusal` of the real path in `addDirectories` (both rows build, writing the folder).
+const driveShare = `\\\\localhost\\${root.slice(0, 1)}$`
+const hasMappedDrive =
+  process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
+const ledRows: ReadonlyArray<
+  readonly [string, boolean, string, (folder: string) => Promise<{ value: string; done?: () => Promise<unknown> }>]
+> = [
+  [
+    "a folder on a mapped network drive",
+    hasMappedDrive,
+    "leads to a network share or device path; give a local folder",
+    async (folder) => {
+      const mapped = await mapDrive(driveShare)
+      expect(mapped).toBeDefined()
+      return { value: `${mapped!.drive}${folder.slice(2)}`, done: mapped!.unmap }
+    },
+  ],
+  [
+    "a link to a folder whose name holds *",
+    process.platform !== "win32",
+    'leads to a folder whose name holds "*", "?" or, outside Windows, "\\", which a folder named here cannot',
+    async (folder) => {
+      const starred = path.join(root, "led-a*b")
+      await fs.mkdir(starred, { recursive: true })
+      const link = `${folder}-link`
+      await fs.symlink(starred, link, "dir")
+      return { value: link }
+    },
+  ],
+]
+ledRows.forEach(([name, available, message, spell], index) =>
+  test.skipIf(!available)(`--add-dir ${name} is refused in one line`, async () => {
+    const folder = path.join(root, `led-${index}`)
+    await fs.mkdir(folder, { recursive: true })
+    const spelled = await spell(folder)
+    try {
+      expect(await refused({ addDir: [spelled.value] })).toBe(`--add-dir: ${spelled.value} ${message}`)
+    } finally {
+      await spelled.done?.()
+    }
+    expect((await built({ addDir: [folder] })).additional_directories).toEqual([folder])
+  }),
+)
+
+// clients-ux-3-p2 round 4: the real path is only asked, never written. A link to a local folder is written as the value
+// names it, as the server's `WorkingDirectories` keeps the first spelling that names a folder and ACP keeps the written
+// spelling of a linked root: a read named through the link is then in the folder by its name. On Windows the link is a
+// junction, which needs no privilege. Mutation: write the real path in `addDirectories` (the target is written).
+test("--add-dir a link to a local folder is written as the link names it, not where it leads", async () => {
+  const target = path.join(root, "linked-target")
+  const link = path.join(root, "linked-name")
+  await fs.mkdir(target, { recursive: true })
+  await fs.symlink(target, link, process.platform === "win32" ? "junction" : "dir")
+  expect((await built({ addDir: [link] })).additional_directories).toEqual([link])
+})
+
+// clients-ux-3-p2: an empty --append-system-prompt is no text, as an empty append_system_prompt in config is none, so it
+// starts no private server; an empty --append-system-prompt-file is read and adds nothing. Mutation: count the empty
+// text as given (a document is built).
+test("empty appended text is ignored", async () => {
+  await Bun.write(path.join(root, "empty-append.txt"), "")
+  expect(ConfigOverlay.given({ appendSystemPrompt: "" })).toEqual([])
+  expect(await ConfigOverlay.build({ cwd: root, appendSystemPrompt: "" })).toBeUndefined()
+  expect(await built({ appendSystemPromptFile: "empty-append.txt" })).toBeUndefined()
 })
 
 test("a value that starts with a comment is inline JSONC, and a value that does not start with { is a file", async () => {

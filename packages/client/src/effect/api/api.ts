@@ -391,9 +391,36 @@ export type SessionCreateInput = {
   readonly location?: Location.PublicRef | undefined
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
+  readonly permission_mode?: Permission.Mode | undefined
+  readonly allow_bypass?: boolean | undefined
+  readonly directories?: ReadonlyArray<string> | undefined
 }
 export type SessionCreateOutput = Session.Info
 export type SessionCreateOperation<E = never> = (input?: SessionCreateInput) => Effect.Effect<SessionCreateOutput, E>
+
+export type SessionDirectoriesSetInput = { readonly sessionID: Session.ID; readonly directories: ReadonlyArray<string> }
+export type SessionDirectoriesSetOutput = void
+export type SessionDirectoriesSetOperation<E = never> = (
+  input: SessionDirectoriesSetInput,
+) => Effect.Effect<SessionDirectoriesSetOutput, E>
+
+export type SessionPermissionModeGetInput = { readonly sessionID: Session.ID }
+export type SessionPermissionModeGetOutput = Permission.ModeState
+export type SessionPermissionModeGetOperation<E = never> = (
+  input: SessionPermissionModeGetInput,
+) => Effect.Effect<SessionPermissionModeGetOutput, E>
+
+export type SessionPermissionModeSetInput = {
+  readonly sessionID: Session.ID
+  readonly mode: Permission.Mode
+  readonly allow_bypass?: boolean | undefined
+  readonly expected?: Permission.Mode | undefined
+  readonly scope?: "run" | undefined
+}
+export type SessionPermissionModeSetOutput = Permission.ModeState
+export type SessionPermissionModeSetOperation<E = never> = (
+  input: SessionPermissionModeSetInput,
+) => Effect.Effect<SessionPermissionModeSetOutput, E>
 
 export type SessionImportInput = {
   readonly info: Session.Info
@@ -619,6 +646,12 @@ export type SessionContextUsageOutput = {
 export type SessionContextUsageOperation<E = never> = (
   input: SessionContextUsageInput,
 ) => Effect.Effect<SessionContextUsageOutput, E>
+
+export type SessionTurnUsageInput = { readonly sessionID: Session.ID; readonly message: SessionMessage.ID }
+export type SessionTurnUsageOutput = SessionTurn.UsageInfo
+export type SessionTurnUsageOperation<E = never> = (
+  input: SessionTurnUsageInput,
+) => Effect.Effect<SessionTurnUsageOutput, E>
 
 export type SessionCostInput = { readonly sessionID: Session.ID }
 export type SessionCostOutput = {
@@ -924,6 +957,43 @@ export type SessionLogOutput =
               }
             | undefined
           readonly data: { readonly sessionID: Session.ID; readonly permissions: Permission.Ruleset }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.permission.mode.selected"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | {
+                readonly directory: AbsolutePath
+                readonly workspaceID?: (string & Brand.Brand<"Workspace.ID">) | undefined
+              }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly mode: string
+            readonly source: Permission.ModeSource
+            readonly allow_bypass?: boolean | undefined
+            readonly scope?: "run" | undefined
+            readonly restore?:
+              | { readonly mode: string; readonly allow_bypass: boolean; readonly agent?: Agent.ID | undefined }
+              | undefined
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.directories.updated"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | {
+                readonly directory: AbsolutePath
+                readonly workspaceID?: (string & Brand.Brand<"Workspace.ID">) | undefined
+              }
+            | undefined
+          readonly data: { readonly sessionID: Session.ID; readonly directories: ReadonlyArray<AbsolutePath> }
         }
       | {
           readonly id: Event.ID
@@ -1267,7 +1337,11 @@ export type SessionLogOutput =
                 readonly workspaceID?: (string & Brand.Brand<"Workspace.ID">) | undefined
               }
             | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly assistantMessageID: SessionMessage.ID }
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly assistantMessageID: SessionMessage.ID
+            readonly finish?: SessionMessage.StreamFinish | undefined
+          }
         }
       | {
           readonly id: Event.ID
@@ -1604,6 +1678,7 @@ export type SessionLogOutput =
             readonly reason: "auto" | "manual"
             readonly recent: string
             readonly inputID?: SessionMessage.ID | undefined
+            readonly model?: Model.Ref | undefined
           }
         }
       | {
@@ -1780,6 +1855,47 @@ export type SessionLogOutput =
           readonly id: Event.ID
           readonly created: number
           readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.call.sent"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | {
+                readonly directory: AbsolutePath
+                readonly workspaceID?: (string & Brand.Brand<"Workspace.ID">) | undefined
+              }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly callID: string
+            readonly kind: "title" | "side_query"
+            readonly purpose: string
+            readonly model: Model.Ref
+            readonly cost: number & Brand.Brand<"Money.USD">
+            readonly tokens: {
+              readonly input: number
+              readonly output: number
+              readonly reasoning: number
+              readonly cache: { readonly read: number; readonly write: number }
+            }
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.call.ended"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | {
+                readonly directory: AbsolutePath
+                readonly workspaceID?: (string & Brand.Brand<"Workspace.ID">) | undefined
+              }
+            | undefined
+          readonly data: { readonly sessionID: Session.ID; readonly callID: string }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
           readonly type: "session.message.content.updated"
           readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
           readonly location?:
@@ -1894,6 +2010,11 @@ export interface SessionApi<E = never> {
   readonly list: SessionListOperation<E>
   readonly stats: SessionStatsOperation<E>
   readonly create: SessionCreateOperation<E>
+  readonly directories: { readonly set: SessionDirectoriesSetOperation<E> }
+  readonly permissionMode: {
+    readonly get: SessionPermissionModeGetOperation<E>
+    readonly set: SessionPermissionModeSetOperation<E>
+  }
   readonly import: SessionImportOperation<E>
   readonly export: SessionExportOperation<E>
   readonly active: SessionActiveOperation<E>
@@ -1919,6 +2040,7 @@ export interface SessionApi<E = never> {
   }
   readonly context: SessionContextOperation<E>
   readonly contextUsage: SessionContextUsageOperation<E>
+  readonly turnUsage: SessionTurnUsageOperation<E>
   readonly cost: SessionCostOperation<E>
   readonly diff: SessionDiffOperation<E>
   readonly inbox: {
@@ -2847,10 +2969,11 @@ export type ConfigShellsOutput = ReadonlyArray<{
 export type ConfigShellsOperation<E = never> = () => Effect.Effect<ConfigShellsOutput, E>
 
 export type ConfigUpdateInput = {
-  readonly shell?: string | null
-  readonly output_style?: string | null
-  readonly language?: string | null
-  readonly memory?: { readonly enabled?: boolean | null }
+  readonly shell?: string | null | undefined
+  readonly output_style?: string | null | undefined
+  readonly language?: string | null | undefined
+  readonly permission_mode?: Permission.Mode | null | undefined
+  readonly memory?: { readonly enabled?: boolean | null | undefined } | undefined
 }
 export type ConfigUpdateOutput = void
 export type ConfigUpdateOperation<E = never> = (input?: ConfigUpdateInput) => Effect.Effect<ConfigUpdateOutput, E>

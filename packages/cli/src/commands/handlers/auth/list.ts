@@ -1,18 +1,14 @@
 import { EOL } from "node:os"
+import { json, plain } from "@orbit/flow/plain"
 import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { createClient, loadIntegrations } from "./shared"
-import { errorMessage } from "../../../util/error"
+import { printError } from "../../../util/error"
 
 export default Runtime.handler(Commands.commands.auth.commands.list, (input) =>
   list(input).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        process.stderr.write(errorMessage(error) + EOL)
-        process.exitCode = 1
-      }),
-    ),
+    Effect.catch((error) => Effect.sync(() => printError(error))),
   ),
 )
 
@@ -21,22 +17,20 @@ const list = Effect.fn("cli.auth.list")(function* (input) {
   const integrations = (yield* loadIntegrations(client)).filter((integration) => integration.connections.length > 0)
   if (input.format === "json") {
     process.stdout.write(
-      JSON.stringify(
+      json(
         integrations.map((integration) => ({
           id: integration.id,
           name: integration.name,
           connections: integration.connections,
         })),
-        null,
-        2,
       ) + EOL,
     )
     return
   }
   const rows = integrations.flatMap((integration) =>
     integration.connections.map((connection) => ({
-      integration: integration.name,
-      source: connection.type === "credential" ? connection.label : connection.name,
+      integration: plain(integration.name),
+      source: plain(connection.type === "credential" ? connection.label : connection.name),
       type: connection.type === "credential" ? "stored" : "environment",
     })),
   )

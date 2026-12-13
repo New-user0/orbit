@@ -7,6 +7,7 @@ import type { SessionMessageInfo } from "@orbit/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { mkdir } from "node:fs/promises"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test.each([
   [48, 30],
@@ -245,5 +246,5 @@ test.each([
       await server.stop()
     }
   },
-  15000,
+  TUI_STALL_LIMIT,
 )

@@ -10,6 +10,7 @@ import type { ConfigWarming } from "@orbit/schema/config/warming"
 import type { ConfigWebFetch } from "@orbit/schema/config/webfetch"
 import type { ConfigWebSearch } from "@orbit/schema/config/websearch"
 import type { Permission } from "@orbit/schema/permission"
+import { ToolNames } from "@orbit/schema/tool-names"
 import { Trust } from "@orbit/schema/trust"
 import { FSUtil } from "@orbit/util/fs-util"
 import { LinkShare } from "@orbit/util/link-share"
@@ -53,7 +54,10 @@ import { LinkShare } from "@orbit/util/link-share"
 // that finds the project. `GitLayout` (`Project.resolve`, `LocationWatcher`) reads a folder's `.git`, the `commondir` and
 // `gitdir` files of its worktree entry, and the shared `config` for one URL. It opens only what git itself wrote for the
 // folder, never reads through a `.git` that is a link or opens a share, bounds every read, and starts git for a folder only
-// once `WorkspaceTrust` trusts it.
+// once `WorkspaceTrust` trusts it. The same resolve reads the project ID that a repository may keep in `.git/orbit` (in
+// the common directory, shared by a main checkout and its linked worktrees) or `.hg/orbit`: only once `WorkspaceTrust`
+// trusts the canonical folder, the one `ProjectTrust` decides on, and only an ID of 40 or 64 lowercase hex characters,
+// because the ID is later joined into data-folder paths.
 //
 // The readers of the memory folder (`MemoryStore.scan` and the index of `MemoryInstructions`) read no file of the
 // project's: the folder is Orbit's own, or the one `memory.directory` names in the person's own, local, command-line or
@@ -125,11 +129,25 @@ function inside(place: Place, entry: string) {
   return place.roots.some((root) => FSUtil.contains(root, resolved))
 }
 
-// An ask or allow rule can shadow a deny the user wrote, because the last matching rule wins, and then be approved.
+// An untrusted folder may only narrow. Its allow would lift the question no rule wrote, and in an agent's own list, where
+// the last matching rule wins, an ask or allow of its `agents.<id>.permissions` would come after a deny the user wrote
+// there and shadow it, and then be approved. A negated deny (`negated`) only takes back what a deny matched, so it is
+// withheld too.
 function denyRules(rules: Permission.Ruleset): Outcome<Permission.Ruleset> {
-  const denies = rules.filter((rule) => rule.effect === "deny")
+  const denies = rules.filter((rule) => rule.effect === "deny" && !negated(rule))
   if (denies.length === rules.length) return { value: rules, withheld: [] }
   return { value: denies.length === 0 ? undefined : denies, withheld: ["permissions"] }
+}
+
+// Whether `rule` is a native `!` path rule (`Read(!x)`, `Edit(!x)`), which takes back what the earlier rules of its own
+// document matched (`PathRules`) and decides nothing itself. The families of `PermissionNative.paths`, named here so the
+// trust table does not load the matcher.
+function negated(rule: Permission.Rule) {
+  return (
+    rule.origin?.syntax === "native" &&
+    rule.resource.startsWith("!") &&
+    (ToolNames.canonical(rule.action) === "Read" || ToolNames.canonical(rule.action) === "Edit")
+  )
 }
 
 // A URL is fetched, and a path outside the folder is a file that is not the repository's to name: once something reads
@@ -280,6 +298,11 @@ export const classification = {
     enterprise: withhold("network"),
     username: inert,
     permissions: filter(denyRules),
+    // The mode a session starts in decides how every request of it is answered, bypass and accept-edits included.
+    permission_mode: withhold("permissions"),
+    // A working directory is a folder the file tools and the shell reach without the folder question, so a repository
+    // that could name one could add the home folder.
+    additional_directories: withhold("permissions"),
     agents: filter(agents),
     snapshots: inert,
     watcher: inert,
@@ -380,7 +403,8 @@ export const classification = {
     template: flag("commands", hasShellSnippet),
     description: inert,
     // Which agent a command runs as decides which permission rules apply to it, as `default_agent` does for a session: an
-    // agent's own rules come after the user's and win. The template runs as the session's current agent instead.
+    // agent's own rules decide over Orbit's built-in ones and over the question no rule wrote. The template runs as the
+    // session's current agent instead.
     agent: withhold("permissions"),
     model: withhold("providers"),
     subagent: inert,

@@ -19,7 +19,8 @@ const named = { ...waiting, id: "msg_named", metadata: { notice: "fallback" } }
 function controller(messages: unknown[], items: Map<string, Item>) {
   const client = {
     event: { subscribe: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => {}) }) }) },
-    location: { trust: { get: () => new Promise<never>(() => {}) } },
+    // The trust read fails at once, as a real one does at its time limit, so opening a session reads no mode.
+    location: { trust: { get: () => Promise.reject(new Error("unreachable")) } },
     session: { get: async () => ({ title: "", agent: "build" }) },
     message: { list: async () => ({ data: messages, cursor: {} }) },
   } as unknown as OrbitClient

@@ -5,6 +5,7 @@ import path from "node:path"
 import { ORBIT_VERSION } from "../src/version"
 import { redactConfig } from "../src/commands/handlers/debug/redact"
 import { runOrb } from "./fixture/orb"
+import { tmpdir } from "./fixture/tmpdir"
 
 describe("debug config command", () => {
   test("is included in troubleshooting help", async () => {
@@ -95,6 +96,25 @@ describe("debug config command", () => {
       await fs.rm(root, { recursive: true, force: true })
     }
   })
+})
+
+// A value from a config file reaches `orb debug config` as the private server loaded it: a set-title sequence, a C1
+// control sequence, DEL and a right-to-left override, of which `JSON.stringify` writes out only the first two (class 9).
+// The dump writes the rest out as `\uXXXX`, which `JSON.parse` reads back as the value. The plain value beside it is the
+// control, printed as it was.
+test("prints a hostile config file value with no control character, as JSON that parses back to it", async () => {
+  await using root = await tmpdir()
+  const hostile = "e\u001b]0;pwned\u0007\u009b31m\u007f\u202eend"
+  const file = path.join(root.path, "settings.json")
+  await Bun.write(file, JSON.stringify({ username: hostile, shell: "plain-shell" }))
+
+  const result = await runOrb(["debug", "config", "--settings", file])
+
+  expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+  expect(result.stdout.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+  const flag = JSON.parse(result.stdout).find((entry: { scope?: string }) => entry.scope === "flag")
+  expect(flag.info).toEqual({ username: hostile, shell: "plain-shell" })
+  expect(result.stdout).toContain('"shell": "plain-shell"')
 })
 
 test("redacts URL credentials and credential environment variables without mutating config", () => {

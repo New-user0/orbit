@@ -75,14 +75,24 @@ type Data = {
 
 export interface Interface extends State.Transformable<Editor> {
   readonly list: () => Effect.Effect<ReadonlyArray<Tool.Info & { readonly id: string }>>
-  readonly snapshot: (permissions?: Permission.Ruleset) => Effect.Effect<Snapshot>
+  /**
+   * The tools offered to one session for one step: those `hidden` (`Permission.hidden`) does not leave out as a whole
+   * and, of those that say when they are available (`Tool.Options.available`), the ones available to `sessionID`. A
+   * snapshot made for no session offers no tool that says when it is available.
+   */
+  readonly snapshot: (hidden?: Permission.Hidden, sessionID?: SessionSchema.ID) => Effect.Effect<Snapshot>
   /**
    * Checks where a web request to `host` may go, with the settings of `fetch` in Code Mode, and answers with the addresses
    * it must connect to instead of the host (none for a host that is an address). Resolving a name is a request to the
    * network, so ask permission for the host first. It fails for an address that is not public (unless the configuration
-   * allows local servers), for any link-local or metadata address, and for a name that resolves to nothing.
+   * allows local servers), for any link-local or metadata address, and for a name that resolves to nothing. `local` is
+   * whether this check let loopback and private addresses through, by the setting it read as it began.
    */
-  readonly resolveWeb: (host: string) => Effect.Effect<ReadonlyArray<string>, Error>
+  readonly resolveWeb: (
+    host: string,
+  ) => Effect.Effect<{ readonly connect: ReadonlyArray<string>; readonly local: boolean }, Error>
+  /** Whether web requests may reach loopback and private addresses now: the setting `resolveWeb` checks with. */
+  readonly webAllowsLocal: () => Effect.Effect<boolean>
 }
 
 /** The context of a call before `execute` resolves its tool's traits and adds them. */
@@ -190,33 +200,37 @@ const layer = Layer.effect(
 
     // The registry gate, for every path that runs a tool: a direct call and a Code Mode inner call both pass through
     // `executeTool`. A tool that does not say it asks about the call itself is asked about here, on its permission action
-    // or its name, and a declaration that is missing or broken counts as not saying so.
-    const gate: Authorize = (tool, decoded, context) =>
-      ToolAuthorization.authorizesItself(tool, decoded).pipe(
-        Effect.flatMap((authorizes) =>
-          authorizes
-            ? Effect.void
-            : permission
-                .assert({
-                  action: tool.options?.permission ?? effectiveName(tool),
-                  resources: ["*"],
-                  save: ["*"],
-                  metadata: {},
-                  sessionID: context.sessionID,
-                  agent: context.agent,
-                  source: { type: "tool", messageID: context.messageID, id: context.id },
-                })
-                .pipe(
-                  Effect.mapError(
-                    (error) =>
-                      new Tool.Error({
-                        message: error instanceof Permission.CorrectedError ? error.feedback : error.message,
-                        error,
-                      }),
-                  ),
-                ),
+    // or its name, and a declaration that is missing or broken counts as not saying so. A tool that asks for itself but
+    // puts no question of its own (`Tool.Options.asks`) is asked about here the same way only when a native rule of it
+    // denies or asks the call (`Permission.nativelyAsked`), so a whole-tool ask or deny of it decides its calls too, and
+    // no other rule (a native allow, an agent's ask of `*`) puts a question to it.
+    const gate: Authorize = (tool, decoded, context) => {
+      const asked: Permission.AssertInput = {
+        action: tool.options?.permission ?? effectiveName(tool),
+        resources: ["*"],
+        save: ["*"],
+        metadata: {},
+        sessionID: context.sessionID,
+        agent: context.agent,
+        source: { type: "tool", messageID: context.messageID, id: context.id },
+      }
+      return ToolAuthorization.authorizesItself(tool, decoded).pipe(
+        Effect.flatMap((authorizes) => {
+          if (!authorizes) return permission.assert(asked)
+          if (tool.options?.asks !== false) return Effect.void
+          return permission
+            .nativelyAsked(asked)
+            .pipe(Effect.flatMap((named) => (named ? permission.assert(asked) : Effect.void)))
+        }),
+        Effect.mapError(
+          (error) =>
+            new Tool.Error({
+              message: error instanceof Permission.CorrectedError ? error.feedback : error.message,
+              error,
+            }),
         ),
       )
+    }
 
     const executeTool = Effect.fn("Tool.execute")(function* (
       tool: Tool.Info,
@@ -226,6 +240,13 @@ const layer = Layer.effect(
     ) {
       const execution = yield* execute(tool, input, context, gate).pipe(
         Effect.provideService(CurrentCall, { tool: name, input }),
+        Effect.provideService(Permission.CallTool, {
+          name,
+          action:
+            typeof tool.options?.asks === "string"
+              ? tool.options.asks
+              : (tool.options?.permission ?? effectiveName(tool)),
+        }),
         Effect.map((value) => ({ value })),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
       )
@@ -272,21 +293,23 @@ const layer = Layer.effect(
     // host until then. The answer is the addresses that were checked, which the request connects to instead of the
     // host: the host would be resolved again when it connects, and a name can answer differently each time. A name that
     // resolves to nothing has no place to check, so it is refused too.
-    const resolve: CodeModeTool.Resolve = (host) =>
-      Effect.promise(() =>
-        AddressGuard.check(host, {
-          allow: state.get().web.allowLocal ? ["loopback", "private"] : [],
-          lookup: state.get().web.lookup,
-        }),
-      ).pipe(
-        Effect.flatMap((checked) =>
-          checked.allowed
-            ? Effect.succeed(checked.connect)
-            : Effect.fail(
-                new Tool.Error({ message: refusedMessage(host, checked.refusal), code: Tool.ErrorCode.WebFetchRefused }),
-              ),
-        ),
-      )
+    // The answer also says which setting the check used. It is read once, before the lookup, so a change made while a
+    // name resolves does not relabel a check that already ran under the old one.
+    const resolveWeb = (host: string) =>
+      Effect.gen(function* () {
+        const web = state.get().web
+        const local = web.allowLocal
+        const checked = yield* Effect.promise(() =>
+          AddressGuard.check(host, { allow: local ? ["loopback", "private"] : [], lookup: web.lookup }),
+        )
+        if (!checked.allowed)
+          return yield* new Tool.Error({
+            message: refusedMessage(host, checked.refusal),
+            code: Tool.ErrorCode.WebFetchRefused,
+          })
+        return { connect: checked.connect, local }
+      })
+    const resolve: CodeModeTool.Resolve = (host) => resolveWeb(host).pipe(Effect.map((checked) => checked.connect))
 
     // Fail closed: a function the Code Mode runtime exposes is callable only once it is listed here. It runs for a
     // program's own call and again for each redirect that call follows, so every request is asked about on its own.
@@ -420,15 +443,25 @@ const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      resolveWeb: resolve,
+      resolveWeb,
+      webAllowsLocal: () => Effect.sync(() => state.get().web.allowLocal),
       list: () => Effect.sync(() => Array.from(state.get().tools.values())),
-      snapshot: Effect.fn("Tool.snapshot")((permissions) =>
-        Effect.sync(() => {
+      snapshot: Effect.fn("Tool.snapshot")((given, sessionID) =>
+        Effect.gen(function* () {
           const data = state.get()
           const active = new Map<string, Tool.Info>()
-          const rules = permissions ?? []
+          const hidden = given ?? (() => false)
           for (const [name, tool] of data.tools) {
-            if (whollyDisabled(tool.options?.permission ?? name, rules)) continue
+            // A tool is asked about by its action and by its own name, which a native rule may name when the two differ
+            // (`Write` asks as Edit).
+            if (hidden(tool.options?.permission ?? name, undefined, tool.options?.mcp, { tool: name })) continue
+            const offered = availableTo(tool, sessionID)
+            if (Result.isFailure(offered))
+              yield* Effect.logError("Hiding a tool whose availability could not be read", {
+                name,
+                error: offered.failure,
+              })
+            if (!Result.getOrElse(offered, () => false)) continue
             active.set(name, tool)
           }
           const exposed = Map.groupBy(active, ([, tool]) => ToolTraits.exposure(tool))
@@ -436,7 +469,7 @@ const layer = Layer.effect(
           const codeModeTools = new Map(exposed.get("deferred"))
           const namespaces = data.namespaces
           const codeModeInventory = { tools: codeModeTools, namespaces }
-          const codeModeEnabled = !whollyDisabled("Execute", rules)
+          const codeModeEnabled = !hidden("Execute")
           const codeModeTool = codeModeEnabled
             ? CodeModeTool.create(
                 codeModeInventory,
@@ -538,9 +571,14 @@ const layer = Layer.effect(
   }),
 )
 
-const whollyDisabled = (action: string, rules: Permission.Ruleset) => {
-  const rule = rules.findLast((rule) => Permission.actionMatches(action, rule.action))
-  return rule?.resource === "*" && rule.effect === "deny"
+// Whether a tool is offered to the session: one that does not say when it is available always is, and one that does is
+// offered only when its predicate answers exactly `true` for that session. A predicate that throws is a failure, which
+// hides the tool too.
+function availableTo(tool: Tool.Info, sessionID: SessionSchema.ID | undefined) {
+  const available = tool.options?.available
+  if (available === undefined) return Result.succeed(true)
+  if (sessionID === undefined) return Result.succeed(false)
+  return Result.try({ try: () => available(sessionID) === true, catch: (cause) => String(cause) })
 }
 
 const addressKinds = {
@@ -627,6 +665,8 @@ function registrationError(tool: Tool.Info) {
   // tool is refused here, with one log line, like any other invalid registration.
   if (tool.validate !== undefined && typeof tool.validate !== "function")
     return new RegistrationError({ name: id, message: `Invalid tool validate ${id}: validate must be a function` })
+  if (tool.options?.available !== undefined && typeof tool.options.available !== "function")
+    return new RegistrationError({ name: id, message: `Invalid tool available ${id}: available must be a function` })
   return undefined
 }
 

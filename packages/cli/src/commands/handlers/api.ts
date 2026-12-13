@@ -1,6 +1,6 @@
 import { EOL } from "node:os"
 import { Effect, Option, Schema } from "effect"
-import { body, json } from "@orbit/util/plain"
+import { body, json, plain } from "@orbit/util/plain"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Service, type Endpoint } from "@orbit/client/effect/service"
@@ -46,7 +46,7 @@ export default Runtime.handler(
     const output = render(yield* Effect.promise(() => response.text()))
     if (output) process.stdout.write(output + (output.endsWith(EOL) ? "" : EOL))
     if (!response.ok) {
-      process.stderr.write(`HTTP ${response.status} ${response.statusText}${EOL}`)
+      process.stderr.write(`HTTP ${response.status} ${plain(response.statusText)}${EOL}`)
       process.exitCode = 1
     }
   }),

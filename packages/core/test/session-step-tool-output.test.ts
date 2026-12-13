@@ -14,6 +14,7 @@ import { Agent } from "@orbit/core/agent"
 import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { Database } from "@orbit/core/database/database"
+import { FileLedger } from "@orbit/core/file-ledger"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { EventTable } from "@orbit/core/event/sql"
 import { Project } from "@orbit/core/project"
@@ -86,6 +87,8 @@ const runStep = (input: Run) =>
       const db = (yield* Database.Service).db
       const llm = yield* TestLLM.Test
       const steps = yield* SessionStep.make.pipe(
+        // These steps run no Read, so no call leaves a repeat-read mark to take back.
+        Effect.provide(FileLedger.permissiveLayer),
         Effect.provide(
           Layer.mock(Snapshot.Service)({ capture: () => Effect.succeed(undefined), files: () => Effect.succeed([]) }),
         ),

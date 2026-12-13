@@ -65,10 +65,12 @@ import { PermissionPolicy } from "../permission/policy.js"
 import { ProjectTrust } from "../project-trust.js"
 import { Reference } from "../reference.js"
 import { WebSearch } from "../websearch.js"
+import { WebFetchCache } from "../tool/webfetch-cache.js"
 import { Ripgrep } from "../ripgrep.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { SessionInstructions } from "../session/instructions.js"
+import { SessionRunnerModel } from "../session/runner/model.js"
 import { InstructionTriggers } from "../instruction-triggers.js"
 import { SideQuery } from "../side-query.js"
 import { Shell } from "../shell.js"
@@ -165,10 +167,12 @@ const services = [
   ReadToolFileSystem.Service,
   Reference.Service,
   WebSearch.Service,
+  WebFetchCache.Service,
   Ripgrep.Service,
   Session.Service,
   SessionCompaction.Service,
   SessionInstructions.Service,
+  SessionRunnerModel.Service,
   InstructionTriggers.Service,
   SideQuery.Service,
   Shell.Service,
@@ -227,10 +231,12 @@ export const requirements = LayerNode.group([
   ReadToolFileSystem.node,
   Reference.node,
   WebSearch.node,
+  WebFetchCache.node,
   Ripgrep.node,
   Session.node,
   SessionCompaction.node,
   SessionInstructions.node,
+  SessionRunnerModel.node,
   InstructionTriggers.node,
   SideQuery.node,
   Shell.node,

@@ -6,7 +6,8 @@ import { approval } from "./acp/approval-harness"
 import { createAcpFixture, initialize } from "./acp/subprocess"
 import { isolatedEnv } from "./fixture/environment"
 import { runOrb } from "./fixture/orb"
-import { held, startSlot, takeStartSlot } from "./fixture/start-gate"
+import { held, startSlot, takeStartSlot, withGate } from "./fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // How the cli tests start `orb` children from source. The start gate (fixture/start-gate.ts) limits how many start at
 // once. A CI job runs its files in two workers, and two files of the ACP approval matrix in one job used to start twice
@@ -20,19 +21,6 @@ const gate = path.join(import.meta.dir, "fixture", "start-gate.ts")
 async function slots() {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-start-gate-"))
   return { path: folder, [Symbol.asyncDispose]: () => fs.rm(folder, { recursive: true, force: true }) }
-}
-
-// Runs `body` with the gate pointed at `folder` and limited to `limit`; the gate reads both when a slot is taken.
-async function withGate<T>(folder: string | undefined, limit: number, body: () => Promise<T>) {
-  const previous = { folder: process.env.ORBIT_TEST_START_SLOTS, limit: process.env.ORBIT_TEST_STARTS }
-  restore("ORBIT_TEST_START_SLOTS", folder)
-  process.env.ORBIT_TEST_STARTS = String(limit)
-  try {
-    return await body()
-  } finally {
-    restore("ORBIT_TEST_START_SLOTS", previous.folder)
-    restore("ORBIT_TEST_STARTS", previous.limit)
-  }
 }
 
 function restore(name: string, value: string | undefined) {
@@ -82,7 +70,7 @@ describe("the start gate", () => {
       // Every slot was given back.
       expect(await fs.readdir(folder.path)).toEqual([])
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 
   test("without the runner's folder a process keeps its own count, and a waiter takes the slot given back", async () => {
@@ -161,7 +149,7 @@ describe("the start gate", () => {
         expect(await fs.readdir(folder.path)).toEqual([])
       })
     },
-    120_000,
+    CLI_STALL_LIMIT,
   )
 })
 
@@ -192,7 +180,7 @@ describe("an `orb` child that only prints (fixture/orb.ts)", () => {
         await expect(fs.stat(root)).rejects.toThrow()
       })
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 })
 
@@ -227,7 +215,7 @@ describe("an `orb acp` child of the subprocess fixture", () => {
         expect(await fs.readdir(folder.path)).toEqual([])
       })
     },
-    120_000,
+    CLI_STALL_LIMIT,
   )
 })
 
@@ -258,6 +246,6 @@ describe("the transpiler cache of an `orb` child", () => {
       expect((await fs.readdir(shared.path)).length).toBeGreaterThan(0)
       expect(await fs.readdir(path.join(root.path, "cache", "bun")).catch(() => [])).toEqual([])
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 })

@@ -75,7 +75,7 @@ function units(text: string) {
 }
 
 function escaped(text: string) {
-  return text.replace(/\r?\n|\p{C}/gu, (match) => (match.endsWith("\n") ? "\\n" : escapedCharacter(match)))
+  return text.replace(/\r?\n|[\p{C}\p{Zl}\p{Zp}]/gu, (match) => (match.endsWith("\n") ? "\\n" : escapedCharacter(match)))
 }
 
 function escapedCharacter(match: string) {

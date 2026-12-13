@@ -575,7 +575,7 @@ function emitQuestionTool(state: State): void {
           { label: "Diff", description: "Show diff block" },
           { label: "Code", description: "Show code block" },
         ],
-        multiple: false,
+        multiSelect: false,
         custom: false,
       },
       {
@@ -585,7 +585,7 @@ function emitQuestionTool(state: State): void {
           { label: "Usage", description: "Add usage row" },
           { label: "Duration", description: "Add duration row" },
         ],
-        multiple: true,
+        multiSelect: true,
         custom: true,
       },
     ],
@@ -737,7 +737,7 @@ function demoForm(kind: FormKind): { title: string; fields: MiniFormRequest["fie
           { label: "Form", description: "Inspect the canonical Form footer" },
           { label: "Prompt", description: "Return to the normal composer" },
         ],
-        multiple: false,
+        multiSelect: false,
         custom: true,
       },
       {
@@ -747,7 +747,7 @@ function demoForm(kind: FormKind): { title: string; fields: MiniFormRequest["fie
           { label: "Diff", description: "Emit an edit diff" },
           { label: "Subagent", description: "Emit a subagent card" },
         ],
-        multiple: true,
+        multiSelect: true,
         custom: true,
       },
     ]

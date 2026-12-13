@@ -1,14 +1,16 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
 import { APPROVAL_ROW_LIMIT, approvalRowTimes } from "./approval-harness"
+import { stallLimit } from "../../../core/test/fixture/runner-stall"
 
 // The ACP approval rows are gate rows of classes 3, 4 and 8, so a CI run never excuses one that runs out of time. Each
 // row's limit covers its wait for a start slot as well as its work, so it is the measured one in approval-harness.ts:
-// at least twice the slowest row CI recorded. A row that keeps a limit of its own, such as the 90 s these rows had
-// before the slowest reached 54.89 s, fails here (class 14).
+// the stall limit of the slowest row CI recorded, so at least twice its time. A row that keeps a limit of its own, such
+// as the 90 s these rows had before the slowest reached 54.89 s, fails here (class 14).
 const files = ["spelling-rows.ts", "permission-files.subprocess.test.ts", "permission-spellings.subprocess.test.ts"]
 
 test("every ACP approval row has the measured limit, at least twice the slowest row CI recorded", async () => {
+  expect(APPROVAL_ROW_LIMIT).toBe(stallLimit(approvalRowTimes.slowest))
   expect(APPROVAL_ROW_LIMIT).toBeGreaterThanOrEqual(2 * approvalRowTimes.slowest * 1000)
   const rows = await Promise.all(
     files.map(async (file) => {

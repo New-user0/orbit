@@ -13,7 +13,7 @@ import { hasPersistentPtyConnectTicketURL } from "@orbit/protocol/groups/persist
 import { isPairingConnectURL } from "@orbit/protocol/groups/server"
 import { Global } from "@orbit/util/global"
 import { ProgramLookup } from "@orbit/util/program-lookup"
-import { Cause, Context, Effect, Exit, Latch, Layer, Option, Ref, Scope } from "effect"
+import { Cause, Context, Effect, Exit, Latch, Layer, Option, Ref, Schedule, Scope } from "effect"
 import { HttpMiddleware, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { createServer } from "node:http"
 import { ServerAuth } from "./auth"
@@ -67,7 +67,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   const port = Option.fromNullishOr(options.port)
   const shutdown = yield* Latch.make()
   const status = yield* Status.make()
-  const bound = yield* listen({ hostname, port })
+  const bound = yield* listen({ hostname, port }, bind)
   const urls = () => {
     const address = bound.server.address()
     if (address === null || typeof address === "string") return []
@@ -114,11 +114,16 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
       applicationScope,
     )
-    if (lifecycle) {
-      yield* installRestartContinuity(Context.get(context, SessionRestart.Service)).pipe(
-        Effect.provideService(Scope.Scope, applicationScope),
-      )
-    }
+    const restart = Context.get(context, SessionRestart.Service)
+    if (lifecycle) yield* installRestartContinuity(restart).pipe(Effect.provideService(Scope.Scope, applicationScope))
+    // A server without the managed lifecycle never recovers, so it undoes the runs it armed when it stops, before its
+    // services close, rather than leave them to the next busy period of another server on the same database.
+    if (!lifecycle)
+      yield* Effect.addFinalizer(() =>
+        restart.revertOwnRuns.pipe(
+          Effect.catchCause((cause) => Effect.logError("failed to undo this server's run-scoped modes", { cause })),
+        ),
+      ).pipe(Effect.provideService(Scope.Scope, applicationScope))
     if (options.retention !== false)
       yield* SessionRetention.schedule(retentionSetting(Context.get(context, LocationServiceMap.Service))).pipe(
         Effect.provideService(SessionRetention.Service, Context.get(context, SessionRetention.Service)),
@@ -154,14 +159,32 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   return yield* Effect.raceFirst(boot, shutdown.await.pipe(Effect.andThen(Effect.interrupt)))
 })
 
-function listen(options: { readonly hostname: string; readonly port: Option.Option<number> }) {
-  if (Option.isSome(options.port)) return bind(options.hostname, options.port.value)
-  const next = (port: number): ReturnType<typeof bind> =>
-    bind(options.hostname, port).pipe(
-      Effect.catch((error) => (port < 65_535 && addressInUse(error) ? next(port + 1) : Effect.fail(error))),
-    )
-  return next(4096)
+/**
+ * Binds with `open`: the port the caller names, or with none the first free one from 4096. Port 0 lets the system pick
+ * one, yet a Windows runner refused its own pick as in use once (CI run 48515042403, Windows cli 5/6: "Failed to start
+ * server. Is port 0 in use?", which Bun reports as EADDRINUSE without the system's own error), and a private server that
+ * fails there fails the command that started it. So port 0 is asked for again on that refusal, a bounded number of
+ * times, and on no other.
+ */
+export function listen<A, E, R>(
+  options: { readonly hostname: string; readonly port: Option.Option<number> },
+  open: (hostname: string, port: number) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  if (Option.isNone(options.port)) {
+    const next = (port: number): Effect.Effect<A, E, R> =>
+      open(options.hostname, port).pipe(
+        Effect.catch((error) => (port < 65_535 && addressInUse(error) ? next(port + 1) : Effect.fail(error))),
+      )
+    return next(4096)
+  }
+  if (options.port.value !== 0) return open(options.hostname, options.port.value)
+  return open(options.hostname, 0).pipe(
+    Effect.retry({ while: addressInUse, times: ANY_PORT_RETRIES, schedule: Schedule.spaced("200 millis") }),
+  )
 }
+
+// How many times port 0 is asked for again after the system refused its pick: up to 2 s in all.
+const ANY_PORT_RETRIES = 10
 
 function bind(hostname: string, port: number) {
   return Effect.gen(function* () {
@@ -260,8 +283,10 @@ const retentionSetting = (locations: LocationServiceMap.Service["Service"]) =>
 /**
  * The managed server owns restart continuity: at boot it resumes Sessions whose execution claim was
  * never released. Claims are written when execution starts (see SessionExecution), so recovery covers
- * graceful restarts and unclean deaths alike — no shutdown hook participates.
+ * graceful restarts and unclean deaths alike — no shutdown hook participates. The undo of the runs it left armed is
+ * awaited, since the server admits requests once this returns; only the resume is forked.
  */
 const installRestartContinuity = Effect.fnUntraced(function* (restart: SessionRestart.Interface) {
+  yield* restart.revertRuns
   yield* Effect.forkScoped(restart.resumeSuspendedSessions)
 })

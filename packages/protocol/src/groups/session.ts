@@ -33,6 +33,8 @@ import {
   InvalidRequestError,
   MainSessionOnlyError,
   MessageNotFoundError,
+  PermissionModeForbiddenError,
+  PermissionModeUnavailableError,
   RewindFilesError,
   ServiceUnavailableError,
   SessionBusyError,
@@ -74,6 +76,13 @@ const SessionsQueryFields = {
   search: Schema.optional(Schema.String),
   parentID: ParentIDFilter.pipe(Schema.optional),
 }
+
+// A session's own working directories as a request names them; the server reads and checks each one.
+const SessionDirectories = Schema.Array(Schema.String)
+
+// The entries that refuse a whole list, as the server's `WorkingDirectories` checks each one for both doors.
+const directoryRefusals =
+  "an entry that is not a folder that is there; whose name, as written or as read from the session's folder or ~, holds a null byte, is relative to another drive, holds *, ? or, outside Windows, a backslash, or on Windows is a network share or device spelling (\\\\host\\share, \\\\.\\, \\\\?\\); or whose links do not end, or lead on Windows to a network share or device, or lead to a folder whose name holds *, ? or, outside Windows, a backslash"
 
 const SessionsDirectoryQuery = Schema.Struct({
   ...SessionsQueryFields,
@@ -236,17 +245,107 @@ export const makeSessionGroup = <
           location: Location.PublicRef.pipe(Schema.optional),
           metadata: Session.Metadata.pipe(Schema.optional),
           permissions: Permission.Ruleset.pipe(Schema.optional),
+          permission_mode: Permission.Mode.pipe(Schema.optional).annotate({
+            description:
+              "The permission mode the session starts in. Without it, the configured permission_mode, else default.",
+          }),
+          allow_bypass: Schema.Boolean.pipe(Schema.optional).annotate({
+            description:
+              "true makes the bypass permission mode available to the session without starting in it; starting in bypass, or in a configured permission_mode of bypass, makes it available too. Each gives it only while the server's environment and policy allow bypass. false withholds it: a configured bypass starts the session in default, and starting in bypass is refused (400, kind bypass_in_use).",
+          }),
+          directories: SessionDirectories.pipe(Schema.optional).annotate({
+            description:
+              `The session's own working directories, written with the session so that its first prompt already works in them, as session.directories.set writes them. A child reads its top-level session's list, so it takes none (400). The create is refused before anything is written (400, field directories) by ${directoryRefusals}.`,
+          }),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: [SessionNotFoundError, UntrustedFolderError],
+        error: [
+          SessionNotFoundError,
+          UntrustedFolderError,
+          InvalidRequestError,
+          PermissionModeForbiddenError,
+          PermissionModeUnavailableError,
+        ],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.create",
           summary: "Create session",
           description:
-            "Create a session at the requested location. A parentID creates a linked child session at its parent's location.",
+            "Create a session at the requested location. A parentID creates a linked child session at its parent's location; a child follows its top-level session's permission mode, so it takes neither permission_mode nor allow_bypass (400, kind child_session). Starting in bypass with allow_bypass false is refused before availability is decided (400, kind bypass_in_use). A permission mode that cannot be used fails the create before anything is written: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
         }),
       ),
+    )
+    .add(
+      HttpApiEndpoint.put("session.directories.set", "/api/session/:sessionID/directories", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ directories: SessionDirectories }),
+        success: HttpApiSchema.NoContent,
+        error: [SessionNotFoundError, InvalidRequestError, UntrustedFolderError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.directories.set",
+            summary: "Set session directories",
+            description:
+              `Replace a session's own working directories: folders outside its project that its tools reach without the question about a folder outside. A subagent's ID sets its top-level session's list, which the whole family reads. Each entry is absolute, starts with ~, or is read from the session's folder. The session's folder must be trusted (403). The whole list is refused and nothing written (400, field directories) by ${directoryRefusals}. An empty list removes them all.`,
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.permissionMode.get", "/api/session/:sessionID/permission-mode", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Permission.ModeState }),
+        error: SessionNotFoundError,
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.permissionMode.get",
+            summary: "Get permission mode",
+            description:
+              "Read the permission mode in force for a session, which is its top-level session's (root), with the modes a selection would accept now and why each other one would be refused.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.permissionMode.set", "/api/session/:sessionID/permission-mode", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          mode: Permission.Mode,
+          allow_bypass: Schema.Boolean.pipe(Schema.optional).annotate({
+            description:
+              "Make bypass available to the session (true), recorded only while the server's environment and policy allow bypass, or take it away (false) with this selection. Taking it away while selecting bypass is refused (400, kind bypass_in_use).",
+          }),
+          expected: Permission.Mode.pipe(Schema.optional).annotate({
+            description:
+              "The mode this selection replaces. When the session is in another one, nothing changes and the answer is 409.",
+          }),
+          scope: Schema.Literal("run")
+            .pipe(Schema.optional)
+            .annotate({
+              description:
+                "run: the server undoes this selection when the session's busy period that follows it ends, or when the server next starts.",
+            }),
+        }),
+        success: Schema.Struct({ data: Permission.ModeState }),
+        error: [
+          SessionNotFoundError,
+          InvalidRequestError,
+          ConflictError,
+          PermissionModeForbiddenError,
+          PermissionModeUnavailableError,
+        ],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "session.permissionMode.set",
+            summary: "Set permission mode",
+            description:
+              "Select the permission mode of a top-level session and answer with its state after the selection. Selecting the mode it is in publishes nothing unless the selection also changes allow_bypass, has scope run, or comes while a selection with scope run is armed; such a selection is recorded. A subagent session follows its top-level session and is refused (400, kind child_session). A mode that cannot be used changes nothing: 403 PermissionModeForbiddenError when policy forbids it, 400 PermissionModeUnavailableError when it cannot run here.",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.post("session.import", "/api/experimental/session/import", {
@@ -255,13 +354,13 @@ export const makeSessionGroup = <
           location: Location.PublicRef.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: PublicSessionInfo }),
-        error: [ConflictError, SessionNotFoundError, UntrustedFolderError],
+        error: [ConflictError, InvalidRequestError, SessionNotFoundError, UntrustedFolderError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "experimental.session.import",
           summary: "Import session",
           description:
-            "Import a projected session transcript at the requested location. If parentID is supplied, the parent session must already exist; import parents before children.",
+            "Import a projected session transcript at the requested location. If parentID is supplied, the parent session must already exist; import parents before children. The session ID must have the generated shape (`ses_`, 12 lowercase hexadecimal digits, then 14 letters or digits); an ID chosen when a session was created (the `id` on create) that lacks it is refused with a 400 naming `info.id`, and the file needs a new generated ID. Message IDs are unique across every stored session, so a message ID that a stored session holds (such as the session the transcript was exported from) or that repeats an earlier message of the transcript is refused with a 400 naming `messages.<index>.id` before anything is written; remove the session that holds it first. The transcript's permission rules, permission mode and model are not imported, and its agent is kept only when one of the location's visible agents has that name.",
         }),
       ),
     )
@@ -641,6 +740,23 @@ export const makeSessionGroup = <
               "Estimate what the session's next request would carry, by category: the base prompt, tools outside MCP, MCP tool schemas, agent definitions, instructions, skill listings and the conversation, with the model window's reserve (for auto-compaction or as compaction headroom) and the room left. The total is the newest response's measured prompt when there is one. Only a main session is answered (a child gets MainSessionOnlyError), and only in a trusted folder. It is read only: nothing is recorded and no model is asked.",
           }),
         ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.turnUsage", "/api/session/:sessionID/turn/usage", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          message: SessionMessage.ID.annotate({ description: "The user message whose turn to report." }),
+        }),
+        success: Schema.Struct({ data: SessionTurn.UsageInfo }),
+        error: [SessionNotFoundError, MessageNotFoundError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "session.turnUsage",
+          summary: "Get turn usage",
+          description:
+            "What the turn a user prompt began has spent, as the turn's limits (`maxSteps`, `maxCost`, `maxTokens`) count it: the main session's logical steps, and the cost and tokens of its responses, its subagents' and the title, compaction, side-query and generation records. Spend counts from the prompt that set the turn's limits, or from the prompt itself when the turn has none, until the person's next turn: the first later prompt that was queued, or the first later prompt delivered after an idle marker (a prompt steered into a wake-up included). A wake-up does not end the turn, so its spend counts in the earlier prompt's figure, as does that of a prompt steered into the running turn. `counted` is the tokens `maxTokens` counts: input, output, reasoning and cache-write tokens; `breakdown` gives the same spend's tokens by kind, those read from the cache included. A message the session does not hold as a user prompt is MessageNotFoundError. It reads stored rows only: it opens no folder and sends nothing to a model.",
+        }),
+      ),
     )
     .add(
       HttpApiEndpoint.get("session.cost", "/api/session/:sessionID/cost", {

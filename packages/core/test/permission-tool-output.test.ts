@@ -26,6 +26,7 @@ import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const probe = Agent.ID.make("probe")
@@ -115,7 +116,7 @@ const decide = (sessionID: string, file: string) =>
     return (yield* permission.ask({ ...request, id: Permission.ID.create() })).effect
   })
 
-const timeout = { timeout: 120_000 }
+const timeout = { timeout: CORE_STALL_LIMIT }
 
 describe("the prompt-free read of saved results", () => {
   const rows: ReadonlyArray<{
@@ -184,6 +185,26 @@ describe("the prompt-free read of saved results", () => {
       file: (l) => l.saved(ids.own),
       effect: "ask",
     },
+    // Outside Windows `\` is a character of a name, so `<session>\x` is a folder beside the session's folder, which the
+    // allow, a wildcard that reads `\` as a separator, must not decide (class 4). Named as it is, and through the linked
+    // data folder. Mutation: check only the leads in `Permission`'s `decide.contained` (the first row allows), or slash a
+    // resource outside Windows in `FileAccess` (both rows allow).
+    ...(process.platform === "win32"
+      ? []
+      : [
+          {
+            name: "a file in a folder beside the session's whose name is the session's and a backslash",
+            session: ids.own,
+            file: (l: Layout) => path.join(l.data, "tool-output", `${ids.own}\\x`, "a.txt"),
+            effect: "ask" as const,
+          },
+          {
+            name: "that file named through the linked data folder",
+            session: ids.own,
+            file: (l: Layout) => path.join(l.dataLink, "tool-output", `${ids.own}\\x`, "a.txt"),
+            effect: "ask" as const,
+          },
+        ]),
   ]
   for (const row of rows)
     it.live(

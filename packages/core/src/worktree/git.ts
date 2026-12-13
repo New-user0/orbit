@@ -26,7 +26,13 @@ export const make = Effect.gen(function* () {
     if (!layout) return yield* new DirectoryUnavailableError({ directory })
     const access = yield* GitAccess.check(
       { fs, trust },
-      { decision: layout.canonical, folders: [layout.worktree, layout.canonical], used: git.repo.used(directory, directory) },
+      {
+        decision: layout.canonical,
+        folders: [layout.worktree, layout.canonical],
+        directory,
+        top: directory,
+        used: git.repo.used(directory, directory),
+      },
     )
     if (access.refused) yield* GitAccess.log(directory, access.refused)
     return { layout, repository: access.repository }

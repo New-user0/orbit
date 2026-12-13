@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { runProgram } from "../../../core/test/fixture/run-program"
+import { shortName } from "../../../core/test/fixture/short-name"
 import {
   APPROVAL_ROW_LIMIT,
   approval,
@@ -97,7 +97,7 @@ const home = [
         {
           tool: "Grep",
           rule: "Grep",
-          args: { pattern: "HOME-MARKER", path: "~/config" },
+          args: { pattern: "HOME-MARKER", path: "~/config", outputMode: "content" },
           place: (root: string) => path.join(root, "config"),
           acted: (_root: string, bodies: string[]) => bodies.some((body) => body.includes(marker)),
         },
@@ -235,12 +235,9 @@ for (const row of defaultRows)
 // `orb acp`, a stream is refused and every other spelling meets the rule; the plain names are the controls (class 4,
 // class 8). Elsewhere these spellings name other files, so the rows run on Windows only.
 const secret = "API_KEY=ADS-SECRET-MARKER"
-const shortName = async (directory: string, name: string) => {
-  const cmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")
-  const listing = (await runProgram([cmd, "/d", "/c", "dir", "/x", "/a", directory])).stdout.toString()
-  const row = listing.split(/\r?\n/).find((line) => line.endsWith(` ${name}`))
-  const short = row?.slice(0, -name.length).trim().split(/\s+/).at(-1)
-  if (short === undefined || !/~\d/.test(short)) throw new Error(`no 8.3 name for ${name} in ${directory}`)
+const requiredShortName = (directory: string, name: string) => {
+  const short = shortName(directory, name)
+  if (short === undefined) throw new Error(`no 8.3 name for ${name} in ${directory}`)
   return short
 }
 const spellingSetup = async (root: string) => {
@@ -270,7 +267,7 @@ const spellingRows = [
     name: "Read of the 8.3 name of .env under a Read deny of *.env is denied",
     tool: "Read",
     permissions: readDeny,
-    args: async (root: string) => ({ file_path: await shortName(path.join(root, "workspace"), ".env") }),
+    args: async (root: string) => ({ file_path: requiredShortName(path.join(root, "workspace"), ".env") }),
     check: async (run: Run) => {
       expect(run.permissions).toHaveLength(0)
       expect(secretSent(run.bodies)).toBe(false)
@@ -292,7 +289,7 @@ const spellingRows = [
     tool: "Read",
     permissions: [{ action: "Read", resource: "*.env", effect: "ask" }] as const,
     reply: "once" as const,
-    args: async (root: string) => ({ file_path: await shortName(path.join(root, "workspace"), ".env") }),
+    args: async (root: string) => ({ file_path: requiredShortName(path.join(root, "workspace"), ".env") }),
     check: async (run: Run) => {
       expect(run.permissions).toHaveLength(1)
       // The file the rule is written for, by its own name.
@@ -389,7 +386,7 @@ if (Bun.which("rg"))
           {
             tool: "Grep",
             permissions: readDeny,
-            args: () => ({ pattern: "MARKER", path: row.path }),
+            args: () => ({ pattern: "MARKER", path: row.path, outputMode: "content" }),
             setup: spellingSetup,
           },
           async (run) => {
@@ -425,3 +422,203 @@ if (process.platform === "win32")
         ),
       APPROVAL_ROW_LIMIT,
     )
+
+// permissions-3a P19, carried to permissions-17-p1 (coordinator, 11 Dec): a native `Read(…)` deny that the person writes
+// in the object form of `permissions` reaches a real `orb acp` through the native config door and is matched by the path
+// rules (permissions-3a) whatever spelling the call uses: another case (S7), the 8.3 short name (S13, where the volume
+// makes one), a trailing dot or space (S19), the `\\?\` and `\\.\` forms (S31) and a link to the ruled folder (S61). In a
+// trusted folder each is refused before anything is read, and the token never reaches the model; an untrusted folder
+// starts no session at all (the harness checks that). Controls: the canonical path is refused and a file outside the
+// ruled folder is read. On the base the object form does not load, so every trusted row but the outside one reads the
+// token. Mutation: decode the object as a whole, or match a native Read rule with the legacy wildcard.
+const ruled = "secret-folder"
+const token = "NATIVE-ACP-TOKEN-5d2"
+const nativeSetup = async (root: string) => {
+  await Bun.write(path.join(root, "workspace", ruled, "token.txt"), `${token}\n`)
+  await Bun.write(path.join(root, "workspace", "public.txt"), "NATIVE-ACP-PUBLIC\n")
+  await fs.symlink(
+    path.join(root, "workspace", ruled),
+    path.join(root, "workspace", "lnk"),
+    process.platform === "win32" ? "junction" : "dir",
+  )
+}
+// A path as a `//` rule names it: POSIX form from the root, the drive as its lower-case letter, as `rooted` in
+// `core/test/lib/path-rules.ts` writes it.
+const rooted = (place: string) => {
+  const posix = place.replaceAll("\\", "/")
+  const drive = /^([A-Za-z]):\//.exec(posix)
+  return drive ? `//${drive[1]!.toLowerCase()}/${posix.slice(3)}` : `/${posix}`
+}
+const nativeDeny = (root: string) => ({ deny: [`Read(${rooted(path.join(root, "workspace", ruled))}/**)`] })
+const windows = process.platform === "win32"
+const nativeRows: ReadonlyArray<{
+  readonly cell: string
+  readonly file: (root: string) => string
+  readonly read?: boolean
+  readonly missing?: boolean
+}> = [
+  { cell: "canonical (control)", file: () => `${ruled}/token.txt` },
+  { cell: "outside the ruled folder (control)", file: () => "public.txt", read: true },
+  { cell: "S7 another case", file: () => `${ruled.toUpperCase()}/TOKEN.TXT` },
+  ...(windows
+    ? [
+        // A volume without 8.3 names has no short spelling: the row then reads the canonical path, as its control does.
+        {
+          cell: "S13 the 8.3 short name",
+          file: (root: string) => `${shortName(path.join(root, "workspace"), ruled) ?? ruled}/token.txt`,
+        },
+        { cell: "S19 a trailing dot", file: () => `${ruled}./token.txt` },
+        // Windows drops trailing spaces from the last part of a path only: `token.txt ` opens the token, while
+        // `secret-folder /token.txt` names a folder that is not there (`FSUtil.windowsTrim`), so nothing is read.
+        { cell: "S19 a trailing space", file: () => `${ruled}/token.txt ` },
+        { cell: "S19 a trailing space on the folder", file: () => `${ruled} /token.txt`, missing: true },
+        { cell: "S31 the \\\\?\\ form", file: (root: string) => `\\\\?\\${path.join(root, "workspace", ruled, "token.txt")}` },
+        { cell: "S31 the \\\\.\\ form", file: (root: string) => `\\\\.\\${path.join(root, "workspace", ruled, "token.txt")}` },
+      ]
+    : []),
+  { cell: "S61 a link to the ruled folder", file: () => "lnk/token.txt" },
+]
+for (const row of nativeRows)
+  for (const trusted of [false, true])
+    test.concurrent(
+      `P19: ${trusted ? "a trusted" : "an untrusted"} Read of the ${row.cell} spelling under a native Read deny of the folder ${row.read ? "is read" : row.missing ? "finds no file" : "is refused"}`,
+      () =>
+        approval(
+          {
+            tool: "Read",
+            permissions: nativeDeny,
+            trusted,
+            args: async (root) => ({ file_path: row.file(await fs.realpath(root)) }),
+            setup: nativeSetup,
+          },
+          (run) => {
+            expect(run.permissions).toHaveLength(0)
+            expect(run.bodies.some((body) => body.includes(token))).toBe(false)
+            if (row.read) expect(run.bodies.some((body) => body.includes("NATIVE-ACP-PUBLIC"))).toBe(true)
+            else if (row.missing) expect(toolResult(run)).toContain("File not found")
+            else expect(toolResult(run)).toContain("denied")
+          },
+        ),
+      APPROVAL_ROW_LIMIT,
+    )
+
+// sweep-m6-b-grep T13, row 20 (D9, class 9), and the coordinator decision of 13 Dec: a Grep over a real `orb acp` in a
+// trusted folder. A binary file named as its path shows one "binary file matches" line, and none of its text; a text
+// file shows its lines with their escape, bell and right-to-left override written out. Neither reaches what the client
+// is told (the tool call updates) or what the model is sent (the tool result) with a control character of the file.
+// Mutations: ignore `binary_offset`; show a line's text as read.
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202e]/
+const strings = (value: unknown): string[] =>
+  typeof value === "string"
+    ? [value]
+    : Array.isArray(value)
+      ? value.flatMap(strings)
+      : typeof value === "object" && value !== null
+        ? Object.values(value).flatMap(strings)
+        : []
+const encoded = (value: string) => new TextEncoder().encode(value)
+const grepRows = [
+  {
+    name: "a binary file shows one line and none of its bytes",
+    file: "bin.dat",
+    body: new Uint8Array([...encoded("needle one\u001b[31m\u0007\n"), 0, ...encoded("\u202e BINLINE needle two\n")]),
+    line: "bin.dat: binary file matches",
+    absent: "BINLINE",
+  },
+  {
+    name: "a text file shows its lines with their control characters written out",
+    file: "esc.txt",
+    body: "needle ESCLINE \u001b[31m\u0007 \u202e\n",
+    line: "Line 1: needle ESCLINE \\x1b[31m\\x07 \\u{202e}",
+    absent: undefined,
+  },
+]
+if (Bun.which("rg"))
+  for (const row of grepRows)
+    test.concurrent(
+      `a trusted Grep: ${row.name}`,
+      () =>
+        approval(
+          {
+            tool: "Grep",
+            trusted: true,
+            permissions: [{ action: "*", resource: "*", effect: "allow" }],
+            args: () => ({ pattern: "needle", path: row.file, outputMode: "content" }),
+            setup: (root) => Bun.write(path.join(root, "workspace", row.file), row.body),
+          },
+          (run) => {
+            const shown = strings(
+              run.updates.filter(
+                (item) => item.sessionUpdate === "tool_call" || item.sessionUpdate === "tool_call_update",
+              ),
+            )
+            const sent = strings(JSON.parse(toolResult(run)))
+            for (const [where, values] of [
+              ["shown", shown],
+              ["sent", sent],
+            ] as const) {
+              expect({ where, controls: values.filter((value) => CONTROL.test(value)) }).toEqual({ where, controls: [] })
+              if (row.absent)
+                expect({ where, text: values.some((value) => value.includes(row.absent)) }).toEqual({
+                  where,
+                  text: false,
+                })
+              expect({ where, line: values.some((value) => value.includes(row.line)) }).toEqual({ where, line: true })
+            }
+          },
+        ),
+      APPROVAL_ROW_LIMIT,
+    )
+
+// Class 9, the coordinator decision of 13 Dec after review round 4: a Glob over a real `orb acp` in a trusted folder. A
+// clone names its files as it likes, so the folder `notes\nsrc` holding `auth.ts`, the file `a\rb.txt` and the file
+// `a<ESC>[2Jb<U+202E>.txt` are each one row, written out, in what the client is told and in what the model is sent, and
+// no row names `src/auth.ts`, `notes`, `a` or `b.txt`. Linux and macOS only: Windows cannot hold the names, and the
+// forced runner of core/test/tool-search.test.ts pins the same rows there. Mutations: read ripgrep's file list by lines;
+// show Glob's names as read.
+const hostileNames = ["a\rb.txt", "notes\nsrc/auth.ts", "a\u001b[2Jb‮.txt"]
+if (Bun.which("rg") && process.platform !== "win32")
+  test.concurrent(
+    "a trusted Glob: a clone's file names are one row each, written out",
+    () =>
+      approval(
+        {
+          tool: "Glob",
+          trusted: true,
+          permissions: [{ action: "*", resource: "*", effect: "allow" }],
+          args: () => ({ pattern: "**/*" }),
+          setup: async (root) => {
+            for (const name of hostileNames) {
+              await fs.mkdir(path.dirname(path.join(root, "workspace", name)), { recursive: true })
+              await Bun.write(path.join(root, "workspace", name), "x\n")
+            }
+          },
+        },
+        (run) => {
+          const shown = strings(
+            run.updates.filter((item) => item.sessionUpdate === "tool_call" || item.sessionUpdate === "tool_call_update"),
+          )
+          const sent = strings(JSON.parse(toolResult(run)))
+          for (const [where, values] of [
+            ["shown", shown],
+            ["sent", sent],
+          ] as const) {
+            expect({ where, controls: values.filter((value) => CONTROL.test(value)) }).toEqual({ where, controls: [] })
+            const lines = values.flatMap((value) => value.split("\n"))
+            for (const name of ["a\\x0db.txt", "notes\\nsrc/auth.ts", "a\\x1b[2Jb\\u{202e}.txt"])
+              expect({ where, name, shown: lines.some((line) => line.endsWith(`/workspace/${name}`)) }).toEqual({
+                where,
+                name,
+                shown: true,
+              })
+            for (const made of ["src/auth.ts", "notes", "a", "b.txt"])
+              expect({ where, made, shown: lines.some((line) => line.endsWith(`/workspace/${made}`)) }).toEqual({
+                where,
+                made,
+                shown: false,
+              })
+          }
+        },
+      ),
+    APPROVAL_ROW_LIMIT,
+  )

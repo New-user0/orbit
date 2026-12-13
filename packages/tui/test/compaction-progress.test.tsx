@@ -6,6 +6,7 @@ import { Effect, FileSystem } from "effect"
 import { Global } from "@orbit/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const sessionID = "ses_compaction_progress"
 
@@ -165,7 +166,7 @@ test("the row's one-second clock stops when the compaction ends", async () => {
     globalThis.clearInterval = realClear
   }
   expect(open).toBe(0)
-}, 60_000)
+}, TUI_STALL_LIMIT)
 
 const NAME = "a running compaction shows its elapsed time and estimated tokens after 30 seconds, never its reply"
 
@@ -190,7 +191,7 @@ test(NAME, async () => {
   expect(zero).toMatch(/Compaction · [3-9]\d(\.\d)?s/)
   expect(zero).not.toContain("tokens")
 
-}, 60_000)
+}, TUI_STALL_LIMIT)
 
 // Each case below opens its own app, so a loaded runner gives each its own limit and not one shared by all of them.
 test(`${NAME}: a narrow width`, async () => {
@@ -203,7 +204,7 @@ test(`${NAME}: a narrow width`, async () => {
   expect(narrower).not.toMatch(/Compaction ·/)
   expect(narrower).not.toContain("tokens")
 
-}, 60_000)
+}, TUI_STALL_LIMIT)
 
 test(`${NAME}: an older server and a held summary`, async () => {
   // (e) an older server sends the reply text and no count: the reply is never drawn and no figure appears.
@@ -217,7 +218,7 @@ test(`${NAME}: an older server and a held summary`, async () => {
   expect(held).toContain("Compaction")
   expect(held).not.toContain("HELD-SUMMARY")
 
-}, 60_000)
+}, TUI_STALL_LIMIT)
 
 test(`${NAME}: the clock keeps running`, async () => {
   // (g) the clock keeps running: a row 1.5 s short of 30 seconds shows its time once it passes them.
@@ -233,7 +234,7 @@ test(`${NAME}: the clock keeps running`, async () => {
   })
   expect(ticked).toMatch(figure)
 
-}, 60_000)
+}, TUI_STALL_LIMIT)
 
 test(`${NAME}: the completed row draws the stored summary`, async () => {
   // Trusted control: the completed row draws the stored summary.
@@ -241,4 +242,4 @@ test(`${NAME}: the completed row draws the stored summary`, async () => {
   expect(done).toContain("Plain summary")
   expect(done).not.toContain("tokens")
   expect(done).not.toMatch(/Compaction ·/)
-}, 60_000)
+}, TUI_STALL_LIMIT)

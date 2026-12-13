@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { timingsFile } from "./args"
 
 // Runs `bun test` with the given arguments and stops the run when one test file has run past its deadline.
 //
@@ -11,14 +12,54 @@ import path from "node:path"
 // ago than its deadline in a worker that is still alive is stuck. The run is then stopped, the file is named, and the
 // exit code is 1. A run whose files all end in time exits with bun's own code.
 //
-// Only a parallel run preloads the heartbeat (tools/test/args.ts). A serial run (`--serial` or ORBIT_TEST_WORKERS=1)
-// writes nothing to the folder, so the watchdog never finds a stuck file in it and the run ends when bun ends it.
+// Every run that tools/test/args.ts builds preloads the heartbeat, a serial one (`--serial` or ORBIT_TEST_WORKERS=1)
+// with a fresh module registry for each file, so the watchdog stops a stuck file in one process as in many.
 //
-// The deadline of a file is ORBIT_TEST_FILE_DEADLINE_MS (ten minutes by default) or three times its entry in the
-// timings file the run balances by, whichever is longer.
+// The deadline of a file is the longest of ORBIT_TEST_FILE_DEADLINE_MS (FILE_DEADLINE by default, see below), three
+// times its entry in the timings file the run balances by (the platform's timings file of the package for a run in one
+// process, which balances by none), and, for a file that has an entry, twice that entry and the
+// longest row limit of its package (`LONGEST_ROW_LIMIT`, by the name of the folder the run starts in; none for another
+// folder). A file with no entry keeps the base, so a test that sets a short ORBIT_TEST_FILE_DEADLINE_MS for a stand-in
+// file in a package's folder gets it (test-runner-deadline.test.ts).
 //
 // `output` says where the run's own report and bun's output go: the job log for a real run, elsewhere for a run that a
 // test starts in its own process, so a stand-in file stopped or failed on purpose never reads as a real one in CI.
+// A row that hangs must fail by its own limit, not here, so a file's deadline holds its other rows and the limit of the
+// hung one: twice the file's timings entry and the longest row limit of its package (the stall limits of
+// packages/core/test/fixture/runner-stall.ts). runner-stall-policy.test.ts holds `LONGEST_ROW_LIMIT` to the longest
+// limit its scan reads in each package, and every file's deadline to twice its Windows timings entry and its own longest
+// row limit. Every package of check.yml's test matrix has an entry. The longest deadline is cli
+// config-overlay-flags.test.ts's, 2 x 446.72 + 770 = 1,663.4 s; in the Windows JUnit of the ten green runs 48489115858
+// to 48510111811 the file took 461.16 s at most, and its longest row has 770 s (the 228 s stall,
+// docs/known-failures.md, stall-228s). The base is ten minutes, or the longest row limit of any package when that is
+// longer, so a file with no timings entry (a new file, or any file of a package that runs serially and keeps no
+// timings) also outlasts its rows: 770 s.
+export const LONGEST_ROW_LIMIT: Record<string, number> = {
+  core: 600_000,
+  cli: 770_000,
+  tui: 495_000,
+  server: 510_000,
+  vscode: 525_000,
+  flow: 625_000,
+  ai: 465_000,
+  client: 470_000,
+  codemode: 460_000,
+  compat: 460_000,
+  plugin: 460_000,
+  protocol: 460_000,
+  schema: 460_000,
+  sdk: 465_000,
+  theme: 460_000,
+  util: 470_000,
+  "http-recorder": 470_000,
+  simulation: 460_000,
+}
+export const FILE_DEADLINE = Math.max(600_000, ...Object.values(LONGEST_ROW_LIMIT))
+
+export function fileDeadline(base: number, entry: number, longest = 0) {
+  return Math.max(base, 3 * entry, entry > 0 ? 2 * entry + longest : 0)
+}
+
 export async function runTests(
   args: string[],
   env: Record<string, string | undefined> = process.env,
@@ -57,11 +98,12 @@ export async function runTests(
   const terminate = signal("SIGTERM")
   process.once("SIGINT", interrupt)
   process.once("SIGTERM", terminate)
-  const base = Number(env.ORBIT_TEST_FILE_DEADLINE_MS) || 600_000
-  const measured = timings(args)
+  const base = Number(env.ORBIT_TEST_FILE_DEADLINE_MS) || FILE_DEADLINE
+  const measured = timings(args, cwd)
   // Files are named as the timings name them: relative to the package, with forward slashes.
   const relative = (file: string) => path.relative(cwd, file).split(path.sep).join("/")
-  const deadline = (file: string) => Math.max(base, 3 * (measured[relative(file)] ?? 0))
+  const longest = LONGEST_ROW_LIMIT[path.basename(cwd)] ?? 0
+  const deadline = (file: string) => fileDeadline(base, measured[relative(file)] ?? 0, longest)
   const stuck: { stopping?: Promise<unknown> } = {}
   // The folder is read synchronously, so one look ends before the next can start and a file is reported once.
   const watch = setInterval(() => {
@@ -93,9 +135,11 @@ export function pollInterval(deadline: number) {
   return Math.min(5_000, deadline / 4)
 }
 
-function timings(args: string[]): Record<string, number> {
-  const file = args.find((arg) => arg.startsWith("--timings="))?.slice("--timings=".length)
-  if (!file || !fs.existsSync(file)) return {}
+// The timings the run balances by, or, for a run that names none (a run in one process), the platform's timings file of
+// the folder the run starts in, so a file has the same deadline in one process as in several.
+function timings(args: string[], cwd: string): Record<string, number> {
+  const file = args.find((arg) => arg.startsWith("--timings="))?.slice("--timings=".length) ?? timingsFile(cwd)
+  if (!fs.existsSync(file)) return {}
   return JSON.parse(fs.readFileSync(file, "utf8")).files ?? {}
 }
 

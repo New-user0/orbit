@@ -6,10 +6,15 @@
 // runner's own timeout.
 import { expect, test } from "bun:test"
 import path from "path"
+import { stallLimit } from "../../../core/test/fixture/runner-stall"
 
 const SEED = 20261124
 const CASES = 20_000
-const DEADLINE = 150_000
+// The rows start their fuzz children, which a stall of the runner's C: disk can hold (core/test/fixture/runner-stall.ts):
+// the slower row took 82.47 s at most in the Windows JUnit of the ten green runs 48489115858 to 48510111811 (run
+// 48499026809). A child is killed 10 s before its row's limit, so the row fails with its output.
+const LIMIT = stallLimit(82.47)
+const DEADLINE = LIMIT - 10_000
 
 async function fuzz(renderer: "bun" | "marked", seed = SEED) {
   const child = Bun.spawn(
@@ -43,7 +48,7 @@ test(
   async () => {
     for (const result of await Promise.all([fuzz("bun"), fuzz("marked")])) clean(result)
   },
-  DEADLINE + 10_000,
+  LIMIT,
 )
 
 // Fix loop 12: the seeds at which review 12 found a second `[` line that `marked` reads as a definition over a fence
@@ -54,5 +59,5 @@ test(
     const runs = [6, 7, 9].flatMap((seed) => [fuzz("bun", seed), fuzz("marked", seed)])
     for (const result of await Promise.all(runs)) clean(result)
   },
-  DEADLINE + 10_000,
+  LIMIT,
 )
