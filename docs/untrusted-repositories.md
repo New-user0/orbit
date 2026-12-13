@@ -3201,8 +3201,9 @@ runs" is a permission.
   than a user's own lower one, up to 10.
 - The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass and
   accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
-  `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
-  in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
+  `orbit.local.json` asks for bypass or accept-edits starts no session at all, as core `Session` refuses the folder
+  before it reads a mode, and the same folder trusted starts in the mode it names
+  (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
   is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its top-level
   session's mode at each check (`packages/core/test/permission/mode.test.ts`). `PermissionMode.Inputs.allowBypass` in
   `packages/core/src/permission/mode.ts` keeps the one list of how a session gets bypass and loses it; every way in

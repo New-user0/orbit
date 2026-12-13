@@ -1589,7 +1589,9 @@ function buildExecution(
         const execution = yield* SessionExecution.Service
         return Session.Service.of({
           ...sessions,
-          // Recovery admits its notices of work that already ran through `notice`.
+          // Recovery admits its notices of work that already ran through `notice`, which asks no trust, never through
+          // the gated `synthetic`, so a folder whose trust ended does not stop the sweep.
+          synthetic: () => Effect.die(new Error("recovery admitted a notice through the gated synthetic")),
           notice: (input) =>
             sessions
               .notice({ ...input, resume: false })

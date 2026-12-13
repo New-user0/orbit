@@ -643,7 +643,9 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
         yield* s.inLocation(trust.revoke())
         yield* Effect.promise(() => Bun.write(path.join(s.repo, "after-revoke.txt"), "new\n"))
         const before = (yield* s.requests).length
-        yield* s.prompt("while revoked")
+        // Core `Session` refuses the prompt while the folder is not trusted (sweep-m6-b-trust-2).
+        const refused = yield* s.sessions.prompt({ sessionID: s.sessionID, text: "while revoked" }).pipe(Effect.flip)
+        expect(refused._tag).toBe("WorkspaceTrust.UntrustedError")
         expect((yield* s.requests).length).toBe(before)
         expect(gate.state.starts).toBe(1)
 
@@ -659,8 +661,9 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
     CORE_STALL_LIMIT,
   )
 
-  // T21b: after a revoke, a second session in the same folder takes a prompt step. Neither it nor the session that
-  // captured starts `status`, and no model request is sent. Control: after a new grant the second session captures its own.
+  // T21b: after a revoke, neither the session that captured nor a second session in the same folder takes a step: core
+  // `Session` refuses the prompt and the second session's create (sweep-m6-b-trust-2). Neither starts `status`, and no
+  // model request is sent. Control: after a new grant a second session captures its own.
   runnerTest.live(
     "T21b: after a revoke, neither the session that captured nor a second one in the folder starts status or sends a request",
     () =>
@@ -676,16 +679,18 @@ describe("drops a snapshot whose capture outlived the folder's trust", () => {
 
         yield* s.inLocation(trust.revoke())
         const before = (yield* s.requests).length
-        yield* s.prompt("again")
         const first = yield* s.sessions.get(s.sessionID)
-        const second = yield* s.sessions.create({ location: first.location, title: "second", agent: first.agent })
-        yield* s.sessions.prompt({ sessionID: second.id, text: "hello" })
-        yield* s.sessions.wait(second.id).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
+        const again = yield* s.sessions.prompt({ sessionID: s.sessionID, text: "again" }).pipe(Effect.flip)
+        const refused = yield* s.sessions
+          .create({ location: first.location, title: "second", agent: first.agent })
+          .pipe(Effect.flip)
+        expect([again._tag, refused._tag]).toEqual(["WorkspaceTrust.UntrustedError", "WorkspaceTrust.UntrustedError"])
 
         expect(gate.state.starts).toBe(1)
         expect((yield* s.requests).length).toBe(before)
 
         yield* s.inLocation(trust.grant({ persist: false, via: "test" }))
+        const second = yield* s.sessions.create({ location: first.location, title: "second", agent: first.agent })
         yield* s.push(done("granted"))
         yield* s.sessions.prompt({ sessionID: second.id, text: "granted" })
         yield* s.sessions.wait(second.id).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))

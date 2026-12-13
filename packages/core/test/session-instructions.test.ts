@@ -35,6 +35,8 @@ import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionStore } from "@orbit/core/session/store"
 import { Session } from "@orbit/core/session"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
+import { createSession } from "./fixture/untrusted-session"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Tool } from "@orbit/core/tool"
@@ -122,8 +124,7 @@ const sessionLayer = (
       Tool.node,
       PluginHooks.node,
       ProjectTrust.node,
-      WorkspaceTrust.node,
-      Project.node,
+      LocationServiceMap.node,
       SessionInstructions.node,
       InstructionTriggers.node,
       InstructionDiscovery.node,
@@ -733,20 +734,11 @@ const providerText = (sessionID: Session.ID) =>
     return JSON.stringify(toLLMMessages(yield* store.context(sessionID), model))
   })
 
-// Core `Session` starts no session in a folder that is not trusted, so a session of such a folder is started as one whose
-// folder's trust ended: trusted for the create, then revoked, which leaves the folder as untrusted as before.
+// In a folder that is not trusted, the session is one an earlier release left there.
 const sessionIn = (directory: string) =>
-  Effect.gen(function* () {
-    const session = yield* Session.Service
-    const trust = yield* WorkspaceTrust.Service
-    const projects = yield* Project.Service
-    const root = (yield* projects.resolve(AbsolutePath.make(directory))).canonical
-    const trusted = (yield* trust.status(root)).trusted
-    if (!trusted) yield* trust.grant(root, { persist: false, via: "test" })
-    const created = yield* session.create({ location: Location.Ref.make({ directory: AbsolutePath.make(directory) }) })
-    if (!trusted) yield* trust.revoke(root)
-    return created.id
-  })
+  createSession({ location: Location.Ref.make({ directory: AbsolutePath.make(directory) }) }).pipe(
+    Effect.map((created) => created.id),
+  )
 
 const excludesSub = Config.testLayer([excluding(["**/excluded/**", "**/sub/ORBIT.md"])])
 // The same harness with the settings in hand, to change them between two reads.

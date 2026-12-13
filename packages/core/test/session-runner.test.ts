@@ -123,7 +123,9 @@ import {
   LayerMap,
   Logger,
   Queue,
+  Option,
   References,
+  Schedule,
   Schema,
   Scope,
   Stream,
@@ -17766,6 +17768,73 @@ describe("sweep-m6-b-trust-2 workflow agent after a revoke", () => {
           expect(call?.type === "tool" && call.state.status === "error" ? call.state.error.message : "").toContain(
             "not trusted",
           )
+        }),
+      CORE_STALL_LIMIT,
+    )
+})
+
+// sweep-m6-b-trust-2, notices of work that already ran (class 12): a background shell command started in a turn that
+// outlives the folder's trust still records its notice, because `Session.notice` asks no trust. The notice is the
+// outcome of work already done; it waits in the inbox, as the drain check starts nothing in a folder that is not
+// trusted, and no model is asked. The control is a folder never revoked, whose notice is delivered. Mutation: send the
+// shell tool's completion notice through the gated `synthetic`, and the revoked row records no notice.
+describe("sweep-m6-b-trust-2 notice after a revoke", () => {
+  for (const revoked of [true, false])
+    testEffect(trustStack(false)).live(
+      `a background command's notice is kept when the folder's trust ends (${revoked ? "revoked mid-turn" : "never revoked, control"})`,
+      () =>
+        Effect.gen(function* () {
+          const trust = yield* WorkspaceTrust.Service
+          const sessions = yield* Session.Service
+          const llm = yield* TestLLM.Test
+          const tmp = yield* tmpdirScoped()
+          const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(tmp.path)))
+          yield* trust.grant(directory, { persist: false, via: "test" })
+          const session = yield* sessions.create({
+            location: { directory },
+            title: "Background session",
+            agent: Agent.ID.make("build"),
+            model: Model.Ref.make({ id: ID.make("parent"), providerID: Provider.ID.make("test") }),
+          })
+          yield* llm.serve((request) =>
+            JSON.stringify(request.messages).includes("call-shell")
+              ? TestLLM.text("Parent done", "parent-done")
+              : TestLLM.tool("call-shell", process.platform === "win32" ? "PowerShell" : "Bash", {
+                  command: "echo finished",
+                  description: "Echo a word",
+                  run_in_background: true,
+                }),
+          )
+          const gate = yield* llm.gate()
+          yield* sessions.prompt({ sessionID: session.id, text: "Run it in the background" })
+          yield* gate.started
+          if (revoked) yield* trust.revoke(directory)
+          yield* gate.release
+          yield* llm.wait(2)
+          yield* sessions.wait(session.id).pipe(Effect.timeoutOption("30 seconds"))
+
+          // The notice, wherever it is now: waiting in the inbox, or delivered into the history.
+          const notice = Effect.gen(function* () {
+            const waiting = (yield* sessions.inbox(session.id)).filter(
+              (item) => item.type === "synthetic" && item.payload.metadata?.source === "shell",
+            )
+            const delivered = (yield* sessions.messages({ sessionID: session.id })).filter(
+              (message) => message.type === "synthetic" && message.metadata?.source === "shell",
+            )
+            return { waiting: waiting.length, delivered: delivered.length }
+          })
+          const found = yield* notice.pipe(
+            Effect.repeat({
+              until: (state) => (revoked ? state.waiting + state.delivered : state.delivered) > 0,
+              schedule: Schedule.spaced("50 millis"),
+            }),
+            Effect.timeoutOption("30 seconds"),
+          )
+          yield* sessions.wait(session.id).pipe(Effect.timeoutOption("30 seconds"))
+          if (!revoked) return expect(Option.getOrUndefined(found)).toEqual({ waiting: 0, delivered: 1 })
+          expect(Option.getOrUndefined(found)).toEqual({ waiting: 1, delivered: 0 })
+          expect(yield* notice).toEqual({ waiting: 1, delivered: 0 })
+          expect((yield* llm.requests()).length).toBe(2)
         }),
       CORE_STALL_LIMIT,
     )
