@@ -5259,7 +5259,7 @@ stops the next one. Reading what a session holds (`get`, `list`, `messages`, `lo
 `rename`, `remove`, `interrupt`, `wait` and `background` are unchanged. Before, only the server routes, the plugin
 host's session doors and the Effect SDK's `sessions.create` refused; the embedded SDK host's other `sessions`
 operations, and code that called core `Session` directly, ran in such a folder. A session created with an ID that is
-already taken is now adopted only once its folder is trusted, and after its parent is found.
+already taken is now adopted only once its folder is trusted.
 
 The model's subagent and workflow tools meet the same refusal when a folder's trust ends during a turn: the call ends
 as a tool error that says the folder is not trusted and how to trust it, and no child session is made.
