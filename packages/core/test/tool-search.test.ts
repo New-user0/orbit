@@ -2283,6 +2283,48 @@ describe("sweep-m6-b-grep", () => {
     CORE_STALL_LIMIT,
   )
 
+  // Spec 2a, step 10: a page past the last row of a run cut at the bound is empty, and it still says both that the
+  // search stopped early and that a record could not be read. Mutation: the empty capped page keeps the stopped note
+  // and drops the others.
+  it.effect(
+    "an empty page of a search cut at the output bound keeps the note of records that could not be read",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const unreadable = JSON.stringify({ type: "match", data: { path: { text: "b.txt" }, line_number: 0 } })
+        yield* withTools(
+          tmp.path,
+          (registry) =>
+            Effect.gen(function* () {
+              const result = yield* executeTool(
+                registry,
+                call("Grep", { pattern: "needle", outputMode: "content", offset: 5 }),
+              )
+              expect(result.status).toBe("completed")
+              expect(text(result)).toBe(
+                [
+                  "(Results are truncated: the search stopped early because ripgrep wrote more than 20 MB. Narrow the path or pattern to see more.)",
+                  "(1 result could not be read and is not shown.)",
+                ].join("\n"),
+              )
+              expect(result.metadata).toMatchObject({ matches: 0, truncated: true })
+            }),
+          undefined,
+          true,
+          [],
+          [
+            writing([
+              matchRecord("a.txt", 1, "needle a"),
+              endRecord("a.txt"),
+              unreadable,
+              matchRecord("huge.min.js", 1, `needle ${"x".repeat(Ripgrep.MAX_OUTPUT_BYTES)}`),
+            ]),
+          ],
+        )
+      }),
+    CORE_STALL_LIMIT,
+  )
+
   // Forced: a record that fails to decode arrives, then the deadline passes while ripgrep is still running. The page
   // keeps the good row under the incomplete and skipped notes, and the call still logs its one line with the count, as
   // a search that ran to its end does. Mutation: log only when the search ends on its own (`tap` for `ensuring`).
