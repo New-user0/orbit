@@ -1,14 +1,14 @@
 import { Effect, Stream } from "effect"
 import { PdfChild } from "@orbit/core/tool/pdf-child"
 import { ProgramLookup } from "@orbit/util/program-lookup"
-import { rawPdf, widths } from "../lib/pdf"
+import { pageNodes, rawPdf, widths } from "../lib/pdf"
 
 // A child process for the generated page-tree row: it builds `cases` page trees from `seed`, each with up to four pages
 // and some of the malformations below, and gives each to the PDF child's own answer, whole and for every page range.
 // It prints one line of JSON: how many trees were counted and refused, per malformation, and every case where the
 // count and the cut disagree. A tree is counted with the pages it was built with, or refused; a counted tree is cut,
-// for every range, into exactly the pages of that range, in order (each page has a width of its own); a refused tree
-// is refused for a range too.
+// for every range, into exactly the pages of that range, in order (each page has a width of its own), and the cut holds
+// no other page or page-tree node anywhere, whatever a page names; a refused tree is refused for a range too.
 ProgramLookup.install()
 const [seedText, casesText] = process.argv.slice(2)
 const random = mulberry32(Number(seedText))
@@ -27,6 +27,8 @@ const malformations = [
   "annotation-to-detached-page",
   "referenced-chain",
   "unreferenced-chain",
+  "reference-to-page",
+  "referenced-plain-chain",
 ] as const
 type Malformation = (typeof malformations)[number]
 
@@ -79,10 +81,17 @@ for (let index = 0; index < Number(casesText); index++) {
         report.ranges++
         const lines = await answer(built.bytes, { first, last })
         const cut = lines[1]?.cut
-        const pages = typeof cut === "string" ? await widths(new Uint8Array(Buffer.from(cut, "base64"))) : undefined
+        const bytes = typeof cut === "string" ? new Uint8Array(Buffer.from(cut, "base64")) : undefined
+        const pages = bytes && (await widths(bytes))
+        const nodes = bytes && (await pageNodes(bytes))
         const expected = built.widths.slice(first - 1, last)
-        if (lines.length !== 2 || lines[0].total !== total || JSON.stringify(pages) !== JSON.stringify(expected))
-          mismatch(index, built, { first, last, lines: lines.map((line) => Object.keys(line)), pages, expected })
+        if (
+          lines.length !== 2 ||
+          lines[0].total !== total ||
+          JSON.stringify(pages) !== JSON.stringify(expected) ||
+          JSON.stringify(nodes) !== JSON.stringify({ leaves: expected.length, trees: 1 })
+        )
+          mismatch(index, built, { first, last, lines: lines.map((line) => Object.keys(line)), pages, expected, nodes })
       }
     }
     // Past the last page the child counts and cuts nothing.
@@ -167,7 +176,10 @@ function build() {
   const leaves = nodes.filter((node) => node.kind === "page")
   // A malformation with nothing to apply to, such as a page's in a tree without pages, is left out.
   const applies = (kind: Malformation) =>
-    (leaves.length > 0 || !["page-parent", "annotation-to-detached-page", "referenced-chain"].includes(kind)) &&
+    (leaves.length > 0 ||
+      !["page-parent", "annotation-to-detached-page", "referenced-chain", "reference-to-page", "referenced-plain-chain"].includes(
+        kind,
+      )) &&
     (inner.length > 0 || kind !== "node-parent") &&
     (nodes.length > 1 || kind !== "listed-twice")
   const kinds = malformations.filter((kind) => chance(0.12) && applies(kind))
@@ -198,6 +210,33 @@ function build() {
     if (kind === "referenced-chain")
       pick(leaves).extra += ` /PieceInfo << /Orbit << /Private ${chain(chainLength(), `${root.number} 0 R`)} >> >>`
     if (kind === "unreferenced-chain") chain(chainLength(), `${root.number} 0 R`)
+    if (kind === "reference-to-page") {
+      // A page of the tree names a page object, through one of the places a page can name one. A page of the range
+      // must name its copy in the cut, and any other page or node must be left out.
+      const target = pick([
+        () => `${pick(nodes).number} 0 R`,
+        () => `${add("<< /Type /Page /MediaBox [0 0 1 1] >>")} 0 R`,
+        () => `${add(`<< /Type /Pages /Kids [${pick(leaves).number} 0 R] /Count 1 >>`)} 0 R`,
+        () => "<< /Type /Page /MediaBox [0 0 1 1] >>",
+      ])()
+      pick(leaves).extra += pick([
+        () => ` /OrbitRef << /P ${target} >>`,
+        () => ` /Annots [${add(`<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /P ${target} >>`)} 0 R]`,
+        () => ` /Annots [${add(`<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Dest [${target} /Fit] >>`)} 0 R]`,
+        () => ` /AA << /O << /S /GoTo /D [${target} /Fit] >> >>`,
+        () =>
+          ` /Resources << /XObject << /Fm ${add(`<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 3 /Orbit ${target} >>\nstream\nq Q\nendstream`)} 0 R >> >>`,
+        () => ` /OrbitRef ${add(`<< /Next ${target} >>`)} 0 R`,
+        () => ` /OrbitRef << /X ${add(`<< /Kids [${target}] >>`)} 0 R >>`,
+      ])()
+    }
+    if (kind === "referenced-plain-chain") {
+      // A chain of plain dictionaries, each naming the next: the cut copies all of it, in its loop, not on the stack.
+      const length = chainLength()
+      const first = objects.length + 1
+      Array.from({ length }, (_, step) => add(step + 1 === length ? "<< /End true >>" : `<< /Next ${first + step + 1} 0 R >>`))
+      pick(leaves).extra += ` /OrbitChain ${first} 0 R`
+    }
   })
 
   nodes.forEach((node) => {

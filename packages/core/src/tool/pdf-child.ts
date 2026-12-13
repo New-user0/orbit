@@ -2,7 +2,7 @@ export * as PdfChild from "./pdf-child.js"
 
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { Effect, Option, Schema, Stream } from "effect"
-import type { PDFName, PDFObject, PDFPageLeaf, PDFRef } from "pdf-lib"
+import type { PDFDict, PDFName, PDFObject, PDFPageLeaf, PDFRef } from "pdf-lib"
 import { Pdf } from "./pdf.js"
 
 // The PDF child that Pdf.read starts once per read. It takes a header line ({ first?, last? }) and the PDF's bytes on
@@ -125,35 +125,41 @@ type Inherited = Map<PDFName, PDFObject>
 
 /**
  * Copies pages `first` (1-based, already within the document) to `last` (inclusive; to the walk's last page when it is
- * left out or past the end) of the walk into a new PDF. A page is copied with what it inherits and without its /Parent,
- * as the library copies one. Every object a copy refers to is copied once, later, by the loop below rather than inside
- * the copy that met it, so a long chain of references costs no call stack, and no page that a copied object names is
- * ever followed up its /Parent. A reference to an object the file does not hold is kept as it is: it reads as null.
+ * left out or past the end) of the walk into a new PDF. A page is copied with what it inherits. Every object a copy
+ * refers to is copied once, later, by the loop below rather than inside the copy that met it, so a long chain of
+ * references costs no call stack. A reference to one of the range's pages names its copy, and every other page or
+ * page-tree node the copy meets, named by a reference or written in place (the page's own /Parent, a link, an
+ * annotation's page, a form's private entry), is written as null: the cut holds the range's pages and nothing of any
+ * other. A reference to an object the file does not hold is kept as it is: it reads as null.
  */
 const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, last: number | undefined) =>
   Effect.tryPromise({
     try: async () => {
       // `load` imported the library already, so this import is the same module, at no cost.
-      const { PDFDocument, PDFPage, PDFRef, PDFDict, PDFPageLeaf, PDFArray, PDFStream, PDFName } = await import("pdf-lib")
+      const { PDFDocument, PDFPage, PDFRef, PDFDict, PDFPageLeaf, PDFPageTree, PDFArray, PDFStream, PDFNull } =
+        await import("pdf-lib")
       // No producer or date stamp: the library's name would reach the model and the bytes would differ per run.
       const target = await PDFDocument.create({ updateMetadata: false })
       const copies = new Map<PDFRef, PDFRef>()
       const pending: PDFRef[] = []
+      const isPage = (value: PDFObject | undefined) => value instanceof PDFPageLeaf || value instanceof PDFPageTree
+      // Copies a dictionary's entries into the cut in place, the dictionary of a stream included.
+      const fill = <T extends PDFDict>(dict: T) => {
+        dict.entries().forEach(([key, item]) => dict.set(key, copy(item)))
+        return dict
+      }
       const copy = (value: PDFObject): PDFObject => {
         if (value instanceof PDFRef) {
           const known = copies.get(value)
           if (known !== undefined) return known
+          if (isPage(loaded.document.context.lookup(value))) return PDFNull
           const ref = target.context.nextRef()
           copies.set(value, ref)
           pending.push(value)
           return ref
         }
-        if (value instanceof PDFDict) {
-          const dict = value.clone(target.context)
-          if (value instanceof PDFPageLeaf) dict.delete(PDFName.of("Parent"))
-          dict.entries().forEach(([key, item]) => dict.set(key, copy(item)))
-          return dict
-        }
+        if (isPage(value)) return PDFNull
+        if (value instanceof PDFDict) return fill(value.clone(target.context))
         if (value instanceof PDFArray) {
           const array = value.clone(target.context)
           array.asArray().forEach((item, index) => array.set(index, copy(item)))
@@ -161,7 +167,7 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
         }
         if (value instanceof PDFStream) {
           const stream = value.clone(target.context)
-          stream.dict.entries().forEach(([key, item]) => stream.dict.set(key, copy(item)))
+          fill(stream.dict)
           return stream
         }
         return value.clone()
@@ -175,7 +181,8 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
           return { page, ref }
         })
         .map(({ page, ref }) => {
-          const node = copy(page.node) as typeof page.node
+          // The page itself, which `copy` would write as null; its /Parent becomes null, and `addPage` names the cut's.
+          const node = fill(page.node.clone(target.context))
           page.inherited.forEach((value, key) => {
             if (!node.has(key)) node.set(key, copy(value))
           })

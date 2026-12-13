@@ -18,10 +18,12 @@ import {
   PDFDocument,
   PDFHexString,
   PDFName,
+  PDFNull,
   PDFNumber,
   PDFRef,
   PDFStream,
   PDFString,
+  StandardFonts,
 } from "pdf-lib"
 import { Config } from "@orbit/core/config"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -50,6 +52,7 @@ import {
   encryptedPdf,
   heavyPagePdf,
   makePdf,
+  pageNodes,
   pageTreePdf,
   pageWidth,
   rawPdf,
@@ -1302,11 +1305,13 @@ describe("Read parses a PDF in a child that exits after each read", () => {
   // Coordinator decision (13 Dec): the count and the cut share one walk. 2,000 page trees from a fixed seed, with loops,
   // nodes outside the tree, wrong parents and chains of up to 20,000 nodes, go through the child's own answer whole and
   // for every page range, in a child process with a deadline: a counted tree is cut, for every range, into exactly the
-  // pages of that range in order (inherited sizes included), and a refused tree is refused for a range too. Both kinds
-  // must be common, and so must the counted trees that name a page outside the tree or a long chain from a page: those
-  // are the ones the library's own copy of a page cannot cut. Mutation: cut the pages the library's walk finds, with
-  // its copy (fixture's mismatches name the annotation and chain cases); copy each reference where it is met (the
-  // 20,000-node chains overflow the stack).
+  // pages of that range in order (inherited sizes included) and holds no other page or page-tree node anywhere, and a
+  // refused tree is refused for a range too. Both kinds must be common, and so must the counted trees that name a page
+  // outside the tree, a page or node of the tree, a long chain of nodes or a long chain of plain dictionaries from a
+  // page: those are the ones the library's own copy of a page cannot cut, or cuts with other pages in it. Mutations:
+  // cut the pages the library's walk finds, with its copy (fixture's mismatches name the annotation and chain cases);
+  // copy each reference where it is met (the 20,000-link plain chains overflow the stack); copy a page node written in
+  // place (the cut holds a page it was not asked for).
   test("for 2,000 generated page trees the count is the number of pages every range can cut", async () => {
     const result = await runProgram([process.execPath, fixtureFile("pdf-trees.ts"), "20261213", "2000"])
     expect(result.exitCode).toBe(0)
@@ -1315,7 +1320,7 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     expect(report.cases).toBe(2000)
     expect(Math.min(report.counted, report.refused)).toBeGreaterThan(500)
     expect(report.ranges).toBeGreaterThan(2000)
-    for (const kind of ["annotation-to-detached-page", "referenced-chain"])
+    for (const kind of ["annotation-to-detached-page", "referenced-chain", "reference-to-page", "referenced-plain-chain"])
       expect({ kind, counted: report.kinds[kind].counted > 50 }).toEqual({ kind, counted: true })
     expect(report.slowestMs).toBeLessThan(10_000)
   }, CORE_STALL_LIMIT)
@@ -1323,9 +1328,9 @@ describe("Read parses a PDF in a child that exits after each read", () => {
   // Supporting, for the cut's copy: a page keeps what it inherits from the node above it; an annotation that names
   // another page of the range names that page's copy; a content stream keeps its bytes, and an object its dictionary
   // names is copied with it; a reference to an object the file does not hold is kept, not refused; and a cut page
-  // brings no other page of the source along, as its /Parent would. Mutations: drop the inherited entries; leave the
+  // brings no other page of the source along through its /Parent. Mutations: drop the inherited entries; leave the
   // pages' own references unmapped; copy a stream without following its dictionary; copy a missing object (the cut is
-  // refused); keep a page's /Parent when it is copied.
+  // refused). The /Parent and every other way to name a page are the next row's.
   test("a cut page keeps what it inherits, links to the cut's own pages, and leaves the rest of the source behind", async () => {
     // Random bytes, so that the object streams of the cut cannot compress them away.
     const heavy = Buffer.from(crypto.getRandomValues(new Uint8Array(100_000))).toString("hex")
@@ -1356,6 +1361,201 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     expect(second.node.get(PDFName.of("Missing"))).toBeInstanceOf(PDFRef)
     expect(second.node.lookup(PDFName.of("Missing"))).toBeUndefined()
   })
+
+  // Coordinator decision (13 Dec, round 3): a cut holds the pages asked for and nothing of any other page. Every way a
+  // copied page can name an object (a private dictionary, an annotation's page, a link, an action, a form XObject's
+  // dictionary, an entry inherited from the root, a plain dictionary in between, an untyped node with kids) crossed
+  // with every kind of page object it can name (a page of the tree outside the range, a page of the range, the page
+  // itself, the root, an inner node, a page or a node outside the tree, a page written in place). The heavy pages are
+  // 200 KB each. Each cell is read through Read and by the child's own answer in this process, with the same bytes; the
+  // cut holds exactly its two pages and one page-tree node anywhere, and the spot that named the object holds null or
+  // the copy of the range's page. Mutations: follow a reference to a page node (t1, t4, t5, t6, t8 fail); copy a page
+  // node written in place (t7 fails); check for a page node before the range's own pages (t2, t3 fail).
+  it.effect(
+    "a cut holds only the pages asked for, whatever names another page",
+    () =>
+      Effect.gen(function* () {
+        const { put, read } = yield* fixture
+        const heavy = `<${Buffer.from(crypto.getRandomValues(new Uint8Array(100_000))).toString("hex")}>`
+        const name = PDFName.of
+        const surfaces: Record<
+          string,
+          {
+            page?: (target: string) => string
+            root?: (target: string) => string
+            object?: (target: string) => string
+            at: (node: PDFDict) => unknown
+          }
+        > = {
+          "private dictionary": {
+            page: (target) => `/PieceInfo << /X << /P ${target} >> >>`,
+            at: (node) => node.lookup(name("PieceInfo"), PDFDict).lookup(name("X"), PDFDict).get(name("P"), true),
+          },
+          "annotation's page": {
+            page: () => "/Annots [10 0 R]",
+            object: (target) => `<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /P ${target} >>`,
+            at: (node) => node.lookup(name("Annots"), PDFArray).lookup(0, PDFDict).get(name("P"), true),
+          },
+          "link destination": {
+            page: () => "/Annots [10 0 R]",
+            object: (target) => `<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Dest [${target} /Fit] >>`,
+            at: (node) => node.lookup(name("Annots"), PDFArray).lookup(0, PDFDict).lookup(name("Dest"), PDFArray).get(0),
+          },
+          "page action": {
+            page: (target) => `/AA << /O << /S /GoTo /D [${target} /Fit] >> >>`,
+            at: (node) => node.lookup(name("AA"), PDFDict).lookup(name("O"), PDFDict).lookup(name("D"), PDFArray).get(0),
+          },
+          "form XObject's dictionary": {
+            page: () => "/Resources << /XObject << /Fm 10 0 R >> >>",
+            object: (target) =>
+              `<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 3 /Orbit ${target} >>\nstream\nq Q\nendstream`,
+            at: (node) =>
+              node
+                .lookup(name("Resources"), PDFDict)
+                .lookup(name("XObject"), PDFDict)
+                .lookup(name("Fm"), PDFStream)
+                .dict.get(name("Orbit"), true),
+          },
+          "entry inherited from the root": {
+            root: (target) => `/Resources << /Orbit ${target} >>`,
+            at: (node) => node.lookup(name("Resources"), PDFDict).get(name("Orbit"), true),
+          },
+          "plain dictionary between": {
+            page: () => "/PieceInfo 10 0 R",
+            object: (target) => `<< /Next ${target} >>`,
+            at: (node) => node.lookup(name("PieceInfo"), PDFDict).get(name("Next"), true),
+          },
+          "untyped node with kids": {
+            page: () => "/PieceInfo << /X 10 0 R >>",
+            object: (target) => `<< /Kids [${target}] >>`,
+            at: (node) =>
+              node.lookup(name("PieceInfo"), PDFDict).lookup(name("X"), PDFDict).lookup(name("Kids"), PDFArray).get(0),
+          },
+        }
+        // What each target is, and where it lands in a cut of pages 1 and 2: null, or that page of the cut.
+        const targets: Record<string, { spelling: string; lands: "null" | number }> = {
+          "a page of the tree outside the range": { spelling: "6 0 R", lands: "null" },
+          "another page of the range": { spelling: "4 0 R", lands: 1 },
+          "the page itself": { spelling: "3 0 R", lands: 0 },
+          "the root": { spelling: "2 0 R", lands: "null" },
+          "an inner node": { spelling: "5 0 R", lands: "null" },
+          "a page outside the tree": { spelling: "7 0 R", lands: "null" },
+          "a page written in place": { spelling: `<< /Type /Page /MediaBox [0 0 1 1] /Heavy ${heavy} >>`, lands: "null" },
+          "a node outside the tree": { spelling: "8 0 R", lands: "null" },
+        }
+        const cells: unknown[] = []
+        const expected: unknown[] = []
+        for (const [surfaceName, surface] of Object.entries(surfaces)) {
+          for (const [targetName, target] of Object.entries(targets)) {
+            const cell = { surface: surfaceName, target: targetName }
+            const bytes = rawPdf([
+              "<< /Type /Catalog /Pages 2 0 R >>",
+              `<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 ${surface.root?.(target.spelling) ?? ""} >>`,
+              `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 101 200] ${surface.page?.(target.spelling) ?? ""} >>`,
+              "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 102 200] >>",
+              "<< /Type /Pages /Parent 2 0 R /Kids [6 0 R] /Count 1 >>",
+              `<< /Type /Page /Parent 5 0 R /MediaBox [0 0 103 200] /Heavy ${heavy} >>`,
+              `<< /Type /Page /MediaBox [0 0 1 1] /Heavy ${heavy} >>`,
+              "<< /Type /Pages /Kids [9 0 R] /Count 1 >>",
+              `<< /Type /Page /Parent 8 0 R /MediaBox [0 0 1 1] /Heavy ${heavy} >>`,
+              surface.object?.(target.spelling) ?? "<< >>",
+            ])
+            const lines = yield* Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 2 }, PdfChild.load))
+            const cut = new Uint8Array(Buffer.from((lines[1] as { cut: string }).cut, "base64"))
+            yield* put("cell.pdf", bytes)
+            const viaRead = decode(yield* read("cell.pdf", range(1, 2)))
+            const document = yield* Effect.promise(() => PDFDocument.load(cut, { updateMetadata: false }))
+            const pages = document.getPages()
+            const landed = surface.at(pages[0].node)
+            cells.push({
+              ...cell,
+              count: lines[0],
+              sameAsRead: Buffer.from(viaRead).equals(Buffer.from(cut)),
+              widths: pages.map((page) => page.getWidth()),
+              nodes: yield* Effect.promise(() => pageNodes(cut)),
+              small: cut.length < 10_000,
+              landed: landed === PDFNull ? "null" : pages.findIndex((page) => page.ref === landed),
+            })
+            expected.push({
+              ...cell,
+              count: { total: 3 },
+              sameAsRead: true,
+              widths: [101, 102],
+              nodes: { leaves: 2, trees: 1 },
+              small: true,
+              landed: target.lands,
+            })
+          }
+        }
+        expect(cells).toHaveLength(64)
+        expect(cells).toEqual(expected)
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Coordinator decision (13 Dec, round 3), the stream copy: a page drawn with pdf-lib in Helvetica, with a form XObject
+  // made from a Courier page and an image whose soft mask is a stream of its own, cut on its own through Read and by the
+  // child's answer in this process (the same bytes). The cut page's content streams are the source's byte for byte,
+  // its font is Helvetica, the form's font is Courier and the form's content is the source's, and the image's soft mask
+  // has the source's bytes. Mutation: copy a stream without following its dictionary (the form's font and the image's
+  // mask name the cut's objects of the same numbers, which are other objects).
+  it.effect("a cut page keeps its content, and its form XObject and image keep what their dictionaries name", () =>
+    Effect.gen(function* () {
+      const { put, read } = yield* fixture
+      const source = yield* Effect.promise(async () => {
+        const form = await PDFDocument.create({ updateMetadata: false })
+        form.addPage([60, 60]).drawText("form", { font: await form.embedFont(StandardFonts.Courier), size: 10 })
+        const document = await PDFDocument.create({ updateMetadata: false })
+        const helvetica = await document.embedFont(StandardFonts.Helvetica)
+        // Saved first: a font is written into its document only when the document is saved.
+        const [embedded] = await document.embedPdf(await form.save(), [0])
+        document.addPage([101, 200]).drawText("one", { font: helvetica, size: 10 })
+        const page = document.addPage([102, 200])
+        page.drawText("two", { font: helvetica, size: 10 })
+        page.drawPage(embedded, { x: 10, y: 10 })
+        const gray = { Type: "XObject", Subtype: "Image", Width: 2, Height: 2, ColorSpace: "DeviceGray", BitsPerComponent: 8 }
+        const mask = document.context.register(document.context.flateStream(new Uint8Array([0, 128, 255, 64]), gray))
+        const image = document.context.flateStream(new Uint8Array([1, 2, 3, 4]), { ...gray, SMask: mask })
+        page.node.setXObject(PDFName.of("Im"), document.context.register(image))
+        return new Uint8Array(await document.save())
+      })
+      const lines = yield* Stream.runCollect(PdfChild.answer(source, { first: 2, last: 2 }, PdfChild.load))
+      expect(lines[0]).toEqual({ total: 2 })
+      const cut = new Uint8Array(Buffer.from((lines[1] as { cut: string }).cut, "base64"))
+      yield* put("drawn.pdf", source)
+      expect(Buffer.from(decode(yield* read("drawn.pdf", range(2)))).equals(Buffer.from(cut))).toBe(true)
+
+      const [before, after] = yield* Effect.promise(() =>
+        Promise.all([source, cut].map((bytes) => PDFDocument.load(bytes, { updateMetadata: false }))),
+      )
+      const hex = (stream: PDFStream) => Buffer.from(stream.getContents()).toString("hex")
+      const fonts = (resources: PDFDict) =>
+        resources
+          .lookup(PDFName.of("Font"), PDFDict)
+          .values()
+          .map((font) => String(resources.context.lookup(font, PDFDict).get(PDFName.of("BaseFont"))))
+      const drawn = (node: PDFDict) => {
+        const contents = node.lookup(PDFName.of("Contents"))
+        const resources = node.lookup(PDFName.of("Resources"), PDFDict)
+        const objects = resources.lookup(PDFName.of("XObject"), PDFDict)
+        const streams = objects.values().map((item) => objects.context.lookup(item, PDFStream))
+        return {
+          contents: (contents instanceof PDFArray ? contents.asArray() : [contents]).map((item) =>
+            hex(node.context.lookup(item, PDFStream)),
+          ),
+          fonts: fonts(resources),
+          forms: streams
+            .filter((stream) => String(stream.dict.get(PDFName.of("Subtype"))) === "/Form")
+            .map((form) => ({ contents: hex(form), fonts: fonts(form.dict.lookup(PDFName.of("Resources"), PDFDict)) })),
+          mask: hex(objects.lookup(PDFName.of("Im"), PDFStream).dict.lookup(PDFName.of("SMask"), PDFStream)),
+        }
+      }
+      const expected = drawn(before.getPages()[1].node)
+      expect(expected.fonts).toEqual(["/Helvetica"])
+      expect(expected.forms.map((form) => form.fonts)).toEqual([["/Courier"]])
+      expect(drawn(after.getPages()[0].node)).toEqual(expected)
+    }),
+  )
 
   // P12, row 15: the child starts from an absolute program, in the temporary folder, and is given bytes, never a path.
   it.effect("starts the child from an absolute program in the temporary folder, with no project path", () =>

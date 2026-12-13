@@ -1,5 +1,5 @@
 import { deflateSync } from "node:zlib"
-import { PDFDocument, PDFName } from "pdf-lib"
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFPageLeaf, PDFPageTree, PDFStream, type PDFObject } from "pdf-lib"
 
 /** Page `n` (1-based) is `100 + n` points wide, so a test can tell which source page landed where. */
 export const pageWidth = (page: number) => 100 + page
@@ -18,6 +18,24 @@ export const makePdf = async (pages: number, padding = 0) => {
 /** Page widths of a PDF, in order. */
 export const widths = async (bytes: Uint8Array) =>
   (await PDFDocument.load(bytes, { updateMetadata: false })).getPages().map((page) => page.getWidth())
+
+/**
+ * How many page leaves and page-tree nodes a PDF holds anywhere: every object of the file, and every dictionary
+ * written in place inside one, a stream's dictionary included, whether or not the page tree lists it.
+ */
+export const pageNodes = async (bytes: Uint8Array) => {
+  const document = await PDFDocument.load(bytes, { updateMetadata: false })
+  const found = { leaves: 0, trees: 0 }
+  const pending: PDFObject[] = document.context.enumerateIndirectObjects().map(([, object]) => object)
+  for (let object = pending.pop(); object !== undefined; object = pending.pop()) {
+    if (object instanceof PDFPageLeaf) found.leaves++
+    if (object instanceof PDFPageTree) found.trees++
+    if (object instanceof PDFDict) pending.push(...object.values())
+    if (object instanceof PDFArray) pending.push(...object.asArray())
+    if (object instanceof PDFStream) pending.push(...object.dict.values())
+  }
+  return found
+}
 
 /** A hand-written PDF from object bodies, numbered from 1 in order; object 1 must be the catalog. */
 export const rawPdf = (objects: string[], trailer = "") => {
