@@ -7694,7 +7694,9 @@ node that is listed twice; a node that lists pages without being marked as a pag
 none); and a tree more than 1,000 levels deep. Before, some of these were counted and the range then failed, and a
 page whose parent chain climbed through 100,000 nodes outside the tree was counted and could not be cut. A page that the
 cut copies keeps what it inherits from the nodes above it, and a link from it to another page of the range leads to
-that page in the cut. A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
+that page in the cut. A link, annotation, action or other entry that names a page outside the range, or a page-tree
+node, now names nothing (null) in the cut, so a cut holds only the pages asked for; before, such an entry could bring
+the whole document into a one-page cut. A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
 
 **Affects:** models and scripts that read very large or malformed PDFs with Read.
 
