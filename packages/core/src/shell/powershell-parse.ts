@@ -9,6 +9,7 @@ import fs from "node:fs"
 import os from "node:os"
 import { which } from "@orbit/util/which"
 import { ShellSelect } from "./select.js"
+import { ShellWords } from "./words.js"
 
 // Orbit never tokenizes PowerShell itself to learn what a command does. It asks PowerShell's own parser, reads back a
 // summary of the syntax tree and decides everything in TypeScript from that summary. The parser resolves comments,
@@ -757,22 +758,10 @@ function command(raw: RawCommandType): Command {
     ...(raw.operator === "Ampersand" ? { operator: "&" as const } : raw.operator === "Dot" ? { operator: "." as const } : {}),
     nested: raw.nested,
     arguments: many(raw.arguments).map((argument) => ({
-      kind: argument.kind,
-      text: argument.text,
-      ...(argument.value !== null && argument.value !== undefined ? { value: argument.value } : {}),
+      ...constant(argument),
       // The parser keeps a backtick escape in a parameter name (-Rec`urse is -Recurse), so resolve it here.
       ...(argument.parameter ? { parameter: argument.parameter.replace(/`(.)/gs, "$1") } : {}),
-      ...(argument.bound
-        ? {
-            bound: {
-              kind: argument.bound.kind,
-              text: argument.bound.text,
-              ...(argument.bound.value !== null && argument.bound.value !== undefined
-                ? { value: argument.bound.value }
-                : {}),
-            },
-          }
-        : {}),
+      ...(argument.bound ? { bound: constant(argument.bound) } : {}),
       ...(argument.kind === "ArrayLiteralAst"
         ? {
             elements: many(argument.elements).map((element) => ({
@@ -784,6 +773,17 @@ function command(raw: RawCommandType): Command {
     })),
     redirects: many(raw.redirects).map(redirect),
   }
+}
+
+// An argument or bound value as its kind, text and constant value. A parenthesised or array expression of one quoted
+// string (`('plain')`, `@('a')`) binds as that string does, so it is that string constant (permissions-3a-p2, the
+// coordinator's decision of 13 Dec after review round 8: a deny of the file it names holds, and a folder change to it is
+// a plain literal).
+function constant(raw: { kind: string; text: string; value?: string | null }) {
+  const word =
+    raw.kind === "ParenExpressionAst" || raw.kind === "ArrayExpressionAst" ? ShellWords.parenthesised(raw.text) : undefined
+  if (word !== undefined) return { kind: "StringConstantExpressionAst", text: word.raw, value: word.value }
+  return { kind: raw.kind, text: raw.text, ...(raw.value !== null && raw.value !== undefined ? { value: raw.value } : {}) }
 }
 
 // The aliases Orbit resolves, written here rather than asked of a host, so the answer does not depend on the PowerShell

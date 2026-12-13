@@ -804,8 +804,10 @@ describe("ShellGuard.authorize", () => {
     ["env -C /proc/sys/Device/Mup/host/share cat s", process.platform === "win32", process.platform === "win32"],
     ['env -C "$X" cat s; eval x', true, true],
     // Test gate on 08332ff8: `.` of the null device runs no code, so the folders stay told (mutation: `pieceKind` taking
-    // every `.` for code run unread in the shell, the root is asked about and `s` is met as a trailing path).
-    ['echo "$Y"; . /dev/null; cat s', false, false],
+    // every `.` for code run unread in the shell, the root is asked about). The raw-fragment scan of the decision of 13
+    // Dec meets `s` as a trailing path whatever the folders are; "places no word from a folder" below pins that the
+    // placed words do not reach `sub`.
+    ['echo "$Y"; . /dev/null; cat s', false, true],
     // Test gate on 08332ff8: a script nested deeper than Orbit reads leaves the folders untold, so the root is asked about
     // (mutation: `callsUnread` without `deep`, the row asks nothing about the root).
     [`bash -c "sh -c 'bash -c \\"sh -c ls\\"'"`, true, false],
@@ -829,7 +831,9 @@ describe("ShellGuard.authorize", () => {
     ["CDPATH=x; for i in 1 2; do cat s; cd y; done", {}, true],
     ["shopt -s cdable_vars; for i in 1 2; do cat s; cd y; done", {}, true],
     ["for i in 1 2; do cat s; cd y; done", { CDPATH: "x" }, true],
-    ["for i in 1 2; do cat s; cd y; done", {}, false],
+    // The raw-fragment scan meets `s` as a trailing path here too; "places no word from a folder" below pins that this
+    // row's placed words stay in the project's folder.
+    ["for i in 1 2; do cat s; cd y; done", {}, true],
     ['echo "$Y"; bash -c ". ./x.sh; cat s"', {}, true],
     ["./c* sub; cat s", {}, true],
   ] as const)
@@ -850,6 +854,10 @@ describe("ShellGuard.authorize", () => {
   // without `eval` (the `eval` rows are placed); `unplaced` false for opaque input (`unreadText` returns false: the
   // function, `case`, brace, `select` and dynamic-head rows are placed); `runs` that does not look through `command` and
   // `builtin` (`command bash -c` and `builtin eval` are placed).
+  //
+  // The decision of 13 Dec after review round 8 adds the raw-fragment scan, which meets every fragment of unplaced input
+  // as a trailing path whatever the parse made of it, so each unplaced row that holds the word `s` is refused; the rows
+  // that the folders alone did not refuse are pinned by "places no word from a folder the input cannot reach" below.
   const anyShell = (input: Permission.AssertInput) => input.action === "Bash"
   const unplacedRows: ReadonlyArray<readonly [string, boolean, boolean]> = [
     // A word before a folder change in a loop body runs from the new folder on the next pass.
@@ -859,7 +867,7 @@ describe("ShellGuard.authorize", () => {
     ["until false; do cat s; cd sub; done", true, true],
     ["for i in 1 2; do cat s; pushd sub; done", true, true],
     ["for i in 1 2; do cat s; builtin cd sub; done", true, true],
-    ["for i in 1 2; do cat s; cd ..; done", true, false],
+    ["for i in 1 2; do cat s; cd ..; done", true, true],
     ["for i in 1 2; do cat s; cd sub | true; done", true, true],
     // A change in a condition, an `if`, a subshell or a substitution.
     ["if true; then cd sub; fi; cat s", true, true],
@@ -869,7 +877,7 @@ describe("ShellGuard.authorize", () => {
     // Code Orbit does not read: `find -execdir` runs in each match's folder, and the rest is handed on unread.
     ["find . -name s -execdir cat s \\;", true, true],
     ["find . -exec cat sub/s \\;", true, true],
-    ["find . -ok cat s \\;", true, false],
+    ["find . -ok cat s \\;", true, true],
     ["command bash -c 'cat sub/s'", true, true],
     ["cd sub && command bash -c 'cat s'", true, true],
     ["command -p sh -c 'cat sub/s'", true, true],
@@ -903,14 +911,14 @@ describe("ShellGuard.authorize", () => {
     ["ls | parallel cat", true, false],
     ["fc -s", true, false],
     ["chroot sub cat s", true, true],
-    ["coproc cat s", true, false],
+    ["coproc cat s", true, true],
     [`bash -c "sh -c 'bash -c \\"sh -c ls\\"'"`, true, false],
     // Input the analysis cannot walk (an unknown variable), with each kind of piece that moves or runs unread code.
     ['echo "$Y"; eval x', true, false],
     ['echo "$Y"; bash x.sh', true, false],
     ['echo "$Y"; python3 x.py', true, false],
     ['echo "$Y"; . x.sh', true, false],
-    ['echo "$Y"; find . -exec cat s \\;', true, false],
+    ['echo "$Y"; find . -exec cat s \\;', true, true],
     ['echo "$Y"; X=1 cd sub; cat s', true, true],
     // Test gate on a115baa7: a piece after `&&` and one in a backtick substitution are pieces of their own, and a change
     // that leads somewhere unknown in input Orbit reads (`popd`, `cd -`) cannot be placed either. Mutations: the split
@@ -989,6 +997,29 @@ describe("ShellGuard.authorize", () => {
         const unplaced = asked.filter(anyShell).some((input) => input.unplaced === true)
         const denied = yield* run(command, subS)
         expect([unplaced, Exit.isFailure(denied)]).toEqual([false, refused])
+      }),
+    )
+  // The rows above that the folders an input can reach did not refuse before the raw-fragment scan (13 Dec), each under a
+  // deny of `sub/s` (`sub/n` for an Edit) that a placed word meets and a trailing one does not: no placed word reaches
+  // `sub`, so the folders stay as exact as they were. Mutations: those of each row's own comment above (a `cd ..` loop
+  // closed into `sub`, `cd y` taken for a folder that is not there, `-ok` taken for `-execdir`).
+  const placedOnly =
+    (file: string, action: "Read" | "Edit") => (input: Permission.AssertInput) =>
+      input.action === action && input.trailing !== true && input.resources.some((resource) => slash(resource).endsWith(`sub/${file}`))
+  for (const [command, shell, file, action] of [
+    ['echo "$Y"; . /dev/null; cat s', "sh", "s", "Read"],
+    ["for i in 1 2; do cat s; cd y; done", "sh", "s", "Read"],
+    ["for i in 1 2; do cat s; cd ..; done", "sh", "s", "Read"],
+    ["find . -ok cat s \\;", "sh", "s", "Read"],
+    ["coproc cat s", "sh", "s", "Read"],
+    ['echo "$Y"; find . -exec cat s \\;', "sh", "s", "Read"],
+    ["Get-Content s; sl other", "pwsh", "s", "Read"],
+    ["for i in 1 2; do echo x > n; cd a; done", "sh", "n", "Edit"],
+    ["for i in 1 2; do cat n; cd sub; done", "sh", "n", "Edit"],
+  ] as const)
+    it.live(`places no word from a folder the input cannot reach: ${command}`, () =>
+      Effect.gen(function* () {
+        expect(Exit.isFailure(yield* run(command, placedOnly(file, action), { shell }))).toBe(false)
       }),
     )
   // The same in PowerShell, through its own parse: a block may run after a later `Set-Location`, and a call on a block or
@@ -1090,7 +1121,7 @@ describe("ShellGuard.authorize", () => {
     // A word whose folder cannot be told is met as a trailing path, split at PowerShell's backslash on every host.
     // Mutation: the words of PowerShell not given `/` off Windows (`native`: the row runs on Linux and macOS).
     ["Pop-Location; Get-Content sub\\s", true],
-    ["Get-Content s; sl other", false],
+    ["Get-Content s; sl other", true],
     // Test gate on db619fec: a folder a program is started in (`-wd`, `-WorkingDirectory`) is one a word may be opened
     // from, in PowerShell's spelling on every host. Mutations: no `-wd` in `CHDIR`; the option folders not given `/` off
     // Windows (`native`: the second row runs on Linux and macOS).
@@ -1154,10 +1185,10 @@ describe("ShellGuard.authorize", () => {
     ["for i in 1 2; do touch n; cd sub; done", true],
     ["for i in 1 2; do echo x > n; cd sub; done", true],
     ['cd "$X"; echo x > n', true],
-    ["for i in 1 2; do echo x > n; cd a; done", false],
+    ["for i in 1 2; do echo x > n; cd a; done", true],
     // Test gate on db619fec: a file the input reads is no file it writes (mutation: the analysis's operands taken whatever
     // their role, the `cat` row is refused).
-    ["for i in 1 2; do cat n; cd sub; done", false],
+    ["for i in 1 2; do cat n; cd sub; done", true],
   ] as const)
     it.live(`meets an Edit deny of a file unplaced input writes: ${command}`, () =>
       Effect.gen(function* () {
@@ -1460,8 +1491,11 @@ describe("ShellGuard.authorize", () => {
       Effect.gen(function* () {
         yield* run(command, () => false, { shell, link })
         expect(command.length).toBeGreaterThan(10_000)
+        // A target built as the command runs is no plain folder, so the folders it can reach are untold and the root of the
+        // drive is asked about too (the decision of 13 Dec after review round 8: positive accounting).
         expect(asked.find((input) => input.action === "external_directory")?.resources).toEqual([
           expect.stringMatching(/\/outside\/\*$/),
+          ...(command.includes("$env:") ? [expect.stringMatching(root)] : []),
         ])
         // The folder shown is the one the command acts on, with no quote character of the spelling in it.
         expect(asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources).join("")).not.toMatch(/["']/)
@@ -1490,13 +1524,21 @@ describe("ShellGuard.authorize", () => {
   ] as const
   const folders = () =>
     asked.filter((input) => input.action === "external_directory").flatMap((input) => input.resources.map(slash))
+  // Padded input is input Orbit cannot place once it changes folder, so its folders are bounded only when every change
+  // is to a plain folder (the decision of 13 Dec after review round 8): a variable leaves them untold, and the root of the
+  // drive is asked about beside the folder it names; so does a block comment across lines, which the raw reading cuts at
+  // the line break, leaving `d #> ../outside` a command Orbit does not know.
+  const untold = (name: string) => /variable|line break/.test(name)
   for (const [name, spelling] of spellings)
     it.live(`asks for the folder of padded input: ${name}`, () =>
       Effect.gen(function* () {
         const command = `${spelling}; Remove-Item s ${pad}`
         yield* run(command, () => false, { shell: "pwsh" })
         expect(command.length).toBeGreaterThan(10_000)
-        expect(folders()).toEqual([expect.stringMatching(/\/outside\/\*$/)])
+        expect(folders()).toEqual([
+          expect.stringMatching(/\/outside\/\*$/),
+          ...(untold(name) ? [expect.stringMatching(root)] : []),
+        ])
       }),
       CORE_STALL_LIMIT,
     )
@@ -1517,8 +1559,10 @@ describe("ShellGuard.authorize", () => {
       real(`asks for the home folder${padded ? " in padded input" : ""}: ${name}`, () =>
         Effect.gen(function* () {
           yield* run(padded ? `${spelling}; Remove-Item s ${pad}` : spelling, () => false, { shell: host!, real: !padded })
-          expect(folders().length).toBe(1)
-          expect(folders()[0]!.toLowerCase().startsWith(slash(os.homedir()).toLowerCase())).toBe(true)
+          // A variable target in padded input leaves its folders untold, so the root of the drive is asked about after it.
+          const home = folders().filter((folder) => folder.toLowerCase().startsWith(slash(os.homedir()).toLowerCase()))
+          expect([home.length, folders().filter((folder) => root.test(folder)).length]).toEqual([1, padded ? 1 : 0])
+          expect(folders().length).toBe(padded ? 2 : 1)
         }),
       )
   real("asks one folder, with no quote character, for a quote inside the target", () =>
@@ -1820,7 +1864,10 @@ console.log("done")`,
           const body = command.includes("<<") ? "\nbody\nEOF" : ""
           yield* run(`${command} && rm s; echo $FOO${padded ? ` ${pad}` : ""}${body}`, () => false)
           expect(folders()).toContainEqual(expect.stringMatching(/\/outside\/\*$/))
-          expect(folders()).toHaveLength(1)
+          // A heredoc's body is read as commands Orbit does not know (`body`), so the folders of that row are untold and
+          // the root of the drive is asked about too (the decision of 13 Dec after review round 8: positive accounting).
+          expect(folders().filter((folder) => !root.test(folder))).toHaveLength(1)
+          expect(folders().some((folder) => root.test(folder))).toBe(body !== "")
         }),
       )
   it.live("picks the folder of a bash cd past redirects and flags", () =>
@@ -2475,8 +2522,9 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       yield* Effect.promise(() => fs.mkdir(path.join(project, "plain")))
       const secret = slash(path.join(yield* Effect.promise(() => fs.realpath(outside)), "secret.txt"))
       const prepared = yield* prepare(`cd plain && cat ~/x ${secret} && echo a\\ b`, project, "sh")
+      // The placed words; the raw-fragment scan (13 Dec) meets each fragment as a trailing path besides.
       const reads = prepared.requests
-        .filter((request) => request.action === "Read")
+        .filter((request) => request.action === "Read" && request.trailing !== true)
         .flatMap((request) => request.resources.map(slash))
       expect([
         prepared.analysis.opaque !== undefined,
@@ -2515,13 +2563,10 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
         prepared.requests
           .filter((request) => request.action === "Read" && (request.trailing === true) === trailing)
           .flatMap((request) => request.resources.map(slash))
-      // A home word names one place from any folder too, so it is no trailing word either (mutation: `relative` without
-      // the `~` check, `~/u` is met as a trailing path).
-      expect([
-        reads(false).filter((resource) => resource === secret),
-        reads(true).filter((resource) => resource === secret || resource === "~/u"),
-        reads(true).includes("t"),
-      ]).toEqual([[secret], [], true])
+      // The raw-fragment scan of the decision of 13 Dec meets every fragment as a trailing path, absolute and home words
+      // included, so only the placement is pinned here: the absolute word is placed where it is. That a home word is
+      // placed once and not under each folder is pinned by "place a home or absolute word once" above.
+      expect([reads(false).filter((resource) => resource === secret), reads(true).includes("t")]).toEqual([[secret], true])
     }),
   )
 
@@ -2542,11 +2587,72 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       }),
     )
 
+  // The coordinator's decision of 13 Dec after review round 8 (classes 3 and 4): the folders input Orbit cannot place can
+  // reach are told only when every command in it is one Orbit knows, and a folder change one to a plain folder, however
+  // it is written. Each row reads `s` in a loop with a change: where the folders are told, `sub/s` is placed and the root
+  // of the drive is not asked about; where they are not, the root is asked about.
+  // Mutations: `peeled` without `ASSIGNMENT` (the `X=1` rows are untold); no `parenthesisedWords` (the `('sub')` and
+  // `@('sub')` rows); `psTargets` without `-StackName`, or taking no value after `-PassThru:`; `uncommented` cutting the
+  // words at a block that closes; the module qualifier refused; `inside` pieces read for a command (the `'a;b'` rows);
+  // `oneFolder` without its stack-entry check (`pushd +1` is told), or taking no target for one (`cd`, `Set-Location`);
+  // `CD_STATE` matching nothing (`HOME=sub; cd ~` is told); an unknown name taken for one that changes no folder (`frob`
+  // and `Invoke-Frob` are told); no `printf -v` check; a move whose target is in parentheses but no string taken as told;
+  // no comment cut (`cd sub # x` has three targets); `peeled` keeping a redirection before the command (`2>/dev/null cd
+  // sub` changes no folder); no substitution check (`` s`echo ub` `` is told, as `s`); the scripts of `eval` left out; the
+  // expression rule left out (the block made from a string is told); `ShellPaths` not reading a `CDPATH` assignment or
+  // `cdable_vars` in the text (the straight-line rows are placed from `sub`).
+  for (const [command, shell, told] of [
+    ["for i in 1 2; do cat s; X=1 cd sub; done", "sh", true],
+    ["for i in 1 2; do cat s; X=1 pushd sub; done", "sh", true],
+    ["for i in 1 2; do cat s; cd sub; echo 'a;b'; done", "sh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location -Path ('sub') }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Push-Location @('sub') }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location -Path:('sub') }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Push-Location -StackName st sub }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location -PassThru: $true sub }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location <# c #> sub }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Microsoft.PowerShell.Management\\Set-Location sub }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location sub; Write-Output 'a;b' }", "pwsh", true],
+    ["for i in 1 2; do cat s; cd sub # x\ndone", "sh", true],
+    ["for i in 1 2; do cat s; 2>/dev/null cd sub; done", "sh", true],
+    // A substitution beside a target makes it no plain folder, though the part before it reads as one (`s`).
+    ["for i in 1 2; do cat s; cd s`echo ub`; done", "sh", false],
+    // A script `eval` runs in the shell is held to the same list, and so is a block made from a string and called.
+    ["for i in 1 2; do cat s; eval 'frob x'; cd sub; done", "sh", false],
+    ["foreach ($i in 1,2) { Get-Content s; $b = [scriptblock]::Create('Set-Location ' + $x); $b.Invoke() }", "pwsh", false],
+    // A `cd` that `CDPATH` or `cdable_vars`, set in the text, may send to another folder, in straight-line code too.
+    ["CDPATH=x cd sub; cat s", "sh", false],
+    ["CDPATH=x; cd sub; cat s", "sh", false],
+    ["for CDPATH in x; do :; done; cd sub; cat s", "sh", false],
+    ["read CDPATH < f; cd sub; cat s", "sh", false],
+    ["shopt -s cdable_vars; cd sub; cat s", "sh", false],
+    ["for i in 1 2; do cat s; pushd sub; pushd +1; done", "sh", false],
+    ["for i in 1 2; do cat s; cd sub; cd; done", "sh", false],
+    ["for i in 1 2; do cat s; HOME=sub; cd ~; done", "sh", false],
+    ["for i in 1 2; do cat s; frob; cd sub; done", "sh", false],
+    ["for i in 1 2; do cat s; printf -v HOME %s sub; cd ~; done", "sh", false],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location sub; Set-Location }", "pwsh", false],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location -Path (Join-Path . sub) }", "pwsh", false],
+    ["foreach ($i in 1,2) { Get-Content s; Invoke-Frob; Set-Location sub }", "pwsh", false],
+  ] as const)
+    it.live(`keeps the folders told only for changes it knows (trusted): ${command}`, () =>
+      Effect.gen(function* () {
+        const { project } = yield* layout
+        const prepared = yield* prepare(command, project, shell)
+        const rooted = (prepared.external?.resources ?? []).some((resource) => /^(?:[A-Za-z]:)?\/\*$/.test(slash(resource)))
+        const reads = prepared.requests
+          .filter((request) => request.action === "Read" && request.trailing !== true)
+          .flatMap((request) => request.resources.map((resource) => slash(path.resolve(project, resource))))
+        expect([prepared.shell?.unplaced, rooted]).toEqual([true, !told])
+        if (told) expect(reads).toContain(slash(path.join(project, "sub", "s")))
+      }),
+    )
+
   // The coordinator's decision of 12 Dec after review round 6: the folders a command Orbit cannot place can reach are
   // capped at 64; past the cap they count as untold, so a deny meets each relative word as a trailing path and the root
   // of the drive is asked about. `cd d` in a loop reaches one folder deeper on each pass while `d/d/...` exists. The
   // control is the same loop over a chain of 10, which is placed from each folder. Mutation: no cap (`REACH` never
-  // passed: the long chain is placed and has no trailing probe). Test gate on db619fec: the chains of 62 and 63 stand on
+  // passed: the long chain is placed and asks nothing about the root). Test gate on db619fec: the chains of 62 and 63 stand on
   // either side of the cap, since the folder one below the deepest is counted before it is found missing (64 folders,
   // and 65; mutation: `>=` for `>`, the chain of 62 counts as untold).
   it.live("count the folders past 64 as untold (trusted)", () =>
@@ -2558,12 +2664,13 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
         const cwd = path.join(project, `chain-${depth}`)
         yield* Effect.promise(() => fs.mkdir(path.join(cwd, ...Array.from({ length: depth }, () => "d")), { recursive: true }))
         const prepared = yield* prepare(command, cwd, "bash")
-        const trailing = prepared.requests.filter((request) => request.trailing === true).flatMap((request) => request.resources)
+        // Untold folders ask about the root of the drive (the raw-fragment scan meets `s` as a trailing path in every row).
+        const rooted = (prepared.external?.resources ?? []).some((resource) => /^(?:[A-Za-z]:)?\/\*$/.test(slash(resource)))
         const deepest = slash(path.join(cwd, ...Array.from({ length: depth }, () => "d"), "s"))
         const reads = prepared.requests
           .filter((request) => request.action === "Read" && request.trailing !== true)
           .flatMap((request) => request.resources.map((resource) => slash(path.resolve(cwd, resource))))
-        seen.push([depth, trailing.includes("s"), reads.includes(deepest)])
+        seen.push([depth, rooted, reads.includes(deepest)])
       }
       expect(seen).toEqual([
         [66, true, false],
@@ -2658,6 +2765,44 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
   )
 })
 
+// mulberry32: the same programs on every run.
+const random = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0
+  const mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+  const more = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+  return ((more ^ (more >>> 14)) >>> 0) / 4294967296
+}
+
+// The files a generated program opens that no Read probe of the gate meets. A probe names a place in the project relative
+// to it, or is a pattern that matches the file there; a trailing one names a word whose folder cannot be told, which a
+// deny of a file meets when the word's last parts are the file's (`Permission`'s `trailed`). Where the gate asks nothing
+// about the root of the drive, it holds that the folders the program can reach are told (the decision of 13 Dec after
+// review round 8: bounded only by positive accounting), so a trailing probe, which the raw-fragment scan adds to every
+// unplaced program, does not count there: each file must be placed.
+const unmet =(prepared: ShellGuard.Prepared, project: string, opened: readonly string[]) => {
+  const fold = (text: string) => (win ? slash(text).toLowerCase() : text)
+  const reads = prepared.requests.filter((input) => input.action === "Read")
+  const probed = reads
+    .filter((input) => input.trailing !== true)
+    .flatMap((input) => input.resources.map((resource) => fold(path.resolve(project, resource))))
+  const rooted = (prepared.external?.resources ?? []).some((resource) => /^(?:[A-Za-z]:)?\/\*$/.test(slash(resource)))
+  const trailing = rooted ? reads.filter((input) => input.trailing === true).flatMap((input) => input.resources) : []
+  const meets = (word: string, file: string) => {
+    const parts = word.split("/")
+    const tail = parts.slice(parts.lastIndexOf("..") + 1).filter((part) => part !== "" && part !== ".")
+    return tail.length > 0 && new Bun.Glob(fold(tail.join("/"))).match(fold(slash(file).split("/").slice(-tail.length).join("/")))
+  }
+  const patterns = reads
+    .filter((input) => input.glob === true && input.trailing !== true)
+    .flatMap((input) => input.resources.map((resource) => slash(path.resolve(project, resource))))
+  return opened.filter(
+    (file) =>
+      !probed.includes(fold(file)) &&
+      !trailing.some((word) => meets(word, file)) &&
+      !patterns.some((pattern) => new Bun.Glob(fold(pattern)).match(fold(slash(file)))),
+  )
+}
+
 // permissions-3a-p2, the coordinator's decision of 12 Dec after review round 5: a seeded grammar that mixes what Orbit
 // models (simple commands in sequence and in pipelines, loops, `if`s, subshells and substitutions that change no folder, a
 // literal `bash -c` script) with what it does not (a change inside a loop, an `if`, a subshell or a substitution, `eval`,
@@ -2678,16 +2823,27 @@ describe("ShellGuard.prepare: a word in a share, device or stream spelling (Wind
 // bounded (`changes` returning it as a folder); a script sourced in a handed shell taken as bounded (no `caller` check
 // of the handed scripts); a wildcard word placed as a name (no `glob` probe), and the placed wildcard operands or the
 // wildcard words of unanalysed input left out: each makes a row fail with the first program whose file no probe meets.
+//
+// The decision after review round 8 adds prefix assignments (`X=1 cd a`, `HOME=a cd`, `OLDPWD=a cd -`,
+// `CDPATH=b cd a`), `HOME` set by a command before `cd ~` (an assignment, `export`, `read`, `printf -v`), and a
+// substitution beside a word (`cat $(true) s`, `` cat `true` s ``, `cat <(true) s`), and counts a trailing probe only
+// where the gate asks about the root of the drive (`unmet`). Mutations, each failing these rows: an unknown name taken
+// for one that changes no folder (all four rows: `read HOME`); `CD_STATE` matching nothing (three rows); no `printf -v`
+// check (two rows); a piece after a substitution read from its second word (all four rows); `ShellPaths` not reading a
+// `CDPATH` assignment in straight-line code (one row).
 describe("ShellGuard.prepare: a generated program is placed rightly or not at all", () => {
   type Shape = "loop" | "if" | "subshell" | "substitution" | "nest" | "function" | "case" | "brace" | "pipe"
   type Node =
-    | { kind: "cd"; target: Spelling }
-    | { kind: "cat"; word: Spelling }
+    | { kind: "cd"; target: Spelling; prefix?: string }
+    | { kind: "lookup"; variable: "HOME" | "OLDPWD" | "CDPATH"; value: Named; target: Named }
+    | { kind: "tilde"; how: "assign" | "export" | "read" | "printf"; value: Named }
+    | { kind: "cat"; word: Spelling; prefix?: string; beside?: string }
     | { kind: "source"; text: string }
     | { kind: "wrap"; shape: Shape; body: Node[] }
     | { kind: "text"; shape: "eval" | "trap" | "xargs" | "find" | "execdir"; inner: Node }
   // A spelling and what bash makes of it: a name, or a wildcard matched in the folder it runs from.
-  type Spelling = { text: string; name: string } | { text: string; glob: string }
+  type Named = { text: string; name: string }
+  type Spelling = Named | { text: string; glob: string }
   const TARGETS: Spelling[] = [
     { text: "a", name: "a" },
     { text: "b", name: "b" },
@@ -2710,23 +2866,31 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
     { text: "s*", glob: "s*" },
     { text: "a/s*", glob: "a/s*" },
   ]
+  // The value of an assignment: no brace expansion and no wildcard happen there.
+  const NAMED = TARGETS.filter((spelling): spelling is Named => "name" in spelling && !spelling.text.includes("{"))
+  // A substitution beside a word, which leaves the word an argument of the command around it.
+  const BESIDE = ["$(true)", "`true`", "<(true)"]
   const SOURCES = [". ./go.sh", "source go.sh"]
   const SHAPES: Shape[] = ["loop", "if", "subshell", "substitution", "nest", "function", "case", "brace", "pipe"]
 
-  // mulberry32: the same 2,000 programs on every run.
-  const random = (seed: number) => () => {
-    seed = (seed + 0x6d2b79f5) | 0
-    const mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed)
-    const more = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
-    return ((more ^ (more >>> 14)) >>> 0) / 4294967296
-  }
   const generate = (next: () => number) => {
     const pick = <A,>(list: readonly A[]) => list[Math.floor(next() * list.length)]!
+    // The decision after review round 8 adds prefix assignments, to any variable and to those a `cd` reads, and a
+    // substitution beside a word.
     const simple = (): Node => {
       const roll = next()
-      if (roll < 0.35) return { kind: "cd", target: pick(TARGETS) }
-      if (roll < 0.43) return { kind: "source", text: pick(SOURCES) }
-      return { kind: "cat", word: pick(WORDS) }
+      if (roll < 0.25) return { kind: "cd", target: pick(TARGETS), ...(next() < 0.3 ? { prefix: "X=1 " } : {}) }
+      const variable = pick(["HOME", "OLDPWD", "CDPATH"] as const)
+      if (roll < 0.33) return { kind: "lookup", variable, value: pick(NAMED), target: pick(NAMED) }
+      // `HOME` set by a command, then `cd ~`, which goes where it says.
+      if (roll < 0.38) return { kind: "tilde", how: pick(["assign", "export", "read", "printf"] as const), value: pick(NAMED) }
+      if (roll < 0.45) return { kind: "source", text: pick(SOURCES) }
+      return {
+        kind: "cat",
+        word: pick(WORDS),
+        ...(next() < 0.3 ? { beside: pick(BESIDE) } : {}),
+        ...(next() < 0.1 ? { prefix: "X=1 " } : {}),
+      }
     }
     const body = (depth: number): Node[] =>
       Array.from({ length: 1 + Math.floor(next() * 2) }, (): Node =>
@@ -2746,8 +2910,22 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
   const render = (nodes: Node[]): string => nodes.map(one).join("; ")
   const word = (node: Node): Spelling => (node.kind === "cat" ? node.word : { text: "s", name: "s" })
   const one = (node: Node): string => {
-    if (node.kind === "cd") return `cd ${node.target.text}`
-    if (node.kind === "cat") return `cat ${node.word.text}`
+    if (node.kind === "cd") return `${node.prefix ?? ""}cd ${node.target.text}`
+    if (node.kind === "lookup") {
+      if (node.variable === "HOME") return `HOME=${node.value.text} cd`
+      if (node.variable === "OLDPWD") return `OLDPWD=${node.value.text} cd -`
+      return `CDPATH=${node.value.text} cd ${node.target.text}`
+    }
+    if (node.kind === "tilde") {
+      const set = {
+        assign: `HOME=${node.value.text}`,
+        export: `export HOME=${node.value.text}`,
+        read: `read HOME <<< ${node.value.text}`,
+        printf: `printf -v HOME %s ${node.value.text}`,
+      }[node.how]
+      return `{ ${set}; cd ~; }`
+    }
+    if (node.kind === "cat") return `${node.prefix ?? ""}cat ${node.beside ? `${node.beside} ` : ""}${node.word.text}`
     if (node.kind === "source") return node.text
     if (node.kind === "text") {
       if (node.shape === "eval") return `eval '${one(node.inner)}'`
@@ -2791,6 +2969,18 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
         if (node.kind === "cd") {
           const targets = names(node.target, folder)
           return targets.length === 1 && existsSync(targets[0]!) && statSync(targets[0]!).isDirectory() ? targets[0]! : folder
+        }
+        if (node.kind === "tilde") {
+          const into = path.resolve(folder, node.value.name)
+          return existsSync(into) && statSync(into).isDirectory() ? into : folder
+        }
+        // `HOME=a cd` and `OLDPWD=a cd -` go to `a`; `CDPATH=b cd a` goes to `b/a` where that is a folder, and else to `a`.
+        if (node.kind === "lookup") {
+          const into = (place: string) => existsSync(place) && statSync(place).isDirectory()
+          const looked = path.resolve(folder, node.value.name, node.target.name)
+          const direct = path.resolve(folder, node.variable === "CDPATH" ? node.target.name : node.value.name)
+          if (node.variable === "CDPATH" && into(looked)) return looked
+          return into(direct) ? direct : folder
         }
         if (node.kind === "cat") {
           opened.push(...names(node.word, folder).filter((file) => "name" in node.word || statSync(file).isFile()))
@@ -2838,8 +3028,6 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
           await Promise.all(["", ...folders].map((folder) => fs.writeFile(path.join(project, folder, "s"), "s\n")))
           await fs.writeFile(path.join(project, "go.sh"), "cd a\n")
         })
-        const same = (left: string, right: string) =>
-          win ? slash(left).toLowerCase() === slash(right).toLowerCase() : left === right
         const next = random(20261212 + part)
         const seen = { placed: 0, unplaced: 0 }
         const wrong: string[] = []
@@ -2860,31 +3048,7 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
             })
             if (prepared.shell?.unplaced === true) seen.unplaced++
             else seen.placed++
-            // A Read probe names a place in the project relative to it; a trailing one names a word whose folder cannot be
-            // told, which a deny of a file meets when the word's last parts are the file's (`Permission`'s `trailed`).
-            const reads = prepared.requests.filter((input) => input.action === "Read")
-            const probed = reads
-              .filter((input) => input.trailing !== true)
-              .flatMap((input) => input.resources.map((resource) => path.resolve(project, resource)))
-            const trailing = reads.filter((input) => input.trailing === true).flatMap((input) => input.resources)
-            const fold = (text: string) => (win ? slash(text).toLowerCase() : text)
-            const meets = (word: string, file: string) => {
-              const parts = word.split("/")
-              const tail = parts.slice(parts.lastIndexOf("..") + 1).filter((part) => part !== "" && part !== ".")
-              return (
-                tail.length > 0 &&
-                new Bun.Glob(fold(tail.join("/"))).match(fold(slash(file).split("/").slice(-tail.length).join("/")))
-              )
-            }
-            const patterns = reads
-              .filter((input) => input.glob === true && input.trailing !== true)
-              .flatMap((input) => input.resources.map((resource) => slash(path.resolve(project, resource))))
-            const missed = evaluate(program, project).filter(
-              (file) =>
-                !probed.some((place) => same(place, file)) &&
-                !trailing.some((word) => meets(word, file)) &&
-                !patterns.some((pattern) => new Bun.Glob(fold(pattern)).match(fold(slash(file)))),
-            )
+            const missed = unmet(prepared, project, evaluate(program, project))
             if (missed.length > 0) wrong.push(`${command} -> ${missed.map(slash).join(", ")}`)
           }
         }).pipe(
@@ -2909,5 +3073,130 @@ describe("ShellGuard.prepare: a generated program is placed rightly or not at al
         expect(seen.placed).toBeGreaterThan(100)
         expect(seen.unplaced).toBeGreaterThan(100)
       }),
+    )
+})
+
+// permissions-3a-p2, the coordinator's decision of 13 Dec after review round 8: the grammar in PowerShell. A location
+// change is `Set-Location`, an alias of it or `Push-Location`, and its target is given by position or by `-Path` or
+// `-LiteralPath`, bound with a colon or not, and written plain, quoted, in parentheses (`('a')`) or in an array expression
+// (`@('a')`); `Get-Content` names its file the same ways. Blocks run twice (`foreach`, `ForEach-Object`), once (`if`, a
+// block called with `&` or dot-sourced) or never (a block kept in a variable). The evaluator runs each program as
+// PowerShell does: a change moves only into a folder of the tree, and the location a block leaves is the runspace's, so it
+// outlives the block. Each program goes through PowerShell's own parser where a host is installed, as the shell tool's
+// does, and through the reading of input Orbit cannot parse where none is. Mutations, each failing both rows: a
+// parenthesised string not read as a string (`ShellWords.parenthesised` giving nothing); a command in a block not read
+// for the files it reads (`if ($true) { Get-Content 's' }` was met by no Read probe).
+describe("ShellGuard.prepare: a generated PowerShell program is placed rightly or not at all", () => {
+  const host = Bun.which("pwsh") ?? Bun.which("powershell") ?? undefined
+  beforeAll(async () => {
+    if (host) await pwshStarted(host)
+  }, CORE_STALL_LIMIT)
+  type Shape = "foreach" | "pipeline" | "if" | "call" | "dot" | "stored"
+  type Node = { kind: "cd" | "cat"; text: string; name: string } | { kind: "block"; shape: Shape; body: Node[] }
+  const MOVES = ["Set-Location", "Push-Location", "sl", "cd"]
+  const SHAPES: Shape[] = ["foreach", "pipeline", "if", "call", "dot", "stored"]
+  const spellings = (name: string) => [
+    name,
+    `'${name}'`,
+    `"${name}"`,
+    `('${name}')`,
+    `@('${name}')`,
+    `-Path ${name}`,
+    `-Path:${name}`,
+    `-Path ('${name}')`,
+    `-Path:('${name}')`,
+    `-LiteralPath ${name}`,
+    `-LiteralPath ('${name}')`,
+  ]
+  const generate = (next: () => number) => {
+    const pick = <A,>(list: readonly A[]) => list[Math.floor(next() * list.length)]!
+    const simple = (): Node => {
+      const kind = next() < 0.4 ? "cd" : "cat"
+      const name = kind === "cd" ? pick(["a", "b", ".."]) : pick(["s", "a/s", "../s"])
+      return { kind, name, text: `${kind === "cd" ? pick(MOVES) : "Get-Content"} ${pick(spellings(name))}` }
+    }
+    const body = (depth: number): Node[] =>
+      Array.from({ length: 1 + Math.floor(next() * 2) }, (): Node =>
+        depth < 1 && next() < 0.3 ? { kind: "block", shape: pick(SHAPES), body: body(depth + 1) } : simple(),
+      )
+    const statement = (): Node => (next() < 0.5 ? simple() : { kind: "block", shape: pick(SHAPES), body: body(0) })
+    return Array.from({ length: 1 + Math.floor(next() * 3) }, statement)
+  }
+  const render = (nodes: Node[]): string => nodes.map(one).join("; ")
+  const one = (node: Node): string => {
+    if (node.kind !== "block") return node.text
+    const inner = render(node.body)
+    if (node.shape === "foreach") return `foreach ($i in 1,2) { ${inner} }`
+    if (node.shape === "pipeline") return `1..2 | ForEach-Object { ${inner} }`
+    if (node.shape === "if") return `if ($true) { ${inner} }`
+    if (node.shape === "call") return `& { ${inner} }`
+    if (node.shape === "dot") return `. { ${inner} }`
+    return `$b = { ${inner} }`
+  }
+  const evaluate = (nodes: Node[], root: string) => {
+    const opened: string[] = []
+    const run = (list: Node[], cwd: string): string =>
+      list.reduce((folder, node) => {
+        if (node.kind !== "block") {
+          const target = path.resolve(folder, node.name)
+          if (node.kind === "cat") opened.push(target)
+          return node.kind === "cd" && existsSync(target) && statSync(target).isDirectory() ? target : folder
+        }
+        if (node.shape === "stored") return folder
+        if (node.shape === "foreach" || node.shape === "pipeline") return run(node.body, run(node.body, folder))
+        return run(node.body, folder)
+      }, cwd)
+    run(nodes, root)
+    return opened
+  }
+
+  // 500 programs in two rows of 250, each from its own seed.
+  for (const part of [1, 2])
+    it.live(`programs ${part * 250 - 249} to ${part * 250} of 500`, () =>
+      Effect.gen(function* () {
+        const { project } = yield* layout
+        yield* Effect.promise(async () => {
+          for (const folder of ["a/a", "a/b", "b/a", "b/b"]) await fs.mkdir(path.join(project, folder), { recursive: true })
+        })
+        const next = random(20261213 + part)
+        const seen = { placed: 0, unplaced: 0 }
+        const wrong: string[] = []
+        yield* Effect.gen(function* () {
+          const access = yield* FileAccess.Service
+          const cwd = yield* access.resolve({ path: project, kind: "directory" })
+          for (let index = 0; index < 250; index++) {
+            const program = generate(next)
+            const command = render(program)
+            const prepared = yield* ShellGuard.prepare({
+              command,
+              shell: host ?? "pwsh",
+              cwd,
+              env: { PATH: path.join(project, "bin") },
+              portable: true,
+              base: { sessionID },
+            })
+            if (prepared.shell?.unplaced === true) seen.unplaced++
+            else seen.placed++
+            const missed = unmet(prepared, project, evaluate(program, project))
+            if (missed.length > 0) wrong.push(`${command} -> ${missed.map(slash).join(", ")}`)
+          }
+        }).pipe(
+          Effect.provide(
+            AppNodeBuilder.build(
+              LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node, PowerShellParse.node, Permission.node]),
+              [
+                Location.node.replace(
+                  Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(project) }))),
+                ),
+                Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+              ],
+            ),
+          ),
+        )
+        expect(wrong.slice(0, 5)).toEqual([])
+        expect(seen.placed).toBeGreaterThan(40)
+        expect(seen.unplaced).toBeGreaterThan(40)
+      }),
+      CORE_STALL_LIMIT,
     )
 })

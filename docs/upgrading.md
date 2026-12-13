@@ -4668,11 +4668,24 @@ decided in this order, the reference's:
    there is not followed further). A command's own folder option is such a change: `env -C`/`--chdir`, `git -C`, `make
    -C`/`--directory`, `tar -C`/`--directory`, `npm --prefix`, `pnpm -C`/`--dir`, `yarn --cwd`, `cargo
    --manifest-path` (its folder), `sudo -D`/`--chdir`, `chroot`'s folder and PowerShell's `-WorkingDirectory`, also
-   behind `timeout`, `nice` or another program. The folders cannot be told when a change's target or option value is
-   built as the command runs or is a wildcard (`cd pla*`, `Set-Location pl*n`), under `find -execdir`, when `CDPATH` or
-   `cdable_vars` is in play, and when code runs in the shell itself without Orbit reading it, which can change folder
-   with no change in the text: `source go.sh`, `. ./go.sh`, `eval`, `trap`, an alias, a program named by a variable, and
-   in PowerShell `.\go.ps1`, `. .\go.ps1`, `& .\go.ps1`, Invoke-Expression and Invoke-Command. Then a deny meets each
+   behind `timeout`, `nice` or another program. The folders are told only when every command of the input is one Orbit
+   knows: a keyword, a builtin that changes no folder (`echo`, `export`, `test`), a program from a fixed list (`cat`,
+   `git`, `make`, `node` and the like, each of which runs in a process of its own), a PowerShell cmdlet from a fixed list
+   (`Get-Content`, `Write-Output`, `ForEach-Object` and the like), or a folder change to one plain folder, also after
+   assignments or redirections (`X=1 cd plain`, `2>/dev/null cd plain`) and, in PowerShell, as a parenthesised or array
+   expression of one string (`Set-Location -Path ('plain')`, `Push-Location @('plain')`). Anything else leaves them
+   untold: a name not on the lists (a program Orbit does not know, a function the input defines), a change with no
+   target, to `-` or to a stack entry (`cd`, `cd -`, `pushd +1`, `popd`, a bare `Set-Location`), a target or option
+   value that is built as the command runs or is a wildcard (`cd pla*`, `Set-Location pl*n`, `Set-Location -Path
+   (Join-Path . x)`), a substitution anywhere in the input, an assignment anywhere to `HOME`, `OLDPWD`, `CDPATH` or
+   `PWD` (`HOME=plain cd`, `OLDPWD=plain cd -`, `HOME=plain; cd ~`), `printf -v`, `find -execdir`, `cdable_vars`, and
+   code that runs in the shell itself without Orbit reading it, which can change folder with no change in the text:
+   `source go.sh`, `. ./go.sh`, `eval` of a script built as it runs or of one that holds such a name, `trap`, an
+   alias, a program named by a
+   variable, and in PowerShell `.\go.ps1`, `. .\go.ps1`, `& .\go.ps1`, Invoke-Expression, Invoke-Command and a script
+   block made from a string (`[scriptblock]::Create(...)`). Before, a folder change Orbit did not recognise (`X=1 cd
+   plain`, `HOME=plain cd`, `Set-Location -Path ('plain')`) counted as none, so a deny of the file a later pass opened
+   did not stop it. Then a deny meets each
    relative word as the end of the path it names: a deny of `repo/plain/s.txt` refuses `cd "$X"; cat s.txt` and
    `cd "$X"; cat plain/s.txt`, and a deny of a whole folder (`repo/plain/**`) refuses `cd "$X"; cat deep/s.txt`, which
    may name `repo/plain/deep/s.txt`. A word that is still a wildcard once read (`cat s*`, `cat *.txt`) is refused by a
@@ -4680,7 +4693,12 @@ decided in this order, the reference's:
    any command Orbit places (`cat s*` beside a deny of `s.txt`). A script the shell runs in itself is a file it reads,
    as in a command Orbit places: a Read deny of `go.sh` or `go.ps1` refuses `. ./go.sh`, `& .\go.ps1` and `.\go.ps1`
    in input Orbit cannot read too (before, only `source ./go.sh` was refused there). A bash program run by its path
-   (`./go.sh`) is not read, in either.
+   (`./go.sh`) is not read, in either. Whatever Orbit makes of such a command, every fragment of its raw text, cut at
+   every blank, quote, separator, bracket, brace, `$`, `=` and `,` and read without escapes, also meets every Read and
+   Edit deny as the end of a path, a fragment with a wildcard as a pattern, so a file named only in an assignment
+   (`for i in 1 2; do X=s.txt; cat "$X"; cd plain; done`) is refused by a deny of `repo/plain/s.txt`. This can refuse a
+   command that never opens the denied file (`for i in 1 2; do cat s.txt; cd ..; done`, or a quoted `'[s].txt'`, which
+   is read as a wildcard there).
 2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
 3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
    specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,
@@ -4709,7 +4727,17 @@ Before, Orbit followed some of these in the order of the text, and a word that r
 after a deferred change was checked in the wrong place, so a Read deny of the file it opened did not stop it, in any
 mode.
 
+In any command, a word right after a substitution (`cat $(true) plain/s.txt`, ``cat `true` plain/s.txt``,
+`cat <(true) plain/s.txt`) is now read as a word of the command; before, it was taken for the name of a program, and a
+Read deny of the file it names did not stop it. In PowerShell, a parenthesised or array expression of one string
+(`Get-Content ('plain/s.txt')`, `Get-Content @('plain/s.txt')`) is read as that string, and a command inside a block,
+loop or condition (`if ($true) { Get-Content plain/s.txt }`) has the files it reads checked; before, a Read deny met
+neither. A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
+(`CDPATH=x cd sub; cat s`), as `CDPATH` in the environment already did.
+
 **Affects:** anyone with Read or Edit deny rules, whose agent runs such commands: a deny now refuses them in bypass too.
+A command Orbit cannot place that runs a program or cmdlet not on its lists is now asked about as the root of the drive,
+and one with a raw fragment that meets a deny is refused, where either ran before.
 Anyone who allows the shell by prefix only (`Bash(git *)`) or by a saved approval of a prefix: such commands now ask
 each time. Under the built-in `* *` allow, an allow of `Bash`, or bypass, they run as before, unless a deny meets them or
 they reach a folder outside the project.

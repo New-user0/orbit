@@ -699,6 +699,11 @@ export type BashInput = {
   ctx: Context
   /** `HOME` is assigned somewhere in the input. */
   homeChanged: boolean
+  /**
+   * `CDPATH` is assigned, before a command or on its own, or `cdable_vars` is named somewhere in the input, so a `cd` may
+   * look its target up in another folder (`CDPATH=b cd a` goes to `b/a`: permissions-3a-p2, review round 8).
+   */
+  lookup: boolean
   /** The first command is a `cd` into the working folder that the analysis drops. */
   dropped: boolean
   /** The input assigns a variable that changes which program or library runs (`PATH`, `LD_PRELOAD`). */
@@ -723,7 +728,7 @@ export function bash(input: BashInput): Facts {
     if (moved) {
       if (!(input.dropped && index === 0)) state.facts.directoryChanges++
       // A change the read-only check refused (an option such as `-P`) reported no read, so its target is recorded here.
-      change(state, index, moved.name, words.slice(moved.at), !verdict.ok)
+      change(state, index, moved.name, words.slice(moved.at), !verdict.ok, input.lookup)
     } else if (name === "eval" && words.some((item) => !item.literal || /(?:^|[\s;&|(])(?:cd|chdir|pushd|popd)(?:[\s;&|)]|$)/.test(item.value)))
       // `eval` runs its words as a script: one that changes folder, or that is built as the command runs, leaves later
       // relative paths unknown.
@@ -883,7 +888,7 @@ export function folderChange(inner: readonly string[], ctx: Context) {
 }
 
 // `cd`, `pushd` and `popd`. A literal target adds a base; anything the text cannot place leaves later relative paths unknown.
-function change(state: State, index: number, name: string, words: Word[], record: boolean) {
+function change(state: State, index: number, name: string, words: Word[], record: boolean, cdpath: boolean) {
   const ctx = state.ctx
   if (name === "popd") return void (state.lost = true)
   const targets = words.filter((item, at) => !(at < 2 && (item.value === "--" || /^-[LPe@]+$/.test(item.value))))
@@ -894,7 +899,7 @@ function change(state: State, index: number, name: string, words: Word[], record
     return move(state, { command: index, role: "read", text: "~", literal: true, tilde: true }, record)
   }
   const text = target.value
-  const search = (ctx.env.CDPATH ?? "") !== "" && !/^(?:\.\.?\/|\/)/.test(text) && !text.startsWith("~")
+  const search = (cdpath || (ctx.env.CDPATH ?? "") !== "") && !/^(?:\.\.?\/|\/)/.test(text) && !text.startsWith("~")
   if (targets.length > 1 || text === "-" || /^[+-]\d+$/.test(text) || !target.literal || target.glob || search) return void (state.lost = true)
   move(state, { command: index, role: "read", text: target.value, literal: target.literal, glob: target.glob, tilde: target.tilde }, record)
 }

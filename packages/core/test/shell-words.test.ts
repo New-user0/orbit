@@ -134,6 +134,28 @@ describe("ShellWords: a word as its shell reads it", () => {
       const words = ShellWords.powershell(raw)
       expect([words.length, words[0]!.value, words[0]!.literal, words[0]!.glob]).toEqual([1, value, literal, glob])
     })
+
+  // The decision of 13 Dec after review round 8: a parenthesised or array expression of one quoted string is that string,
+  // as a parameter binds it; anything else in parentheses is code or more than one value, and gives nothing. Mutations:
+  // the quote check left out (`(plain)`, which runs a command `plain`, is read as a string); the one-word check left out
+  // (`('a' 'b')`); the literal check left out (`("$x")`).
+  const PARENTHESISED: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["('plain')", "plain"],
+    ['("plain")', "plain"],
+    ["@('plain')", "plain"],
+    ["( 'pl''ain' )", "pl'ain"],
+    ["(‘plain’)", "plain"],
+    ["(plain)", undefined],
+    ["('a' 'b')", undefined],
+    ["('a')x", undefined],
+    ['("$x")', undefined],
+    ["((plain))", undefined],
+    ["$('plain')", undefined],
+  ]
+  for (const [raw, value] of PARENTHESISED)
+    test(`PowerShell parenthesised ${raw}`, () => {
+      expect(ShellWords.parenthesised(raw)?.value).toBe(value)
+    })
 })
 
 // The names Permission fills a wildcard with (`PermissionWitness`): one both patterns name, or none. Mutations: a class

@@ -335,6 +335,8 @@ class BashWalk {
   sensitive = false
   // HOME is assigned somewhere in the input, so a `~` after it is not the home folder.
   homeAssigned = false
+  // CDPATH is assigned somewhere in the input, so a later `cd` may look its target up in another folder.
+  cdpathAssigned = false
 
   constructor(
     readonly source: string,
@@ -391,6 +393,7 @@ class BashWalk {
       commands: this.commands,
       ctx,
       homeChanged: this.homeAssigned,
+      lookup: this.cdpathAssigned || this.commands.some((command) => command.argv.some((word) => word.value === "cdable_vars")),
       dropped,
       sensitive: this.sensitive,
     })
@@ -542,6 +545,7 @@ class BashWalk {
     // The variable takes the loop's words, so it changes how programs are found exactly as an assignment does.
     if (SENSITIVE.test(name.text)) this.sensitive = true
     if (name.text === "HOME") this.homeAssigned = true
+    if (name.text === "CDPATH") this.cdpathAssigned = true
     const marker = kids(node).findIndex((child) => child.type === "in")
     const body = kids(node).find((child) => child.type === "do_group")
     if (!body) fail("for:shape")
@@ -630,6 +634,7 @@ class BashWalk {
     for (const arg of args) {
       if (arg.value.startsWith("-") || !arg.literal) continue
       if (arg.value === "HOME") this.homeAssigned = true
+      if (arg.value === "CDPATH") this.cdpathAssigned = true
       const known = scope.get(arg.value)
       if (origin === "condition" && typeof known === "string") fail("read:known")
       scope.set(arg.value, null)
@@ -730,6 +735,7 @@ class BashWalk {
     const name = nameNode.text
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) fail("assign:name")
     if (name === "HOME") this.homeAssigned = true
+    if (name === "CDPATH") this.cdpathAssigned = true
     if (name === "IFS") fail("assign:ifs")
     const operator = kids(node)[1]?.type
     if (operator !== "=" && operator !== "+=") fail("assign:operator")
@@ -1270,8 +1276,14 @@ function analyzePowerShell(ctx: Context, kind: Dialect, parse?: Parse): Analysis
     ctx,
     summary,
     index,
+    // A command in a block, a loop or a condition is never read-only (`ShellReadOnly` refuses it), but it reads what it
+    // names all the same, so a Read deny meets it there too (permissions-3a-p2, review round 8: `if ($true) { Get-Content
+    // s }` read `s` with no Read check).
     reads: commands.map((item) => {
-      const verdict = verdicts.get(item)
+      const verdict =
+        item.source?.nested === true
+          ? ShellReadOnly.powershell({ ...item, source: { ...item.source, nested: false } }, ctx, false)
+          : verdicts.get(item)
       return verdict?.ok ? verdict.reads : []
     }),
   })

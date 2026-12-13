@@ -458,17 +458,22 @@ const ROUND7_POWERSHELL: ReadonlyArray<string> = [
   "foreach ($i in 1,2) { Get-Content s.txt; Set-Location p`lain }",
 ]
 
-// The controls: a wildcard that cannot name the denied file, and a program whose `-C` is no folder.
+// The controls: a wildcard that cannot name the denied file, and a program whose `-C` is no folder. The quoted bracket
+// word `'[s].txt'` that was a control here is refused since the raw-fragment scan of the decision of 13 Dec, which reads
+// every fragment of unplaced input as a wildcard where it holds one (a false positive the decision accepts).
 const ROUND7_CONTROLS = (shell: string): ReadonlyArray<readonly [string, string]> =>
   shell === "bash"
     ? [
         ["for i in 1 2; do cat o*.txt; cd plain; done", "repo/other.txt"],
         ["grep -C 3 . s.txt", "repo/s.txt"],
-        ["cd \"$X\"; cat '[s].txt'", "repo/[s].txt"],
       ]
     : [["foreach ($i in 1,2) { Get-Content o*.txt; Set-Location plain }", "repo/other.txt"]]
 
-const round7 = (shell: string, commands: ReadonlyArray<string>) =>
+const round7 = (
+  shell: string,
+  commands: ReadonlyArray<string>,
+  controls: ReadonlyArray<readonly [string, string]> = ROUND7_CONTROLS(shell),
+) =>
   Effect.gen(function* () {
     const s = yield* lifting(shell)
     const deny = rule("Read", slashed(path.join(s.root, "repo/plain/s.txt")), "deny")
@@ -483,11 +488,11 @@ const round7 = (shell: string, commands: ReadonlyArray<string>) =>
       )
       seen.push([command, own, yield* under(s, shell, row, [deny], "bypass", `bypass-${index}`)])
     }
-    for (const [index, [command, opens]] of ROUND7_CONTROLS(shell).entries())
+    for (const [index, [command, opens]] of controls.entries())
       seen.push([command, "control", yield* under(s, shell, { command, opens, expect: ["ran", "ran"] }, [deny], "bypass", `control-${index}`)])
     expect(seen).toEqual([
       ...commands.map((command) => [command, "refused", "refused"]),
-      ...ROUND7_CONTROLS(shell).map(([command]) => [command, "control", "ran"]),
+      ...controls.map(([command]) => [command, "control", "ran"]),
     ])
   })
 
@@ -516,6 +521,62 @@ describe("permissions-3a-p2: words as the shell reads them, and a bounded set as
   it.live(`bash (${windows ? "Git Bash" : "Linux"}): a written file`, () => round7Writes("bash"))
   ;(powershell ? it.live : it.live.skip)(`PowerShell (${powershell ?? "no host"}): refused in default and in bypass`, () =>
     round7(powershell!, ROUND7_POWERSHELL),
+  )
+})
+
+// permissions-3a-p2, the coordinator's decision of 13 Dec after review round 8 (classes 3 and 4): the folders input Orbit
+// cannot place can reach are bounded only when every command in it is one Orbit knows, a folder change to one plain
+// folder included (positive accounting), and every fragment of its raw text meets every deny as a trailing path (the
+// raw-fragment scan). The reviewer's round-8 commands, each reading `repo/plain/s.txt` as the shell runs it, under the
+// agent's own rules plus the Read deny of that file, in the default mode and then in bypass: each is refused in both.
+// The straight-line rows (a word right after a substitution, and PowerShell's parenthesised path) are placed, so the deny
+// meets the word there. The control is a loop that reads another file, which runs in bypass.
+//
+// Mutations, each run on this table and failing it: the raw scan dropped (no fragments: the `X=s.txt` and `$f` rows
+// run, since no reading of words places a file named only in an assignment); a piece after `)` or a closing backtick
+// read from its second word (no `resumes`: the three straight-line substitution rows run); a parenthesised string not
+// read as a string (`ShellWords.parenthesised` giving nothing, or the parse summary keeping the expression: the
+// `Get-Content ('...')` and `@('...')` rows run); a command in a block not read for its files (the `if ($true)` row
+// runs). Here the raw scan refuses every loop row whatever the folders are, so the accounting's own mutations (a prefix
+// assignment not skipped, the `HOME`/`OLDPWD` check, an unknown name) are killed in `shell-guard.test.ts` ("keeps the
+// folders told only for changes it knows" and the generated programs), where a gate that asks nothing about the root
+// must place every file. Run on the head before this round (81be7b80), every row ran in bypass, and in the default mode
+// every row ran but `Set-Location ('plain')` and `Set-Location -Path:('plain')`, which asked; the `CDPATH=` row, which
+// the head already refused, stays as a pin.
+const ROUND8_BASH: ReadonlyArray<string> = [
+  "for i in 1 2; do cat s.txt; X=1 cd plain; done",
+  "for i in 1 2; do cat s.txt; X=1 pushd plain; done",
+  "for i in 1 2; do cat s.txt; HOME=plain cd; done",
+  "for i in 1 2; do cat s.txt; OLDPWD=plain cd -; done",
+  "for i in 1 2; do cat s.txt; CDPATH=. cd plain; done",
+  "cat $(true) plain/s.txt",
+  "cat `true` plain/s.txt",
+  "cat <(true) plain/s.txt",
+  "for i in 1 2; do cat $(true) s.txt; cd plain; done",
+  "for i in 1 2; do cat `true` s.txt; cd plain; done",
+  "for i in 1 2; do cat <(true) s.txt; cd plain; done",
+  // A file named only in an assignment, which no reading of words places (the raw-fragment scan alone meets it).
+  'for i in 1 2; do X=s.txt; cat "$X"; cd plain; done',
+]
+
+const ROUND8_POWERSHELL: ReadonlyArray<string> = [
+  "foreach ($i in 1,2) { Get-Content s.txt; Set-Location -Path ('plain') }",
+  "foreach ($i in 1,2) { Get-Content s.txt; Set-Location -LiteralPath ('plain') }",
+  "foreach ($i in 1,2) { Get-Content s.txt; Push-Location ('plain') }",
+  "foreach ($i in 1,2) { Get-Content s.txt; Set-Location ('plain') }",
+  "foreach ($i in 1,2) { Get-Content s.txt; Set-Location -Path:('plain') }",
+  "Get-Content ('plain/s.txt')",
+  "Get-Content @('plain/s.txt')",
+  "if ($true) { Get-Content plain/s.txt }",
+  "foreach ($i in 1,2) { $f = 's.txt'; Get-Content $f; Set-Location plain }",
+]
+
+describe("permissions-3a-p2: bounded only by positive accounting, and a raw-fragment scan (round 8)", () => {
+  it.live(`bash (${windows ? "Git Bash" : "Linux"}): refused in default and in bypass`, () =>
+    round7("bash", ROUND8_BASH, [["for i in 1 2; do cat other.txt; done", "repo/other.txt"]]),
+  )
+  ;(powershell ? it.live : it.live.skip)(`PowerShell (${powershell ?? "no host"}): refused in default and in bypass`, () =>
+    round7(powershell!, ROUND8_POWERSHELL, [["foreach ($i in 1,2) { Get-Content other.txt }", "repo/other.txt"]]),
   )
 })
 

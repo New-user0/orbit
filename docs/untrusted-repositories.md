@@ -5020,13 +5020,19 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder it starts
   in closed under its plain folder changes and option folders, both ways, up to 64 folders), refuses it in every mode.
   Every word, target and option value is read as its shell reads it by the one reader the straight-line walk of bash
-  shares (`ShellWords`: quotes, escapes, `$'...'`, PowerShell backticks, brace expansion). The folders count as told only
-  when every change is a plain folder once read and no code runs unread in the shell itself (an allowlist: a wildcard
-  or built target, `CDPATH`, `cdable_vars`, `source`, `.`, `eval`, a sourced or called PowerShell script and a program
-  named as it runs all leave them untold), and where they cannot be told a deny meets each relative word as a trailing
-  path (`Permission`'s `trailed`); a word that is still a wildcard once read meets a deny of a file it could match
+  shares (`ShellWords`: quotes, escapes, `$'...'`, PowerShell backticks, brace expansion, and a PowerShell
+  parenthesised or array expression of one string). The folders count as told only by positive accounting: every
+  command of the input is a keyword, builtin, program or cmdlet of a closed list that changes no folder (`STILL`,
+  `STILL_CMDLETS`), or a folder change to one plain folder once read, after any assignments and redirections, and no
+  code runs unread in the shell itself (a name off the lists, a wildcard or built target, a substitution anywhere, an
+  assignment to `HOME`, `OLDPWD`, `CDPATH` or `PWD`, `cdable_vars`, `source`, `.`, `eval`, a sourced or called
+  PowerShell script, a script block made from a string and a program named as it runs all leave them untold), and where
+  they cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`); whatever the parse
+  made of the input, every fragment of its raw text meets every Read and Edit deny as a trailing path too (the raw
+  fragment scan); a word that is still a wildcard once read meets a deny of a file it could match
   (`AssertInput.glob`, `PermissionWitness`), in placed code too (`shell-words.test.ts`; `shell-climb.test.ts`, "words as
-  the shell reads them"; `mode-working.test.ts`, "a wildcard word meets a deny"); then
+  the shell reads them" and "bounded only by positive accounting"; `shell-guard.test.ts`, "keeps the folders told only
+  for changes it knows"; `mode-working.test.ts`, "a wildcard word meets a deny"); then
   a rule for its whole text decides; otherwise it asks with no "always", which bypass and an allow of the shell with no
   specifier lift and a prefix allow does not. A folder outside the project it can change to is asked about, and the
   root of the drive where its folders reach it or cannot be told (`shell-guard.test.ts`, "cannot place a word in a

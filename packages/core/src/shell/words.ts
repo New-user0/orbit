@@ -241,6 +241,18 @@ export const CLOSING: Record<string, string> = {
   "‛": "'‘’‚‛",
 }
 
+/**
+ * The word a PowerShell parenthesised or array expression of one quoted string gives (`('a')`, `@("a")`), which a
+ * parameter binds as it binds the quoted string itself; nothing for any other expression (permissions-3a-p2, the
+ * coordinator's decision of 13 Dec after review round 8).
+ */
+export function parenthesised(text: string) {
+  const inner = /^@?\(\s*([^()]*?)\s*\)$/s.exec(text)?.[1]
+  if (inner === undefined || CLOSING[inner[0] ?? ""] === undefined) return undefined
+  const words = powershell(inner)
+  return words.length === 1 && words[0]!.raw === inner && words[0]!.literal ? words[0] : undefined
+}
+
 const BACKTICK: Record<string, string> = { "0": "\0", a: "\x07", b: "\b", e: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" }
 
 /**
