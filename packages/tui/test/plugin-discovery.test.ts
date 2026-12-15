@@ -200,6 +200,24 @@ test("a home directory in a project's walk with no .orbit adds none of the user'
   expect(found.global).toEqual([path.join(root.path, "config", "plugins")])
 })
 
+// The terminal UI reads the home directory's `.orbit` plugins only where the project's walk passes through it, as it did
+// before the project's folders waited for the grant: a project beside the home directory adds none of them, before or
+// after the grant.
+test("the home directory's .orbit plugins are not read for a project outside the home directory", async () => {
+  await using root = await tmpdir()
+  const home = path.join(root.path, "home")
+  const project = path.join(root.path, "project")
+  await mkdir(path.join(home, ".orbit", "plugins"), { recursive: true })
+  await mkdir(path.join(project, ".git"), { recursive: true })
+
+  const found = await localPluginDirectories(project, { config: path.join(root.path, "config"), home })
+  expect(found.global).toEqual([path.join(root.path, "config", "plugins")])
+  expect(await trustedPluginDirectories(found, true)).toEqual([
+    path.join(root.path, "config", "plugins"),
+    path.join(project, ".orbit", "plugins"),
+  ])
+})
+
 // The startup walk runs before any trust answer. A folder can ship `.git`, `.hg` or a `.orbit` as a link to a share, and a
 // stat through it connects to a host the folder chose; a link that loops must cost only itself. Only Windows has links to
 // shares, so those rows run there (they need the right to make a link, and skip without it).
