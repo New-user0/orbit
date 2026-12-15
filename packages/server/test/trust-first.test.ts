@@ -1083,6 +1083,8 @@ it.live("a session's own folder decides its work, though the request names a tru
 // lands while the read is held, so the released read sees it and the prompt is refused with nothing admitted. T15, the
 // control, releases the read before the revoke, and the prompt is admitted once. Mutation: read the status before the
 // hold (a cached read), and T14 admits.
+// The two orders of the held read, for this pair and the route table below; docs/upgrading.md quotes each.
+const orders = ["revoke while the gate's read is held", "release before the revoke (control)"] as const
 const heldGate = () => {
   const hold = {
     armed: false,
@@ -1128,7 +1130,7 @@ const heldGate = () => {
   return { hold, node }
 }
 
-for (const order of ["revoke while the gate's read is held", "release before the revoke (control)"] as const)
+for (const order of orders)
   it.live(`a prompt is decided by the folder's trust when the gate reads it: ${order}`, () =>
     Effect.gen(function* () {
       const folders = yield* layout
@@ -1187,7 +1189,7 @@ for (const order of ["revoke while the gate's read is held", "release before the
 // coordinator's matrix of 13 Dec, its route cells): the command's prompt in the thread and a subtask command's child.
 // Mutation: map every failure inside a command to `Command.ExecutionError` again (`Command.execute`), and both answer
 // `CommandExecutionError` (HTTP 500) instead of the 403.
-for (const order of ["revoke while the gate's read is held", "release before the revoke (control)"] as const)
+for (const order of orders)
   it.live(`every session route answers the core gate's refusal as the folder's 403: ${order}`, () =>
     Effect.gen(function* () {
       const folders = yield* layout
