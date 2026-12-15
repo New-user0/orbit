@@ -382,13 +382,13 @@ describe("ConfigInstructionRules.scan", () => {
   const scan = (directory: string, allow: (real: string) => boolean = () => true) =>
     Effect.gen(function* () {
       const fsUtil = yield* FSUtil.Service
-      const found = yield* ConfigInstructionRules.scan({
+      const scanned = yield* ConfigInstructionRules.scan({
         directory,
         fs: fsUtil,
         leads: fsUtil.resolve,
         allow: (real) => Effect.succeed(allow(real)),
       })
-      return found.map((item) => path.relative(directory, item.file).replaceAll("\\", "/"))
+      return scanned.found.map((item) => path.relative(directory, item.file).replaceAll("\\", "/"))
     })
   const write = (file: string, text = "x") =>
     Effect.promise(async () => {
@@ -424,7 +424,7 @@ describe("ConfigInstructionRules.scan", () => {
       )
       yield* write(path.join(tmp.path, "zz", "late.md"))
       const asked = { leads: 0, isDir: 0, allow: 0 }
-      const found = yield* ConfigInstructionRules.scan({
+      const scanned = yield* ConfigInstructionRules.scan({
         directory: tmp.path,
         fs: { ...fsUtil, isDir: (target) => (asked.isDir++, fsUtil.isDir(target)) },
         leads: (spelling) => (asked.leads++, fsUtil.resolve(spelling)),
@@ -433,8 +433,10 @@ describe("ConfigInstructionRules.scan", () => {
       expect(asked.leads).toBeLessThanOrEqual(ConfigInstructionRules.MAX_FOLDERS)
       expect(asked.isDir).toBeLessThanOrEqual(ConfigInstructionRules.MAX_FOLDERS)
       expect(asked.allow).toBeLessThanOrEqual(ConfigInstructionRules.MAX_FOLDERS)
-      // The folders past the cap are not entered, so the rule file in the last one is not listed.
-      expect(found).toHaveLength(0)
+      // The folders past the cap are not entered, so the rule file in the last one is not listed, and the scan says it did
+      // not finish, so that a caller that remembers scans does not keep this one.
+      expect(scanned.found).toHaveLength(0)
+      expect(scanned.complete).toBe(false)
     }),
   )
 
@@ -515,7 +517,7 @@ describe("ConfigInstructionRules.scan", () => {
     Effect.gen(function* () {
       const fsUtil = yield* FSUtil.Service
       const touched: string[] = []
-      const found = yield* ConfigInstructionRules.scan({
+      const scanned = yield* ConfigInstructionRules.scan({
         directory: process.platform === "win32" ? "\\\\decoy-host.invalid\\share\\rules" : "//decoy-host.invalid/share/rules",
         fs: {
           ...fsUtil,
@@ -525,7 +527,7 @@ describe("ConfigInstructionRules.scan", () => {
         leads: (spelling) => Effect.succeed(spelling),
         allow: () => Effect.succeed(true),
       })
-      expect(found).toEqual([])
+      expect(scanned.found).toEqual([])
       expect(touched).toEqual([])
     }),
   )
@@ -536,7 +538,7 @@ describe("ConfigInstructionRules.scan", () => {
     Effect.gen(function* () {
       const root = path.resolve("/rules")
       const touched: string[] = []
-      const found = yield* ConfigInstructionRules.scan({
+      const scanned = yield* ConfigInstructionRules.scan({
         directory: root,
         fs: {
           isDir: (target) => Effect.succeed(touched.push(target) > 0),
@@ -556,7 +558,7 @@ describe("ConfigInstructionRules.scan", () => {
           ),
         allow: () => Effect.succeed(true),
       })
-      expect(found).toEqual([])
+      expect(scanned.found).toEqual([])
       expect(touched).toEqual([])
     }),
   )
@@ -571,7 +573,7 @@ describe("ConfigInstructionRules.scan", () => {
       Effect.gen(function* () {
         const root = path.resolve("/rules")
         const touched: string[] = []
-        const found = yield* ConfigInstructionRules.scan({
+        const scanned = yield* ConfigInstructionRules.scan({
           directory: root,
           fs: {
             isDir: (target) => Effect.succeed(touched.push(target) > 0 && target === root),
@@ -584,7 +586,9 @@ describe("ConfigInstructionRules.scan", () => {
           leads: (spelling) => Effect.succeed(spelling === path.join(root, entry) ? share : spelling),
           allow: () => Effect.succeed(true),
         })
-        expect(found.map((item) => path.basename(item.file))).toEqual(["kept.md"])
+        expect(scanned.found.map((item) => path.basename(item.file))).toEqual(["kept.md"])
+        // The folder budget did not run out, so the scan is complete (the control for the capped row above).
+        expect(scanned.complete).toBe(true)
         expect(touched.filter((target) => /decoy-host/.test(target))).toEqual([])
       }),
     )
