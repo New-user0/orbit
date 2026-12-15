@@ -23,6 +23,7 @@ import {
   succeeded,
   readOnNextReview
 } from "./fixture/trust-harness"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // `orb -p --trust false` once sent "false ..." as the message with the folder trusted, where `orb run --trust false`
 // refuses it. A word after a bare flag that widens what runs is a usage error before anything starts.
@@ -46,7 +47,7 @@ test("orb -p with a word after a flag that widens what runs starts nothing", asy
   }
   expect(await Bun.file(marker).exists()).toBe(false)
   expect(runs).toBe(before)
-}, 300_000)
+}, CLI_STALL_LIMIT)
 
 // Class 1 and class 12 (review of #118): `orb flow clean` removes branches, which runs the hooks that the folder's own config
 // names, and the commands that only read the run store looked for the repository root with a git process in the folder.
@@ -90,7 +91,7 @@ test("orb flow clean runs no hook of an untrusted repository, and the commands t
   // The control: trusted for this command, the same branch removal runs the hook.
   succeeded(await orb(repository, ["flow", "clean", "--trust", "--standalone"]))
   expect(await Bun.file(marker).exists()).toBe(true)
-}, 300_000)
+}, stallLimit(46.73))
 
 // Class 1 and class 12 (M4 round 4): `orb flow run`, `flow resume`, `eval` and `flow replay` started the folder's version
 // control to find its root, its head and its changes, which applies the config a clone ships. Each key below names a
@@ -400,5 +401,5 @@ test.each([
     expect(trusted.stderr).toContain(`No run ${absent} in this repository`)
     expect(await Bun.file(store).exists()).toBe(true)
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )

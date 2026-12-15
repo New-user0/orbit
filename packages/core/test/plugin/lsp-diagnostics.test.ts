@@ -23,6 +23,7 @@ import fs from "fs/promises"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const asked: { files: string[]; options: { readonly save?: boolean; readonly background?: boolean } | undefined }[] = []
 const lspLayer = Layer.mock(Lsp.Service, {
@@ -306,7 +307,7 @@ describe("LspPlugin", () => {
       }),
     ),
     // It drives 17 path spellings; a loaded Windows host needs more than the default limit.
-    60_000,
+    CORE_STALL_LIMIT,
   )
   // The server is told the path the tool wrote (its output), and that path is decided twice: by the spelling and by
   // where the file really is, and the stricter answer wins. Each row takes its target from the real FileAccess.resolve,

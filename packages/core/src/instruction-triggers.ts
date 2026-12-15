@@ -55,22 +55,20 @@ const layer = Layer.effect(
 
     // What the folders held at a recent read, so that the next read does not walk them again. It is cleared by a rescan, it
     // is keyed by the trust decision, and it ages out, so an edit to a rule shows up within `CACHE_MILLIS`. A load that failed
-    // is never kept.
+    // is never kept, and neither is a scan the read's folder budget cut short: it holds only part of the folder, so a later
+    // read with budget left scans the folder again and finds the rest.
     const scans = new Map<string, { readonly at: number; readonly value: readonly ConfigInstructionRules.Found[] }>()
     yield* discovery.addRescan(Effect.sync(() => scans.clear()))
-    const remembered = <V, E>(
-      store: Map<string, { readonly at: number; readonly value: V }>,
-      key: string,
-      make: Effect.Effect<V, E>,
-    ) =>
+    const remembered = (key: string, make: ReturnType<typeof ConfigInstructionRules.scan>) =>
       Effect.gen(function* () {
-        const hit = store.get(key)
+        const hit = scans.get(key)
         if (hit !== undefined && (yield* Clock.currentTimeMillis) - hit.at < CACHE_MILLIS) return hit.value
         const value = yield* make
-        if (store.size >= 4096) store.clear()
+        if (!value.complete) return value.found
+        if (scans.size >= 4096) scans.clear()
         // Stamped after the work, so a scan that takes longer than the cache lives is still reused by the next read.
-        store.set(key, { at: yield* Clock.currentTimeMillis, value })
-        return value
+        scans.set(key, { at: yield* Clock.currentTimeMillis, value: value.found })
+        return value.found
       })
 
     // Whether a rule that waits for a read is about this file. Both the folder the patterns are matched from and the file are
@@ -89,8 +87,11 @@ const layer = Layer.effect(
       readonly listing: boolean
       /** The files this read has handed over, shared by all its rules so that a file many rules import is walked once. */
       readonly visited: Set<string>
-      /** The rule files this read may still look at, shared by all its folders. */
-      readonly budget: { spent: number; warned: boolean }
+      /**
+       * The rule files this read may still look at, and the folders it may still enter, shared by all its folders. A scan
+       * answered from what a recent read remembered spends no folder; a scan the folder budget cut short is not remembered.
+       */
+      readonly budget: { spent: number; warned: boolean; readonly folders: ConfigInstructionRules.FolderBudget }
       readonly open: boolean
     }) {
       const allow = (real: string) => trust.importable(real, real)
@@ -109,7 +110,10 @@ const layer = Layer.effect(
         join(input.folder, ".orbit", "rules"),
       ]
       const scanned = (yield* Effect.forEach(directories, (directory) =>
-        remembered(scans, `${input.open}|${directory}`, ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow })),
+        remembered(
+          `${input.open}|${directory}`,
+          ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow, folders: input.budget.folders }),
+        ),
       )).flat()
       const eligible = scanned.filter((item) => !ConfigInstructionFile.excluded(input.patterns, [item.file, item.real]))
       const found = eligible.slice(0, remaining)
@@ -226,8 +230,9 @@ const layer = Layer.effect(
       const picked = ConfigInstructionFile.pick(candidates, { compat, file: (item) => item.file }).filter(
         (item) => item.real !== real,
       )
-      // The rule files are counted over all the folders of the read, not folder by folder.
-      const budget = { spent: 0, warned: false }
+      // The rule files, and the folders under the rules folders, are counted over all the folders of the read, not folder by
+      // folder.
+      const budget = { spent: 0, warned: false, folders: ConfigInstructionRules.folderBudget() }
       // One set of handled files for the read, so that a file two rules import is handed over once.
       const visited = new Set<string>()
       const open = yield* trust.trusted()

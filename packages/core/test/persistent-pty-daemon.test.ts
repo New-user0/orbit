@@ -1,12 +1,14 @@
-import { expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
+import { PersistentPty } from "../src/persistent-pty"
 import { makeDaemonTransport } from "../src/persistent-pty/daemon"
 import { it } from "./lib/effect"
+import { ignoredXdg } from "../../util/test/fixture/xdg-spellings"
 
 const pong = { type: "pong", instance_id: "test", pid: process.pid, protocol: 7 }
 
@@ -276,6 +278,27 @@ function terminal(id: number) {
     output_tail: 0,
   }
 }
+
+// Class 3: the terminal daemon's socket folder is under XDG_RUNTIME_DIR only when it is fully absolute. A relative one
+// is ignored, as the XDG Base Directory spec says, so the folder is the same whichever folder the server started in.
+describe("the terminal daemon's folder ignores an XDG_RUNTIME_DIR that is not fully absolute", () => {
+  test.each([...ignoredXdg(), ""])("%p", (spelling) => {
+    const owner = typeof process.getuid === "function" ? process.getuid() : "person"
+    expect(path.dirname(PersistentPty.runtimeDirectory({ XDG_RUNTIME_DIR: spelling, USER: "person" }))).toBe(
+      path.join(os.tmpdir(), `orbit-pty-${owner}`),
+    )
+  })
+})
+
+test("an absolute XDG_RUNTIME_DIR holds the terminal daemon's folder, and ORBIT_PTY_RUNTIME_DIR comes first", () => {
+  const runtime = path.join(os.tmpdir(), "orbit-xdg-runtime")
+  expect(path.dirname(PersistentPty.runtimeDirectory({ XDG_RUNTIME_DIR: runtime }))).toBe(
+    path.join(runtime, "orbit-pty"),
+  )
+  expect(
+    path.dirname(PersistentPty.runtimeDirectory({ XDG_RUNTIME_DIR: runtime, ORBIT_PTY_RUNTIME_DIR: runtime })),
+  ).toBe(runtime)
+})
 
 function close(server: net.Server) {
   if (!server.listening) return Promise.resolve()

@@ -1,5 +1,6 @@
 import { Argument, Flag, GlobalFlag } from "effect/unstable/cli"
 import { Schema } from "effect"
+import { Permission } from "@orbit/schema/permission"
 import { Spec } from "../framework/spec"
 
 export const PrintLogs = GlobalFlag.setting("print-logs")({
@@ -34,15 +35,31 @@ const TrustParams = {
   ),
 }
 
+// The flags that choose the permission mode a launch starts in. `requested` (permission-flags.ts) orders them, and the
+// server decides which of them it accepts.
 const PermissionParams = {
-  auto: Flag.boolean("auto").pipe(
-    Flag.withDescription("Auto-approve permissions that are not explicitly denied"),
+  permissionMode: Flag.choice("permission-mode", Permission.Mode.literals).pipe(
+    Flag.withDescription(
+      "Permission mode to start in: default asks before changes, accept-edits allows file edits, plan reads and plans, bypass skips every prompt, dont-ask refuses what would be asked (auto cannot be used yet). A run that prints its answer and exits puts an existing session back in its own mode when it ends",
+    ),
+    Flag.optional,
+  ),
+  dangerouslySkipPermissions: Flag.boolean("dangerously-skip-permissions").pipe(
+    Flag.withDescription(
+      "Skip every permission prompt (the bypass permission mode). Use it only in a sandbox with no network access",
+    ),
     Flag.withDefault(false),
   ),
   yolo: Flag.boolean("yolo").pipe(Flag.withDefault(false), Flag.withHidden),
-  dangerouslySkipPermissions: Flag.boolean("dangerously-skip-permissions").pipe(
+  auto: Flag.boolean("auto").pipe(
+    Flag.withDescription(
+      "Skip every permission prompt for now, as --dangerously-skip-permissions does; a later release makes it select auto mode",
+    ),
     Flag.withDefault(false),
-    Flag.withHidden,
+  ),
+  allowDangerouslySkipPermissions: Flag.boolean("allow-dangerously-skip-permissions").pipe(
+    Flag.withDescription("Make the bypass permission mode available to the session without starting in it"),
+    Flag.withDefault(false),
   ),
 }
 
@@ -79,12 +96,15 @@ const HeadlessParams = {
   maxSteps: Flag.integer("max-steps").pipe(
     Flag.withAlias("max-turns"),
     Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
-    Flag.withDescription("Stop after this many model calls; the result then has subtype error_max_steps"),
+    Flag.withDescription(
+      "Stop after this many steps of the main session; a step is one model response, and retries, continuations and subagents' steps do not count. The result then has subtype error_max_steps",
+    ),
     Flag.optional,
   ),
   maxCost: Flag.float("max-cost").pipe(
+    Flag.withAlias("max-budget-usd"),
     Flag.withSchema(Schema.Finite.check(Schema.isGreaterThan(0))),
-    Flag.withDescription("Stop once the run has cost this many US dollars; needs a model with a known price"),
+    Flag.withDescription("Stop once the run has cost this many US dollars, its subagents' spend included"),
     Flag.optional,
   ),
   maxTokens: Flag.integer("max-tokens").pipe(
@@ -94,7 +114,7 @@ const HeadlessParams = {
   ),
   fallbackModel: Flag.string("fallback-model").pipe(
     Flag.withDescription(
-      "Model to switch to when the main model stays overloaded, in the format provider/model#variant",
+      "Model to switch to when the main model stays overloaded, in the format provider/model#variant, or default for the configured default model. It must be a different model from --model",
     ),
     Flag.optional,
   ),
@@ -117,7 +137,7 @@ const PrintParams = {
   ...HeadlessParams,
   outputFormat: Flag.choice("output-format", ["text", "json", "stream-json"]).pipe(
     Flag.withDescription(
-      'Output format with -p: "text" prints the answer; "json" prints one JSON result object; "stream-json" prints one JSON line per event, starting with an init line {type, protocol: 1, sessionID, cwd, agent, model, version} (a run that fails before its prompt is sent prints only the result line) and ending with the result line. The result object has type "result", sessionID, is_error, subtype, outcome (succeeded, failed or interrupted), reason, result, structured_output, error, steps, duration_ms, cost, tokens and rejected (requests that were rejected because nobody could approve them), and counts the steps of subagents. --tool-labels and --prompt-suggestions add tool_label and prompt_suggestion lines',
+      'Output format with -p: "text" prints the answer; "json" prints one JSON result object; "stream-json" prints one JSON line per event, starting with an init line {type, protocol: 1, sessionID, cwd, agent, model, version} (a run that fails before its prompt is sent prints only the result line) and ending with the result line. The result object has type "result", sessionID, is_error, subtype, outcome (succeeded, failed or interrupted), reason, result, structured_output, error, steps, duration_ms, cost, tokens and rejected (requests that were rejected because nobody could approve them). steps counts the steps of the main session, as --max-steps does, and cost is what the turn spent, as --max-cost counts it, subagents included. --tool-labels and --prompt-suggestions add tool_label and prompt_suggestion lines',
     ),
     Flag.optional,
   ),
@@ -158,6 +178,27 @@ const OverlayParams = {
   agents: Flag.string("agents").pipe(
     Flag.withDescription(
       'Agents for this run only: a JSON file, or the JSON itself, shaped {"<name>": {"system": "...", "description": "..."}}, applied over the config. Runs on a private server and cannot be combined with --server',
+    ),
+    Flag.optional,
+  ),
+  // One folder for each flag: in `orb -p` the words after the flags are the message.
+  addDir: Flag.string("add-dir").pipe(
+    Flag.withDescription(
+      "Another folder the tools may work in without asking about a folder outside the project, for this run only. Repeat the flag to add more. A relative name or one that starts with ~ is taken from the folder you typed the command in; a folder that is not there is skipped. Runs on a private server and cannot be combined with --server",
+    ),
+    Flag.atMost(20),
+  ),
+  appendSystemPrompt: Flag.string("append-system-prompt").pipe(
+    Flag.withDescription(
+      "Text added at the end of the main agent's system prompt, for this run only; subagents do not get it. It replaces an append_system_prompt from config. Runs on a private server and cannot be combined with --server",
+    ),
+    Flag.optional,
+  ),
+  // The file form of --append-system-prompt, left out of the help.
+  appendSystemPromptFile: Flag.string("append-system-prompt-file").pipe(
+    Flag.withHidden,
+    Flag.withDescription(
+      "A file whose text is added at the end of the main agent's system prompt, for this run only. A relative name is taken from the folder you typed the command in. Cannot be combined with --append-system-prompt",
     ),
     Flag.optional,
   ),
@@ -485,7 +526,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
               Flag.atLeast(0),
             ),
             auto: Flag.boolean("auto").pipe(
-              Flag.withDescription("Approve actions that need permission instead of rejecting them"),
+              Flag.withDescription("Run the agents that set permissions to auto, or set none, in the bypass permission mode"),
               Flag.withDefault(false),
             ),
             model: Flag.string("model").pipe(
@@ -509,7 +550,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
             ...TrustParams,
             run: Argument.string("run").pipe(Argument.withDescription("Run ID")),
             auto: Flag.boolean("auto").pipe(
-              Flag.withDescription("Approve actions that need permission instead of rejecting them"),
+              Flag.withDescription("Run the agents that set permissions to auto, or set none, in the bypass permission mode"),
               Flag.withDefault(false),
             ),
             model: Flag.string("model").pipe(
@@ -643,7 +684,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
           Flag.optional,
         ),
         auto: Flag.boolean("auto").pipe(
-          Flag.withDescription("Approve actions that need permission instead of rejecting them"),
+          Flag.withDescription("Run the tasks' agents in the bypass permission mode"),
           Flag.withDefault(false),
         ),
         format: Flag.choice("format", ["table", "json"]).pipe(Flag.withDefault("table")),
@@ -715,6 +756,7 @@ const Root = Spec.make(typeof ORBIT_CLI_NAME === "string" ? ORBIT_CLI_NAME : "or
         agent: Flag.string("agent").pipe(Flag.withDescription("Agent to use"), Flag.optional),
         prompt: Flag.string("prompt").pipe(Flag.withDescription("Prompt to use"), Flag.optional),
         demo: Flag.boolean("demo").pipe(Flag.withDefault(false), Flag.withHidden),
+        ...PermissionParams,
       },
     }),
     Spec.make("loop", {
@@ -988,15 +1030,20 @@ export const RootValueFlags = {
     "settings",
     "mcp-config",
     "agents",
+    "add-dir",
+    "append-system-prompt",
+    "append-system-prompt-file",
     "output-format",
     "input-format",
     "json-schema",
     "max-steps",
     "max-turns",
     "max-cost",
+    "max-budget-usd",
     "max-tokens",
     "fallback-model",
     "rewind-files",
+    "permission-mode",
     "file",
     "title",
     "completions",
@@ -1006,7 +1053,13 @@ export const RootValueFlags = {
 } as const
 
 /** The boolean flags of `orb -p` that grant trust or approve every ask when they are on. */
-export const WideningFlags: ReadonlyArray<string> = ["trust", "auto", "yolo", "dangerously-skip-permissions"]
+export const WideningFlags: ReadonlyArray<string> = [
+  "trust",
+  "auto",
+  "yolo",
+  "dangerously-skip-permissions",
+  "allow-dangerously-skip-permissions",
+]
 
 /** The boolean flags of `orb -p`, each with the short letter it is also written with, if it has one. */
 export const PrintBooleanFlags: Readonly<Record<string, string | undefined>> = {
@@ -1016,6 +1069,7 @@ export const PrintBooleanFlags: Readonly<Record<string, string | undefined>> = {
   auto: undefined,
   yolo: undefined,
   "dangerously-skip-permissions": undefined,
+  "allow-dangerously-skip-permissions": undefined,
   continue: "c",
   fork: undefined,
   bare: undefined,

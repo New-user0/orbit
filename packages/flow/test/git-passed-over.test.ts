@@ -8,6 +8,7 @@ import { Git } from "../src/git"
 import { run } from "../src/runner"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Classes 1 and 3: `orb flow run` in a trusted folder `sub`, inside a repository `clone` that nobody trusted and whose
 // config and hooks name a program that records each run. A `.git` in `sub` either leads git into `clone` (a `gitdir:`
@@ -43,7 +44,12 @@ function client() {
       list: async () => ({ data: [{ id: `msg_${sessions}`, type: "assistant", content: [{ type: "text", text: "ok" }], tokens: {}, cost: 0 }] }),
     },
     model: { list: async () => ({ data: [] }) },
-    event: { subscribe: async function* () {} },
+    // The stream opens as the server's does.
+    event: {
+      subscribe: async function* () {
+        yield { type: "server.connected", data: {} }
+      },
+    },
   } as unknown as OrbitClient
 }
 
@@ -163,7 +169,7 @@ for (const [name, make] of pointers)
     expect(result.status).toBe("succeeded")
     expect(found.ran()).toBe(false)
     expect(lines.some((line) => line.startsWith("! git is not used:"))).toBe(true)
-  }, 60_000)
+  }, FLOW_STALL_LIMIT)
 
 for (const [name, make] of passed) {
   test(`a trusted run in sub uses no git of the untrusted repository above, for ${name}`, async () => {
@@ -175,7 +181,7 @@ for (const [name, make] of passed) {
 
     expect(result.status).toBe("succeeded")
     expect(found.ran()).toBe(false)
-  }, 60_000)
+  }, FLOW_STALL_LIMIT)
 
   // The ceiling: git that the runner starts in `sub` finds no repository, where a plain git finds `clone`.
   test(`Git.git looks for no repository above the folder it is given, for ${name}`, async () => {
@@ -185,7 +191,7 @@ for (const [name, make] of passed) {
     expect((await Git.git(found.sub, ["rev-parse", "--show-toplevel"])).code).not.toBe(0)
     expect(await Git.root(found.sub)).toEqual({})
     expect(found.ran()).toBe(false)
-  }, 60_000)
+  }, FLOW_STALL_LIMIT)
 }
 
 test("a trusted run in the repository itself uses its git and runs its program (control)", async () => {
@@ -195,7 +201,7 @@ test("a trusted run in the repository itself uses its git and runs its program (
 
   expect(result.status).toBe("succeeded")
   expect(found.ran()).toBe(true)
-}, 15_000)
+}, FLOW_STALL_LIMIT)
 
 test("a trusted run in a linked worktree that the repository lists uses its git, with the repository as the main checkout (control)", async () => {
   const found = await outer()
@@ -208,4 +214,4 @@ test("a trusted run in a linked worktree that the repository lists uses its git,
 
   expect(result.status).toBe("succeeded")
   expect(found.ran()).toBe(true)
-}, 15_000)
+}, FLOW_STALL_LIMIT)

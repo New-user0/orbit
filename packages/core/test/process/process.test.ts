@@ -9,6 +9,7 @@ import { ChildProcess } from "effect/unstable/process"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { AppProcess } from "@orbit/util/process"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(LayerNode.compile(AppProcess.node))
 
@@ -148,11 +149,11 @@ describe("AppProcess", () => {
     )
 
     it.effect(
-      "result includes command description",
+      "result names the program and the number of its arguments, not the arguments",
       Effect.gen(function* () {
         const svc = yield* AppProcess.Service
         const result = yield* svc.run(cmd("-e", "process.stdout.write('hi')"))
-        expect(result.command).toBe(`${NODE} -e process.stdout.write('hi')`)
+        expect(result.command).toBe(`${NODE} (2 arguments)`)
       }),
     )
 
@@ -164,7 +165,8 @@ describe("AppProcess", () => {
           (directory) => {
             const ready = path.join(directory, "ready")
             const settled = path.join(directory, "settled")
-            const script = `const fs=require('fs');fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(settled)},'settled');process.exit(0)});setInterval(()=>{},60000)`
+            // The child listens for SIGTERM before it writes `ready` (see the interruption row below).
+            const script = `const fs=require('fs');process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(settled)},'settled');process.exit(0)});fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));setInterval(()=>{},60000)`
             return Effect.gen(function* () {
               const svc = yield* AppProcess.Service
               const exit = yield* Effect.exit(svc.run(cmd("-e", script), { timeout: "250 millis" }))
@@ -175,7 +177,7 @@ describe("AppProcess", () => {
           },
           (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
         ),
-        5_000,
+        CORE_STALL_LIMIT,
       )
 
       it.live(
@@ -185,7 +187,10 @@ describe("AppProcess", () => {
           (directory) => {
             const ready = path.join(directory, "ready")
             const settled = path.join(directory, "settled")
-            const script = `const fs=require('fs');fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(settled)},'settled');process.exit(0)});setInterval(()=>{},60000)`
+            // The child listens for SIGTERM before it writes `ready`: the row interrupts as soon as it reads `ready`, and a
+            // SIGTERM that came between that write and the listener would end the child without writing `settled`, so the
+            // row would wait for it until the stall limit (CI run 48937094374, Linux core).
+            const script = `const fs=require('fs');process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(settled)},'settled');process.exit(0)});fs.writeFileSync(${JSON.stringify(ready)},String(process.pid));setInterval(()=>{},60000)`
             return Effect.gen(function* () {
               const svc = yield* AppProcess.Service
               const fiber = yield* svc.run(cmd("-e", script)).pipe(Effect.forkChild)
@@ -196,7 +201,7 @@ describe("AppProcess", () => {
           },
           (directory) => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })),
         ),
-        5_000,
+        CORE_STALL_LIMIT,
       )
     }
   })

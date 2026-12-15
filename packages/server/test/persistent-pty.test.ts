@@ -10,8 +10,9 @@ import { HttpServer } from "effect/unstable/http"
 import { Orbit } from "../../client/src/promise/index"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const binary = process.env.ORBIT_PTY_BIN ?? "/root/projects/orbit-pty/target/debug/orbit-pty"
 const smoke = existsSync(binary) ? it.live : it.live.skip
@@ -128,7 +129,7 @@ smoke(
       yield* Effect.promise(() => client.experimental.persistentPty.shutdown())
       expect(yield* Effect.promise(() => client.experimental.persistentPty.read({ sessionID }))).toBeNull()
     }),
-  20_000,
+  SERVER_STALL_LIMIT,
 )
 
 async function waitForRead(client: ReturnType<typeof Orbit.make>, sessionID: string, ptyID: string) {
@@ -310,7 +311,7 @@ smoke(
       yield* waitForTerminals(base, sessionID, [])
       yield* Effect.promise(() => events.close())
     }),
-  20_000,
+  SERVER_STALL_LIMIT,
 )
 
 smoke(
@@ -384,7 +385,7 @@ smoke(
       yield* waitForExit(first.pid)
       expect(existsSync(path.join(handoff.directory, "service.json"))).toBeFalse()
     }),
-  30_000,
+  SERVER_STALL_LIMIT,
 )
 
 function testDirectory(mode: "xdg" | "override") {

@@ -1,3 +1,4 @@
+import { plain } from "@orbit/flow/plain"
 import type { Item, WorkflowAgent, Workspace } from "../protocol.js"
 import { fieldNames, legacyToolName } from "../tool-name.js"
 
@@ -12,8 +13,18 @@ export interface Shown {
   readonly failed?: boolean
 }
 
-/** A tool call as `verb target  +add −del  meta`, with paths shown from the workspace folder down. */
+/**
+ * A tool call as `verb target  +add −del  meta`, with paths shown from the workspace folder down. The target comes from
+ * the model's input or the files a tool changed, and the verb of a tool Orbit does not know is the name a tool server
+ * chose, so both are drawn on one line, written out by `plain`: a right-to-left override in a command or a path could
+ * otherwise reorder the line that says what the tool did (class 9).
+ */
 export function describe(item: Extract<Item, { type: "tool" }>, folder: string): Shown {
+  const shown = shape(item, folder)
+  return { ...shown, verb: plain(shown.verb), target: plain(shown.target) }
+}
+
+function shape(item: Extract<Item, { type: "tool" }>, folder: string): Shown {
   const input = item.input ?? {}
   const text = (key: string) =>
     (key in fieldNames ? fieldNames[key as keyof typeof fieldNames] : [key])
@@ -161,13 +172,15 @@ export function agentsOf(items: ReadonlyArray<Item>): WorkflowAgent[] {
     if (item.type !== "tool") return []
     if (legacyToolName(item.name) === "workflow") return [...(item.agents ?? [])]
     if (legacyToolName(item.name) !== "subagent") return []
+    // The model wrote both, so each is drawn on one line, written out (class 9). A workflow's agents are written out
+    // where the controller reads them.
     const description = item.input?.description
     const agent = item.input?.agent
     return [
       {
         sessionID: item.id,
-        description: typeof description === "string" ? description : "Subagent",
-        agent: typeof agent === "string" ? agent : "general",
+        description: typeof description === "string" ? plain(description) : "Subagent",
+        agent: typeof agent === "string" ? plain(agent) : "general",
         status: item.status === "error" ? "failed" : item.status,
       },
     ]

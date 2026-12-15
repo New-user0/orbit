@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 import { delivered, harness, sessionID } from "../fixture/stream-harness"
 
 // `end` stops what is running and then finishes. The driver interrupted only once it had seen the first event of the
@@ -63,15 +64,21 @@ test("end after the busy period's first event stops it: the control for the row 
 // loop read the finished stream again, forever, in microtasks: the process spun at full CPU, never ran a timer or a
 // second SIGINT again, and wrote no result (FU-M4-295; `stream > SIGINT gives an interrupted result and exit 130` in
 // docs/known-failures.md, which hangs to the harness wait on Linux). The child runs the driver in this state; a timer
-// that fires and a second SIGINT that exits it with 130 show that the process is still alive to them.
-test("a stream that breaks while the SIGINT's interrupt is still waiting leaves the process answering timers and a second SIGINT", async () => {
-  const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "stream-sigint-child.ts")], {
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const timer = setTimeout(() => child.kill("SIGKILL"), 20_000)
-  const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
-  clearTimeout(timer)
+// that fires and a second SIGINT that exits it with 130 show that the process is still alive to them. The child's start
+// can wait out a stall of the runner's C: disk (core/test/fixture/runner-stall.ts), so its deadline stays 10 s under the
+// row's measured limit, as its 20 s did under the 30 s, and a child that never answers fails on its exit code.
+test(
+  "a stream that breaks while the SIGINT's interrupt is still waiting leaves the process answering timers and a second SIGINT",
+  async () => {
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "stream-sigint-child.ts")], {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const timer = setTimeout(() => child.kill("SIGKILL"), CLI_STALL_LIMIT - 10_000)
+    const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
+    clearTimeout(timer)
 
-  expect({ code, stdout: stdout.trim() }).toEqual({ code: 130, stdout: "responsive" })
-}, 30_000)
+    expect({ code, stdout: stdout.trim() }).toEqual({ code: 130, stdout: "responsive" })
+  },
+  CLI_STALL_LIMIT,
+)

@@ -6,6 +6,7 @@ import { SessionMessageTable, SessionTable } from "../session/sql.js"
 import { SessionV1 } from "@orbit/schema/session-v1"
 import { SessionMessage } from "../session/message.js"
 import { SessionSchema } from "../session/schema.js"
+import { StoredTitle } from "../session/stored-title.js"
 import { KVTable } from "../kv/sql.js"
 import { EventSequenceTable } from "../event/sql.js"
 import { eq, sql } from "drizzle-orm"
@@ -585,10 +586,10 @@ export function run(options: Options = {}): Effect.Effect<RunResult, never, Data
       while (true) {
         const state = yield* readState(db)
         const cursorValue = state?.phase === "sessions" ? state.cursor : undefined
-        const nextID = yield* db.get<{ id: string; project_id: string }>(
+        const nextID = yield* db.get<{ id: string; project_id: string; title: string | null }>(
           cursorValue === undefined
-            ? sql`SELECT id, project_id FROM session ORDER BY id DESC LIMIT 1`
-            : sql`SELECT id, project_id FROM session WHERE id < ${cursorValue} ORDER BY id DESC LIMIT 1`,
+            ? sql`SELECT id, project_id, title FROM session ORDER BY id DESC LIMIT 1`
+            : sql`SELECT id, project_id, title FROM session WHERE id < ${cursorValue} ORDER BY id DESC LIMIT 1`,
         )
         if (!nextID) break
         yield* db
@@ -616,7 +617,7 @@ export function run(options: Options = {}): Effect.Effect<RunResult, never, Data
                     revert, permission, agent, model, time_created, time_updated, time_compacting, time_archived
                   )
                   SELECT
-                    id, ${projectID}, workspace_id, parent_id, slug, directory, path, title, version, share_url,
+                    id, ${projectID}, workspace_id, parent_id, slug, directory, path, ${StoredTitle.of(nextID.title)}, version, share_url,
                     summary_additions, summary_deletions, summary_files, summary_diffs, metadata, cost,
                     tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
                     revert, NULL, agent, model, time_created, time_updated, time_compacting, time_archived
@@ -795,7 +796,7 @@ function importNextDatabase(
                 ) VALUES (
                   ${session.id}, ${projectID}, ${session.workspace_id}, ${session.parent_id},
                   ${session.fork_session_id}, ${session.fork_boundary}, ${session.slug}, ${session.directory},
-                  ${session.path}, ${session.title}, ${session.version}, ${session.share_url},
+                  ${session.path}, ${StoredTitle.of(session.title)}, ${session.version}, ${session.share_url},
                   ${session.summary_additions}, ${session.summary_deletions}, ${session.summary_files},
                   ${session.summary_diffs}, ${session.metadata}, ${session.cost}, ${session.tokens_input},
                   ${session.tokens_output}, ${session.tokens_reasoning}, ${session.tokens_cache_read},

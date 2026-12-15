@@ -22,6 +22,7 @@ import { Deferred, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import type { Scope } from "effect/Scope"
 import { SimulatedProvider } from "../src/backend/simulated-provider"
 import { availableEndpoint, connect } from "./fixture/websocket"
+import { SIMULATION_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test("streams a Drive-controlled provider response and removes the finished invocation", async () => {
   await runProvider((provider, socket, messages) =>
@@ -262,7 +263,8 @@ test("controls arbitrary tools through scoped SDK overlays", async () => {
             expect.objectContaining({ name: "lookup", description: "Look up a value" }),
           )
           expect(
-            (yield* registry.snapshot([{ action: "simulate_lookup", resource: "*", effect: "deny" }])).definitions,
+            (yield* registry.snapshot(Permission.hiddenBy([[{ action: "simulate_lookup", resource: "*", effect: "deny" }]])))
+              .definitions,
           ).not.toContainEqual(expect.objectContaining({ name: "lookup" }))
           expect(
             yield* toolSet.traits({
@@ -657,7 +659,7 @@ test("controls arbitrary tools through scoped SDK overlays", async () => {
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
-}, 15_000)
+}, SIMULATION_STALL_LIMIT)
 
 const request: SimulatedProvider.ProviderRequest = {
   url: "https://api.openai.com/v1/chat/completions",

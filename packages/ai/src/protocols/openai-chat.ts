@@ -1230,8 +1230,8 @@ const finishEvents = Effect.fn("OpenAIChat.finishEvents")(function* (state: Pars
       ? (yield* ToolStream.finishAll(ADAPTER, state.tools, { emptyIsComplete: true })).events
       : state.toolCallEvents
   const hasToolCalls = toolCallEvents.length > 0
-  // With no finish_reason the provider never said the response ended, so a call rebuilt from cut-off input cannot be
-  // the evidence that it did: `unknown` makes the gate drop that call.
+  // With no finish_reason the provider never said the response ended, so argument text that is not valid JSON may have
+  // been cut off and cannot be the evidence that it did: `unknown` makes the gate drop its input error.
   const reason = state.finishReason
     ? {
         ...state.finishReason,
@@ -1239,7 +1239,7 @@ const finishEvents = Effect.fn("OpenAIChat.finishEvents")(function* (state: Pars
           state.finishReason.normalized === "stop" && hasToolCalls ? "tool-calls" : state.finishReason.normalized,
       }
     : {
-        normalized: toolCallEvents.some((event) => LLMEvent.is.toolCall(event) && event.partialInput)
+        normalized: toolCallEvents.some(LLMEvent.is.toolInputError)
           ? ("unknown" as const)
           : hasToolCalls
             ? ("tool-calls" as const)

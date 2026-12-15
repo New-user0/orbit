@@ -309,6 +309,65 @@ describe("CompatSettings.read", () => {
       expect(result.documents.map((document) => document.info.hooks?.disabled)).toEqual([true])
     }),
   )
+
+  // permissions-6-p1 (T3): the working directories a settings file names in its permissions block reach the config as
+  // `additional_directories`, in that file's document and so with its scope, which is what trust and the merge read. One
+  // entry that is not a string costs only itself. Mutation: ignore `additionalDirectories` (no document carries the key).
+  live("maps additionalDirectories to additional_directories with the file's scope", () =>
+    Effect.gen(function* () {
+      const fixture = yield* tmpdirScoped()
+      const home = path.join(fixture, "home", CompatNames.vendor.directory)
+      const repo = path.join(fixture, "repo", CompatNames.vendor.directory)
+      const directories = (list: unknown[]) => JSON.stringify({ permissions: { additionalDirectories: list } })
+      yield* write([
+        // Control: the user's own file.
+        [path.join(home, shared), directories(["~/user-dir"])],
+        [path.join(repo, shared), directories(["../shared-dir", 7])],
+        [path.join(repo, local), directories(["~/local-dir"])],
+      ])
+
+      const result = yield* read(fixture, [root(home, "user"), root(repo, "project")])
+
+      expect(result.documents.map((document) => [document.scope, document.info.additional_directories])).toEqual([
+        ["user", ["~/user-dir"]],
+        ["project", ["../shared-dir"]],
+        ["local", ["~/local-dir"]],
+      ])
+      expect(result.diagnostics).toEqual([
+        {
+          source: path.join(repo, shared),
+          kind: "invalid",
+          path: ["permissions", "additionalDirectories", "1"],
+          message: "skipped malformed recognized value",
+        },
+      ])
+    }),
+  )
+
+  // permissions-6-p1 (class 7): the working directories are read apart from the rule lists, so a rule list that cannot
+  // be read does not cost them, and a value that is not a list costs only itself, with one diagnostic at its place.
+  // Mutations: read them from the decoded rule lists (the first file's folder is lost); report nothing for a value that
+  // is not a list (the second diagnostic is gone).
+  live("keeps additionalDirectories beside a bad rule list and reports one that is not a list", () =>
+    Effect.gen(function* () {
+      const fixture = yield* tmpdirScoped()
+      const repo = path.join(fixture, "repo", CompatNames.vendor.directory)
+      yield* write([
+        [path.join(repo, shared), JSON.stringify({ permissions: { allow: 7, additionalDirectories: ["~/kept"] } })],
+        [path.join(repo, local), JSON.stringify({ permissions: { additionalDirectories: "~/not-a-list" } })],
+      ])
+
+      const result = yield* read(fixture, [root(repo, "project")])
+
+      expect(result.documents.map((document) => [document.scope, document.info.additional_directories])).toEqual([
+        ["project", ["~/kept"]],
+      ])
+      expect(result.diagnostics.map((diagnostic) => [diagnostic.source, diagnostic.path])).toEqual([
+        [path.join(repo, shared), ["permissions"]],
+        [path.join(repo, local), ["permissions", "additionalDirectories"]],
+      ])
+    }),
+  )
 })
 
 describe("CompatSettings.isForeign", () => {

@@ -1,0 +1,59 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { findRipgrep } from "@orbit/util/ripgrep-path"
+
+const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-ripgrep-path-")))
+afterAll(() => fs.rm(root, { recursive: true, force: true }))
+
+const executable = process.platform === "win32" ? "rg.exe" : "rg"
+
+// The one lookup that the search tool (RipgrepBinary) and `orb doctor` share, so the doctor names the ripgrep that runs
+// (class 3, class 10): `which` over PATH, then the copy in Orbit's bin folder, else none.
+async function folders(name: string) {
+  const dirs = { path: path.join(root, name, "path"), bin: path.join(root, name, "bin") }
+  await Promise.all([dirs.path, dirs.bin].map((dir) => fs.mkdir(dir, { recursive: true })))
+  return dirs
+}
+
+async function program(dir: string, options: { readonly executable?: boolean } = {}) {
+  const file = path.join(dir, executable)
+  await Bun.write(file, process.platform === "win32" ? "" : "#!/bin/sh\nexit 0\n")
+  if (process.platform !== "win32") await fs.chmod(file, options.executable === false ? 0o644 : 0o755)
+  return file
+}
+
+async function withPath<A>(value: string, body: () => Promise<A>) {
+  const before = process.env.PATH
+  process.env.PATH = value
+  return body().finally(() => {
+    process.env.PATH = before
+  })
+}
+
+// Windows names a file in any case, and the lookup may hand back the extension as PATHEXT spells it.
+const fold = (text: string | undefined) => (process.platform === "win32" ? text?.toLowerCase() : text)
+
+describe("findRipgrep", () => {
+  test("PATH first, then the bin folder, else undefined", async () => {
+    const first = await folders("both")
+    const onPath = await program(first.path)
+    await program(first.bin)
+    expect(fold(await withPath(first.path, async () => findRipgrep(first.bin)))).toBe(fold(onPath))
+
+    // With none on PATH, the copy in the bin folder is the one the search tool takes, even one without the executable bit
+    // on POSIX, as RipgrepBinary did before the lookup moved here.
+    const second = await folders("bin-only")
+    const inBin = await program(second.bin, { executable: false })
+    expect(fold(await withPath(second.path, async () => findRipgrep(second.bin)))).toBe(fold(inBin))
+
+    const third = await folders("none")
+    expect(await withPath(third.path, async () => findRipgrep(third.bin))).toBeUndefined()
+
+    // Only a file in the bin folder is taken: a folder of that name is not a program the search tool could start.
+    const fourth = await folders("folder-in-bin")
+    await fs.mkdir(path.join(fourth.bin, executable))
+    expect(await withPath(fourth.path, async () => findRipgrep(fourth.bin))).toBeUndefined()
+  })
+})

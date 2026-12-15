@@ -24,7 +24,11 @@ export function error(message: string) {
   if (message.startsWith("Error: ")) message = message.slice("Error: ".length)
   // A failure's text comes from a provider, a tool or a stored message, which a repository can shape, so each line is
   // written out as `progress` does before it reaches the terminal.
-  println(Style.TEXT_DANGER_BOLD + "Error: " + Style.TEXT_NORMAL + message.split(/\r?\n/).map(progress).join(EOL))
+  // The label is coloured only on a terminal: a pipe or a file gets the words alone, with no escape in them.
+  println(
+    (process.stderr.isTTY ? Style.TEXT_DANGER_BOLD + "Error: " + Style.TEXT_NORMAL : "Error: ") +
+      message.split(/\r?\n/).map(progress).join(EOL),
+  )
 }
 
 export * as UI from "./ui"

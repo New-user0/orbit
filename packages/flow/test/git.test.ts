@@ -3,7 +3,10 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Git } from "../src/git"
-import { runProgram } from "../../core/test/fixture/run-program"
+import { which } from "@orbit/util/which"
+import { shortName } from "../../core/test/fixture/short-name"
+import { currentDirectoryOnPath, plant } from "../../core/test/fixture/decoy"
+import { FLOW_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-flow-git-"))
 
@@ -76,6 +79,12 @@ test("a node named like a path stays inside the folder of its run, and a run is 
 // Git can fail one of several concurrent `worktree add` calls in a repository ("failed to read commondir"), a race that
 // shows about once in a few hundred adds. The post-checkout hook runs inside each add, so a hook that is slow and logs
 // when it starts and ends shows whether two adds overlapped.
+//
+// The four adds run one after another and each runs the hook, whose `sleep` the MSYS shell of Git for Windows starts
+// with an emulated fork: a fork there now and then takes seconds. The row passed Bun's 5 s default on a Windows runner
+// in run 46259966705 (about 2 s in the eleven runs before it), and its adds took up to 5.8 s in 250 runs on the
+// development machine under load (one add 3.4 s; without the hook no add of 200 passed 0.4 s). Its limit is twice that
+// worst time, rounded up to 5 s.
 test("worktrees of parallel nodes are added one at a time", async () => {
   const directory = await repository("parallel")
   const base = await Git.head(directory)
@@ -90,7 +99,7 @@ test("worktrees of parallel nodes are added one at a time", async () => {
   expect((await Bun.file(log).text()).split(/\r?\n/).filter(Boolean)).toEqual(Array(4).fill(["start", "end"]).flat())
   expect(places.map((place) => place.branch).sort()).toEqual(["a", "b", "c", "d"].map((node) => `orbit/${run}/${node}`))
   for (const place of places) expect(await fs.stat(place.directory)).toBeTruthy()
-})
+}, FLOW_STALL_LIMIT)
 
 // Git lists a worktree under the long name of each folder, in the case it has on disk, and the caller may spell the
 // repository otherwise: a drive or folder name in other case, or the 8.3 short name of a folder (GitHub's Windows runner
@@ -330,13 +339,121 @@ test("a merge that would overwrite untracked files reports them and changes noth
 // Review of #118: the run store is found by two lookups, and in a folder with a stray empty `.git` directory they must
 // name the same folder, or `orb flow run` writes one store and `orb flow ls` reads another. The server names the
 // repository above as the project of such a folder, which is where `root` may look.
-test("holder passes over a .git directory with no HEAD, as root does", async () => {
+test("holder passes over a .git directory with no HEAD, as git does", async () => {
   const directory = await repository("stray")
   const inner = path.join(directory, "sub")
   await fs.mkdir(path.join(inner, ".git"), { recursive: true })
 
   expect(Git.holder(inner, directory)).toBe(await fs.realpath(directory))
   expect(await Git.root(inner, { directory, canonical: directory })).toEqual({ root: await fs.realpath(directory) })
+})
+
+// clients-ux-52 T9 (FU-M4-326, class 3): the read commands (`orb flow ls`, `show`, `cost`, `trace`, `watch`, `approve`)
+// open the run store through `openStore`, found from the files with core's `GitLayout` rules, and a trusted run writes it
+// where git says the repository is (`Git.root`). For every `.git` in `sub` that git passes over, git uses the repository
+// above, so a reader must open the store the run wrote there. Each row runs a trusted run in `sub` and reads its run back
+// through `openStore`. Mutation: the lookup taking the nearest `.git` that has a `HEAD` file again (the byte order mark,
+// the `HEAD` that names no ref and the missing `objects` rows then open `sub/.orbit` and do not see the run).
+const passedOver: ReadonlyArray<readonly [string, (git: string) => Promise<void>]> = [
+  [
+    "a HEAD that starts with a byte order mark",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "﻿ref: refs/heads/main\n")
+    },
+  ],
+  [
+    "a HEAD that names no ref",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "not a ref\n")
+    },
+  ],
+  [
+    "a HEAD that is a folder",
+    async (git) => {
+      await fs.mkdir(path.join(git, "objects"), { recursive: true })
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await fs.mkdir(path.join(git, "HEAD"), { recursive: true })
+    },
+  ],
+  [
+    "no objects folder",
+    async (git) => {
+      await fs.mkdir(path.join(git, "refs"), { recursive: true })
+      await Bun.write(path.join(git, "HEAD"), "ref: refs/heads/main\n")
+    },
+  ],
+  // A folder that cannot be searched stops git only outside Windows, and not for root, who may search any folder.
+  ...(process.platform === "win32" || process.getuid?.() === 0
+    ? []
+    : [
+        [
+          "an objects folder that cannot be searched",
+          async (git: string) => {
+            await fs.mkdir(path.join(git, "objects"), { recursive: true })
+            await fs.mkdir(path.join(git, "refs"), { recursive: true })
+            await Bun.write(path.join(git, "HEAD"), "ref: refs/heads/main\n")
+            await fs.chmod(path.join(git, "objects"), 0o000)
+          },
+        ] as const,
+      ]),
+]
+
+test.each(passedOver)("each read command opens the store a trusted run writes, past %s", async (shape, make) => {
+  const directory = await repository(`passed-${shape.replace(/\W+/g, "-")}`)
+  const inner = path.join(directory, "sub")
+  await make(path.join(inner, ".git"))
+  try {
+    const project = { directory, canonical: directory }
+    // Git itself uses the repository above for this shape.
+    expect(await Git.root(inner, project)).toEqual({ root: await fs.realpath(directory) })
+    const { openStore, run } = await import("../src/runner")
+    const result = await run({
+      workflow: { name: "passed-over", run: async () => "done" },
+      file: path.join(inner, "w.ts"),
+      directory: inner,
+      trusted: true,
+      project,
+    })
+    expect(result.status).toBe("succeeded")
+
+    const store = await openStore(inner, directory)
+    expect(store.runs().map((item) => item.id)).toContain(result.id)
+    store.close()
+    expect(await Bun.file(path.join(inner, ".orbit", "runs.db")).exists()).toBe(false)
+  } finally {
+    await fs.chmod(path.join(inner, ".git", "objects"), 0o755).catch(() => undefined)
+  }
+})
+
+// The control: a `.git` in `sub` that git takes (a repository of its own) is where both the run and the readers keep the
+// store.
+test("each read command opens the store a trusted run writes in a repository of its own (control)", async () => {
+  const directory = await repository("passed-control")
+  const inner = path.join(directory, "sub")
+  await fs.mkdir(inner, { recursive: true })
+  await Bun.write(path.join(inner, "own.txt"), "own\n")
+  await Git.git(inner, ["init", "-q", "-b", "main"])
+  await Git.git(inner, ["add", "-A"])
+  await Git.git(inner, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"])
+  const project = { directory, canonical: directory }
+  const { openStore, run } = await import("../src/runner")
+  const result = await run({
+    workflow: { name: "own", run: async () => "done" },
+    file: path.join(inner, "w.ts"),
+    directory: inner,
+    trusted: true,
+    project,
+  })
+  expect(result.status).toBe("succeeded")
+
+  const store = await openStore(inner, directory)
+  expect(store.runs().map((item) => item.id)).toContain(result.id)
+  store.close()
+  expect(await Bun.file(path.join(inner, ".orbit", "runs.db")).exists()).toBe(true)
 })
 
 // Class 3 and 4: the store lookup goes no higher than the folder whose trust was decided, and climbs the folders the
@@ -372,16 +489,44 @@ test.skipIf(process.platform !== "win32")("holder reads a start spelled with an 
   const directory = await repository("short-name-repository")
   const inner = path.join(directory, "inner")
   await fs.mkdir(inner, { recursive: true })
-  // The system's own cmd.exe by its full path: a bare name would be looked up in the working folder first (class 10).
-  const cmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")
-  const listing = (await runProgram([cmd, "/d", "/c", "dir", "/x", root])).stdout.toString()
-  const short = listing
-    .split(/\r?\n/)
-    .find((line) => line.trimEnd().endsWith(" short-name-repository"))
-    ?.match(/\s([A-Z0-9_-]+~\d+)\s/)?.[1]
+  const short = shortName(root, "short-name-repository")
   // A volume with 8.3 names turned off has no short spelling to test.
   if (short === undefined) return
   const real = await fs.realpath(directory)
 
   expect(Git.holder(path.join(root, short, "inner"), real)).toBe(real)
+})
+
+// Class 10: Windows looks for a program started by its bare name in the working folder before PATH, unless the process
+// that starts it has NoDefaultCurrentDirectoryInExePath, and a clone chooses what is in its folder. Git runs in the
+// repository, so the flow finds git with the runner's `which` (absolute PATH entries only) and starts it by that full
+// path: with no git on PATH nothing starts, and with the real one first on PATH (the trusted control) that one answers,
+// while a `git.exe`, `git.bat` or `git.cmd` that the folder holds never runs.
+test.skipIf(process.platform !== "win32")("windows: starts the git that which finds, by its full path", async () => {
+  const directory = await repository("decoy-git")
+  const real = which("git")
+  if (!real) throw new Error("this test needs git on PATH")
+  const ran = await plant(directory, "git")
+  const batch = path.join(directory, "batch-ran.txt")
+  await Promise.all(
+    [".bat", ".cmd"].map((extension) =>
+      fs.writeFile(path.join(directory, `git${extension}`), `@echo off\r\necho ran> "${batch}"\r\n`),
+    ),
+  )
+  const empty = path.join(root, "decoy-git-empty-path")
+  await fs.mkdir(empty, { recursive: true })
+  const before = { PATH: process.env.PATH, Path: process.env.Path }
+  using _ = currentDirectoryOnPath()
+  const decoys = async () => [...(await ran()), ...((await Bun.file(batch).exists()) ? ["batch"] : [])]
+  try {
+    process.env.PATH = empty
+    expect(await Git.root(directory)).toEqual({})
+    expect(await decoys()).toEqual([])
+
+    process.env.PATH = `${path.dirname(real)}${path.delimiter}${before.PATH ?? before.Path ?? ""}`
+    expect(await Git.root(directory)).toEqual({ root: await fs.realpath(directory) })
+    expect(await decoys()).toEqual([])
+  } finally {
+    process.env.PATH = before.PATH ?? before.Path
+  }
 })

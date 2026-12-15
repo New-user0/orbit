@@ -6,9 +6,10 @@ import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Each row builds a server, which a loaded Windows runner takes up to 5 s to start (row-limits.test.ts).
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // `ProjectTrust.grant` says that what the project holds applies by the time its answer arrives. The config was read
 // again before the answer, but the providers that config names come from plugins that reactivate after it, so a client

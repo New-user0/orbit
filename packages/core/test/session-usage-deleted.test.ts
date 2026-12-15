@@ -1,4 +1,5 @@
-// A usage or side-query record published after its Session was deleted is dropped quietly: no defect, no row.
+// A usage or side-query record, or a call's mark, published after its Session was deleted is dropped quietly: no
+// defect, no row.
 import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
 import { Effect, Exit } from "effect"
@@ -12,7 +13,9 @@ import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionProjector } from "@orbit/core/session/projector"
-import { SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
+import { SessionCallTable, SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
+import { Model } from "@orbit/core/model"
+import { Provider } from "@orbit/core/provider"
 import { SessionStore } from "@orbit/core/session/store"
 import { Money } from "@orbit/schema/money"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -27,7 +30,7 @@ const it = testEffect(
 const sessionID = Session.ID.make("ses_deleted_late")
 
 describe("usage after the session is deleted", () => {
-  for (const kind of ["usage", "side_query"] as const)
+  for (const kind of ["usage", "side_query", "call"] as const)
     it.effect(`a ${kind} record published after the session is deleted`, () =>
       Effect.gen(function* () {
         const { db } = yield* Database.Service
@@ -58,15 +61,30 @@ describe("usage after the session is deleted", () => {
             ? yield* Effect.exit(
                 Effect.asVoid(bus.publish(SessionEvent.UsageRecorded, { sessionID, source: "title", ...usage })),
               )
-            : yield* Effect.exit(
-                Effect.asVoid(
-                  bus.publish(SessionEvent.SideQueryRecorded, { sessionID, purpose: "webfetch.summarize", ...usage }),
-                ),
-              )
+            : kind === "side_query"
+              ? yield* Effect.exit(
+                  Effect.asVoid(
+                    bus.publish(SessionEvent.SideQueryRecorded, { sessionID, purpose: "webfetch.summarize", ...usage }),
+                  ),
+                )
+              : // A call's mark (SessionCall) of a call sent as its Session was deleted.
+                yield* Effect.exit(
+                  Effect.asVoid(
+                    bus.publish(SessionEvent.CallSent, {
+                      sessionID,
+                      callID: "call_deleted_late",
+                      kind: "side_query",
+                      purpose: "webfetch.summarize",
+                      model: { providerID: Provider.ID.make("test"), id: Model.ID.make("model") },
+                      ...usage,
+                    }),
+                  ),
+                )
         expect(Exit.isSuccess(exit)).toBe(true)
         expect(
           yield* db.select().from(SessionUsageTable).where(eq(SessionUsageTable.session_id, sessionID)).all(),
         ).toEqual([])
+        expect(yield* db.select().from(SessionCallTable).all()).toEqual([])
       }),
     )
 })

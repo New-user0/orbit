@@ -23,9 +23,14 @@ import sessionViewedStateMigration from "@orbit/core/database/migration/20260819
 import sessionRetentionMigration from "@orbit/core/database/migration/20261024013745_session_retention"
 import sessionRemovedMigration from "@orbit/core/database/migration/20261024071601_session_removed"
 import sessionCostMigration from "@orbit/core/database/migration/20261101042827_session_cost"
-import { SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
+import permissionModeMigration from "@orbit/core/database/migration/20261129141806_permission_mode"
+import sessionCallMigration from "@orbit/core/database/migration/20261204103924_session_call"
+import sessionResumeSeqMigration from "@orbit/core/database/migration/20261204141834_session_resume_seq"
+import sessionDirectoriesMigration from "@orbit/core/database/migration/20261209035537_session_directories"
+import { SessionCallTable, SessionRemovedTable, SessionStatsArchiveTable } from "@orbit/core/session/sql"
 import { getTableConfig } from "drizzle-orm/sqlite-core"
 import { Global } from "@orbit/util/global"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const run = <A, E>(
   effect: Effect.Effect<A, E, SqlClient.SqlClient | Global.Service>,
@@ -175,7 +180,7 @@ describe("DatabaseMigration", () => {
         .nothrow()
       expect(result.exitCode, result.stderr.toString()).toBe(0)
       expect(result.stdout.toString()).toContain("No schema changes, nothing to migrate")
-    }, 30_000)
+    }, CORE_STALL_LIMIT)
   }
 
   test("bootstraps the current schema and records the migration registry", async () => {
@@ -295,13 +300,106 @@ describe("DatabaseMigration", () => {
         yield* DatabaseMigration.applyOnly(db, [sessionCostMigration])
 
         const names = (table: string) =>
-          db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info(${table})`).pipe(
-            Effect.map((columns) => columns.map((column) => column.name)),
-          )
+          db
+            .all<{ name: string }>(sql`SELECT name FROM pragma_table_info(${table})`)
+            .pipe(Effect.map((columns) => columns.map((column) => column.name)))
         expect(yield* names("session_v2")).toEqual(expect.arrayContaining(["lines_added", "lines_removed"]))
         expect(yield* names("session_usage")).toEqual(expect.arrayContaining(["provider_id", "model_id"]))
         const old = yield* db.all<{ lines_added: number | null }>(sql`SELECT lines_added FROM session_v2`)
         expect(old).toEqual([{ lines_added: null }])
+      }),
+    )
+  })
+
+  // Mutation: drop any of the three columns; the row a session had before reads them as null (default, no bypass).
+  test("adds the permission mode columns to an existing database, empty for its sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id) VALUES ('ses_old')`)
+
+        yield* DatabaseMigration.applyOnly(db, [permissionModeMigration])
+        yield* DatabaseMigration.applyOnly(db, [permissionModeMigration])
+
+        const old = yield* db.all<Record<string, unknown>>(
+          sql`SELECT permission_mode, allow_bypass, permission_run FROM session_v2`,
+        )
+        expect(old).toEqual([{ permission_mode: null, allow_bypass: null, permission_run: null }])
+      }),
+    )
+  })
+
+  // clients-ux-26 part 1: an existing database gets the table of one-shot calls sent and not yet recorded, with the
+  // columns, index and session foreign key its Drizzle definition declares. Mutation: drop the index or the cascade.
+  test("adds the table of unrecorded calls to an existing database", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+
+        yield* DatabaseMigration.applyOnly(db, [sessionCallMigration])
+        yield* DatabaseMigration.applyOnly(db, [sessionCallMigration])
+
+        const columns = yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_call')`)
+        expect(columns.map((column) => column.name).toSorted()).toEqual(
+          Object.values(getTableConfig(SessionCallTable).columns)
+            .map((column) => column.name)
+            .toSorted(),
+        )
+        const indexes = yield* db.all<{ name: string }>(
+          sql`SELECT name FROM pragma_index_list('session_call') WHERE origin = 'c'`,
+        )
+        expect(indexes.map((index) => index.name).toSorted()).toEqual(
+          getTableConfig(SessionCallTable)
+            .indexes.map((index) => index.config.name)
+            .toSorted(),
+        )
+        expect(
+          yield* db.all(sql`SELECT "table", "from", "to", on_delete FROM pragma_foreign_key_list('session_call')`),
+        ).toEqual([{ table: "session_v2", from: "session_id", to: "id", on_delete: "CASCADE" }])
+        expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: 1 })
+      }),
+    )
+  })
+
+  // clients-ux-26 part 1, round 11: an existing Session row gets the sequence that the restart's counted resume
+  // records, as -1 (before any message). Mutation: drop the default.
+  test("adds the restart's resume sequence to an existing Session", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, resume_attempts integer DEFAULT 0 NOT NULL)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id, resume_attempts) VALUES ('ses_old', 2)`)
+
+        yield* DatabaseMigration.applyOnly(db, [sessionResumeSeqMigration])
+
+        expect(yield* db.all(sql`SELECT id, resume_attempts, resume_seq FROM session_v2`)).toEqual([
+          { id: "ses_old", resume_attempts: 2, resume_seq: -1 },
+        ])
+      }),
+    )
+  })
+
+  // permissions-6-p2 T22 (§2.5, §4.0 D14): the second migration of the permission train adds the root session's
+  // `directories` column, and a session from before reads it as null, which the projection reads as none. It comes right
+  // after the resume sequence. Mutation: drop the column from the migration.
+  test("adds the session directories column to an existing database, empty for its sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 (id) VALUES ('ses_old')`)
+
+        expect(migrations.findIndex((migration) => migration.id === sessionDirectoriesMigration.id)).toBe(
+          migrations.findIndex((migration) => migration.id === sessionResumeSeqMigration.id) + 1,
+        )
+        yield* DatabaseMigration.applyOnly(db, [sessionDirectoriesMigration])
+        yield* DatabaseMigration.applyOnly(db, [sessionDirectoriesMigration])
+
+        expect(yield* db.all(sql`SELECT id, directories FROM session_v2`)).toEqual([
+          { id: "ses_old", directories: null },
+        ])
       }),
     )
   })

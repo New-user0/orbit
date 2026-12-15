@@ -10,6 +10,7 @@ import { Bus } from "../bus.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { isExactRootFallback } from "@orbit/util/session-title-fallback"
 import { llmClient } from "../effect/app-node-platform.js"
+import { SessionCall } from "./call.js"
 import { SessionCompaction } from "./compaction.js"
 import { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
@@ -18,6 +19,7 @@ import type { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionUsage } from "./usage.js"
 import { SessionStore } from "./store.js"
+import { StoredTitle } from "./stored-title.js"
 import { Token } from "../util/token.js"
 
 const MAX_LENGTH = 100
@@ -67,44 +69,61 @@ export const layer = Layer.effect(
         messages: [Message.user(input.text)],
       })
       if (prepared.event.result !== undefined) return prepared.event.result
-      // A call that failed or was interrupted after the response began was probably billed, though its usage never
-      // arrived: an estimate keeps it from reading as free. A request the provider refused outright billed nothing.
-      const recordUsage = (unfinished: boolean) =>
-        Effect.suspend(() => {
-          const spent =
-            usage ??
-            (unfinished && observed
-              ? SessionUsage.estimate(input.model.cost, {
+      // The call's mark (SessionCall) carries the estimate for a call cut off with no usage reported, as a process that
+      // stops in it leaves it. A call that failed after the response began was probably billed, though its usage never
+      // arrived: an estimate of what it streamed keeps it from reading as free. A request the provider refused outright
+      // billed nothing.
+      yield* SessionCall.run(
+        bus,
+        {
+          sessionID: input.session.id,
+          kind: "title",
+          purpose: "title",
+          model: input.model.ref,
+          estimate: SessionCall.estimate(input.model.cost, prepared.request, input.model.limit.output),
+        },
+        (sent) =>
+          llm.stream(prepared.request, prepared.options).pipe(
+            Stream.runForEach((event) => {
+              if (LLMEvent.is.providerError(event)) failed = true
+              else observed = true
+              if (LLMEvent.is.textDelta(event)) {
+                chunks.push(event.text)
+                streamedLength += event.text.length
+              }
+              if (LLMEvent.is.stepFinish(event)) {
+                // A step that reported no tokens records the estimate for the request and what it streamed.
+                const step = SessionUsage.reported(SessionUsage.tokens(event.usage), input.model.cost, () => ({
                   input: SessionCompaction.estimateRequest(prepared.request),
                   output: Token.estimateLength(streamedLength),
-                })
-              : undefined)
-          return spent
-            ? bus.publish(SessionEvent.UsageRecorded, { sessionID: input.session.id, source: "title", model: input.model.ref, ...spent })
-            : Effect.void
-        })
-      yield* llm.stream(prepared.request, prepared.options).pipe(
-        Stream.runForEach((event) => {
-          if (LLMEvent.is.providerError(event)) failed = true
-          else observed = true
-          if (LLMEvent.is.textDelta(event)) {
-            chunks.push(event.text)
-            streamedLength += event.text.length
-          }
-          if (LLMEvent.is.stepFinish(event)) {
-            const step = SessionUsage.record(event.usage, input.model.cost)
-            usage = usage ? SessionUsage.add(usage, step) : step
-          }
-          return Effect.void
-        }),
-        Effect.catchTag("AI.Error", () =>
-          Effect.sync(() => {
-            failed = true
-          }),
-        ),
-        Effect.onInterrupt(() => recordUsage(true)),
+                }))
+                usage = usage ? SessionUsage.add(usage, step) : step
+              }
+              return Effect.void
+            }),
+            Effect.catchTag("AI.Error", () =>
+              Effect.sync(() => {
+                failed = true
+              }),
+            ),
+            Effect.andThen(
+              Effect.suspend(() =>
+                SessionCall.end(
+                  bus,
+                  sent,
+                  usage ??
+                    (failed && observed
+                      ? SessionUsage.estimate(input.model.cost, {
+                          input: SessionCompaction.estimateRequest(prepared.request),
+                          output: Token.estimateLength(streamedLength),
+                        })
+                      : undefined),
+                ),
+              ),
+            ),
+          ),
+        (sent) => usage ?? sent.estimate,
       )
-      yield* recordUsage(failed)
       if (failed) return
       return chunks
         .join("")
@@ -142,21 +161,23 @@ export const layer = Layer.effect(
         : firstUser.text
       const selection = yield* context.selectAuxiliary(session, Agent.ID.make("title"))
       if (!selection) return
-      const title =
+      const generated =
         (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
         (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
+      // The title is cut once it is written out, so the stored title is at most MAX_LENGTH characters (class 9).
+      const title = truncate(StoredTitle.of(generated ?? ""))
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
-      if (!current || current.title !== session.title || current.title === truncate(title)) return
+      if (!current || current.title !== session.title || current.title === title) return
       yield* bus
         .publish(
           SessionEvent.Renamed,
           {
             sessionID: session.id,
-            title: truncate(title),
+            title,
           },
           { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.die(titleChanged)) },
         )

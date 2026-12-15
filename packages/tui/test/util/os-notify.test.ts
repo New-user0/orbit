@@ -13,6 +13,7 @@ import {
   systemCommand,
   type SystemCommand,
 } from "../../src/util/os-notify"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 const hostile = [
   `say "hi"`,
@@ -186,7 +187,7 @@ describe("live programs", () => {
         dry: true,
       }
       const command = systemCommand(request)!
-      const result = await runSystemCommand(command, 60_000)
+      const result = await runSystemCommand(command, TUI_STALL_LIMIT - 10_000)
       expect(result.exitCode).toBe(0)
       const texts = [...result.stdout.matchAll(/<text>([\s\S]*?)<\/text>/g)].map((match) =>
         match[1]
@@ -200,7 +201,7 @@ describe("live programs", () => {
       expect(await Bun.file(marker).exists()).toBe(false)
       expect(await Bun.file(marker2).exists()).toBe(false)
     },
-    60_000,
+    TUI_STALL_LIMIT,
   )
 
   // FU-M3-089, class 7. The runner starts the program with its own environment, so the inherited value is set on a child
@@ -221,7 +222,7 @@ describe("live programs", () => {
           `import { findProgram, runSystemCommand, systemCommand } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dir, "..", "..", "src", "util", "os-notify.ts")).href)}`,
           'const request = { platform: "win32", title: "t", message: "m", find: findProgram, home: os.homedir(), dry: process.argv[2] === "dry" }',
           "const command = systemCommand(request)",
-          `const result = await runSystemCommand({ ...command, args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", ${JSON.stringify(probe)}] }, 60_000)`,
+          `const result = await runSystemCommand({ ...command, args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", ${JSON.stringify(probe)}] }, ${TUI_STALL_LIMIT - 10_000})`,
           "process.stdout.write(result.stdout)",
         ].join("\n"),
       )
@@ -243,7 +244,7 @@ describe("live programs", () => {
       })
       expect(await child(clean, "dry")).toEqual({ stdout: "dry=[1]", stderr: "", code: 0 })
     },
-    60_000,
+    TUI_STALL_LIMIT,
   )
 
   test.skipIf(process.platform === "win32")("linux hands exactly the built arguments to notify-send", async () => {
@@ -298,7 +299,7 @@ describe("live programs", () => {
         timeoutMs: 500,
       }),
     ).toBe(false)
-  }, 30_000)
+  }, TUI_STALL_LIMIT)
 })
 
 describe("decoys in the working folder", () => {
@@ -354,7 +355,7 @@ describe("decoys in the working folder", () => {
     expect(findProgram(program)).toBeNull()
     expect(await notifySystem(benign)).toBe(false)
     expect(await ran()).toEqual([])
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
   test("a relative PATH entry is not searched", async () => {
     using _ = currentDirectoryOnPath()
@@ -366,7 +367,7 @@ describe("decoys in the working folder", () => {
       expect(await notifySystem(benign)).toBe(false)
     }
     expect(await ran()).toEqual([])
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
   // The rows above empty PATH, so they never reach the start. This one lets the real program be found and started while
   // decoys of every kind sit in the working folder: only the program on PATH may run, never the folder's.
@@ -379,7 +380,7 @@ describe("decoys in the working folder", () => {
     await notifySystem(benign)
     expect((await binRan()).length).toBeGreaterThan(0)
     expect(await folderRan()).toEqual([])
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
   test("control: the same decoy in a PATH directory is found and started", async () => {
     using _ = currentDirectoryOnPath()
@@ -389,5 +390,5 @@ describe("decoys in the working folder", () => {
     expect(findProgram(program)).not.toBeNull()
     await notifySystem(benign)
     expect((await ran()).length).toBeGreaterThan(0)
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 })

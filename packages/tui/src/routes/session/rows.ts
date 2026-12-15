@@ -451,7 +451,9 @@ function followUp(messages: SessionMessageInfo[], index: number, queued?: Readon
     if (queued?.has(item.id)) continue
     if (item.type === "user" || item.type === "idle") return { message, end: "closed" as const, resumed }
     if (item.type === "assistant") return { message, end: "assistant" as const, resumed }
-    if (item.type !== "synthetic") continue
+    // Only a notice the runner recorded (one with no delivery) speaks for the run, as the server reads it: a client's
+    // synthetic message neither replaces a step nor resumes one, whatever its metadata names.
+    if (item.type !== "synthetic" || item.delivery !== undefined) continue
     if (item.metadata?.notice === "output-escalation" && item.metadata.replaces === message.id)
       return { message, end: "retried" as const, resumed }
     if (item.metadata?.notice === "output-limit") resumed = true

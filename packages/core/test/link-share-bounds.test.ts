@@ -9,13 +9,14 @@ import { canLinkFile } from "./fixture/symlink"
 import { recordedFileSystem } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // M3 verification round 6 (shares): the share checks ran on every load and turned gates red under load, because the scan
 // listed every folder of the config folder (the packages of a plugin included) once per pattern, and a chain of links was
 // walked again from its root at every hop. These rows pin the work done, which does not depend on the load of the machine,
 // and one row runs the real loaders in a child process with a deadline, so that a walk which does not end fails by itself.
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const win = process.platform === "win32"
 
 const write = async (file: string, text: string) => {
@@ -113,7 +114,7 @@ describe.skipIf(!canLinkFile)("the real loaders on a large config folder", () =>
       const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/link-share-bound.ts"), project], {
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 50_000,
+        timeout: CORE_STALL_LIMIT - 10_000,
         killSignal: "SIGKILL",
       })
       const [code, out, err] = yield* Effect.promise(() =>

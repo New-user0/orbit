@@ -33,6 +33,12 @@ interface BaseOptions {
   readonly namespace?: string
   readonly permission?: string
   /**
+   * The MCP server and tool this tool calls, which Orbit's MCP bridge sets, so that a native `mcp__server` or
+   * `mcp__server__tool` deny leaves the tool out of a step. It hides, never allows: a call is still decided by what the
+   * tool asks.
+   */
+  readonly mcp?: { readonly server: string; readonly tool: string }
+  /**
    * Whether the tool asks about the call itself, in `execute` or before it. The registry asks for a call of a tool that
    * does not: it asserts the action `permission` names, or the tool's name, on every resource, after `validate` and
    * before `execute`, so a tool that forgets to ask is not a tool that runs unasked.
@@ -43,6 +49,23 @@ interface BaseOptions {
    * responsibility, including for a call that needs no question at all.
    */
   readonly authorizes?: Predicate
+  /**
+   * For a tool that asks about its calls itself (`authorizes`), the action its own question about a call is put under when
+   * that is neither `permission` nor its name (LSP asks as Read), or `false` when it puts no question of its own (Code
+   * Mode's Execute, whose program's calls are each asked about on their own). A native rule that names the tool decides
+   * its own question, which shows what the call does; a tool that puts none is asked about once before it runs, as the
+   * registry asks for a tool that does not ask for itself, when a native deny or ask names it as a whole.
+   */
+  readonly asks?: string | false
+  /**
+   * Whether the tool is offered to a session, for a tool that works only while something outside Orbit is connected to
+   * that session (a desktop browser). It is asked each time a session's tool list is built, once per step, and only an
+   * answer of exactly `true` offers the tool: a tool list built for no session, a predicate that throws or answers with
+   * anything else, hide it. A tool that is not offered is neither listed nor callable in that step. A tool that leaves it
+   * out is offered to every session. It decides what the model sees, never what a call may do: an offered tool's calls
+   * are still decided by the permission rules. It runs on every step, so it must be quick and have no side effects.
+   */
+  readonly available?: (sessionID: Session.ID) => boolean
 }
 
 /**
@@ -235,7 +258,7 @@ export const ErrorCode = {
   EditAmbiguous: "edit.ambiguous",
   /**
    * The user has not agreed to send queries to a search provider (the consent form was cancelled, timed out or could not
-   * be shown), so nothing was searched.
+   * be shown), or the user turned web search off, or no search provider is available, so nothing was searched.
    */
   WebSearchNotEnabled: "websearch.not-enabled",
   /** A web search call that was refused before anything was asked or sent: the query is too short, or both domain lists were given. */

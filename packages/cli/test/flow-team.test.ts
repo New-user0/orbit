@@ -5,6 +5,7 @@ import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // A team against a scripted model. Each member's session starts with an introduction naming it, so the model knows
 // who is speaking from the first user message, and which turn it is from how many user messages the flow sent it. The
@@ -20,7 +21,13 @@ const turns: Array<{
   updates: string[]
   request: unknown[]
 }> = []
+// The requests that continue a step's tool call, by member, with the instruction updates the server froze into the
+// session's history after the tool result (a date that changed, a git snapshot taken late). They are no turn of their own.
+const continued: Array<{ member: string; updates: string[] }> = []
 const failures = { reviewer: 0 }
+// A row that moves the running server to another time zone while the coder's first step waits: the file it writes, which
+// the child's preload (`fixture/zone-switch.ts`) reads, and the zone.
+const zone: { switch?: { file: string; to: string } } = {}
 // A lead request that the server holds: `arrived` resolves when the lead's first turn asks, and the answer waits for
 // `answer`, so a test can stop the process while that turn is still running.
 const held: { lead?: { arrived: PromiseWithResolvers<void>; answer: PromiseWithResolvers<void> } } = {}
@@ -62,8 +69,21 @@ const ollama = Bun.serve({
     const member = users[0]?.match(/You are \\"(\w+)\\"/)?.[1] ?? "unknown"
     const turn = users.length
     const prompt = users.at(-1) ?? ""
-    if (messages.at(-1)?.role === "tool") return reply('<message to="reviewer">Done: answer.txt has 42.</message>')
+    // An update the server froze into history after the tool result comes after it in the request, so the step is told
+    // from the last message that is not an update.
+    const last = messages.findLast((message) => message.role !== "user" || !isUpdate(JSON.stringify(message.content)))
+    if (last?.role === "tool") {
+      continued.push({ member, updates })
+      return reply('<message to="reviewer">Done: answer.txt has 42.</message>')
+    }
     turns.push({ member, turn, prompt, history: messages.length, users, updates, request: messages })
+    const moved = member === "coder" && turn === 1 ? zone.switch : undefined
+    if (moved) {
+      zone.switch = undefined
+      await Bun.write(moved.file, moved.to)
+      // The server writes `.done` once it moved. One that never does sends no date update, which fails the row.
+      for (let tries = 0; tries < 1000 && !(await Bun.file(`${moved.file}.done`).exists()); tries++) await Bun.sleep(10)
+    }
     const hold = member === "lead" && turn === 1 ? held.lead : undefined
     if (hold) {
       held.lead = undefined
@@ -200,7 +220,7 @@ test("a team's lead assigns work, members message each other, and the lead finis
   expect({ code: replayed.code, stderr: replayed.code === 0 ? "" : replayed.stderr }).toEqual({ code: 0, stderr: "" })
   expect(replayed.stderr).toContain("replay matches the recorded output")
   expect(turns.length).toBe(calls)
-}, 240_000)
+}, stallLimit(36.69))
 
 test("a team stops when nobody has anything to do and the lead does not finish", async () => {
   const repository = await repo("stall")
@@ -223,7 +243,7 @@ test("a team stops when nobody has anything to do and the lead does not finish",
   expect(turns.map((item) => item.turn)).toEqual([1, 2, 3])
   expect(turns[1]?.prompt).toContain("was not delivered: there is no such member")
   expect(turns[2]?.prompt).toContain("Nobody on the team has anything pending")
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // FU-M3-421: once, on a loaded Linux runner, the resumed lead's request held a third user message ("lead#3"). Two ways
 // that would be a product defect, a lead session holding a message the flow did not send, are each forced here, and
@@ -253,7 +273,7 @@ test("a team resumed through another spelling of its folder sends its lead no me
     "reviewer#1",
     "lead#2",
   ])
-}, 240_000)
+}, stallLimit(26.73))
 
 // 2. The first process stops while the lead's first turn is still running, which keeps that session's execution claim
 //    (a stop or a process death keeps it, AGENTS.md), so the resumed process could also recover the claimed run. The
@@ -295,7 +315,7 @@ test("a team resumed after its process stopped during a lead turn asks the lead 
     "reviewer#1",
     "lead#2",
   ])
-}, 240_000)
+}, stallLimit(26.48))
 
 // The two instruction updates that can reach a resumed lead between its turns, each forced here (FU-M3-421). They are
 // the server's documented behaviour (later frozen updates enter history as durable System messages), so the resumed
@@ -346,7 +366,7 @@ exec '${git}' "$@"
     expect(turns.at(-1)?.updates).toHaveLength(1)
     expect(turns.at(-1)?.updates[0]).toContain("Git facts for this folder, taken partway through the session")
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // Not on Windows: Bun 1.4.5 there ignores `TZ`, so the two processes would agree on the date.
@@ -378,7 +398,46 @@ test.skipIf(process.platform === "win32")(
     expect(turns.at(-1)?.updates).toHaveLength(1)
     expect(turns.at(-1)?.updates[0]).toContain("Today's date is now:")
   },
-  240_000,
+  CLI_STALL_LIMIT,
+)
+
+// The date changes between the coder's first step and the step that carries its tool result, as it did when CI ran the
+// main row across midnight (UTC): the server freezes "Today's date is now" into the coder's history after the tool
+// result, so that request ends with an update. It continues the coder's turn and counts none of its own. The server moves
+// to a zone 26 hours away while the mock holds the coder's first step, so the date differs whatever the time of day.
+// Mutation: tell a continuation by the request's last message (`messages.at(-1)?.role === "tool"`), as the mock did
+// before; the coder then counts two turns, "coder#1" twice, as in that CI run.
+// Not on Windows: Bun there takes no time zone from `TZ`.
+test.skipIf(process.platform === "win32")(
+  "a member told of a new date after its tool result still counts one turn",
+  async () => {
+    const repository = await repo("team-midnight")
+    const file = path.join(flows, "team-midnight.ts")
+    await Bun.write(file, resumable)
+    turns.length = 0
+    continued.length = 0
+    failures.reviewer = 0
+    const marker = path.join(root, "zone-switch")
+    zone.switch = { file: marker, to: "Etc/GMT+12" }
+
+    // The date is read in the standalone server, a process of its own that `orb` starts, which takes the preload from
+    // `BUN_OPTIONS`.
+    const result = await orb(repository, ["flow", "run", "--standalone", "--model", "ollama/tiny:1b", file], {
+      TZ: "Etc/GMT-14",
+      ORBIT_TEST_ZONE_SWITCH: marker,
+      BUN_OPTIONS: `--preload=${path.join(import.meta.dir, "fixture", "zone-switch.ts")}`,
+    })
+    zone.switch = undefined
+
+    expect({ code: result.code, stderr: result.code === 0 ? "" : result.stderr }).toEqual({ code: 0, stderr: "" })
+    expect(JSON.parse(result.stdout)).toEqual({ done: true, turns: 4 })
+    expect(turns.map((item) => `${item.member}#${item.turn}`)).toEqual(["lead#1", "coder#1", "reviewer#1", "lead#2"])
+    // The row means nothing unless the update came after the coder's tool result.
+    expect(
+      continued.filter((item) => item.member === "coder").flatMap((item) => item.updates),
+    ).toEqual([expect.stringContaining("Today's date is now:")])
+  },
+  CLI_STALL_LIMIT,
 )
 
 const resumable = `export default {
@@ -416,7 +475,7 @@ async function runID(directory: string) {
 function environment(directory: string, extra: Record<string, string> = {}) {
   return isolatedEnv(root, {
     USERPROFILE: root,
-    PWD: directory,
+    ORBIT_DEV_DIRECTORY: directory,
     ORBIT_CONFIG: undefined,
     ORBIT_CONFIG_CONTENT: undefined,
     OLLAMA_CONTEXT_LENGTH: undefined,
@@ -486,4 +545,4 @@ test("a resumed team reuses the turns that ran and continues from the failed one
     "reviewer#1",
     "lead#2",
   ])
-}, 240_000)
+}, stallLimit(29.39))

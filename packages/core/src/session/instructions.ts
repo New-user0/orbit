@@ -6,6 +6,7 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Bus } from "../bus.js"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { plain } from "@orbit/util/plain"
 import { LinkShare } from "@orbit/util/link-share"
 import { Config } from "../config.js"
 import { ConfigInstructionFile } from "../config/instruction-file.js"
@@ -237,7 +238,8 @@ const layer = Layer.effect(
         yield* bus.publish(SessionEvent.Synthetic, {
           sessionID: input.sessionID,
           text: readable.map((file) => `${heading(file)}\n${file.content}`).join("\n\n"),
-          description: `Loaded ${readable.map((file) => describePath(root, file.path)).join(", ")}`,
+          // A nested folder name comes from the clone, so the stored description writes out control and bidi characters (class 9).
+          description: plain(`Loaded ${readable.map((file) => describePath(root, file.path)).join(", ")}`),
           metadata: { instruction: { paths: readable.map((file) => file.path) } },
         })
       }).pipe(

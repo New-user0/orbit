@@ -15,6 +15,7 @@ import {
   readLocks,
 } from "../src/editor"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const editor = process.env.EDITOR
 const visual = process.env.VISUAL
@@ -270,7 +271,7 @@ windows(
     await Bun.spawn([path.join(clone, "orbit-test-editor.exe"), "control"], { stdout: "ignore" }).exited
     expect(await decoy()).toEqual(["orbit-test-editor.exe control"])
   },
-  60_000,
+  TUI_STALL_LIMIT,
 )
 
 // Orbit's bridge advertises each editor window with a lock in the state folder. The reader takes only what is valid and
@@ -590,7 +591,7 @@ windows(
     expect((await decoy()).sort()).toEqual(["cmd.exe control", "code.exe control"])
     expect((await ran()).sort()).toEqual(["code.cmd.ran", "vim.bat.ran"])
   },
-  60_000,
+  TUI_STALL_LIMIT,
 )
 
 test("starts the prompt editor with its own arguments and the file last, even when its path has spaces", async () => {

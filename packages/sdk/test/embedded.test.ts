@@ -12,6 +12,7 @@ import { Deferred, Effect, Fiber, Latch, Layer, Option, Schedule, Stream } from 
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import type { OrbitEvent } from "../src/effect"
+import { SDK_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 type Sdk = typeof import("../src/effect")
@@ -90,7 +91,7 @@ for (const selection of ["explicit", "default"] as const) {
     ),
     // Measured limit (50 whole-file runs, 2 test processes at once on 4 cores, isolated home, Windows): explicit selection p50 5.3 s, p95 8.1 s, max 8.5 s;
     // twice the maximum, rounded up to 5 s. The work is a cold Location boot plus a model call.
-    20_000,
+    SDK_STALL_LIMIT,
   )
 }
 
@@ -201,7 +202,7 @@ it.live(
     ),
   // Measured limit (50 whole-file runs, 2 test processes at once on 4 cores, isolated home, Windows):
   // p50 2.6 s, p95 5.3 s, max 6.0 s; twice the maximum, rounded up to 5 s.
-  15_000,
+  SDK_STALL_LIMIT,
 )
 
 for (const implicit of [false, true]) {
@@ -242,7 +243,7 @@ for (const implicit of [false, true]) {
           expect(document.info.hooks).toBeDefined()
         }),
       ),
-    10_000,
+    SDK_STALL_LIMIT,
   )
 }
 
@@ -285,7 +286,7 @@ it.live("embedded client exposes plugin-backed web search", () =>
       })
     }),
   ),
-  10_000,
+  SDK_STALL_LIMIT,
 )
 
 type Embedded = Effect.Success<ReturnType<Sdk["Orbit"]["create"]>>
@@ -619,7 +620,7 @@ for (const row of firstAnswers) {
     // Measured limit (50 whole-file runs, 2 test processes at once on 4 cores, isolated home, Windows): the 24 first-request rows boot a Location, and the
     // slowest, mcp.connect (it also starts a program), took p50 2.9 s, p95 5.0 s, max 6.3 s (model.list max 5.0 s, which ran
     // out the 5 s limit once); twice the maximum, rounded up to 5 s. One limit, because they share the boot.
-    15_000,
+    SDK_STALL_LIMIT,
   )
 
   // The control: the same set-up answers with the contribution once activation has had time, so the row above fails
@@ -638,7 +639,7 @@ for (const row of firstAnswers) {
           )
         }),
       ),
-    30_000,
+    SDK_STALL_LIMIT,
   )
 }
 
@@ -673,7 +674,7 @@ it.live(
         expect(event.durable).toEqual(expect.objectContaining({ aggregateID: id, seq: expect.any(Number) }))
       }),
     ),
-  10_000,
+  SDK_STALL_LIMIT,
 )
 
 it.live(
@@ -707,7 +708,7 @@ it.live(
         expect(Option.isNone(yield* secondEvent.await.pipe(Effect.timeoutOption("100 millis")))).toBe(true)
       }),
     ),
-  10_000,
+  SDK_STALL_LIMIT,
 )
 
 it.live("embedded client is available as a Layer service", () =>
@@ -754,17 +755,13 @@ it.live("configures workspace providers through the SDK facade", () =>
       expect(workspace.binding).toEqual({ externalID: workspace.id })
       expect(calls).toEqual([{ operation: "create", workspaceID: workspace.id }])
 
-      const workspaceLocation = fixture.sdk.Location.Ref.make({
-        directory: fixture.sdk.AbsolutePath.make("/"),
-        workspaceID: workspace.id,
-      })
+      // The root of the drive the fixture is on, as on Windows a bare `/` is read against the reader's own drive and is
+      // not a Location's folder.
+      const root = fixture.sdk.AbsolutePath.make(path.parse(fixture.directory).root)
+      const workspaceLocation = fixture.sdk.Location.Ref.make({ directory: root, workspaceID: workspace.id })
       // A filesystem root is trusted only by a grant until the host stops, never implicitly; `sessions.create` asks what
       // the `session.create` route asks (trust-first).
-      yield* orbit.location.trust.update({
-        location: { directory: fixture.sdk.AbsolutePath.make("/") },
-        trust: true,
-        persist: false,
-      })
+      yield* orbit.location.trust.update({ location: { directory: root }, trust: true, persist: false })
       const session = yield* orbit.sessions.create({ location: workspaceLocation })
       expect(session.location.workspaceID).toBe(workspace.id)
 
@@ -774,7 +771,7 @@ it.live("configures workspace providers through the SDK facade", () =>
       expect(calls.map((call) => call.operation)).toEqual(["create", "destroy"])
     }),
   ),
-  10_000,
+  SDK_STALL_LIMIT,
 )
 
 const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
@@ -865,13 +862,13 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
 it.live(
   "starts model execution while eager workspace provisioning is blocked",
   () => withEmbedded("orbit-embedded-workspace-eager-", (fixture) => workspaceModelScenario(fixture, "eager")),
-  15_000,
+  SDK_STALL_LIMIT,
 )
 
 it.live(
   "starts model execution without provisioning a lazy workspace",
   () => withEmbedded("orbit-embedded-workspace-lazy-", (fixture) => workspaceModelScenario(fixture, "lazy")),
-  15_000,
+  SDK_STALL_LIMIT,
 )
 
 it.live(
@@ -962,7 +959,7 @@ it.live(
         expect(toolIssued).toBe(true)
       }),
     ),
-  15_000,
+  SDK_STALL_LIMIT,
 )
 
 it.live("preserves unknown workspace provider errors", () =>
@@ -973,4 +970,96 @@ it.live("preserves unknown workspace provider errors", () =>
       expect(error).toEqual(new WorkspaceDriver.ProviderNotFound({ provider: "missing" }))
     }),
   ),
+)
+
+// permissions-6-p2 T16 (§2.7, §4.0 M5; FU-M4-212; class 13). The embedded host's `sessions.move` fails with the errors
+// the `session.move` route answers with, so a caller gets one set of typed errors whichever transport it uses: an unknown
+// session, a destination that is not there, one that is a file, and one that is not trusted, and on Windows a share and
+// a device, which are refused as unavailable before anything reads them (row 43, class 4). Each row runs on both
+// transports and compares the tag and the message. The host trusts no folder by itself; the session's folder is granted.
+// Mutations: pass `host.sessions.move` through (the host answers with core's own errors); remove the share check in
+// `SessionMove` (the share and device rows answer "Directory does not exist").
+it.live(
+  "sessions.move fails with the HTTP endpoint's errors",
+  () =>
+    withEmbedded("orbit-embedded-move-errors-", (fixture) =>
+      Effect.gen(function* () {
+        const repo = path.join(fixture.directory, "repo")
+        const untrusted = path.join(fixture.directory, "untrusted")
+        const file = path.join(fixture.directory, "a-file")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(fixture.directory, "config"))
+          await fs.mkdir(repo)
+          await fs.mkdir(untrusted)
+          await fs.writeFile(file, "not a folder")
+        })
+        const orbit = yield* fixture.sdk.Orbit.create({
+          config: { directory: path.join(fixture.directory, "config"), content: "{}" },
+          models: { fetch: false },
+          fs: { filewatcher: false },
+          trust: { implicit: false },
+        })
+        yield* orbit.location.trust.update({ location: { directory: repo }, trust: true, persist: false })
+        const session = yield* orbit.sessions.create({
+          location: fixture.sdk.Location.Ref.make({ directory: fixture.sdk.AbsolutePath.make(repo) }),
+        })
+        const rows = [
+          { name: "unknown session", sessionID: sessionID(fixture), directory: repo, tag: "SessionNotFoundError" },
+          {
+            name: "missing folder",
+            sessionID: session.id,
+            directory: path.join(fixture.directory, "missing"),
+            tag: "InvalidRequestError",
+          },
+          { name: "a file", sessionID: session.id, directory: file, tag: "InvalidRequestError" },
+          { name: "untrusted folder", sessionID: session.id, directory: untrusted, tag: "UntrustedFolderError" },
+          ...(process.platform === "win32"
+            ? [
+                {
+                  name: "share",
+                  sessionID: session.id,
+                  directory: `\\\\orbit-sdk-move-${Date.now()}.invalid\\share\\x`,
+                  tag: "InvalidRequestError",
+                },
+                {
+                  name: "device",
+                  sessionID: session.id,
+                  directory: "\\\\.\\Volume{00000000-0000-0000-0000-000000000000}\\x",
+                  tag: "InvalidRequestError",
+                },
+              ]
+            : []),
+        ]
+        const seen = (error: { readonly _tag: string; readonly message: string }) => ({
+          tag: error._tag,
+          message: error.message,
+        })
+        const answers = yield* Effect.forEach(rows, (row) =>
+          Effect.gen(function* () {
+            const input = { sessionID: row.sessionID, directory: fixture.sdk.AbsolutePath.make(row.directory) }
+            return {
+              name: row.name,
+              http: seen(yield* orbit.session.move(input).pipe(Effect.flip)),
+              embedded: seen(yield* orbit.sessions.move(input).pipe(Effect.flip)),
+            }
+          }),
+        )
+        expect(answers.map((answer) => ({ name: answer.name, tag: answer.http.tag }))).toEqual(
+          rows.map((row) => ({ name: row.name, tag: row.tag })),
+        )
+        expect(answers.map((answer) => ({ name: answer.name, answer: answer.embedded }))).toEqual(
+          answers.map((answer) => ({ name: answer.name, answer: answer.http })),
+        )
+        expect(
+          answers
+            .filter((answer) => answer.name === "share" || answer.name === "device")
+            .map((answer) => answer.http.message.startsWith("Directory is unavailable: ")),
+        ).toEqual(process.platform === "win32" ? [true, true] : [])
+        // Nothing moved.
+        expect((yield* orbit.sessions.get({ sessionID: session.id })).location.directory).toBe(
+          fixture.sdk.AbsolutePath.make(repo),
+        )
+      }),
+    ),
+  SDK_STALL_LIMIT,
 )

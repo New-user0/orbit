@@ -24,7 +24,7 @@ import { ProjectTrust } from "../project-trust.js"
 import { Provider } from "../provider.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
-import { AbsolutePath, type DeepMutable } from "../schema.js"
+import type { DeepMutable } from "../schema.js"
 import { Skill } from "../skill.js"
 import { Tool } from "../tool.js"
 import { Workspace } from "../workspace.js"
@@ -39,6 +39,7 @@ import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
 import type { Interface } from "../plugin.js"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { FSUtil } from "@orbit/util/fs-util"
 
 const mutable = <T>(value: T) => value as DeepMutable<T>
 type RpcEvent = Event.Payload & {
@@ -76,6 +77,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
   const locations = yield* LocationServiceMap.Service
   const worktrees = yield* Worktree.Service
   const worktreeStrategies = yield* WorktreeStrategies.Service
+  const fs = yield* FSUtil.Service
   const currentWorktreeStrategies = location.workspaceID ? undefined : worktreeStrategies
   const locationInfo = () =>
     new Location.Info({
@@ -83,14 +85,20 @@ export const make = Effect.fn("PluginHost.make")(function* (
       workspaceID: location.workspaceID,
       project: location.project,
     })
-  const locationRef = (input?: { readonly location?: { readonly directory?: string; readonly workspace?: string } }) =>
-    input?.location === undefined
-      ? undefined
-      : Location.Ref.make({
-          directory: AbsolutePath.make(input.location.directory ?? location.directory),
-          workspaceID:
-            input.location.workspace === undefined ? location.workspaceID : Workspace.ID.make(input.location.workspace),
-        })
+  // A folder a plugin names is checked as a route checks it: this process's own folder is no base for it (class 3).
+  const checkedDirectory = (directory: string) =>
+    Location.directory(directory).pipe(Effect.provideService(FSUtil.Service, fs))
+  const locationRef = Effect.fnUntraced(function* (input?: {
+    readonly location?: { readonly directory?: string; readonly workspace?: string }
+  }) {
+    if (input?.location === undefined) return undefined
+    return Location.Ref.make({
+      directory:
+        input.location.directory === undefined ? location.directory : yield* checkedDirectory(input.location.directory),
+      workspaceID:
+        input.location.workspace === undefined ? location.workspaceID : Workspace.ID.make(input.location.workspace),
+    })
+  })
   const isCurrentLocation = (ref: Location.Ref) =>
     ref.directory === location.directory && ref.workspaceID === location.workspaceID
   const response = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -144,30 +152,28 @@ export const make = Effect.fn("PluginHost.make")(function* (
     options: {},
     rpc: Object.assign(rpc.client, { register: rpc.register }),
     agent: {
-      get: (input) => {
-        const ref = locationRef(input)
-        const output =
-          ref && !isCurrentLocation(ref)
-            ? listAgents(ref).pipe(
-                Effect.map((result) => ({
-                  ...result,
-                  data: result.data.find((agent) => agent.id === input.agentID),
-                })),
-              )
-            : response(agents.get(input.agentID))
-        return output.pipe(
+      get: (input) =>
+        locationRef(input).pipe(
+          Effect.flatMap((ref) =>
+            ref && !isCurrentLocation(ref)
+              ? listAgents(ref).pipe(
+                  Effect.map((result) => ({
+                    ...result,
+                    data: result.data.find((agent) => agent.id === input.agentID),
+                  })),
+                )
+              : response(agents.get(input.agentID)),
+          ),
           Effect.flatMap((result) =>
             result.data
               ? Effect.succeed({ ...result, data: result.data })
               : Effect.fail(new Error(`Agent not found: ${input.agentID}`)),
           ),
-        )
-      },
-      list: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref)) return listAgents(ref)
-        return response(agents.list())
-      },
+        ),
+      list: (input) =>
+        locationRef(input).pipe(
+          Effect.flatMap((ref) => (ref && !isCurrentLocation(ref) ? listAgents(ref) : response(agents.list()))),
+        ),
       reload: agents.reload,
       transform: (callback) =>
         agents.transform((editor) => {
@@ -398,23 +404,25 @@ export const make = Effect.fn("PluginHost.make")(function* (
         }),
     },
     mcp: {
-      list: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref))
-          return Effect.gen(function* () {
-            const location = yield* Location.Service
-            const mcp = yield* Mcp.Service
-            return {
-              location: new Location.Info({
-                directory: location.directory,
-                workspaceID: location.workspaceID,
-                project: location.project,
-              }),
-              data: yield* mcp.servers(),
-            }
-          }).pipe(Effect.provide(locations.get(ref)))
-        return response(mcp.servers())
-      },
+      list: (input) =>
+        locationRef(input).pipe(
+          Effect.flatMap((ref) =>
+            ref && !isCurrentLocation(ref)
+              ? Effect.gen(function* () {
+                  const location = yield* Location.Service
+                  const mcp = yield* Mcp.Service
+                  return {
+                    location: new Location.Info({
+                      directory: location.directory,
+                      workspaceID: location.workspaceID,
+                      project: location.project,
+                    }),
+                    data: yield* mcp.servers(),
+                  }
+                }).pipe(Effect.provide(locations.get(ref)))
+              : response(mcp.servers()),
+          ),
+        ),
       reload: mcp.reload,
       transform: (callback) =>
         mcp.transform((editor) => {
@@ -564,9 +572,13 @@ export const make = Effect.fn("PluginHost.make")(function* (
       create: Effect.fn(function* (input) {
         const own = Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID })
         // A child session works in its parent's folder, whatever folder the input names.
-        yield* requireTrusted(
-          input?.parentID === undefined ? (input?.location ?? own) : (yield* sessions.get(input.parentID)).location,
-        )
+        const works =
+          input?.parentID !== undefined
+            ? (yield* sessions.get(input.parentID)).location
+            : input?.location === undefined
+              ? own
+              : { ...input.location, directory: yield* checkedDirectory(input.location.directory) }
+        yield* requireTrusted(works)
         return yield* sessions.create({
           id: input?.id,
           title: input?.title,
@@ -574,7 +586,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
           model: input?.model,
           metadata: input?.metadata,
           permissions: input?.permissions,
-          ...(input?.parentID === undefined ? { location: input?.location ?? own } : { parentID: input.parentID }),
+          ...(input?.parentID === undefined ? { location: works } : { parentID: input.parentID }),
         })
       }),
       get: (input) => sessions.get(input.sessionID),
@@ -641,6 +653,7 @@ export const requirements = LayerNode.group([
   Session.node,
   PersistentPty.node,
   LocationServiceMap.node,
+  FSUtil.node,
 ])
 
 export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["storage"] {

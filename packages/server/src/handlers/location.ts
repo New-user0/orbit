@@ -8,6 +8,7 @@ import { ProjectTrust } from "@orbit/core/project-trust"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { InvalidRequestError, ServiceUnavailableError } from "@orbit/protocol/errors"
 import { AbsolutePath } from "@orbit/schema/schema"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Cause, Context, Effect, RcMap } from "effect"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
 import { Api } from "../api"
@@ -112,6 +113,13 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
       .handle(
         "trust.revoke",
         Effect.fn(function* (ctx) {
+          // A grant is matched by name, and the server's own folder or drive is no base for a name that is not fully
+          // absolute, so such a name is refused before any grant is matched (class 3).
+          if (!FSUtil.fullyAbsolute(ctx.payload.directory))
+            return yield* new InvalidRequestError({
+              message: "directory must be an absolute path",
+              field: "directory",
+            })
           // The grant is named here by folder, not by Location, so which held Locations it covered shows only by their
           // answer before and after it: those that were trusted before and are not now.
           const held = yield* Effect.forEach(

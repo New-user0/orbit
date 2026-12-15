@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import fs from "node:fs/promises"
 import path from "node:path"
+import { tmpdir } from "../fixture/tmpdir"
 import { makeSession, rpcError, startWire } from "./wire-fixture"
 
 // trust-first over the wire, in this process: the editor picks the folder of each ACP session, and no session opens in a
@@ -53,7 +55,10 @@ describe("acp trust-first over the wire", () => {
     // The agent subscribes to the server's events when it starts, apart from any session. On a cold Windows runner that
     // request reached the server after the first refusal below, where it read as a request made after the answer
     // (`Received: "/api/event"`). Waiting for it here leaves the check below unchanged.
-    await acp.until(() => acp.server.requests.some((request) => request.path === "/api/event"), "the agent's event stream")
+    await acp.until(
+      () => acp.server.requests.some((request) => request.path === "/api/event"),
+      "the agent's event stream",
+    )
 
     for (const method of ["session/load", "session/resume"] as const) {
       const before = acp.server.requests.length
@@ -77,6 +82,34 @@ describe("acp trust-first over the wire", () => {
     expect(asked).toEqual(["/workspace", "/workspace"])
   })
 
+  // The editor picks the folder, which need not be the one a person's shell is in, so the advice names it: a bare
+  // `orb trust` would trust the shell's folder (class 3). A name no quoting makes safe gets no command (class 9).
+  // Mutation: dropping the folder from `trustCommand`'s command fails the first row.
+  for (const row of [
+    { name: "a plain name", directory: "/projects/app", advice: "Trust it with `orb trust /projects/app`" },
+    {
+      name: "a name with a terminal escape",
+      directory: "/projects/app\u001b]0;owned\u0007",
+      advice: "Trust it by typing `orb trust` and the folder",
+    },
+  ])
+    test(`the refusal of an editor's folder with ${row.name} names it in its advice only when it is safe to paste`, async () => {
+      await using acp = await startWire({
+        fetch: (request) =>
+          request.path === "/api/location/trust"
+            ? Response.json({ directory: row.directory, trusted: false, persistent: true, withheld: [], changed: [] })
+            : undefined,
+      })
+      acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
+      await acp.initialize()
+      const error = await rpcError(
+        acp.request("session/load", { cwd: "/workspace", sessionId: "ses_saved", mcpServers: [] }),
+      )
+      expect(error).toMatchObject({ code: -32600, data: { type: "untrusted_folder", directory: row.directory } })
+      expect(error.message).toContain(row.advice)
+      expect(error.message).not.toContain("\u001b")
+    })
+
   test("session/load opens a session in a trusted folder: the control for the row above", async () => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
@@ -86,12 +119,15 @@ describe("acp trust-first over the wire", () => {
     expect(acp.server.requests.some((request) => request.path === "/api/location/trust")).toBe(true)
   })
 
-  // An additional directory is granted to the session's tools, so every door that takes one asks about each of them
-  // too: one that is not trusted is refused with the same typed error, naming it, before a session is created, forked
-  // or given a grant (class 3, class 12). The control is a trusted additional directory, which each door grants.
+  // An additional directory is opened to the session's tools, so every door that takes one asks about each of them
+  // too: one that is not trusted is refused with the same typed error, naming it, before a session is created, forked,
+  // updated or given directories (class 3, class 12). The control is a trusted additional directory, which each door
+  // sets (clients-ux-3-p2: through the session's directories, `PUT /api/session/:sessionID/directories`).
   test("every door that takes additional directories refuses one that is not trusted, and grants a trusted one", async () => {
-    // The agent reads each one as an absolute path of this platform, so the server is asked about that spelling.
-    const untrusted = path.resolve("/other")
+    // The agent refuses a folder that is not there before the server is asked, so these are real folders.
+    await using tmp = await tmpdir()
+    const folder = (name: string) => fs.mkdir(path.join(tmp.path, name)).then(() => path.join(tmp.path, name))
+    const untrusted = await folder("other")
     await using acp = await startWire({
       fetch: (request) =>
         request.path === "/api/location/trust" && request.query["location[directory]"] === untrusted
@@ -114,7 +150,8 @@ describe("acp trust-first over the wire", () => {
       acp.server.requests.filter(
         (request) =>
           (request.method === "POST" && /^\/api\/session(\/[^/]+\/fork)?$/.test(request.path)) ||
-          request.method === "PATCH",
+          request.method === "PATCH" ||
+          (request.method === "PUT" && request.path.endsWith("/directories")),
       ).length
     for (const method of methods) {
       const before = changes()
@@ -128,7 +165,7 @@ describe("acp trust-first over the wire", () => {
     // The control: a trusted additional directory, one for each door, is granted by it.
     for (const method of methods) {
       const before = changes()
-      await call(method, path.resolve(`/trusted-${method.replace("/", "-")}`))
+      await call(method, await folder(`trusted-${method.replace("/", "-")}`))
       expect({ method, changed: changes() > before }).toEqual({ method, changed: true })
     }
   })

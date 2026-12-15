@@ -1,4 +1,4 @@
-import { intro, outro, spinner } from "@clack/prompts"
+import { intro, outro, spinner } from "../../../ui/clack"
 import { Effect, Option } from "effect"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"

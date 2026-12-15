@@ -4,7 +4,7 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, runStore } from "./execute"
+import { connect, directory, refuseShares, runStore } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.cost,
@@ -61,5 +61,5 @@ export default Runtime.handler(
         )
         .join(EOL) + EOL,
     )
-  }),
+  }, refuseShares),
 )

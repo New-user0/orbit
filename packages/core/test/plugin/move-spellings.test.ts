@@ -12,10 +12,12 @@ import { OrbitTools } from "@orbit/core/tool/plugin/orbit"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
+import { trustCommand } from "@orbit/util/trust-advice"
 import { Effect, Schedule } from "effect"
 import { testEffect } from "../lib/effect"
 import { executeTool, toolIdentity } from "../lib/tool"
 import { pluginTestNodes, pluginTestReplacements } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // The real ProjectTrust over a store that trusts no folder by itself, as in `session-trust.test.ts`.
 const it = testEffect(
@@ -110,6 +112,16 @@ it.live(
           spelling,
           result: expect.stringContaining(`${JSON.stringify(folders.other).slice(1, -1)} is not trusted`),
         })
+        // The destination is not the folder the session is in, so the advice names it (class 3): quoted off Windows, and
+        // on Windows, where no quoting makes the accented name safe, the words to type. Mutation: the move tool's old bare
+        // `orb trust` fails it.
+        expect({
+          spelling,
+          advice: JSON.stringify(result).includes(JSON.stringify(trustCommand(folders.other)).slice(1, -1)),
+        }).toEqual({
+          spelling,
+          advice: true,
+        })
         expect(yield* where(asked.id)).toBe(folders.repo)
       }
 
@@ -132,5 +144,5 @@ it.live(
           }).toEqual({ spelling, at: folders.trusted })
       }
     }),
-  60_000,
+  CORE_STALL_LIMIT,
 )

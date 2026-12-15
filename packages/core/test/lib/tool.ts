@@ -1,6 +1,6 @@
 import { Agent } from "@orbit/core/agent"
 import { CodeModeCatalog } from "@orbit/core/codemode/catalog"
-import type { Permission } from "@orbit/core/permission"
+import { Permission } from "@orbit/core/permission"
 import { SessionMessage } from "@orbit/core/session/message"
 import { toSessionError } from "@orbit/core/session/to-session-error"
 import type { SessionError } from "@orbit/schema/session-error"
@@ -19,7 +19,7 @@ export const toolIdentity = {
 }
 
 export const toolDefinitions = (registry: Tool.Interface, permissions?: Permission.Ruleset) =>
-  registry.snapshot(permissions).pipe(Effect.map((toolSet) => toolSet.definitions))
+  registry.snapshot(permissions && Permission.hiddenBy([permissions])).pipe(Effect.map((toolSet) => toolSet.definitions))
 
 /**
  * A snapshot for fixtures that only need what a request advertises and how a call runs. Its calls resolve to the
@@ -182,7 +182,7 @@ export const executeTool = (
   registry: Tool.Interface,
   input: Parameters<Tool.Snapshot["execute"]>[0],
 ): Effect.Effect<ToolExecution> =>
-  registry.snapshot().pipe(
+  registry.snapshot(undefined, input.sessionID).pipe(
     Effect.flatMap((tools) => tools.execute(input)),
     Effect.map((result) => ({ status: "completed" as const, ...result }) satisfies ToolExecution),
     Effect.catchTag("Tool.Error", (error) =>
@@ -192,7 +192,7 @@ export const executeTool = (
 
 /** `execute` from the runtime with a gate that lets every call through, for suites that test the runtime and not the gate. */
 export const runTool = (tool: Parameters<typeof execute>[0], input: unknown, context: Parameters<typeof execute>[2]) =>
-  execute(tool, input, context, () => Effect.void)
+  execute(tool, input, context, () => Effect.succeed(false))
 
 /** The fields of a tool that a plugin can make unreadable. */
 export const unreadableFields = ["name", "description", "traits", "options", "execute", "validate"] as const

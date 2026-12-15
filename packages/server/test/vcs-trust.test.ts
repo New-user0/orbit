@@ -6,8 +6,9 @@ import { keys, planted, type Key } from "../../core/test/fixture/git-keys"
 import { traced } from "../../core/test/fixture/git-trace"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // Class 1 (register FU-M1-022), over the real server: a client opens a folder and asks for its branch, status and diff before
 // anyone is asked about trusting it. Git applies the folder's own `.git/config`, so the filter, text conversion and
@@ -17,7 +18,7 @@ setDefaultTimeout(30_000)
 const untrusted = { trust: { implicit: false } }
 // The keys that a command of the provider reaches (`provider: true`), and the one that it switches off, over HTTP.
 const rows = keys.filter((key) => key.name === "core.fsmonitor" || key.provider === true)
-const SLOW = 90_000
+const SLOW = SERVER_STALL_LIMIT
 
 /** What the endpoints of the provider answer for a folder, once the provider is registered. */
 const answers = (server: { base: string; headers: Record<string, string> }, directory: string) =>
@@ -34,7 +35,7 @@ const answers = (server: { base: string; headers: Record<string, string> }, dire
     const info = yield* get("/api/vcs").pipe(
       Effect.filterOrFail((answer) => (answer.body.data as { provider?: string } | undefined)?.provider === "git"),
       Effect.retry(Schedule.spaced("20 millis")),
-      Effect.timeout("10 seconds"),
+      Effect.timeout(SERVER_STALL_LIMIT - 10_000),
     )
     return {
       info: info.body.data,
@@ -81,7 +82,7 @@ for (const key of rows) {
             }).pipe(
               Effect.filterOrFail((rows) => rows.length > 0),
               Effect.retry(Schedule.spaced("20 millis")),
-              Effect.timeout("10 seconds"),
+              Effect.timeout(SERVER_STALL_LIMIT - 10_000),
             )
           }),
         )
