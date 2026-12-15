@@ -6756,6 +6756,11 @@ file (`ORBIT.local.md`), the administrator's file and a rule file are named with
 tags escaped. Before, the header gave the bare path for every file, so the diff of a local file a repository ships did
 not say what kind of file it was.
 
+The diff itself no longer repeats the path: it starts at its first `@@` hunk line. Before, a path holding `@@` put the
+patch's own `Index:`, `---` and `+++` lines, path and all, into the diff. The path that starts each file's block (at the
+start of a session, for a new file and for a file shown again in full) and the paths of the list a changed order prints
+are also written on one line now, so a file whose path holds a line break cannot start a line of its own.
+
 **Affects:** sessions whose local, managed or rule files change while they run.
 
 **What to do:** Nothing.
