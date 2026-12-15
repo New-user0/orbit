@@ -22,44 +22,53 @@ test("preserves the first target position when a later source overrides it", () 
   expect(mergePluginTargets([first, other, configured], "/project")).toEqual([configured, other])
 })
 
-test("a project's plugin directories wait for its folder to be trusted and the user's never do", () => {
-  const directories = {
-    global: ["/config/plugins"],
-    project: ["/project/.orbit/plugins", "/project/packages/app/.orbit/plugins"],
-    start: "/project/packages/app",
-  }
+test("a project's plugin directories wait for its folder to be trusted and the user's never do", async () => {
+  await using root = await tmpdir()
+  const project = path.join(root.path, "project")
+  const app = path.join(project, "packages", "app")
+  await mkdir(path.join(project, ".git"), { recursive: true })
+  await mkdir(path.join(project, ".orbit", "plugins"), { recursive: true })
+  await mkdir(path.join(app, ".orbit", "plugins"), { recursive: true })
+  const found = await localPluginDirectories(app, {
+    config: path.join(root.path, "config"),
+    home: path.join(root.path, "home"),
+  })
 
-  expect(trustedPluginDirectories(directories, false)).toEqual(["/config/plugins"])
-  expect(trustedPluginDirectories(directories, true)).toEqual([
-    "/config/plugins",
-    "/project/.orbit/plugins",
-    "/project/packages/app/.orbit/plugins",
+  expect(await trustedPluginDirectories(found, false)).toEqual([path.join(root.path, "config", "plugins")])
+  expect(await trustedPluginDirectories(found, true)).toEqual([
+    path.join(root.path, "config", "plugins"),
+    path.join(project, ".orbit", "plugins"),
+    path.join(app, ".orbit", "plugins"),
   ])
 })
 
-// Class 3: the terminal UI finds its project's root on its own, and here that is /code, while the server decided the
-// trust for the folder the terminal UI was started in, /code/app (it rejects a marker the walk accepts). Nothing above the
-// server's root is read (D7), so the stricter of the two roots wins.
-test("a plugin directory above the folder the server decided the trust for is left out", () => {
-  const directories = {
-    global: ["/config/plugins"],
-    project: ["/code/.orbit/plugins", "/code/app/.orbit/plugins", "/code/app/packages/ui/.orbit/plugins"],
-    start: "/code/app/packages/ui",
-  }
+// Class 3: the terminal UI finds its project's root on its own, and here that is code, while the server decided the
+// trust for the folder the terminal UI was started in, code/app (it rejects a marker the walk accepts). Nothing above the
+// server's root is read (D7): the server's folder is the one the walk starts from.
+test("a plugin directory above the folder the server decided the trust for is left out", async () => {
+  await using root = await tmpdir()
+  const code = path.join(root.path, "code")
+  const app = path.join(code, "app")
+  const ui = path.join(app, "packages", "ui")
+  await mkdir(path.join(code, ".git"), { recursive: true })
+  await Promise.all([code, app, ui].map((folder) => mkdir(path.join(folder, ".orbit", "plugins"), { recursive: true })))
+  const global = path.join(root.path, "config", "plugins")
+  const found = await localPluginDirectories(ui, { config: path.join(root.path, "config"), home: path.join(root.path, "h") })
+  const all = [global, ...[code, app, ui].map((folder) => path.join(folder, ".orbit", "plugins"))]
 
-  expect(trustedPluginDirectories(directories, true, "/code/app")).toEqual([
-    "/config/plugins",
-    "/code/app/.orbit/plugins",
-    "/code/app/packages/ui/.orbit/plugins",
+  expect(await trustedPluginDirectories(found, true, app)).toEqual([
+    global,
+    path.join(app, ".orbit", "plugins"),
+    path.join(ui, ".orbit", "plugins"),
   ])
   // The control: a server root that is the terminal UI's own leaves the walk as it is.
-  expect(trustedPluginDirectories(directories, true, "/code")).toEqual(["/config/plugins", ...directories.project])
-  // A root that only starts with the same letters bounds nothing, and nor does one that is not above the start folder,
-  // such as the main checkout of a linked worktree.
-  expect(trustedPluginDirectories(directories, true, "/code/ap")).toEqual(["/config/plugins", ...directories.project])
-  expect(trustedPluginDirectories(directories, true, "/main")).toEqual(["/config/plugins", ...directories.project])
+  expect(await trustedPluginDirectories(found, true, code)).toEqual(all)
+  // A root that only starts with the same letters is not the server's answer for this folder, and nor is one that is not
+  // above the start folder, such as the main checkout of a linked worktree: the walk is the terminal UI's own.
+  expect(await trustedPluginDirectories(found, true, path.join(root.path, "code", "ap"))).toEqual(all)
+  expect(await trustedPluginDirectories(found, true, path.join(root.path, "main"))).toEqual(all)
   // And an untrusted project loads none of its own.
-  expect(trustedPluginDirectories(directories, false, "/code/app")).toEqual(["/config/plugins"])
+  expect(await trustedPluginDirectories(found, false, app)).toEqual([global])
 })
 
 // Class 3, end to end on the disk: a `.git` file that names no repository is a marker to the terminal UI's walk, while the
@@ -77,7 +86,7 @@ test("a .git file that the server rejects does not widen the walk past the serve
   const found = await localPluginDirectories(app, folders)
   // The terminal UI's own walk takes the folder with the `.git` file as the root.
   expect(found.root).toBe(project)
-  expect(trustedPluginDirectories(found, true, app)).toEqual([
+  expect(await trustedPluginDirectories(found, true, app)).toEqual([
     path.join(folders.config, "plugins"),
     path.join(app, ".orbit", "plugins"),
   ])
@@ -137,16 +146,24 @@ test("plugin directories are the user's global config directory and the project'
   await mkdir(path.join(project, ".git"), { recursive: true })
   await mkdir(path.join(app, ".orbit"), { recursive: true })
 
-  expect(
-    await localPluginDirectories(app, { config: path.join(root.path, "config"), home: path.join(root.path, "home") }),
-  ).toEqual({
+  const found = await localPluginDirectories(app, {
+    config: path.join(root.path, "config"),
+    home: path.join(root.path, "home"),
+  })
+  // Before the grant, none of the project's folders is listed.
+  expect(found).toEqual({
     global: [path.join(root.path, "config", "plugins")],
-    // The project's root is always watched, so a plugins directory created there later is seen; one further down only
-    // when it exists, and packages has none.
-    project: [path.join(project, ".orbit", "plugins"), path.join(app, ".orbit", "plugins")],
+    own: path.join(root.path, "home", ".orbit"),
     root: project,
     start: app,
   })
+  // The project's root is always watched, so a plugins directory created there later is seen; one further down only
+  // when it exists, and packages has none.
+  expect(await trustedPluginDirectories(found, true)).toEqual([
+    path.join(root.path, "config", "plugins"),
+    path.join(project, ".orbit", "plugins"),
+    path.join(app, ".orbit", "plugins"),
+  ])
 })
 
 test("the .orbit directory in the home directory is the user's own, even inside a project's walk", async () => {
@@ -155,12 +172,32 @@ test("the .orbit directory in the home directory is the user's own, even inside 
   await mkdir(path.join(root.path, ".git"), { recursive: true })
   await mkdir(path.join(home, ".orbit"), { recursive: true })
 
-  expect(await localPluginDirectories(home, { config: path.join(root.path, "config"), home })).toEqual({
+  const found = await localPluginDirectories(home, { config: path.join(root.path, "config"), home })
+  expect(found).toEqual({
     global: [path.join(root.path, "config", "plugins"), path.join(home, ".orbit", "plugins")],
-    project: [path.join(root.path, ".orbit", "plugins")],
+    own: path.join(home, ".orbit"),
     root: root.path,
     start: home,
   })
+  // It is never listed again as the project's.
+  expect(await trustedPluginDirectories(found, true)).toEqual([
+    path.join(root.path, "config", "plugins"),
+    path.join(home, ".orbit", "plugins"),
+    path.join(root.path, ".orbit", "plugins"),
+  ])
+  expect(await trustedPluginDirectories(found, false)).toEqual([...found.global])
+})
+
+// The control of the one folder of the walk looked at before the grant: the user's own `.orbit` is listed only when it is
+// a folder, so a name that is not there, or that links to a share, is not read.
+test("a home directory in a project's walk with no .orbit adds none of the user's", async () => {
+  await using root = await tmpdir()
+  const home = path.join(root.path, "home")
+  await mkdir(path.join(root.path, ".git"), { recursive: true })
+  await mkdir(home, { recursive: true })
+
+  const found = await localPluginDirectories(home, { config: path.join(root.path, "config"), home })
+  expect(found.global).toEqual([path.join(root.path, "config", "plugins")])
 })
 
 // The startup walk runs before any trust answer. A folder can ship `.git`, `.hg` or a `.orbit` as a link to a share, and a
@@ -188,10 +225,12 @@ for (const name of [".git", ".hg", ".orbit"])
         config: path.join(root.path, "c"),
         home: path.join(root.path, "h"),
       })
+      // Nor is it followed by the walk of the project's folders after the grant.
+      const trusted = await trustedPluginDirectories(found, true)
       // Followed, the link takes about 40 seconds to fail.
       expect(Date.now() - started).toBeLessThan(10_000)
       expect(found.root).toBe(project)
-      expect(found.project).not.toContain(path.join(app, ".orbit", "plugins"))
+      expect(trusted).not.toContain(path.join(app, ".orbit", "plugins"))
     },
     60_000,
   )

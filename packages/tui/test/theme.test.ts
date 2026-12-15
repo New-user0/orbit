@@ -145,10 +145,10 @@ test("theme directories include global config before project directories", async
   })
 })
 
-// Class 3: of the two roots, the terminal UI's own and the folder the server decided trust for, the narrower bounds the
-// walk. A server root above the repository the start folder sits in does not widen the walk to that root's themes, and a
-// server root below it narrows the walk to start there.
-test("theme directories start at the narrower of the folder's own root and the one the server decided for", async () => {
+// Class 3 (D1 of sweep-m6-b-plugins-1): the folder the server decided trust for is where the walk starts whenever it holds
+// the start folder, above or below the terminal UI's own root. Git and the server pass over the empty `inner/.git`, so a
+// server naming `outer` widens the walk to its themes, and a server root below the walk's own narrows it to start there.
+test("theme directories start at the folder the server decided for whenever it holds the start folder", async () => {
   await using tmp = await tmpdir()
   const global = path.join(tmp.path, "global")
   const home = path.join(tmp.path, "home")
@@ -170,8 +170,10 @@ test("theme directories start at the narrower of the folder's own root and the o
     Object.keys(await discoverThemes(await themeDirectories({ config: global, home, cwd: app, project: { decided } })))
   // The control: with no answer from the server the walk starts at the repository the start folder sits in.
   expect((await found()).sort()).toEqual(["app", "inner"])
-  // A server root above that repository does not take the walk up to it.
-  expect((await found(outer)).sort()).toEqual(["app", "inner"])
+  // A server root above that repository takes the walk up to it.
+  expect((await found(outer)).sort()).toEqual(["app", "inner", "outer"])
+  // One that does not hold the start folder is not an answer for it: the walk is the terminal UI's own.
+  expect((await found(path.join(tmp.path, "elsewhere"))).sort()).toEqual(["app", "inner"])
   // A server root below it, such as the start folder itself, is where the walk starts.
   expect(await found(app)).toEqual(["app"])
 })

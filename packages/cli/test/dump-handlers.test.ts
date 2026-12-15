@@ -437,3 +437,21 @@ test.each(listings)("$command writes what a server or a package named with no co
   expect(text.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
   expect(row.lines.filter((line) => !text.includes(line))).toEqual([])
 })
+
+// A listing runs nothing, so `orb plugin list` names the plugins in a project's `.orbit` folders whether or not the folder
+// is trusted, from the project's root down to the folder it was run in.
+test("orb plugin list names the plugins in each .orbit folder of the project", async () => {
+  const project = path.join(root, "listed")
+  const app = path.join(project, "app")
+  await fs.mkdir(path.join(project, ".git"), { recursive: true })
+  await Bun.write(path.join(project, ".orbit", "plugins", "outer-plugin", "tui.ts"), "export default {}\n")
+  await Bun.write(path.join(app, ".orbit", "plugins", "inner-plugin", "tui.ts"), "export default {}\n")
+  const cwd = process.cwd()
+  process.chdir(app)
+  const output = await written(
+    pluginList({ builtin: false }).pipe(Effect.provide(plugins)) as Effect.Effect<unknown, unknown, Global.Service>,
+  ).finally(() => process.chdir(cwd))
+
+  expect(output).toContain(path.join(project, ".orbit", "plugins", "outer-plugin"))
+  expect(output).toContain(path.join(app, ".orbit", "plugins", "inner-plugin"))
+})

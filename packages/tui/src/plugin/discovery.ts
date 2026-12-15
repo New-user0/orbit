@@ -16,65 +16,73 @@ export { localSource }
 export type PluginDirectories = {
   /** The user's own: the global config directory, and `.orbit` in the home directory. */
   readonly global: readonly string[]
-  /** The project's: the `.orbit` directories from its root down to the working directory. */
-  readonly project: readonly string[]
-  /** The project's root, which a plugin of the project must stay inside once every link in it is followed. */
+  /** `.orbit` in the home directory, which is the user's own even where a project's walk passes through it. */
+  readonly own: string
+  /** The project's root by the terminal UI's own walk, used when the server names no folder that holds the start. */
   readonly root: string
   /** The folder the terminal UI started in, by its real path, as the server takes it (class 4). */
   readonly start: string
 }
 
+/**
+ * The plugin directories known before anyone has said the folder is trusted. Of the folders a project's walk passes,
+ * only the user's own `.orbit` in the home directory is looked at here; the project's wait for the grant (class 1).
+ */
 export async function localPluginDirectories(
   cwd: string,
   directories: { readonly config: string; readonly home: string },
 ): Promise<PluginDirectories> {
   const start = await realStart(cwd)
-  const projectDirectory = await localProjectDirectory(start)
-  const projectConfig = path.join(projectDirectory, ".orbit")
-  const candidates = projectConfigDirectories(projectDirectory, start)
-  const exists = await Promise.all(
-    candidates.map(async (directory) => {
-      if (directory === projectConfig) return true
-      // A folder that is a link to a share is not read.
-      return (await present(directory)) === "directory"
-    }),
-  )
+  const root = await localProjectDirectory(start)
   // Orbit files in the home directory are the user's own config even when a walk from the project passes through it,
   // which is how the server reads them too. path.relative compares case-insensitively where Windows does.
   const own = path.join(directories.home, ".orbit")
-  const found = candidates
-    .filter((_, index) => exists[index])
-    .map((directory) => ({ plugins: path.join(directory, "plugins"), own: path.relative(own, directory) === "" }))
+  const walked = projectConfigDirectories(root, start).some((directory) => path.relative(own, directory) === "")
+  // A folder that is a link to a share is not read.
+  const mine = walked && (await present(own)) === "directory"
   return {
-    global: [path.join(directories.config, "plugins"), ...found.filter((item) => item.own).map((item) => item.plugins)],
-    project: found.filter((item) => !item.own).map((item) => item.plugins),
-    root: projectDirectory,
+    global: [path.join(directories.config, "plugins"), ...(mine ? [path.join(own, "plugins")] : [])],
+    own,
+    root,
     start,
   }
 }
 
 /**
- * The plugin directories to read now. A plugin runs in this process, so the ones a project keeps wait for its folder
- * to be trusted, as the server's do; the user's own never wait. Once it is trusted they load as they are, a plugin added
- * after the grant included (D8).
+ * The plugin directories to read now: the user's own, then the project's. A plugin runs in this process, so the ones a
+ * project keeps wait for its folder to be trusted, as the server's do; the user's own never wait. Once it is trusted
+ * they load as they are, a plugin added after the grant included (D8).
  *
- * `root` is the folder the server decided the trust for. The terminal UI finds the project's root without asking the
- * server, and the server rejects some markers this walk accepts, so where `root` is the start folder or a folder above
- * it, a plugins directory in a folder above `root` is left out: nothing above the project is read (D7), and the stricter
- * of the two roots wins (class 3).
+ * The project's are worked out only here, after the grant, from `pluginRoot`: the `.orbit` folders from that root down
+ * to the start folder. The root's own is always kept, so a plugins directory made there later is seen; one further down
+ * only when it is a folder. Nothing above the root is looked at (D7).
  */
-export function trustedPluginDirectories(
-  directories: Pick<PluginDirectories, "global" | "project" | "start">,
-  trusted: boolean,
-  root?: string,
-) {
+export async function trustedPluginDirectories(directories: PluginDirectories, trusted: boolean, decided?: string) {
   if (!trusted) return [...directories.global]
-  const bound = root !== undefined && within(root, directories.start) ? root : undefined
+  const root = pluginRoot(directories, decided)
+  const config = path.join(root, ".orbit")
+  const candidates = projectConfigDirectories(root, directories.start).filter(
+    (directory) => path.relative(directories.own, directory) !== "",
+  )
+  const exists = await Promise.all(
+    // A folder that is a link to a share is not read.
+    candidates.map(async (directory) => directory === config || (await present(directory)) === "directory"),
+  )
   return [
     ...directories.global,
-    // A plugins directory sits in `.orbit` in the folder that holds it.
-    ...directories.project.filter((plugins) => bound === undefined || within(bound, path.dirname(path.dirname(plugins)))),
+    ...candidates.filter((_, index) => exists[index]).map((directory) => path.join(directory, "plugins")),
   ]
+}
+
+/**
+ * The folder a project's plugins are worked out from, which each of them must stay inside once every link in it is
+ * followed. `decided` is the folder the server decided trust for: it is the root whenever it holds the start folder,
+ * whether it lies above or below the marker the terminal UI's own walk stops at, since the server accepts some markers
+ * the walk does not and passes over others the walk stops at (class 3, one folder for ask, grant and act; D1). Otherwise,
+ * as with an older server that names no folder, the root is the walk's own.
+ */
+export function pluginRoot(directories: Pick<PluginDirectories, "root" | "start">, decided?: string) {
+  return decided !== undefined && within(decided, directories.start) ? path.resolve(decided) : directories.root
 }
 
 /**

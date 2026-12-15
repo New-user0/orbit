@@ -12,7 +12,12 @@ import { Npm } from "@orbit/util/npm"
 import { plain } from "@orbit/flow/plain"
 import { Host } from "@orbit/plugin/host"
 import { fileURLToPath } from "node:url"
-import { discoverPluginTargets, localPluginDirectories, localSource } from "@orbit/tui/plugin/discovery"
+import {
+  discoverPluginTargets,
+  localPluginDirectories,
+  localSource,
+  trustedPluginDirectories,
+} from "@orbit/tui/plugin/discovery"
 
 export default Runtime.handler(
   Commands.commands.plugin.commands.list,
@@ -25,9 +30,9 @@ export default Runtime.handler(
     const info = yield* config.get()
     // A listing runs nothing, so the plugins a project keeps are listed whether or not its folder is trusted.
     const discovered = yield* Effect.promise(() =>
-      localPluginDirectories(process.cwd(), global).then((directories) =>
-        discoverPluginTargets([...directories.global, ...directories.project]),
-      ),
+      localPluginDirectories(process.cwd(), global)
+        .then((directories) => trustedPluginDirectories(directories, true))
+        .then(discoverPluginTargets),
     )
     const npm = yield* Npm.Service
     const configured = yield* Effect.forEach([...(info.plugins ?? []), ...discovered], (entry) =>

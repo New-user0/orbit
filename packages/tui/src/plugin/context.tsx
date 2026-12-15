@@ -40,6 +40,7 @@ import {
   discoverPluginTargets,
   localSource,
   mergePluginTargets,
+  pluginRoot,
   trustedPluginDirectories,
   type PluginDirectories,
 } from "./discovery"
@@ -335,16 +336,18 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     const read = await trust.startup.refresh()
     if (read === undefined) log.warn("project plugins left out: workspace trust could not be read", { id })
     const startup = pluginTrust(read)
-    const directories = trustedPluginDirectories(props.directories, startup.trusted, startup.root)
+    // The project's plugin folders are worked out from the folder the server decided trust for, and only once it is
+    // trusted, so a grant made while the terminal UI runs reads them with no restart.
+    const directories = await trustedPluginDirectories(props.directories, startup.trusted, startup.root)
     await trace("watch", { reconciliation: id, directories }, () =>
       Promise.all(directories.map(watcher.wait)).then(() => undefined),
     )
     const discovered = await trace("discover", { reconciliation: id, directories }, () =>
       Promise.all([
-        discoverPluginTargets(directories.filter((item) => !props.directories.project.includes(item))),
+        discoverPluginTargets([...props.directories.global]),
         discoverPluginTargets(
-          directories.filter((item) => props.directories.project.includes(item)),
-          props.directories.root,
+          directories.slice(props.directories.global.length),
+          pluginRoot(props.directories, startup.root),
         ),
       ]).then((targets) => targets.flat()),
     )
