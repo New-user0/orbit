@@ -4910,10 +4910,14 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   because the library's parse and its save of a cut go down nested values on the call stack (measured on
   Windows, the smallest stack: they fail past about 13,000 levels). The cut copies the pages of the range that walk
   found, with what they inherit, and copies each object they refer to once, and fills each nested array and dictionary,
-  in one loop, so neither a long chain of references nor deep nesting costs stack. An array or dictionary that the
-  pages inherit written in place is copied once for the whole range too, and each page names that copy by reference
-  ("cuts pages 1-20 with one copy of each in-place value they inherit"; "cutting pages 1-20 that inherit 600,000
-  in-place arrays grows the peak less than 2.6 times the parse's", where a copy per page grew it 20 times). A
+  in one loop, so neither a long chain of references nor deep nesting costs stack. Every value the
+  pages inherit is copied once for the whole range too, whatever its kind: a reference names its one copy, a number
+  (a few hundred bytes of text at most) stays on each page, and any other value written in place (an array, a
+  dictionary, a string, a hex string, a name, a stream, a boolean) is written once and each page names it by reference
+  ("cuts pages 1-20 with one copy of every kind of value they inherit, under each inheritable key"; "cutting pages 1-20
+  that inherit 600,000 in-place arrays grows the peak less than 2.6 times the parse's", where a copy per page grew it 20
+  times; "cutting pages 1-20 that inherit a 20 MB in-place string adds less than 10 times the source's size to the
+  parse's peak", with the hex string, name and stream rows beside it, where a copy per page added about 100 times). A
   reference to a page of the range names its copy; every other page or page-tree node the copy meets, named by a
   reference or written in place (a page's `/Parent`, a link, an annotation's page, an action, a form's dictionary, a
   private entry), is written as null, so a cut holds the pages asked for and nothing of any other page. The child writes the count, then for a range the cut from the same parse, and exits,

@@ -208,8 +208,19 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
   Effect.tryPromise({
     try: async () => {
       // `load` imported the library already, so this import is the same module, at no cost.
-      const { PDFDocument, PDFPage, PDFName, PDFRef, PDFDict, PDFPageLeaf, PDFPageTree, PDFArray, PDFStream, PDFNull } =
-        await import("pdf-lib")
+      const {
+        PDFDocument,
+        PDFPage,
+        PDFName,
+        PDFRef,
+        PDFDict,
+        PDFPageLeaf,
+        PDFPageTree,
+        PDFArray,
+        PDFStream,
+        PDFNull,
+        PDFNumber,
+      } = await import("pdf-lib")
       // No producer or date stamp: the library's name would reach the model and the bytes would differ per run.
       const target = await PDFDocument.create({ updateMetadata: false })
       const copies = new Map<PDFRef, PDFRef>()
@@ -262,25 +273,26 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
         return ref
       })
       const inheritable = PDFPageLeaf.InheritableEntries.map((key) => PDFName.of(key))
-      // Every page below a node inherits the same in-place array or dictionary. Copy it once for the whole cut and
-      // give each page a reference to that copy, which a PDF reads as the value itself, so the copy does not grow with
-      // the pages of the range. A reference is already copied once, and a number such as /Rotate stays in place.
-      const placed = new Map<PDFDict | PDFArray, PDFRef>()
+      // Every page below a node inherits the same source value, of any type. Each is copied once for the whole cut,
+      // and every page gets what that one copy gave: a reference is copied once anyway, and a number, whose text is a
+      // few hundred bytes at most, stays in place, as /Rotate usually is. Anything else is registered once and each
+      // page names it by reference, which a PDF reads as the value itself, so no value grows with the range's pages.
+      const placed = new Map<PDFObject, PDFObject>()
+      const inherit = (value: PDFObject) => {
+        const known =
+          placed.get(value) ??
+          (value instanceof PDFRef || value instanceof PDFNumber ? copy(value) : target.context.register(copy(value)))
+        placed.set(value, known)
+        return known
+      }
       const pages = refs.map((ref, offset) => {
         const page = from + offset
         const node = loaded.pages.nodes[page].clone(target.context)
-        const values = inheritable.map((_key, index) => loaded.pages.inherited[page * inheritable.length + index])
-        values.forEach((value, index) => {
-          if (value !== undefined && !(value instanceof PDFDict || value instanceof PDFArray))
-            node.set(inheritable[index], value)
-        })
         fill(node)
-        // Set after the fill took the node's keys: the reference names the target's copy, not a source object.
-        values.forEach((value, index) => {
-          if (!(value instanceof PDFDict || value instanceof PDFArray)) return
-          const known = placed.get(value) ?? target.context.register(copy(value))
-          placed.set(value, known)
-          node.set(inheritable[index], known)
+        // Set after the fill took the node's keys, so the fill never copies them again: each names the target's copy.
+        inheritable.forEach((key, index) => {
+          const value = loaded.pages.inherited[page * inheritable.length + index]
+          if (value !== undefined) node.set(key, inherit(value))
         })
         target.context.assign(ref, node)
         return PDFPage.of(node, ref, target)

@@ -13,6 +13,7 @@ import { TestClock } from "effect/testing"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import {
   PDFArray,
+  PDFBool,
   PDFContext,
   PDFDict,
   PDFDocument,
@@ -52,9 +53,12 @@ import {
   deepWidePdf,
   encryptedPdf,
   heavyPagePdf,
+  inPlaceValues,
   inheritedWidePdf,
+  inheritingPdf,
   makePdf,
   nested,
+  noise,
   pageNodes,
   pageTreePdf,
   pageWidth,
@@ -1254,6 +1258,62 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
+  // Review round 11, class 7: whatever a page inherits, of any kind, the cut copies once for the whole range. Each kind
+  // is written in place on the root under every inheritable key, so one row covers it under all four, and pages 1-20
+  // are cut through Read. A reference names its one copy; a number, whose text is a few hundred bytes at most, stays
+  // on each page; every other kind is registered once and each page names it by reference. A large value leaves the
+  // cut under twice the source. Mutation: set a value that is neither an array nor a dictionary on each page again
+  // (round 10's head); the stream, string, hex string, name and boolean rows fail (no reference, and a cut 20 times
+  // larger).
+  it.effect("cuts pages 1-20 with one copy of every kind of value they inherit, under each inheritable key", () =>
+    Effect.gen(function* () {
+      const large = 40_000
+      const kinds = [
+        { kind: "dictionary", value: `<< /Text <${noise(large, "hex")}> >>`, type: PDFDict },
+        { kind: "array", value: `[<${noise(large, "hex")}>]`, type: PDFArray },
+        { kind: "string", value: inPlaceValues.string(large), type: PDFString },
+        { kind: "hex string", value: inPlaceValues["hex string"](large), type: PDFHexString },
+        { kind: "name", value: inPlaceValues.name(large), type: PDFName },
+        { kind: "stream", value: inPlaceValues.stream(large), type: PDFStream },
+        { kind: "boolean", value: "true", type: PDFBool },
+        { kind: "number", value: "90", type: PDFNumber },
+        { kind: "reference", value: "23 0 R", objects: [`<${noise(large, "hex")}>`], type: PDFHexString },
+      ]
+      const keys = ["Resources", "MediaBox", "CropBox", "Rotate"]
+      const results = yield* withReadTool(passThrough, (tool) =>
+        Effect.forEach(kinds, (row) =>
+          Effect.gen(function* () {
+            const source = inheritingPdf(keys.map((key) => `/${key} ${row.value}`).join(" "), row.objects)
+            const name = `inherit-${row.kind.replace(" ", "-")}.pdf`
+            yield* tool.put(name, source)
+            const part = yield* tool.read(name, "1-20")
+            if (part.status !== "completed") return { kind: row.kind, status: part.status }
+            const bytes = decode(part.output as never)
+            const pages = (yield* Effect.promise(() => PDFDocument.load(bytes, { updateMetadata: false }))).getPages()
+            const placed = keys.map((key) => {
+              const values = pages.map((page) => page.node.get(PDFName.of(key)))
+              return {
+                key,
+                distinct: new Set(values.map(String)).size,
+                reference: values.every((value) => value instanceof PDFRef),
+                type: pages.every((page) => page.node.lookup(PDFName.of(key)) instanceof row.type),
+              }
+            })
+            const sized = row.value.length > large || row.objects !== undefined
+            return { kind: row.kind, placed, small: !sized || bytes.length < source.length * 2 }
+          }),
+        ),
+      )
+      expect(results).toEqual(
+        kinds.map((row) => ({
+          kind: row.kind,
+          placed: keys.map((key) => ({ key, distinct: 1, reference: row.kind !== "number", type: true })),
+          small: true,
+        })),
+      )
+    }),
+  )
+
   // P9, row 12, and the coordinator decision of 13 Dec: every page and page-tree node must name as its /Parent the node
   // that lists it, and the root must name none. A page or a root whose chain loops, passes through a plain dictionary
   // or a node outside the tree, is missing or names a missing object is refused in the count line, before any cut,
@@ -1964,7 +2024,7 @@ describe("counting pages raises peak memory by less than 1.2 times the increase 
       bytes: number
     }
     expect(peak.bytes).toBeLessThan(ReadToolFileSystem.MAX_PDF_SOURCE_BYTES)
-    return { growth: peak.after - peak.before, outcome: peak.outcome }
+    return { growth: peak.after - peak.before, outcome: peak.outcome, bytes: peak.bytes }
   }
 
   // Populate the run's transpiler cache in a separate process. A cold first parse started 30 MiB higher
@@ -2013,6 +2073,29 @@ describe("counting pages raises peak memory by less than 1.2 times the increase 
     expect(parse.growth).toBeGreaterThan(100)
     expect(cut.growth).toBeLessThan(parse.growth * 2.6)
   }, CORE_STALL_LIMIT)
+
+  // Review round 11: pages 1-20 inherit a /CropBox of 20,000,000 random characters written in place on the root. The
+  // cut holds it once, so it adds a few times the source's size to the parse's peak; a copy per page adds at least 20
+  // times. Parse/cut in MiB on Windows, Bun 1.4.5 (source 19 MiB): string 628/729, hex string 609/712, name 638/759,
+  // stream 1/89. A copy per page gave string 2,556 (17 s), hex string 2,169, name 2,203 and stream 2,322. The stream's
+  // bytes are a view of the source, so its parse grows little and the bound is in the source's size: 10 times it is
+  // under 2.6 times the parse's growth for the other kinds, the bound the rows above pin.
+  test.each(Object.keys(inPlaceValues))(
+    "cutting pages 1-20 that inherit a 20 MB in-place %s adds less than 10 times the source's size to the parse's peak",
+    async (kind) => {
+      const parse = await run("parse", `inherited ${kind}`, 20_000_000)
+      const cut = await run("cut", `inherited ${kind}`, 20_000_000)
+      expect({ parse: parse.outcome, cut: cut.outcome }).toEqual({ parse: "parsed", cut: "cut" })
+      const source = cut.bytes / 2 ** 20
+      expect({
+        kind,
+        parse: parse.growth,
+        cut: cut.growth,
+        under: cut.growth - parse.growth < source * 10,
+      }).toMatchObject({ under: true })
+    },
+    CORE_STALL_LIMIT,
+  )
 })
 
 // Coordinator addendum (15 Dec, after review round 9), class 7: a page reads the keys it inherits from values carried

@@ -7745,7 +7745,9 @@ A file that holds an array or a dictionary nested in place more than
 1,000 levels deep, in any object, whether a page names it or not, is refused the same way, whole and for every range.
 Before, some of these were counted and the range then failed: a page whose parent chain climbed through 100,000 nodes
 outside the tree, and a page that held arrays nested 12,000 deep, were counted and could not be cut. A page that the
-cut copies keeps what it inherits from the nodes above it, and a link from it to another page of the range leads to
+cut copies keeps what it inherits from the nodes above it. A number it inherits, such as `/Rotate`, is written on each
+page; any other inherited value is written once in the cut and each page refers to it, so a value that a page-tree
+node holds once is not repeated for each page of the range. A link from it to another page of the range leads to
 that page in the cut. A link, annotation, action or other entry that names a page outside the range, or a page-tree
 node, now names nothing (null) in the cut, so a cut holds only the pages asked for; before, such an entry could bring
 the whole document into a one-page cut. A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.

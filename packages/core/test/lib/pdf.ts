@@ -112,16 +112,46 @@ export const deepWidePdf = (levels: number, leaves: number) =>
   ])
 
 /**
+ * 20 pages that inherit from the root what `entries` writes there in place (for example `/CropBox (...)`). `objects`
+ * follow the pages, numbered from 23.
+ */
+export const inheritingPdf = (entries: string, objects: string[] = []) =>
+  rawPdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${Array.from({ length: 20 }, (_, index) => `${index + 3} 0 R`).join(" ")}] /Count 20 ` +
+      `${entries} >>`,
+    ...Array.from({ length: 20 }, () => "<< /Type /Page /Parent 2 0 R >>"),
+    ...objects,
+  ])
+
+/**
  * 20 pages that inherit every inheritable key from the root, written there in place: a /MediaBox and a /CropBox
  * 120 wide, /Rotate 90, and /Resources whose /Wide holds `arrays` one-element arrays.
  */
 export const inheritedWidePdf = (arrays: number) =>
-  rawPdf([
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    `<< /Type /Pages /Kids [${Array.from({ length: 20 }, (_, index) => `${index + 3} 0 R`).join(" ")}] /Count 20 ` +
-      `/MediaBox [0 0 120 100] /CropBox [0 0 120 100] /Rotate 90 /Resources << /Wide [${"[0]".repeat(arrays)}] >> >>`,
-    ...Array.from({ length: 20 }, () => "<< /Type /Page /Parent 2 0 R >>"),
-  ])
+  inheritingPdf(
+    `/MediaBox [0 0 120 100] /CropBox [0 0 120 100] /Rotate 90 /Resources << /Wide [${"[0]".repeat(arrays)}] >>`,
+  )
+
+/**
+ * `length` characters of random text in `encoding`'s alphabet, which neither the cut's object streams nor any other
+ * compression can shorten: the random block repeats only farther apart than Flate's 32 KiB window.
+ */
+export const noise = (length: number, encoding: "hex" | "base64url") => {
+  const block = Buffer.from(crypto.getRandomValues(new Uint8Array(48 * 1024))).toString(encoding)
+  return block.repeat(Math.ceil(length / block.length)).slice(0, length)
+}
+
+/**
+ * A value of `length` random characters written in place, for each kind a PDF can hold that is not a number, a
+ * reference, an array or a dictionary, a stream included.
+ */
+export const inPlaceValues = {
+  string: (length: number) => `(${noise(length, "base64url")})`,
+  "hex string": (length: number) => `<${noise(length, "hex")}>`,
+  name: (length: number) => `/${noise(length, "base64url")}`,
+  stream: (length: number) => `<< /Length ${length} >>\nstream\n${noise(length, "base64url")}\nendstream`,
+}
 
 /**
  * A value written in place, `depth` levels of arrays or dictionaries deep: all arrays, all dictionaries, or both in
