@@ -5281,9 +5281,11 @@ Location, the folder's trust, the mode, then the directories" answers as follows
 - "taken ID, bad directories" answers 400 `InvalidRequestError`, and returns no session.
 - "taken ID alone" answers 200 with the session that holds the ID.
 
-Over HTTP the change is the three refused taken-ID cells: `POST /api/session` used to answer them 200 with the session
-that holds the ID. The route already answered 403 `UntrustedFolderError` for an untrusted folder before core was asked,
-with a taken ID or without one, so that answer is not new.
+For a folder trusted throughout the call, the change over HTTP is the three refused taken-ID cells: `POST /api/session`
+used to answer them 200 with the session that holds the ID. The route already answered 403 `UntrustedFolderError` for an
+untrusted folder before core was asked, with a taken ID or without one, so that answer is not new. When the folder's
+trust ends between the route's own check and core's, every session route, `POST /api/session` included, now answers 403
+too, where it used to run; the route table at the end of this section pins that window.
 
 For code that calls core `Session.create` itself (an SDK host, a plugin, an in-core tool), the folder's trust is now
 decided before a taken ID is adopted. In `core/test/session-runner.test.ts` "core create decides the folder's trust,
@@ -5327,8 +5329,9 @@ revoked" (the control). Its doors and what each moment observes:
 - "command subagent create", a command that starts a subagent. Before: `Session.command` fails with
   `WorkspaceTrust.UntrustedError` before its shell span question, and no child is made. Inside: it fails with
   `WorkspaceTrust.UntrustedError` after that one question, and no child is made. Admitted: the command completes and
-  makes one child, which holds its prompt, and the refusal reaches the session as the child's notice, which waits in the
-  session's inbox; no model is asked. Never revoked: the child is made and asked once.
+  makes one child, which holds its prompt in its inbox, and the refusal reaches the session as the child's notice, which
+  waits in the session's inbox; no model is asked. Never revoked: the child is made and asked once, and its inbox is
+  empty.
 
 A command and a continued child switch with their prompt through `Session.prompt`'s `switchTo` (`agent`, `model`), so a
 refused prompt switches nothing; `core/test/session-trust-matrix.test.ts` "sweep-m6-b-trust-2 a switch that moves with a

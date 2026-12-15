@@ -57,7 +57,9 @@ import { testEffect } from "./lib/effect"
 // before the prompt's own trust read in `Session.prompt`, and the continue and command-prompt rows inside record the
 // switched agent; drop the continued child's `switchTo`, or a command's, and their admitted and control rows keep the
 // old agent; answer a tool's refusal with the call site's own message, and the Workflow rows before and inside lose the
-// folder; drop `Session.command`'s own gate, and both command rows before expand the template and ask for its shell span.
+// folder; drop `Session.command`'s own gate, and both command rows before expand the template and ask for its shell span;
+// cancel a session's waiting inbox when `Session.resume` refuses it, and the admitted subagent command's child holds
+// nothing (`held`), as the admitted Agent and Workflow rows' children do (`waiting`).
 
 const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Unexpected request", "matrix-unexpected") })
 const it = testEffect(
@@ -156,6 +158,8 @@ type Observed = {
   readonly asked: number
   /** Items waiting in the inbox of the session the call handed work to. */
   readonly waiting: number
+  /** Items waiting in the inbox of the child a command made: its prompt, until a drain consumes it. */
+  readonly held?: number
 }
 
 describe("sweep-m6-b-trust-2 the refusal of a folder whose trust ended, at every door and moment", () => {
@@ -322,7 +326,7 @@ const run = Effect.fnUntraced(function* (entry: Entry, moment: Moment) {
   const observed: Observed = {
     refusal: moment === "never revoked" ? undefined : (typed?.message ?? failed ?? noticed),
     ...(typed === undefined ? {} : { typed: typed._tag }),
-    ...(command ? { spans: spans.asked } : {}),
+    ...(command ? { spans: spans.asked, held: child === undefined ? 0 : (yield* sessions.inbox(child)).length } : {}),
     children: children.length - (continued.id === undefined ? 0 : 1),
     agent: changed?.agent,
     model: changed?.model?.id,
@@ -400,8 +404,8 @@ function expected(entry: Entry, moment: Moment, directory: string): Observed {
     // Refused before its template is expanded, a command asks no question for its shell span; once past its gate, it asks
     // one.
     "command inner prompt": {
-      before: { ...nothing, typed, ...kept, spans: 0 },
-      inside: { ...nothing, typed, ...kept, spans: 1 },
+      before: { ...nothing, typed, ...kept, spans: 0, held: 0 },
+      inside: { ...nothing, typed, ...kept, spans: 1, held: 0 },
       // Admitted under a trusted read: the command ran, the session is switched and the prompt waits.
       admitted: {
         refusal: undefined,
@@ -411,6 +415,7 @@ function expected(entry: Entry, moment: Moment, directory: string): Observed {
         asked: 0,
         waiting: 1,
         spans: 1,
+        held: 0,
       },
       "never revoked": {
         refusal: undefined,
@@ -420,14 +425,17 @@ function expected(entry: Entry, moment: Moment, directory: string): Observed {
         asked: 1,
         waiting: 0,
         spans: 1,
+        held: 0,
       },
     },
     "command subagent create": {
-      before: { ...nothing, typed, ...kept, spans: 0 },
-      inside: { ...nothing, typed, ...kept, spans: 1 },
-      // The command ran and made the child; the job's resume is refused and the notice waits in the parent's inbox.
-      admitted: { refusal, children: 1, ...kept, asked: 0, waiting: 1, spans: 1 },
-      "never revoked": { refusal: undefined, children: 1, ...kept, asked: 1, waiting: 0, spans: 1 },
+      before: { ...nothing, typed, ...kept, spans: 0, held: 0 },
+      inside: { ...nothing, typed, ...kept, spans: 1, held: 0 },
+      // The command ran and made the child, which holds its prompt; the job's resume is refused and the notice waits in
+      // the parent's inbox.
+      admitted: { refusal, children: 1, ...kept, asked: 0, waiting: 1, spans: 1, held: 1 },
+      // The child's drain consumed its prompt.
+      "never revoked": { refusal: undefined, children: 1, ...kept, asked: 1, waiting: 0, spans: 1, held: 0 },
     },
   }
   return cells[entry][moment]
