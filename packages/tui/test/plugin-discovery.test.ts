@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdir, symlink } from "node:fs/promises"
 import path from "node:path"
 import { localPluginDirectories, mergePluginTargets, trustedPluginDirectories } from "../src/plugin/discovery"
-import { themeDirectories } from "../src/util/config-directories"
+import { themeDirectories, within } from "../src/util/config-directories"
 import { initRepo } from "../../core/test/fixture/git"
 import { tmpdir } from "./fixture/fixture"
 
@@ -137,6 +137,37 @@ test("a .git folder the server passes over does not hide the project's outer .or
   }
   // And nothing of the project's before the grant.
   expect(await trustedPluginDirectories(found, false, clone)).toEqual([global])
+})
+
+// Class 1, row 3's stat cell: the walk before the grant asks what the project's `.git` and `.hg` markers are, and nothing
+// of its `.orbit` folders, which wait for the grant (§2a step 2). Every question the walks ask of a folder goes through
+// `present`, so a spy on it is the stat trace; the grant is the control that the trace sees the project's `.orbit`.
+test("no project .orbit folder is stat-ed before the grant", async () => {
+  await using root = await tmpdir()
+  const clone = path.join(root.path, "clone")
+  const sub = path.join(clone, "sub")
+  await mkdir(clone, { recursive: true })
+  await initRepo(clone)
+  await mkdir(path.join(sub, ".git"), { recursive: true })
+  await Promise.all([clone, sub].map((folder) => mkdir(path.join(folder, ".orbit", "plugins"), { recursive: true })))
+  const project = [clone, sub].map((folder) => path.join(folder, ".orbit"))
+  const stated = (calls: unknown[][]) =>
+    calls.map((call) => String(call[0])).filter((file) => project.some((directory) => within(directory, file)))
+  // The module itself is spied on, so the walks in discovery.ts are seen through their own import of `present`.
+  const directories = await import("../src/util/config-directories")
+  using present = spyOn(directories, "present")
+
+  const found = await localPluginDirectories(sub, {
+    config: path.join(root.path, "c"),
+    home: path.join(root.path, "h"),
+  })
+  expect(await trustedPluginDirectories(found, false, clone)).toEqual([path.join(root.path, "c", "plugins")])
+  // The control that the walk ran: it asked about the markers in the start folder.
+  expect(present.mock.calls.map((call) => String(call[0]))).toContain(path.join(sub, ".git"))
+  expect(stated(present.mock.calls)).toEqual([])
+
+  await trustedPluginDirectories(found, true, clone)
+  expect(stated(present.mock.calls)).toEqual([path.join(sub, ".orbit")])
 })
 
 test("plugin directories are the user's global config directory and the project's own .orbit directories", async () => {

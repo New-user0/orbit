@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { mkdir, rm, symlink } from "node:fs/promises"
 import path from "node:path"
 import { initRepo } from "../../core/test/fixture/git"
@@ -623,11 +623,20 @@ describe("a plugin in the outer .orbit of the trusted project loads, and none lo
       })
     }, TUI_STALL_LIMIT)
 
-  // Rows 3 and 4: untrusted at the start, nothing of the project is watched, discovered or imported; the grant then
-  // loads the outer folder's plugin with no restart. The watch after the grant is the control that the trace is seen.
+  // Rows 3 and 4: untrusted at the start, nothing of the project is stat-ed, watched, discovered or imported; the grant
+  // then loads the outer folder's plugin with no restart. The watch and the stat after the grant are the controls that
+  // the traces are seen. Every question the walks ask of a folder goes through `present`, so a spy on the module is the
+  // stat trace, and the app's walks see it through their own import.
   test("rows 3 and 4: nothing of the project is read before the grant, which loads the outer plugin", async () => {
     await using folders = await layout(true)
     await using state = await tmpdir()
+    const directories = await import("../src/util/config-directories")
+    using present = spyOn(directories, "present")
+    const project = [folders.clone, folders.sub].map((folder) => path.join(folder, ".orbit"))
+    const stated = () =>
+      present.mock.calls
+        .map((call) => String(call[0]))
+        .filter((file) => project.some((folder) => within(folder, file)))
     const read: string[] = []
     // The reconciles that watched a folder of the project, and those that have completed.
     const reconciles = { project: new Set<unknown>(), completed: new Set<unknown>() }
@@ -657,6 +666,9 @@ describe("a plugin in the outer .orbit of the trusted project loads, and none lo
       expect(await folders.marks()).toEqual(["good"])
       expect(read.length).toBeGreaterThan(0)
       expect(read.filter((directory) => within(folders.clone, directory))).toEqual([])
+      // The walk ran (it asked about the start folder's markers) and asked nothing of the project's `.orbit` folders.
+      expect(present.mock.calls.map((call) => String(call[0]))).toContain(path.join(folders.sub, ".git"))
+      expect(stated()).toEqual([])
 
       trusted = true
       setup.events.emit({
@@ -670,6 +682,7 @@ describe("a plugin in the outer .orbit of the trusted project loads, and none lo
       expect(await folders.marks()).toContain("outer")
       expect(await folders.marks()).toContain("inner")
       expect(read).toContain(path.join(folders.clone, ".orbit", "plugins"))
+      expect(stated()).toContain(path.join(folders.sub, ".orbit"))
     })
   }, TUI_STALL_LIMIT)
 })
@@ -683,7 +696,9 @@ describe("a plugin in the outer .orbit of the trusted project loads, and none lo
 // link cannot be made here returns early; Linux CI and Windows with Developer Mode run them all.
 describe("links in a project plugin, before and after the grant", () => {
   type Paths = { project: string; plugin: string; outside: string; marks: string }
-  const rows: { name: string; make: (at: Paths) => Promise<boolean>; trusted: string[] }[] = [
+  // `unseen`: the outside folder is never watched or named in a log line, trusted or not (row 10). A helper row is not, as
+  // a trusted plugin's helper outside the project is watched where it is (D2, plugin-source.test.ts).
+  const rows: { name: string; make: (at: Paths) => Promise<boolean>; trusted: string[]; unseen?: true }[] = [
     {
       name: "a plugin folder linked out of the project",
       make: async (at) => {
@@ -691,6 +706,7 @@ describe("links in a project plugin, before and after the grant", () => {
         return link(path.join(at.outside, "plug"), at.plugin, "dir")
       },
       trusted: ["good"],
+      unseen: true,
     },
     {
       name: "a plugin folder junction out of the project",
@@ -699,11 +715,13 @@ describe("links in a project plugin, before and after the grant", () => {
         return link(path.join(at.outside, "plug"), at.plugin, "junction")
       },
       trusted: ["good"],
+      unseen: true,
     },
     {
       name: "a plugin folder linked to a folder that is not there",
       make: (at) => link(path.join(at.outside, "missing"), at.plugin, "dir"),
       trusted: ["good"],
+      unseen: true,
     },
     {
       name: "a plugin folder linked to a folder that stays in the project",
@@ -838,10 +856,12 @@ describe("links in a project plugin, before and after the grant", () => {
           await setup.flush()
           await Bun.sleep(500)
           expect([...new Set(await read())].filter((mark) => mark !== "unloaded").toSorted()).toEqual(expected)
-          if (trusted) return
-          expect(watched.filter((directory) => within(project, directory))).toEqual([])
+          if (trusted && !row.unseen) return
+          expect(watched.filter((directory) => within(at.outside, directory))).toEqual([])
           const spelled = JSON.stringify(at.outside).slice(1, -1)
           expect(logged.filter((line) => line.includes(spelled))).toEqual([])
+          if (trusted) return
+          expect(watched.filter((directory) => within(project, directory))).toEqual([])
         })
       }, TUI_STALL_LIMIT)
     }
