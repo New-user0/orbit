@@ -52,6 +52,7 @@ import {
   deepWidePdf,
   encryptedPdf,
   heavyPagePdf,
+  inheritedWidePdf,
   makePdf,
   nested,
   pageNodes,
@@ -1216,6 +1217,43 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
+  // Review round 10, class 7: pages 1-20, the most one read asks for, inherit every inheritable key the root writes in
+  // place. Each array or dictionary is copied once for the cut and every page names that copy by reference, which a
+  // PDF reads as the value; /Rotate, a number, stays on each page. Mutation: set the source value on each page again,
+  // so that each page gets a copy of its own (20 distinct values, none a reference, and a cut 20 times larger).
+  it.effect("cuts pages 1-20 with one copy of each in-place value they inherit", () =>
+    Effect.gen(function* () {
+      const source = inheritedWidePdf(20_000)
+      yield* withReadTool(passThrough, (tool) =>
+        Effect.gen(function* () {
+          yield* tool.put("inherit.pdf", source)
+          const part = yield* tool.read("inherit.pdf", "1-20")
+          expect(part).toMatchObject({ status: "completed", output: { pages: { first: 1, last: 20, total: 20 } } })
+          if (part.status !== "completed") return
+          const bytes = decode(part.output as never)
+          const pages = (yield* Effect.promise(() => PDFDocument.load(bytes, { updateMetadata: false }))).getPages()
+          const shared = (key: string) => {
+            const values = [...new Set(pages.map((page) => page.node.get(PDFName.of(key))))]
+            return { key, distinct: values.length, reference: values[0] instanceof PDFRef }
+          }
+          expect(["Resources", "MediaBox", "CropBox"].map(shared)).toEqual(
+            ["Resources", "MediaBox", "CropBox"].map((key) => ({ key, distinct: 1, reference: true })),
+          )
+          expect(
+            pages.map((page) => ({
+              width: page.getWidth(),
+              crop: page.getCropBox().width,
+              rotate: page.getRotation().angle,
+              direct: page.node.get(PDFName.of("Rotate")) instanceof PDFNumber,
+              wide: page.node.Resources()?.lookup(PDFName.of("Wide"), PDFArray).size(),
+            })),
+          ).toEqual(Array.from({ length: 20 }, () => ({ width: 120, crop: 120, rotate: 90, direct: true, wide: 20_000 })))
+          expect(bytes.length).toBeLessThan(source.length * 2)
+        }),
+      )
+    }),
+  )
+
   // P9, row 12, and the coordinator decision of 13 Dec: every page and page-tree node must name as its /Parent the node
   // that lists it, and the root must name none. A page or a root whose chain loops, passes through a plain dictionary
   // or a node outside the tree, is missing or names a missing object is refused in the count line, before any cut,
@@ -1897,7 +1935,8 @@ describe("a hostile PDF costs the reading process no memory", () => {
 // cut once". Taking the farthest inherited value failed generated tree 88 (width 101 instead of 103).
 // Earlier mutations pushed all kids (numbers 722/1330, repeats 191/409), looked up even numbers (726/1584)
 // or copied all array children (array 223/384).
-// A cut also builds and saves the copy. At 1,500,000 arrays, parse/cut was 230/460, 230/453, 229/458.
+// A cut also builds and saves the copy. At 1,500,000 arrays, parse/cut was 230/460, 230/453, 229/458 (one page;
+// the cut asks for pages 1-20 since round 10, which this file's one page answers the same: 227/457).
 // Restoring a fill closure per container gave 230/708, above the 2.6 bound.
 // Both processes run with the engine's concurrent collector off, so that a collection runs when the allocations call
 // for it and not when its threads are scheduled: with it on, the peak depended on how its threads ran. With one marker
@@ -1955,6 +1994,16 @@ describe("counting pages raises peak memory by less than 1.2 times the increase 
   test("cutting 1,500,000 one-element arrays grows the peak less than 2.6 times the parse's", async () => {
     const parse = await run("parse", "arrays", 1_500_000)
     const cut = await run("cut", "arrays", 1_500_000)
+    expect({ parse: parse.outcome, cut: cut.outcome }).toEqual({ parse: "parsed", cut: "cut" })
+    expect(parse.growth).toBeGreaterThan(100)
+    expect(cut.growth).toBeLessThan(parse.growth * 2.6)
+  }, CORE_STALL_LIMIT)
+
+  // Review round 10: the cut of pages 1-20 that inherit the root's in-place /Resources copies it once, not once per
+  // page. Parse/cut on Windows, Bun 1.4.5: 195/392, 195/393 MiB. Copying it per page gave 4,041 MiB.
+  test("cutting pages 1-20 that inherit 600,000 in-place arrays grows the peak less than 2.6 times the parse's", async () => {
+    const parse = await run("parse", "inherit", 600_000)
+    const cut = await run("cut", "inherit", 600_000)
     expect({ parse: parse.outcome, cut: cut.outcome }).toEqual({ parse: "parsed", cut: "cut" })
     expect(parse.growth).toBeGreaterThan(100)
     expect(cut.growth).toBeLessThan(parse.growth * 2.6)

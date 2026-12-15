@@ -112,6 +112,18 @@ export const deepWidePdf = (levels: number, leaves: number) =>
   ])
 
 /**
+ * 20 pages that inherit every inheritable key from the root, written there in place: a /MediaBox and a /CropBox
+ * 120 wide, /Rotate 90, and /Resources whose /Wide holds `arrays` one-element arrays.
+ */
+export const inheritedWidePdf = (arrays: number) =>
+  rawPdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${Array.from({ length: 20 }, (_, index) => `${index + 3} 0 R`).join(" ")}] /Count 20 ` +
+      `/MediaBox [0 0 120 100] /CropBox [0 0 120 100] /Rotate 90 /Resources << /Wide [${"[0]".repeat(arrays)}] >> >>`,
+    ...Array.from({ length: 20 }, () => "<< /Type /Page /Parent 2 0 R >>"),
+  ])
+
+/**
  * A value written in place, `depth` levels of arrays or dictionaries deep: all arrays, all dictionaries, or both in
  * turn with an array outermost.
  */

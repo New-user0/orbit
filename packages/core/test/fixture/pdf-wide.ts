@@ -3,13 +3,15 @@ import { Effect, Stream } from "effect"
 import { PDFDocument } from "pdf-lib"
 import { PdfChild } from "@orbit/core/tool/pdf-child"
 import { ProgramLookup } from "@orbit/util/program-lookup"
-import { deepWidePdf, rawPdf } from "../lib/pdf"
+import { deepWidePdf, inheritedWidePdf, rawPdf } from "../lib/pdf"
 
-// Measure one parse, load (parse and count) or cut (load and extract page one) per process. The next arguments
-// select the shape and count. /Wide holds numbers ("array") or one-element arrays ("arrays"). The root's /Kids
-// repeats one page ("repeats") or lists it followed by numbers ("numbers"), empty /Pages nodes ("nodes") or
-// in-place /Page leaves ("pages"). The "deep" file is a chain of 999 /Pages nodes whose last lists that many in-place
-// leaves. Report source bytes, peak RSS in MiB before and after, the outcome, and the wall and CPU time of the run in ms.
+// Measure one parse, load (parse and count) or cut (load and extract pages 1-20, the most one read asks for) per
+// process. The next arguments select the shape and count. /Wide holds numbers ("array") or one-element arrays
+// ("arrays"). The root's /Kids repeats one page ("repeats") or lists it followed by numbers ("numbers"), empty /Pages
+// nodes ("nodes") or in-place /Page leaves ("pages"). The "deep" file is a chain of 999 /Pages nodes whose last lists
+// that many in-place leaves. In the "inherit" file 20 pages inherit the root's in-place keys, and the /Wide of its
+// /Resources holds one-element arrays. Report source bytes, peak RSS in MiB before and after, the outcome, and the
+// wall and CPU time of the run in ms.
 ProgramLookup.install()
 
 const [mode, shape, countText] = process.argv.slice(2)
@@ -32,6 +34,7 @@ const shapes: Record<string, () => Uint8Array> = {
   numbers: () => flat(`3 0 R ${"0 ".repeat(count)}`),
   repeats: () => flat("3 0 R ".repeat(count)),
   deep: () => deepWidePdf(999, count),
+  inherit: () => inheritedWidePdf(count),
 }
 const bytes = shapes[shape]?.()
 if (bytes === undefined) throw new Error(`unknown shape ${shape}`)
@@ -64,7 +67,7 @@ async function run() {
       ),
     )
   if (mode === "cut") {
-    const lines = await Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 1 }, PdfChild.load)))
+    const lines = await Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 20 }, PdfChild.load)))
     return lines[1] && "cut" in lines[1] ? "cut" : "refused"
   }
   // The control parses only: the library's own page walk would visit the page once per listing.

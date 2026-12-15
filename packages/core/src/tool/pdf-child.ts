@@ -262,14 +262,26 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
         return ref
       })
       const inheritable = PDFPageLeaf.InheritableEntries.map((key) => PDFName.of(key))
+      // Every page below a node inherits the same in-place array or dictionary. Copy it once for the whole cut and
+      // give each page a reference to that copy, which a PDF reads as the value itself, so the copy does not grow with
+      // the pages of the range. A reference is already copied once, and a number such as /Rotate stays in place.
+      const placed = new Map<PDFDict | PDFArray, PDFRef>()
       const pages = refs.map((ref, offset) => {
         const page = from + offset
         const node = loaded.pages.nodes[page].clone(target.context)
-        for (let index = 0; index < inheritable.length; index++) {
-          const value = loaded.pages.inherited[page * inheritable.length + index]
-          if (value !== undefined) node.set(inheritable[index], value)
-        }
+        const values = inheritable.map((_key, index) => loaded.pages.inherited[page * inheritable.length + index])
+        values.forEach((value, index) => {
+          if (value !== undefined && !(value instanceof PDFDict || value instanceof PDFArray))
+            node.set(inheritable[index], value)
+        })
         fill(node)
+        // Set after the fill took the node's keys: the reference names the target's copy, not a source object.
+        values.forEach((value, index) => {
+          if (!(value instanceof PDFDict || value instanceof PDFArray)) return
+          const known = placed.get(value) ?? target.context.register(copy(value))
+          placed.set(value, known)
+          node.set(inheritable[index], known)
+        })
         target.context.assign(ref, node)
         return PDFPage.of(node, ref, target)
       })
