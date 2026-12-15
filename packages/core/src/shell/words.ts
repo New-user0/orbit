@@ -283,10 +283,10 @@ export function powershell(text: string): Word[] {
     }
     raw += char
     const single = quote !== undefined && CLOSING[quote]!.startsWith("'")
-    // PowerShell 6 and later read `` `u{hex} `` inside double quotes as that character; Windows PowerShell 5.1 reads a
-    // `u` there, and the stricter reading is the one a deny can meet (the coordinator's decision of 13 Dec after review
-    // round 9 of permissions-3a-p2; class 4).
-    const unicode = char === "`" && quote !== undefined && !single ? /^u\{([0-9A-Fa-f]{1,6})\}/.exec(text.slice(at + 1)) : null
+    // PowerShell 6 and later read `` `u{hex} `` outside single quotes, in double quotes and in a bare word alike, as that
+    // character; Windows PowerShell 5.1 reads a `u` there, and the stricter reading is the one a deny can meet (the
+    // coordinator's decision of 13 Dec after review round 9 of permissions-3a-p2; class 4).
+    const unicode = char === "`" && !single ? /^u\{([0-9A-Fa-f]{1,6})\}/.exec(text.slice(at + 1)) : null
     if (unicode !== null && Number.parseInt(unicode[1]!, 16) <= 0x10ffff) {
       raw += unicode[0]
       value += String.fromCodePoint(Number.parseInt(unicode[1]!, 16))

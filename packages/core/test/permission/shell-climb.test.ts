@@ -627,6 +627,9 @@ const ROUND9_BASH: ReadonlyArray<string> = [
 const ROUND9_POWERSHELL: ReadonlyArray<string> = [
   'foreach ($i in 1,2) { Get-Content "s.t`u{78}t"; Set-Location plain }',
   'foreach ($i in 1,2) { Get-Content "s.t`u{78}t"; Set-Location deep }',
+  // Test gate on b429c5d4: pwsh reads a bare word's `` `u{} `` as it reads a double-quoted one (mutation: the `unicode`
+  // step kept to quotes, this row runs).
+  "foreach ($i in 1,2) { Get-Content s.t`u{78}t; Set-Location deep }",
 ]
 
 describe("permissions-3a-p2: tilde prefixes, brace lists and PowerShell's `u{} as the shell reads them (round 9)", () => {

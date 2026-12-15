@@ -154,11 +154,22 @@ describe("ShellWords: a word as its shell reads it", () => {
     ["'s.t`u{78}t'", "s.t`u{78}t", true, false],
     // A code point past the last one is no escape: the backtick escapes the `u` alone.
     ['"`u{110000}"', "u{110000}", true, false],
+    // Test gate on b429c5d4: the last code point, in six digits, is one (mutations: the bound made `<`, or the digits
+    // made `{1,5}`: the row reads `u{10FFFF}`), and pwsh 7.4 reads a bare word's `` `u{} `` as it reads a double-quoted
+    // one (`Write-Output a`u{78}b` prints `axb`; mutation: the `unicode` step kept to quotes, the row reads `s.tu{78}t`).
+    ['"`u{10FFFF}"', "\u{10FFFF}", true, false],
+    ["s.t`u{78}t", "s.txt", true, false],
   ]
   for (const [raw, value, literal, glob] of POWERSHELL)
     test(`PowerShell ${raw}`, () => {
       const words = ShellWords.powershell(raw)
-      expect([words.length, words[0]!.value, words[0]!.literal, words[0]!.glob]).toEqual([1, value, literal, glob])
+      expect([words.length, words[0]!.raw, words[0]!.value, words[0]!.literal, words[0]!.glob]).toEqual([
+        1,
+        raw,
+        value,
+        literal,
+        glob,
+      ])
     })
 
   // The decision of 13 Dec after review round 8: a parenthesised or array expression of one quoted string is that string,
