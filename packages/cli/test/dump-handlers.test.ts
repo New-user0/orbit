@@ -132,12 +132,21 @@ const answers = new Map<string, unknown>([
     },
   ],
 ])
+const decided = new Map<string, string>()
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   fetch(request) {
     const url = new URL(request.url)
     if (url.pathname === "/api/info") return Response.json({ version: ORBIT_VERSION, pid: process.pid })
+    // The folder the server decided trust for, for a folder a test names; for any other it answers as a server older than
+    // workspace trust, which has no such route.
+    if (url.pathname === "/api/location/trust") {
+      const asked = url.searchParams.get("location[directory]") ?? ""
+      const directory = decided.get(asked)
+      if (directory === undefined) return new Response("not found", { status: 404 })
+      return Response.json({ directory, trusted: false, persistent: false, withheld: [] })
+    }
     // The update of the plain plugin fails with the hostile text as its message; the other one is updated.
     if (url.pathname === "/api/plugin/update")
       return request.json().then((body: { targets: string[] }) =>
@@ -454,4 +463,44 @@ test("orb plugin list names the plugins in each .orbit folder of the project", a
 
   expect(output).toContain(path.join(project, ".orbit", "plugins", "outer-plugin"))
   expect(output).toContain(path.join(app, ".orbit", "plugins", "inner-plugin"))
+})
+
+// Layout L: `clone` holds the repository and `clone/sub/.git` is an empty folder, which git and the server pass over
+// and the terminal UI's own walk stops at. The terminal UI loads the plugins of `clone/.orbit` once the server names
+// `clone`, so the listing names them too, from the same folder, whether or not it is trusted (class 3). A plugin folder
+// that leads out of that folder is not loaded, so it is not listed (class 4). A server with no trust route leaves both to
+// the walk, which starts at `sub`.
+test.each([
+  { name: "a server that names the clone", answers: true, listed: ["outer", "inner"] },
+  { name: "a server with no trust route", answers: false, listed: ["inner"] },
+])("orb plugin list names the plugins of the folder that $name decides", async (row) => {
+  const layout = path.join(root, `layout-l-${row.answers ? "named" : "old"}`)
+  const clone = path.join(layout, "clone")
+  const sub = path.join(clone, "sub")
+  const outside = path.join(layout, "outside")
+  await fs.mkdir(path.join(clone, ".git"), { recursive: true })
+  await Bun.write(path.join(clone, ".git", "HEAD"), "ref: refs/heads/main\n")
+  await fs.mkdir(path.join(sub, ".git"), { recursive: true })
+  await Bun.write(path.join(clone, ".orbit", "plugins", "outer", "tui.ts"), "export default {}\n")
+  await Bun.write(path.join(sub, ".orbit", "plugins", "inner", "tui.ts"), "export default {}\n")
+  await Bun.write(path.join(outside, "tui.ts"), "export default {}\n")
+  // A junction needs no privilege on Windows; elsewhere the type is ignored.
+  await fs.symlink(outside, path.join(clone, ".orbit", "plugins", "away"), "junction")
+  if (row.answers) decided.set(sub, clone)
+  const cwd = process.cwd()
+  process.chdir(sub)
+  const output = await written(
+    pluginList({ builtin: false }).pipe(Effect.provide(plugins)) as Effect.Effect<unknown, unknown, Global.Service>,
+  ).finally(() => process.chdir(cwd))
+  const plugin = {
+    outer: path.join(clone, ".orbit", "plugins", "outer"),
+    inner: path.join(sub, ".orbit", "plugins", "inner"),
+  }
+
+  expect(
+    Object.entries(plugin)
+      .filter((entry) => output.includes(entry[1]))
+      .map((entry) => entry[0]),
+  ).toEqual([...row.listed])
+  expect(output).not.toContain(path.join(clone, ".orbit", "plugins", "away"))
 })

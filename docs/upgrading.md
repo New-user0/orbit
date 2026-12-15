@@ -5256,10 +5256,12 @@ that folder and their own walk, which stops at the nearest `.git` or `.hg`: a `.
 below the real one, hid the outer `.orbit`, although the server trusts the outer folder and git passes over the empty
 one. The project's plugin folders are also worked out only once the folder is trusted, at the first reload after a
 grant, so before it the terminal UI does not look at them at all. A server that names no folder, or one that does not
-hold the start folder, still gets the terminal UI's own walk. `orb plugin list` lists the same folders as before.
+hold the start folder, still gets the terminal UI's own walk. `orb plugin list` asks the server for the same folder and
+lists the plugins from it, whether or not the folder is trusted, and leaves out a project plugin folder that leads out of
+it, as the terminal UI does; before, it listed from its own walk and named such a folder.
 
-**Affects:** projects that keep an empty `.git` folder below their repository, and terminal UI plugins or themes in the
-`.orbit` above it.
+**Affects:** projects that keep an empty `.git` folder below their repository, terminal UI plugins or themes in the
+`.orbit` above it, and what `orb plugin list` names there.
 
 **What to do:** Nothing. Plugins and themes in the outer `.orbit` now load once the folder is trusted.
 

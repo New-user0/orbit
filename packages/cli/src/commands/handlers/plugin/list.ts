@@ -16,8 +16,10 @@ import {
   discoverPluginTargets,
   localPluginDirectories,
   localSource,
+  pluginRoot,
   trustedPluginDirectories,
 } from "@orbit/tui/plugin/discovery"
+import { call, unsupported } from "../../../util/trust"
 
 export default Runtime.handler(
   Commands.commands.plugin.commands.list,
@@ -28,11 +30,24 @@ export default Runtime.handler(
     const config = yield* Config.Service
     const global = yield* Global.Service
     const info = yield* config.get()
+    // The project's folders are worked out from the folder the server decided trust for, as the terminal UI works out
+    // the ones it loads, so the listing names what the terminal UI would run (class 3). A server older than workspace
+    // trust has no such route, and then both take the terminal UI's own walk.
+    const decided = yield* call((signal) =>
+      client.location.trust.get({ location: { directory: process.cwd() } }, { signal }),
+    ).pipe(
+      Effect.map((status) => status.directory),
+      Effect.catchIf(unsupported, () => Effect.succeed(undefined)),
+    )
+    const local = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global))
     // A listing runs nothing, so the plugins a project keeps are listed whether or not its folder is trusted.
+    const project = yield* Effect.promise(() => trustedPluginDirectories(local, true, decided))
+    // A project's plugin that leads out of its root is not loaded, so it is not listed either (class 4).
     const discovered = yield* Effect.promise(() =>
-      localPluginDirectories(process.cwd(), global)
-        .then((directories) => trustedPluginDirectories(directories, true))
-        .then(discoverPluginTargets),
+      Promise.all([
+        discoverPluginTargets([...local.global]),
+        discoverPluginTargets(project.slice(local.global.length), pluginRoot(local, decided)),
+      ]).then((targets) => targets.flat()),
     )
     const npm = yield* Npm.Service
     const configured = yield* Effect.forEach([...(info.plugins ?? []), ...discovered], (entry) =>
