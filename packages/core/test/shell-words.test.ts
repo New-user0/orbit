@@ -222,7 +222,8 @@ describe("ShellWords: a word as its shell reads it", () => {
 
   // The text the guard and `ShellSafety.fragments` cut into commands: the lines a backtick continues joined where pwsh
   // joins them. Mutations: a CR inside a bare word joined (the `Set-Location` row is one line); the boundary left out (the
-  // continued line before a word stays); an LF inside a word, or a line break inside double quotes, not joined.
+  // continued line before a word stays); an LF inside a word, or a line break inside double quotes, not joined; the joins
+  // taken out first to last, so a later join cuts at a place the earlier one moved (the row with three).
   const CONTINUED: ReadonlyArray<readonly [string, string]> = [
     ["Write-Output x`\r\nSet-Location sub", "Write-Output x`\r\nSet-Location sub"],
     ["Write-Output `\r\nx", "Write-Output x"],
@@ -231,6 +232,7 @@ describe("ShellWords: a word as its shell reads it", () => {
     ["Write-Output x`\ny", "Write-Output xy"],
     ['Write-Output "x`\r\ny"', 'Write-Output "xy"'],
     ["Write-Output 'x`\ny'", "Write-Output 'x`\ny'"],
+    ["Write-Output `\r\na`\nb `\r\nc", "Write-Output ab c"],
   ]
   for (const [raw, text] of CONTINUED)
     test(`PowerShell continued ${JSON.stringify(raw)}`, () => {
