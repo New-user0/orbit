@@ -883,18 +883,29 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   alone fails both; and the "looks up no more import tokens in one pass than the cap, spread over the walk's files and
   rule files" row of `test/instruction-discovery.test.ts`, which counts the lookups of one untrusted refresh over five
   files of 256 missing imports each; mutation: a fresh allowance for each `ConfigInstructionFile.load` call fails it, 1,280
-  lookups against 256). The folder budget is a scan's, not the pass's: one scan of a rules folder enters at most
-  `MAX_FOLDERS` (256) folders, empty ones included, with one warning (proof: the "enters at most MAX_FOLDERS folders" row
-  of `test/config/instruction-rules.test.ts`, counting the `leads`, `isDir` and gate calls over 2,048 empty folders;
-  mutation: the scan without the budget fails it), but a refresh scans two rules folders (Orbit's, and the other
-  product's while compatibility is on) in every folder from the one the session started in up to the project root, each
-  with a budget of its own. So a clone that fills each of them with empty subfolders still delays the first request of a
-  session started a few levels down (about 28 s on Windows with 400 empty subfolders in every rules folder of four
-  levels, against 3 s for a plain clone). That is open as FU-M4-r2-rule-scan: it needs a crafted clone, costs time only
-  (no code runs and nothing is sent), and its fix is one folder budget for the pass, shared as `visited` is. A pass is a
-  refresh, a read of the folders on the way, or a request for note targets. What is left unbounded is the number of
-  passes: a watcher, config or trust event, or a read after the 30 seconds a listing is kept, runs one more, each within
-  the import allowance and the folder budget of each scan. The reference walks nested rules folders on every read in the
+  lookups against 256). The folder budget is the pass's too: one scan of a rules folder with no budget given enters at
+  most `MAX_FOLDERS` (256) folders, empty ones included, with one warning (proof: the "enters at most MAX_FOLDERS
+  folders" row of `test/config/instruction-rules.test.ts`, counting the `leads`, `isDir` and gate calls over 2,048 empty
+  folders; mutation: the scan without the budget fails it), and a refresh, which scans two rules folders (Orbit's, and
+  the other product's while compatibility is on) in every folder from the one the session started in up to the project
+  root, shares one `FolderBudget` of `MAX_FOLDERS` over the person's rules folders and all of those, with one warning
+  (proof: "enters at most MAX_FOLDERS rules folders in one refresh, over every rules folder of the walk", untrusted and
+  trusted, and "spends the person's rules folders and the project's from one budget for the pass", in
+  `test/instruction-discovery.test.ts`; mutation: a fresh budget for each scan lists 1,608 folders against 264). The
+  person's rules folders are scanned before the project's, and the administrator's rules folder has a budget of its own,
+  so a clone's folders cannot keep either from loading (proof: "loads the administrator's and the user's rules whatever
+  the project's rules folders hold"; mutations: the administrator's folder spending from the pass budget, and the
+  project scanned before the person, each fail it). One read shares one budget over every folder it passes through, and
+  a folder a recent read remembered spends nothing (proof: "enters at most MAX_FOLDERS folders in one read, over all
+  the folders it passes through" in `test/session-instructions.test.ts`; mutation: a budget for each scan fails it). A
+  scan the budget cut short holds only part of its folder, so it is not remembered, and a later read with budget left
+  scans that folder again (proof: "loads a rule that a read starved of folders missed, on a later read with budget left"
+  and the second read of the row above; mutation: remembering a scan cut short fails both).
+  Before, each scan had its own budget, and a clone that filled every rules folder on the way with empty subfolders
+  delayed the first request of a session started a few levels down by about 28 s on Windows (FU-M4-r2-rule-scan, fixed).
+  A pass is a refresh, a read of the folders on the way, or a request for note targets. What is left unbounded is the
+  number of passes: a watcher, config or trust event, or a read after the 30 seconds a listing is kept, runs one more,
+  each within the import allowance and the folder budget of its pass. The reference walks nested rules folders on every read in the
   same way and has no such cap (they are Orbit's own limits). A rule or
   instruction file of a read that fails to read for another reason (a file another program holds open) costs only itself,
   with one warning (proof: the "still hands over the other nested files of a read when ... fails to read" rows of

@@ -40,6 +40,7 @@ import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Tool } from "@orbit/core/tool"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { ConfigTrust } from "@orbit/core/config/trust"
+import { ConfigInstructionRules } from "@orbit/core/config/instruction-rules"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Document, Info } from "@orbit/schema/config"
 import { scriptedMarkdown } from "./fixture/front-matter"
@@ -2275,6 +2276,112 @@ describe("InstructionTriggers injects rules that wait for a matching read", () =
     ),
   ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
   const recorded = testEffect(sessionLayer(Config.testLayer(), true, listing))
+
+  // Class 15 (FU-M4-r2-rule-scan): a read below the start folder scans two rules folders in every folder it passes through,
+  // and a clone chooses how many empty folders each holds. One read enters at most `MAX_FOLDERS` of them in all, over every
+  // folder it passes through. The rule of the outermost folder, which the read reaches first, still loads (the control).
+  const entered: string[] = []
+  const entering = Layer.effect(
+    FSUtil.Service,
+    FSUtil.Service.pipe(
+      Effect.map((fsUtil) =>
+        FSUtil.Service.of({
+          ...fsUtil,
+          readDirectoryEntries: (target) => (entered.push(target), fsUtil.readDirectoryEntries(target)),
+        }),
+      ),
+    ),
+  ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+  const counted = testEffect(sessionLayer(Config.testLayer(), true, entering))
+  counted.live(
+    "enters at most MAX_FOLDERS folders in one read, over all the folders it passes through",
+    () =>
+      Effect.gen(function* () {
+        const dir = (yield* Location.Service).directory
+        const levels = [["l1"], ["l1", "l2"], ["l1", "l2", "l3"], ["l1", "l2", "l3", "l4"]].map((parts) => path.resolve(dir, ...parts))
+        const roots = levels.flatMap((level) => [
+          path.resolve(level, CompatNames.vendor.directory, CompatNames.vendor.rules),
+          path.resolve(level, ".orbit", "rules"),
+        ])
+        yield* Effect.promise(() =>
+          Promise.all(
+            roots.flatMap((root) =>
+              Array.from({ length: 200 }, (_, n) => fs.mkdir(path.resolve(root, `d${String(n).padStart(3, "0")}`), { recursive: true })),
+            ),
+          ),
+        )
+        yield* writeAgents(path.resolve(levels[0]!, ".orbit", "rules", "a.md"), "OUTER RULE MARKER")
+        yield* writeAgents(path.resolve(levels[3]!, "x.txt"), "x")
+        yield* writeAgents(path.resolve(levels[3]!, "y.txt"), "y")
+        const sessionID = yield* sessionIn(dir)
+        const warnings: unknown[] = []
+        const skipped = Logger.layer([
+          Logger.make((entry) => {
+            const message = Array.isArray(entry.message) ? entry.message[0] : entry.message
+            if (message === "instruction rules skipped") warnings.push(entry.message)
+          }),
+        ])
+        const inRules = () => entered.filter((target) => roots.some((root) => FSUtil.contains(root, target)))
+        // Row 13: 1,600 empty folders wait under the eight rules folders; the read enters no more than the cap of them and
+        // warns once, and the folders it enters are these (the count is not vacuous).
+        entered.length = 0
+        yield* read(sessionID, "l1/l2/l3/l4/x.txt").pipe(Effect.provide(skipped))
+        const listed = inRules()
+        expect(listed.length).toBeLessThanOrEqual(ConfigInstructionRules.MAX_FOLDERS)
+        expect(listed.length).toBeGreaterThan(ConfigInstructionRules.MAX_FOLDERS / 2)
+        expect(warnings).toHaveLength(1)
+        expect((yield* texts(sessionID)).join("\n")).toContain("OUTER RULE MARKER")
+        // The outermost folder's first rules folder (the other product's, 201 folders) was scanned to its end; its second
+        // (Orbit's) was cut short by the budget.
+        const complete = roots[0]!
+        expect(listed.filter((target) => FSUtil.contains(complete, target))).toHaveLength(201)
+        // Row 14: a read of the next file in the same folder (a repeat read of the same file is answered with a stub and
+        // walks nothing). A scan the first read finished is answered from what it remembered, and no folder of it is entered
+        // again. A scan the budget cut short was not remembered, so it is scanned again.
+        entered.length = 0
+        yield* read(sessionID, "l1/l2/l3/l4/y.txt")
+        expect(inRules().filter((target) => FSUtil.contains(complete, target))).toEqual([])
+        expect(inRules().some((target) => FSUtil.contains(roots[1]!, target))).toBe(true)
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Class 15 (FU-M4-r2-rule-scan): a scan the read's folder budget cut short holds only part of its folder, so it is not
+  // remembered. A later read with budget left scans the folder again and loads the rule the first read did not reach.
+  it.live(
+    "loads a rule that a read starved of folders missed, on a later read with budget left",
+    () =>
+      Effect.gen(function* () {
+        const dir = (yield* Location.Service).directory
+        const outer = path.resolve(dir, "l1", ".orbit", "rules")
+        const middle = path.resolve(dir, "l1", "l2", ".orbit", "rules")
+        // The outermost folder takes 252 of the 256 folders and its scans finish; the middle folder's rule sits past 20
+        // empty folders, which the first read has no budget left to enter.
+        yield* Effect.promise(() =>
+          Promise.all([
+            ...Array.from({ length: 250 }, (_, n) => fs.mkdir(path.resolve(outer, `d${String(n).padStart(3, "0")}`), { recursive: true })),
+            ...Array.from({ length: 20 }, (_, n) => fs.mkdir(path.resolve(middle, `a${String(n).padStart(2, "0")}`), { recursive: true })),
+          ]),
+        )
+        yield* mkdir(path.resolve(middle, "zz"))
+        yield* writeAgents(path.resolve(middle, "zz", "r.md"), "MIDDLE RULE MARKER")
+        yield* mkdir(path.resolve(dir, "l1", "l2", "l3", ".orbit", "rules"))
+        yield* writeAgents(path.resolve(dir, "l1", "l2", "l3", ".orbit", "rules", "r.md"), "INNER RULE MARKER")
+        yield* writeAgents(path.resolve(dir, "l1", "l2", "x.txt"), "x")
+        yield* writeAgents(path.resolve(dir, "l1", "l2", "l3", "y.txt"), "y")
+        const sessionID = yield* sessionIn(dir)
+        // The first read runs out of folders in the middle folder's rules folder, before the folder that holds its rule.
+        yield* read(sessionID, "l1/l2/x.txt")
+        expect((yield* texts(sessionID)).join("\n")).not.toContain("MIDDLE RULE MARKER")
+        // The next read, deeper, is answered for the outermost folder from what the first read remembered, so it has the
+        // budget to scan the middle folder to its end. The innermost folder's rule loads either way (the control).
+        yield* read(sessionID, "l1/l2/l3/y.txt")
+        const injected = (yield* texts(sessionID)).join("\n")
+        expect(injected).toContain("INNER RULE MARKER")
+        expect(injected).toContain("MIDDLE RULE MARKER")
+      }),
+    CORE_STALL_LIMIT,
+  )
   for (const mode of ["folder", "file"] as const)
     (canLinkFile ? recorded.live : recorded.live.skip)(`never lists or reads a nested rules ${mode} that is a link out of the project`, () =>
       Effect.gen(function* () {
