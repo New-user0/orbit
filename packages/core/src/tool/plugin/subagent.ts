@@ -3,7 +3,6 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@orbit/ai"
 import type { Context } from "@orbit/plugin/effect/plugin"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
-import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
@@ -28,7 +27,7 @@ export const name = "Agent"
  */
 export const refused = (fallback: string) => (error: unknown) =>
   new ToolFailure({
-    message: error instanceof WorkspaceTrust.UntrustedError ? untrustedMessage(error) : fallback,
+    message: error instanceof WorkspaceTrust.UntrustedError ? error.message : fallback,
     error,
   })
 
@@ -264,8 +263,8 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
-              // A child's folder is trusted before anything is asked, switched or reported for it, so a continuation after
-              // a revoke leaves the child's agent and model as they were (trust-first, class 12).
+              // A child's folder is trusted before anything is asked or reported for it, so a continuation after a revoke
+              // asks no question and reports no progress (trust-first, class 12). Its switch moves with its prompt below.
               if (existing !== undefined)
                 yield* sessions
                   .trusted(existing.id)
@@ -295,24 +294,22 @@ export const Plugin = {
               // child would: it runs on the model the parent's turn is on now, so a fallback it was started on lasts
               // only for the turn that switched. A child that moves to such an agent keeps the model its previous agent
               // gave it. A running child keeps its model whatever the call names: the prompt only joins its turn.
-              if (existing !== undefined && !running) {
-                const switched = existing.agent !== agent.id
-                const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
-                const model =
-                  override ??
-                  (switched ? agent.model : undefined) ??
-                  (agent.model === undefined && given === undefined
-                    ? yield* spawn.inheritedBy(parent, existing, yield* inherited)
-                    : undefined)
-                yield* Effect.all([
-                  switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
-                  model === undefined ? Effect.void : sessions.switchModel({ sessionID: existing.id, model }),
-                ]).pipe(
-                  Effect.mapError(
-                    (error) => new ToolFailure({ message: `Failed to switch subagent session: ${existing.id}`, error }),
-                  ),
-                )
-              }
+              // The switch moves with the prompt below, under the prompt's own trust read, so the admission ask above
+              // (open for as long as a person takes) cannot leave a child switched to an agent its refused prompt never ran.
+              const switchTo =
+                existing === undefined || running
+                  ? undefined
+                  : yield* Effect.gen(function* () {
+                      const switched = existing.agent !== agent.id
+                      const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
+                      const model =
+                        override ??
+                        (switched ? agent.model : undefined) ??
+                        (agent.model === undefined && given === undefined
+                          ? yield* spawn.inheritedBy(parent, existing, yield* inherited)
+                          : undefined)
+                      return { agent: agent.id, model }
+                    })
 
               const child =
                 existing ??
@@ -338,6 +335,7 @@ export const Plugin = {
                   text: input.prompt,
                   metadata: { origin: "agent" },
                   ...(background && existing === undefined ? { resume: false } : {}),
+                  switchTo,
                 })
                 .pipe(Effect.mapError(refused(`Failed to prompt subagent: ${child.id}`)))
 

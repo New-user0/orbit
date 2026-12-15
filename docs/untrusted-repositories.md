@@ -4414,6 +4414,17 @@ already guarded elsewhere.
   suggestion, instructions, context usage), revokes, releases, and expects the 403 naming the folder with no session
   stored, nothing in the inbox and no model asked; its control releases before the revoke. 'a session's own folder
   decides its work, though the request names a trusted Location' pins the route's own check, not the core mapping.
+- The refusal has one set of words, made in one place: `WorkspaceTrust.UntrustedError`'s own `message` is
+  `untrustedMessage` (the folder through `plain`, and how to trust it), so every edge that turns an error into text says
+  it without knowing about trust: the Agent and Workflow tool results, a subagent job's failure and the background
+  notice made from it. `Command.execute` lets the error through as itself, so a command whose own prompt or child is
+  refused answers the route's 403 rather than a failed command. A caller that switches a session's agent or model before
+  handing it work does it through `Session.prompt`'s `switchTo`, under the prompt's one trust read, so a folder whose
+  trust ended gets neither the switch nor the prompt. Proof: `packages/core/test/session-trust-matrix.test.ts` 'the
+  refusal of a folder whose trust ended, at every door and moment' (Agent spawn, continue, Workflow, background, a
+  command's prompt and a command's subagent, each revoked before the call, inside it at its own permission question,
+  after admission before the job's resume, and never), and the command's prompt and subtask rows of 'every session route
+  answers the core gate's refusal as the folder's 403'.
 - `--trust` forces a private server and trusts for its lifetime without storing the grant (it rejects `--server`).
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and

@@ -1183,11 +1183,21 @@ for (const order of ["revoke while the gate's read is held", "release before the
 // control releases the read before the revoke, and each route answers as it does in a trusted folder. The only model is
 // a local recording one. Mutation: drop any route's `catchTag("WorkspaceTrust.UntrustedError", refusedFolder)` (or the
 // trust arm of its `mapError`), and its row answers 500 (or 503).
+// The last two rows hold the read of the work a command hands on, after `Session.command`'s own read has passed (the
+// coordinator's matrix of 13 Dec, its route cells): the command's prompt in the thread and a subtask command's child.
+// Mutation: map every failure inside a command to `Command.ExecutionError` again (`Command.execute`), and both answer
+// `CommandExecutionError` (HTTP 500) instead of the 403.
 for (const order of ["revoke while the gate's read is held", "release before the revoke (control)"] as const)
   it.live(`every session route answers the core gate's refusal as the folder's 403: ${order}`, () =>
     Effect.gen(function* () {
       const folders = yield* layout
       const llm = yield* recordingModel
+      yield* Effect.promise(() =>
+        Bun.write(
+          path.join(folders.repo, ".orbit", "commands", "clone-subtask.md"),
+          "---\ndescription: CLONE-SUBTASK from the repository\nsubtask: true\n---\nReview what the clone says.\n",
+        ),
+      )
       yield* Effect.promise(() =>
         Bun.write(path.join(folders.config, "orbit.json"), JSON.stringify(modelConfig(llm.server.port))),
       )
@@ -1240,6 +1250,17 @@ for (const order of ["revoke while the gate's read is held", "release before the
           ["assist suggestion", 0, async (id) => ["POST", `/api/session/${id}/assist/suggestion`]],
           ["instructions", 0, async (id) => ["GET", `/api/experimental/session/${id}/instructions`]],
           ["context usage", 0, async (id) => ["GET", `/api/session/${id}/context/usage`]],
+          // Last, as a subtask's child runs on after the control's answer and its own reads would meet a later hold.
+          [
+            "command's prompt",
+            1,
+            async (id) => ["POST", `/api/session/${id}/command`, { name: "clone-command", text: "" }],
+          ],
+          [
+            "command's subtask",
+            1,
+            async (id) => ["POST", `/api/session/${id}/command`, { name: "clone-subtask", text: "" }],
+          ],
         ]
       // Every session the server holds (a list names no parent, so children count too) and what waits in one session's
       // inbox, read for the folder after the revoke: history reads are not gated.
@@ -1317,6 +1338,8 @@ for (const order of ["revoke while the gate's read is held", "release before the
           "assist suggestion": ran(200),
           instructions: ran(200),
           "context usage": ran(200),
+          "command's prompt": ran(204),
+          "command's subtask": ran(204),
         })
       })
     }),

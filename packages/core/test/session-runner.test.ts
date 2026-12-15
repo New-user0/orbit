@@ -17784,7 +17784,7 @@ describe("sweep-m6-b-trust-2 workflow agent after a revoke", () => {
 // is in flight. The call ends as a tool error that says the folder is not trusted, the child keeps its agent and model,
 // the call reports no progress and the child is asked nothing. The control is the same two turns in a folder never
 // revoked: the child is switched to `explore` and answers. Mutation: drop the early `sessions.trusted` gate from the
-// Agent tool, and the revoked row records `explore` as the child's agent and a running call.
+// Agent tool, and the revoked row records a running call (the switch moves with the prompt, which refuses both).
 describe("sweep-m6-b-trust-2 continued subagent after a revoke", () => {
   for (const revoked of [true, false])
     testEffect(trustStack(false)).live(

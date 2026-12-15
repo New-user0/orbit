@@ -5269,18 +5269,36 @@ trust, then the mode and the directories, and adopts a taken ID last" (`packages
 the server test "a session is created in one order: the Location, the folder's trust, the mode, then the directories"
 (`packages/server/test/trust-first.test.ts`) pin this.
 
-The model's subagent and workflow tools meet the same refusal when a folder's trust ends during a turn: the call ends
-as a tool error that says the folder is not trusted and how to trust it. A new child is not made. A child the Agent tool
-continues keeps its agent and model, and is sent nothing. A revoke that lands after a child is made but before its
-prompt gets the same tool error, and the child is sent nothing.
+`WorkspaceTrust.UntrustedError` now has a message of its own: the folder, written out, and how to trust it. Its
+`message` used to be empty, so code that printed `error.message` (or a job's failure, which showed the bare tag
+`WorkspaceTrust.UntrustedError`) now prints that refusal.
 
-The other HTTP routes are unchanged: they already answered `UntrustedFolderError` (HTTP 403) for these operations.
+The model's Agent and Workflow tools, and a background subagent, meet the same refusal when a folder's trust ends while
+they run. Ended before the child's prompt is admitted (before the call, or while its own permission question is open),
+the call ends as a tool error with that refusal, no child is made, and a child the Agent tool continues as another agent
+keeps its agent and model. Ended after the prompt was admitted, the prompt waits in the child's inbox until the folder
+is trusted again, and the call's error (for a background child, its notice to the parent) carries the refusal.
+
+A command whose own prompt or subagent child is refused, because the folder's trust ended while the command ran (for
+example while the question about its shell span was open), now fails with `WorkspaceTrust.UntrustedError` instead of
+`Command.ExecutionError`, and `POST /api/session/{sessionID}/command` answers 403 `UntrustedFolderError` there instead
+of 500 `CommandExecutionError`. A command that names an agent or a model then leaves the session's agent and model as
+they were. Core `Session.prompt` takes `switchTo` (`agent`, `model`) for this: the switch is decided by the prompt's own
+trust check, so a folder whose trust ended gets neither the switch nor the prompt. The other session routes answer as
+before, 403 `UntrustedFolderError`, also when the trust ends between a route's own check and core's.
+
+The core test "the refusal of a folder whose trust ended, at every door and moment"
+(`packages/core/test/session-trust-matrix.test.ts`) pins each door at each moment, and the server test "every session
+route answers the core gate's refusal as the folder's 403" (`packages/server/test/trust-first.test.ts`) pins the routes,
+the command's prompt and subtask among them.
+
 
 **Affects:** code that embeds Orbit through the SDK host's `sessions` or drives core `Session` itself in a folder that
-is not trusted, and clients that create a session with an ID that may be taken.
+is not trusted, clients that create a session with an ID that may be taken, and clients that handle a command's failure.
 
 **What to do:** trust the folder first, with `orb trust`, `POST /api/location/trust` or `trust: { implicit: true }` on
-the host you embed, and handle `WorkspaceTrust.UntrustedError` where you call these operations.
+the host you embed, and handle `WorkspaceTrust.UntrustedError` where you call these operations, `command` included
+(over HTTP, `UntrustedFolderError`).
 
 ## Agent loop
 

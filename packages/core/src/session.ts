@@ -189,8 +189,9 @@ export interface Interface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
   /**
    * The session, once its folder is trusted now: the gate that each operation which starts work, reads the folder or
-   * asks a model asks first. A caller that changes a session before it hands it work, as the Agent tool switches a child's
-   * agent before its prompt, asks it first, so a folder whose trust ended has nothing written (trust-first, class 12).
+   * asks a model asks first. A caller asks it before it asks a person or reports anything about a session it will hand
+   * work to, as the Agent tool does for a child it continues (trust-first, class 12). A switch of agent or model that goes
+   * with the work goes through `prompt`'s `switchTo`, which the prompt's own read decides.
    */
   readonly trusted: (
     sessionID: SessionSchema.ID,
@@ -258,7 +259,15 @@ export interface Interface {
   readonly move: SessionMove.Interface["move"]
   readonly destination: SessionMove.Interface["destination"]
   readonly prompt: (
-    input: Parameters<Session.Handle["prompt"]>[0] & { sessionID: SessionSchema.ID },
+    input: Parameters<Session.Handle["prompt"]>[0] & {
+      sessionID: SessionSchema.ID
+      /**
+       * The agent and model the session moves to with this prompt, for a caller that changes them before it hands the
+       * session work (a command that names them, the Agent tool continuing a child as another agent). The one trust read
+       * that admits the prompt decides them too, so a folder whose trust ended gets neither (trust-first, class 12).
+       */
+      switchTo?: { readonly agent?: Agent.ID; readonly model?: Model.Ref }
+    },
   ) => Gated<ReturnType<Session.Handle["prompt"]>>
   /** Generates text from current Session context without admitting input or mutating history. */
   readonly generate: (input: {
@@ -626,8 +635,14 @@ const layer = Layer.effect(
               Bus.isSynced(item) || isDurableSessionEvent(item),
           ),
         ),
-      prompt: (input) =>
-        trusted(input.sessionID).pipe(Effect.andThen(sessions.forSession(input.sessionID).prompt(input))),
+      prompt: Effect.fn("Session.prompt")(function* ({ switchTo, ...input }) {
+        const session = yield* trusted(input.sessionID)
+        const handle = sessions.forSession(input.sessionID)
+        if (switchTo?.agent !== undefined && switchTo.agent !== session.agent)
+          yield* handle.switchAgent({ agent: switchTo.agent })
+        if (switchTo?.model !== undefined) yield* handle.switchModel({ model: switchTo.model })
+        return yield* handle.prompt(input)
+      }),
       generate: Effect.fn("Session.generate")(function* (input) {
         const session = yield* trusted(input.sessionID)
         return yield* SessionGenerate.generate({ session, prompt: input.prompt }).pipe(

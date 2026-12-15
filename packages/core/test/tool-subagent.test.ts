@@ -2094,7 +2094,8 @@ test("a child core refused is answered with the untrusted folder, or else the ca
 // the folder that is not trusted rather than a generic failure. The revoke is forced into that window by the call's
 // progress report, which each door sends after the child is made and checked and before the prompt. Each refused row
 // leaves its child with nothing admitted; each control (never revoked) completes. Mutation: map a door's prompt failure
-// to "Failed to prompt subagent" for every error again, and that door's revoked row loses its "not trusted".
+// to "Failed to prompt subagent" for every error again, and the Workflow row loses its "not trusted" (the Agent tool's
+// error also shows the error it carries, whose own message is the refusal).
 const trustIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, WorkspaceTrust.node]), [
     ...replacements,
