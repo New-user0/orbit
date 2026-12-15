@@ -75,7 +75,7 @@ Open rows of severity minor, grouped by the plan milestone of the carrier task. 
 
 No open minor: m5-quality closed the last one, FU-M5-001.
 
-### M6 (95)
+### M6 (94)
 
 | id | title | class | failure | likelihood | cost | carrier | source | evidence |
 |---|---|---|---|---|---|---|---|---|
