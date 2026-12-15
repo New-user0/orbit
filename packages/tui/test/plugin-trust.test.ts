@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdir, rm, symlink } from "node:fs/promises"
 import path from "node:path"
 import { initRepo } from "../../core/test/fixture/git"
+import { allThemes, setCustomThemes } from "../src/theme"
 import { within } from "../src/util/config-directories"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
@@ -549,61 +550,129 @@ describe("a plugin folder whose package.json main climbs out with ..", () => {
     }
 })
 
-// Class 3 (FU-M4-327) and class 1: git and the server pass over a `.git` folder that holds no repository, so the server
-// names and trusts `clone` for a start in `clone/sub`, while the terminal UI's own walk stops at the empty `sub/.git`. The
-// project's plugin folders are worked out from the server's folder, and only once it is trusted: before the grant no
-// watch holds a folder of the project and nothing of it loads. The user's plugin `good` is the sentinel that a reconcile
-// has run, and the watch after the grant is the control that the trace is seen.
-test("a plugin in the outer .orbit of the trusted project loads, and none loads before the grant", async () => {
-  await using root = await tmpdir()
-  await using state = await tmpdir()
-  const clone = path.join(root.path, "clone")
-  const sub = path.join(clone, "sub")
-  const global = path.join(root.path, "config")
-  const marks = path.join(root.path, "marks.txt")
-  await mkdir(clone, { recursive: true })
-  await initRepo(clone)
-  await mkdir(path.join(sub, ".git"), { recursive: true })
-  await Bun.write(path.join(clone, ".orbit", "plugins", "hello", "tui.ts"), marker(marks, "project.hello", "loaded"))
-  await Bun.write(path.join(global, "plugins", "good", "tui.ts"), marker(marks, "user.good", "good"))
-  const read = async () => ((await Bun.file(marks).exists()) ? (await Bun.file(marks).text()).trim().split("\n") : [])
-  const watched: string[] = []
-  // The reconciles that watched a folder of the project, and those that have completed.
-  const reconciles = { project: new Set<unknown>(), completed: new Set<unknown>() }
-  let trusted = false
-  await inside(sub, async () => {
-    await using setup = await createAppFixture({
-      state: state.path,
+// Class 3 (FU-M4-327) and class 1, rows 1 to 4 of the outcome matrix. Layout L: git and the server pass over a `.git`
+// folder that holds no repository, so the server names and trusts `clone` for a start in `clone/sub`, while the
+// terminal UI's own walk stops at the empty `sub/.git`. `clone/.orbit` and `clone/sub/.orbit` each hold a marker plugin
+// (`outer`, `inner`) and a theme. The project's plugin folders are worked out from the server's folder, and only once
+// it is trusted: before the grant no watch or discovery names a folder of the project and nothing of it loads. The
+// user's plugin `good` is the sentinel that a reconcile has run. The themes are kept in the theme module, which every
+// app of this file shares, so each row starts with none.
+describe("a plugin in the outer .orbit of the trusted project loads, and none loads before the grant", () => {
+  async function layout(empty: boolean) {
+    const root = await tmpdir()
+    const clone = path.join(root.path, "clone")
+    const sub = path.join(clone, "sub")
+    const global = path.join(root.path, "config")
+    const marks = path.join(root.path, "marks.txt")
+    await mkdir(sub, { recursive: true })
+    await initRepo(clone)
+    if (empty) await mkdir(path.join(sub, ".git"), { recursive: true })
+    await Bun.write(path.join(clone, ".orbit", "plugins", "hello", "tui.ts"), marker(marks, "project.outer", "outer"))
+    await Bun.write(path.join(sub, ".orbit", "plugins", "hi", "tui.ts"), marker(marks, "project.inner", "inner"))
+    await Bun.write(path.join(clone, ".orbit", "themes", "clone-outer-theme.json"), JSON.stringify({ base: "orbit" }))
+    await Bun.write(path.join(sub, ".orbit", "themes", "clone-inner-theme.json"), JSON.stringify({ base: "orbit" }))
+    await Bun.write(path.join(global, "plugins", "good", "tui.ts"), marker(marks, "user.good", "good"))
+    return {
+      clone,
+      sub,
       global,
-      log: (_level, message, tags) => {
-        if (message === "plugin reconciliation completed") reconciles.completed.add(tags.id)
-        if (message !== "plugin operation started" || tags.stage !== "watch") return
-        const directories = tags.directories as string[]
-        watched.push(...directories)
-        if (directories.some((directory) => within(clone, directory))) reconciles.project.add(tags.reconciliation)
-      },
-      fetch: (url, request) => {
-        if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
-        return json(status(clone, trusted))
-      },
-    })
-    await setup.ready
-    await setup.waitForFrame((frame) => promptReady(frame))
-    await setup.waitFor(async () => (await read()).includes("good"), { maxPasses: 200 })
-    await setup.flush()
-    await Bun.sleep(500)
-    expect(await read()).toEqual(["good"])
-    expect(watched.length).toBeGreaterThan(0)
-    expect(watched.filter((directory) => within(clone, directory))).toEqual([])
+      marks: async () => ((await Bun.file(marks).exists()) ? (await Bun.file(marks).text()).trim().split("\n") : []),
+      [Symbol.asyncDispose]: () => root[Symbol.asyncDispose](),
+    }
+  }
 
-    trusted = true
-    setup.events.emit({ id: "evt_trust", created: 1, type: "trust.updated", data: { directory: clone, trusted: true } })
-    // The first reconcile that reads the project's folders has set up what it found once it completes.
-    await setup.waitFor(() => [...reconciles.project].some((id) => reconciles.completed.has(id)), { maxPasses: 200 })
-    expect(await read()).toContain("loaded")
-    expect(watched).toContain(path.join(clone, ".orbit", "plugins"))
-  })
-}, 30_000)
+  // Rows 1 and 2, through the start of the app in a folder trusted before it starts: every mark of `expected` is set
+  // up, and nothing else of the project is.
+  for (const row of [
+    { name: "row 1, the oracle: with no empty .git below the repository", empty: false },
+    { name: "row 2, the control: with an empty .git in the start folder", empty: true },
+  ])
+    test(`${row.name}, trusted before the start, loads both folders' plugins and lists the outer theme`, async () => {
+      setCustomThemes({})
+      await using folders = await layout(row.empty)
+      await using state = await tmpdir()
+      // The reconciles that watched the start folder's plugins, which the base code reads too, and those that have
+      // completed: once one of them completes, every plugin of its folders is set up.
+      const reconciles = { start: new Set<unknown>(), completed: new Set<unknown>() }
+      await inside(folders.sub, async () => {
+        await using setup = await createAppFixture({
+          state: state.path,
+          global: folders.global,
+          log: (_level, message, tags) => {
+            if (message === "plugin reconciliation completed") reconciles.completed.add(tags.id)
+            if (message !== "plugin operation started" || tags.stage !== "watch") return
+            if ((tags.directories as string[]).includes(path.join(folders.sub, ".orbit", "plugins")))
+              reconciles.start.add(tags.reconciliation)
+          },
+          fetch: (url, request) => {
+            if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
+            return json(status(folders.clone, true))
+          },
+        })
+        await setup.ready
+        await setup.waitForFrame((frame) => promptReady(frame))
+        await setup.waitFor(() => [...reconciles.start].some((id) => reconciles.completed.has(id)), { maxPasses: 200 })
+        expect([...new Set(await folders.marks())].filter((mark) => mark !== "unloaded").toSorted()).toEqual([
+          "good",
+          "inner",
+          "outer",
+        ])
+        // One discovery reads every folder of the project and sets the themes it found at once.
+        await setup.waitFor(() => Object.keys(allThemes()).includes("clone-inner-theme"), { maxPasses: 200 })
+        expect(Object.keys(allThemes())).toContain("clone-outer-theme")
+      })
+    }, TUI_STALL_LIMIT)
+
+  // Rows 3 and 4: untrusted at the start, nothing of the project is watched, discovered or imported; the grant then
+  // loads the outer folder's plugin with no restart. The watch after the grant is the control that the trace is seen.
+  test("rows 3 and 4: nothing of the project is read before the grant, which loads the outer plugin", async () => {
+    await using folders = await layout(true)
+    await using state = await tmpdir()
+    const read: string[] = []
+    // The reconciles that watched a folder of the project, and those that have completed.
+    const reconciles = { project: new Set<unknown>(), completed: new Set<unknown>() }
+    let trusted = false
+    await inside(folders.sub, async () => {
+      await using setup = await createAppFixture({
+        state: state.path,
+        global: folders.global,
+        log: (_level, message, tags) => {
+          if (message === "plugin reconciliation completed") reconciles.completed.add(tags.id)
+          if (message !== "plugin operation started" || (tags.stage !== "watch" && tags.stage !== "discover")) return
+          const directories = tags.directories as string[]
+          read.push(...directories)
+          if (directories.some((directory) => within(folders.clone, directory)))
+            reconciles.project.add(tags.reconciliation)
+        },
+        fetch: (url, request) => {
+          if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
+          return json(status(folders.clone, trusted))
+        },
+      })
+      await setup.ready
+      await setup.waitForFrame((frame) => promptReady(frame))
+      await setup.waitFor(async () => (await folders.marks()).includes("good"), { maxPasses: 200 })
+      await setup.flush()
+      await Bun.sleep(500)
+      expect(await folders.marks()).toEqual(["good"])
+      expect(read.length).toBeGreaterThan(0)
+      expect(read.filter((directory) => within(folders.clone, directory))).toEqual([])
+
+      trusted = true
+      setup.events.emit({
+        id: "evt_trust",
+        created: 1,
+        type: "trust.updated",
+        data: { directory: folders.clone, trusted: true },
+      })
+      // The first reconcile that reads the project's folders has set up what it found once it completes.
+      await setup.waitFor(() => [...reconciles.project].some((id) => reconciles.completed.has(id)), { maxPasses: 200 })
+      expect(await folders.marks()).toContain("outer")
+      expect(await folders.marks()).toContain("inner")
+      expect(read).toContain(path.join(folders.clone, ".orbit", "plugins"))
+    })
+  }, TUI_STALL_LIMIT)
+})
 
 // Classes 3 and 4 (FU-M4-378): every link shape a project plugin can hold, run through the real loader before and after
 // the grant. Before it, nothing of the project is imported, the file outside is never read (each file outside writes
@@ -774,7 +843,7 @@ describe("links in a project plugin, before and after the grant", () => {
           const spelled = JSON.stringify(at.outside).slice(1, -1)
           expect(logged.filter((line) => line.includes(spelled))).toEqual([])
         })
-      }, 30_000)
+      }, TUI_STALL_LIMIT)
     }
 })
 
