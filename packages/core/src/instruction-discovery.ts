@@ -400,10 +400,11 @@ function status(data: Data) {
 
 function render(files: ReadonlyArray<File>) {
   // Instruction files come from the folder, so a look-alike of an envelope tag in one is escaped where it is rendered.
+  // A path can hold a line break on Linux and macOS, so it is written on one line and cannot start a forged block.
   return files
     .map((file) =>
       ReminderText.neutralize(
-        `Instructions from: ${file.path}${file.kind === undefined ? "" : ` (${labels[file.kind]})`}\n${file.content}`,
+        `Instructions from: ${ReminderText.oneLine(file.path)}${file.kind === undefined ? "" : ` (${labels[file.kind]})`}\n${file.content}`,
       ),
     )
     .join("\n\n")
@@ -431,9 +432,13 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
     ...changes.changed.map(({ previous: old, current: after }) => {
       const replacement = `The instructions changed:\n${render([after])}`
       if (old.kind !== after.kind) return replacement
-      const patch = createPatch(after.path, old.content, after.content, "", "", { context: 3 })
+      // The patch's own header lines name the file, and a path can hold "@@" or a line break, so the patch gets a fixed
+      // name and its text starts at the first hunk. The header below names the file once, on one line.
+      const patch = createPatch("instructions", old.content, after.content, "", "", { context: 3 })
       const diff = [
-        `The instructions from ${after.path} changed. Here's the diff:`,
+        // The header names the file with the label the baseline gives it, so a local file a repository ships is still told
+        // from the person's own. The path is one line of harness text, so a line break or a look-alike tag in it is defused.
+        `The instructions from ${ReminderText.oneLine(after.path)}${after.kind === undefined ? "" : ` (${labels[after.kind]})`} changed. Here's the diff:`,
         "```diff",
         ReminderText.neutralize(patch.slice(patch.indexOf("@@")).trimEnd()),
         "```",
@@ -446,7 +451,7 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
     texts.push(
       [
         "The order of the instruction files changed. Later files take precedence over earlier ones. They now run:",
-        ...current.map((file) => `- ${ReminderText.neutralize(file.path)}`),
+        ...current.map((file) => `- ${ReminderText.oneLine(file.path)}`),
       ].join("\n"),
     )
   return texts.join("\n\n")
