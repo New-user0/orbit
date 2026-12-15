@@ -1281,11 +1281,12 @@ function analyzePowerShell(ctx: Context, kind: Dialect, parse?: Parse): Analysis
     index,
     // A command in a block, a loop or a condition is never read-only (`ShellReadOnly` refuses it), but it reads what it
     // names all the same, so a Read deny meets it there too (permissions-3a-p2, review round 8: `if ($true) { Get-Content
-    // s }` read `s` with no Read check).
+    // s }` read `s` with no Read check). So does a command started by `&` or `.` (review round 14: `& "Get-Content"
+    // plain/s.txt` read `plain/s.txt` with no Read check).
     reads: commands.map((item) => {
       const verdict =
-        item.source?.nested === true
-          ? ShellReadOnly.powershell({ ...item, source: { ...item.source, nested: false } }, ctx, false)
+        item.source?.nested === true || item.source?.operator !== undefined
+          ? ShellReadOnly.powershell({ ...item, source: { ...item.source, nested: false, operator: undefined } }, ctx, false)
           : verdicts.get(item)
       return verdict?.ok ? verdict.reads : []
     }),

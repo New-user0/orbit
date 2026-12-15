@@ -4758,7 +4758,8 @@ In any command, a word right after a substitution (`cat $(true) plain/s.txt`, ``
 Read deny of the file it names did not stop it. In PowerShell, a parenthesised or array expression of one string
 (`Get-Content ('plain/s.txt')`, `Get-Content @('plain/s.txt')`) is read as that string, and a command inside a block,
 loop or condition (`if ($true) { Get-Content plain/s.txt }`) has the files it reads checked; before, a Read deny met
-neither. A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
+neither. So does a command started by `&` or `.` (`& "Get-Content" plain/s.txt`, `. Get-Content plain/s.txt`), which
+a Read deny did not meet before either. A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
 (`CDPATH=x cd sub; cat s`), as `CDPATH` in the environment already did.
 
 **Affects:** anyone with Read or Edit deny rules, whose agent runs such commands: a deny now refuses them in bypass too.

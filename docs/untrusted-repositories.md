@@ -5048,7 +5048,8 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   not a literal is a computed name, which asks; in the fragments such a backtick is dropped. Windows PowerShell 5.1
   reads `` `u `` and `` `e `` as `u` and `e` (`shell-words.test.ts`, "PowerShell escape", "PowerShell continued",
   "PowerShell command name" and "PowerShell unescaped"; `permission/shell-climb.test.ts`, "a PowerShell command name as
-  pwsh reads it (round 14)";
+  pwsh reads it (round 14)", which also pins that a command started by `&` or `.` has the files it reads checked as one
+  named plainly does;
   `shell-scan/powershell-syntax.test.ts`, "reads a backtick before a line break or a blank as pwsh does";
   `shell-guard.test.ts`, "reads a PowerShell escape as pwsh does"; `shell-analysis/safety.test.ts`, "an unparsed
   PowerShell text", "the escaped name", "a command name the escape reader cannot read" and "the fragments read a

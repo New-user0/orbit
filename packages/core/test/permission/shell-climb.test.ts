@@ -658,6 +658,12 @@ const ROUND14_PWSH: ReadonlyArray<string> = [
 ]
 const pwshHost = Bun.which("pwsh") ? "pwsh" : undefined
 
+// The class of the reviewer's third row, in every PowerShell: a command started by `&` or `.` reads what it names, so a
+// Read deny meets it as it meets a command named plainly. Run on c7eda942 (the name already read as pwsh reads it), all
+// three ran in the default mode and in bypass. Mutation: a command with an operator left without its reads (all three
+// run).
+const ROUND14_OPERATOR: ReadonlyArray<string> = ['& "Get-Content" plain/s.txt', "& Get-Content plain/s.txt", ". Get-Content plain/s.txt"]
+
 // Text piped into pwsh is read by pwsh, so the raw-fragment scan cuts it with escapes read by the same reader
 // (`ShellWords.unescapedPowerShell`): its words as bash or PowerShell reads them keep the single-quoted `` `u{78} ``.
 // Mutation: the scan's cut read with `/`(.)/` again (the row runs in bypass).
@@ -666,6 +672,9 @@ const ROUND14_PIPED: ReadonlyArray<string> = ["echo 'Get-Content plain/s.t`u{78}
 describe("permissions-3a-p2: a PowerShell command name as pwsh reads it (round 14)", () => {
   it.live(`bash (${windows ? "Git Bash" : "Linux"}): text piped into pwsh, refused in default and in bypass`, () =>
     round7("bash", ROUND14_PIPED),
+  )
+  ;(powershell ? it.live : it.live.skip)(`PowerShell (${powershell ?? "no host"}): a command started by & or ., refused in default and in bypass`, () =>
+    round7(powershell!, ROUND14_OPERATOR, [['& "Get-Content" other.txt', "repo/other.txt"]]),
   )
   ;(pwshHost ? it.live : it.live.skip)(`pwsh (${pwshHost ?? "no host"}): refused in default and in bypass`, () =>
     round7(pwshHost!, ROUND14_PWSH, [["Set-Locatio`u{6e} deep; Get-Content s.txt", "repo/deep/s.txt"]]),
