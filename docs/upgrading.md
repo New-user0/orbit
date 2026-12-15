@@ -7694,9 +7694,15 @@ that lists it (one that is missing, names a missing object, a plain dictionary, 
 node that lists pages without being marked as a page tree (its pages used to be counted as none); and a tree more than
 1,000 levels deep. An entry of `/Kids` that names a page or node the walk has already reached, names an object the file
 does not hold, or is not a dictionary at all (a number, a name) is passed over, and the pages beside it are counted
-and cut; before, a page or node listed twice, and such an entry, made the whole file refused. The walk reads one entry
-of `/Kids` at a time, so a `/Kids` that lists millions of numbers, or the same page millions of times, costs the reader
-about what parsing the file costs. A file that holds an array or a dictionary nested in place more than
+and cut; before, a page or node listed twice, and such an entry, made the whole file refused.
+
+The reader reuses space for dictionary values and keys, avoiding a separate list for each dictionary. In tests
+on eight PDFs, parsing and counting raised peak memory by less than 1.2 times the increase from parsing alone.
+Three files contained 300,001, 500,001 or 650,001 pages. The others contained 6,000,000 one-element arrays,
+500,000 empty page groups, 15,000,000 numbers in the page list, an array of 4,000,000 numbers, or 5,000,000
+references to the same page.
+
+A file that holds an array or a dictionary nested in place more than
 1,000 levels deep, in any object, whether a page names it or not, is refused the same way, whole and for every range.
 Before, some of these were counted and the range then failed: a page whose parent chain climbed through 100,000 nodes
 outside the tree, and a page that held arrays nested 12,000 deep, were counted and could not be cut. A page that the

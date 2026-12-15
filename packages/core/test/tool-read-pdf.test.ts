@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { beforeAll, describe, expect, spyOn, test } from "bun:test"
 import path from "path"
 import { Environment } from "@orbit/core/environment/index"
 import { AbsolutePath, PositiveInt } from "@orbit/core/schema"
@@ -408,6 +408,18 @@ describe("a PDF whose few bytes would make the parser stall is read once per nod
     expect(await run(loop)).toEqual({ code: 0, result: { total: 0 } })
   })
 
+  test("an in-place page in a shared /Kids array is counted and cut once", async () => {
+    const source = rawPdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>",
+      "<< /Type /Pages /Parent 2 0 R /Kids 5 0 R /Count 1 >>",
+      "<< /Type /Pages /Parent 2 0 R /Kids 5 0 R /Count 1 >>",
+      "[<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>]",
+    ])
+    expect(await run(source)).toEqual({ code: 0, result: { total: 1 } })
+    expect(await run(source, 1, 2)).toEqual({ code: 0, result: { total: 1, cut: 1 } })
+  }, CORE_STALL_LIMIT)
+
   test("control: a deep tree that lists every node once is read, whole and by range", async () => {
     const nested = pageTreePdf(40, false)
 
@@ -806,7 +818,10 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     // A document whose counted pages cannot be copied: the cut line is a refusal, not a child that dies.
     const uncopyable: typeof PdfChild.load = (source, resource) =>
       PdfChild.load(source, resource).pipe(
-        Effect.map((loaded) => ({ ...loaded, pages: loaded.pages.map((page) => ({ ...page, node: {} as never })) })),
+        Effect.map((loaded) => ({
+          ...loaded,
+          pages: { ...loaded.pages, nodes: loaded.pages.nodes.map(() => ({} as never)) },
+        })),
       )
     expect(
       await Effect.runPromise(Stream.runCollect(PdfChild.answer(bytes, { first: 1, last: 2 }, uncopyable))),
@@ -1833,22 +1848,31 @@ describe("a hostile PDF costs the reading process no memory", () => {
   }, CORE_STALL_LIMIT)
 })
 
-// Review rounds 5 and 6, and the coordinator addendum (13 Dec, after review round 6): every walk keeps frames of a value
-// and the index of its next child and reads one child at a time, so the PDF child's load costs little more peak memory
-// than the library's parse of the same file, each in a process of its own. The files: a page that names an array of
-// 4,000,000 numbers (and a number written as an object of its own, which the walk skips as it does one in place); a
-// root whose /Kids lists the page and then 15,000,000 numbers (30 MB, under the 32 MiB source cap); and a root whose
-// /Kids lists the page 5,000,000 times. Each is counted as its one page. Growth of the peak in MiB measured on Windows
-// (Bun 1.4.5), parse and load: array 225 and 224, numbers 722 and 726 to 746, repeats 192 and 191. Mutations, load
-// against parse: push every kid of a node before reading the first (numbers 1,330 against 722, repeats 409 against
-// 191); look up every /Kids entry, where the library builds an array per lookup (numbers 1,584 against 726); copy every
-// child of an array into its frame (array 384 against 223, and the other two fail as well).
+// Peak RSS growth in MiB on Windows, Bun 1.4.5. Each pair is parse/load in separate processes, three runs per file.
+// array        215/219  216/218  213/219    /Wide holds numbers
+// arrays       855/861  855/861  855/861    /Wide holds one-element arrays
+// nodes        359/371  359/371  359/372    empty /Pages children inherit a MediaBox
+// pages 300k   201/223  202/222  201/222
+// pages 500k   289/321  290/328  293/323
+// pages 650k   381/421  381/423  382/424
+// numbers      703/704  704/702  702/703    /Kids includes numbers
+// repeats      189/189  188/189  189/189    /Kids repeats one page
+// With values() per dictionary, nesting alone added 54–55 MiB at 500k pages but only 8–11 MiB at 650k.
+// Reusing the value stack reduced that to 7 MiB at 500k. Restoring values() gave 290/371 there.
+// A record and inherited array per page gave 200/231, 290/356, 381/412 at the three sizes. A nesting frame
+// per container gave arrays 856/1139 and pages 201/236, 290/348, 382/422. Copying the inherited Map gave
+// nodes 359/461. Tracking only references failed "an in-place page in a shared /Kids array is counted and
+// cut once". Taking the farthest inherited value failed generated tree 88 (width 101 instead of 103).
+// Earlier mutations pushed all kids (numbers 722/1330, repeats 191/409), looked up even numbers (726/1584)
+// or copied all array children (array 223/384).
+// A cut also builds and saves the copy. At 1,500,000 arrays, parse/cut was 230/460, 230/453, 229/458.
+// Restoring a fill closure per container gave 230/708, above the 2.6 bound.
 // Both processes run with the engine's concurrent collector off, so that a collection runs when the allocations call
 // for it and not when its threads are scheduled: with it on, the peak depended on how its threads ran. With one marker
 // thread (Windows, idle), the repeats file's parse grew 239 to 336 MiB and the load 243 to 348, and a Windows runner
 // gave the parse 132 against the load's 185 (CI run 49073513953); with it off, 186 to 189 for both, one marker or many.
-describe("the count's walks read one child at a time, so a wide array or /Kids costs about the parse alone", () => {
-  const run = async (mode: "load" | "parse", shape: string, count: number) => {
+describe("counting pages raises peak memory by less than 1.2 times the increase from parsing alone", () => {
+  const run = async (mode: "load" | "parse" | "cut", shape: string, count: number) => {
     const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), mode, shape, String(count)], {
       env: { ...process.env, BUN_JSC_useConcurrentGC: "0" },
       deadline: CORE_STALL_LIMIT - 10_000,
@@ -1861,19 +1885,32 @@ describe("the count's walks read one child at a time, so a wide array or /Kids c
       before: number
       after: number
       outcome: string
+      bytes: number
     }
+    expect(peak.bytes).toBeLessThan(ReadToolFileSystem.MAX_PDF_SOURCE_BYTES)
     return { growth: peak.after - peak.before, outcome: peak.outcome }
   }
 
+  // Populate the run's transpiler cache in a separate process. A cold first parse started 30 MiB higher
+  // than the load on Windows, understating the control's growth even with the concurrent collector off.
+  beforeAll(async () => {
+    expect((await run("load", "pages", 1)).outcome).toBe("pages:2")
+  }, CORE_STALL_LIMIT)
+
   test.each([
-    { shape: "array", count: 4_000_000 },
-    { shape: "numbers", count: 15_000_000 },
-    { shape: "repeats", count: 5_000_000 },
-  ])("$shape: the load counts the one page, and its peak grows less than 1.2 times the parse's", async (row) => {
+    { shape: "array", count: 4_000_000, expected: 1 },
+    { shape: "arrays", count: 6_000_000, expected: 1 },
+    { shape: "nodes", count: 500_000, expected: 1 },
+    { shape: "pages", count: 300_000, expected: 300_001 },
+    { shape: "pages", count: 500_000, expected: 500_001 },
+    { shape: "pages", count: 650_000, expected: 650_001 },
+    { shape: "numbers", count: 15_000_000, expected: 1 },
+    { shape: "repeats", count: 5_000_000, expected: 1 },
+  ])("$shape ($count): counts the expected pages within the memory bound", async (row) => {
     const parse = await run("parse", row.shape, row.count)
     const load = await run("load", row.shape, row.count)
-    expect({ parse: parse.outcome, load: load.outcome }).toEqual({ parse: "parsed", load: "pages:1" })
-    // The control's growth shows that the peak was measured: the parse alone raises it by 190 MiB or more.
+    expect({ parse: parse.outcome, load: load.outcome }).toEqual({ parse: "parsed", load: `pages:${row.expected}` })
+    // A missing or flat peak reading must not pass as a small walk.
     expect({
       ...row,
       parse: parse.growth,
@@ -1881,6 +1918,14 @@ describe("the count's walks read one child at a time, so a wide array or /Kids c
       measured: parse.growth > 100,
       under: load.growth < parse.growth * 1.2,
     }).toMatchObject({ measured: true, under: true })
+  }, CORE_STALL_LIMIT)
+
+  test("cutting 1,500,000 one-element arrays grows the peak less than 2.6 times the parse's", async () => {
+    const parse = await run("parse", "arrays", 1_500_000)
+    const cut = await run("cut", "arrays", 1_500_000)
+    expect({ parse: parse.outcome, cut: cut.outcome }).toEqual({ parse: "parsed", cut: "cut" })
+    expect(parse.growth).toBeGreaterThan(100)
+    expect(cut.growth).toBeLessThan(parse.growth * 2.6)
   }, CORE_STALL_LIMIT)
 })
 
@@ -1962,7 +2007,7 @@ describe("the PDF child's start, its refusals and its request", () => {
     ])
     const lookups = spyOn(PDFContext.prototype, "lookup")
     try {
-      expect((await Effect.runPromise(PdfChild.load(bytes, "deep.pdf"))).pages.length).toBe(width)
+      expect((await Effect.runPromise(PdfChild.load(bytes, "deep.pdf"))).pages.nodes.length).toBe(width)
       // The library makes some lookups of its own while it loads; the bound is linear in the nodes and pages.
       expect(lookups.mock.calls.length).toBeLessThan(10 * (depth + width))
     } finally {

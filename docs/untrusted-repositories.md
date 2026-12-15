@@ -4882,12 +4882,17 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   down from the root through `/Kids` on a stack of its own and at most 1,000 levels deep: a root that is not a page-tree
   node or names a parent, a node with kids but no `/Type /Pages`, and a node or page whose `/Parent` is not the node
   that lists it are refused as corrupt. A `/Kids` entry that names a node already reached, names a missing object or is
-  no dictionary is passed over where it is read (class 7: one bad entry costs only itself). Every walk keeps frames of
-  a value and the index of its next child, and reads one child at a time, so a `/Kids` or an array of millions of
-  entries costs the child about what the parse costs (measured in `tool-read-pdf.test.ts`). The same limit,
-  `MAX_NESTING`, holds for arrays and
-  dictionaries nested in place: a file with one deeper in any object is refused as corrupt by the count, so for every
-  range too, because the library's parse and its save of a cut go down nested values on the call stack (measured on
+  no dictionary is passed over where it is read (class 7: one bad entry costs only itself). The walks use parallel
+  index stacks with no frame object, closure or map per node. The nesting check shares one stack of dictionary
+  values and the cut shares one stack of keys. Neither walk allocates an array per dictionary to enumerate its
+  children. In `tool-read-pdf.test.ts`,
+  "counting pages raises peak memory by less than 1.2 times the increase from parsing alone" checks that bound
+  for eight files. Three list one page reference followed by 300,000, 500,000 or 650,000 in-place pages.
+  The others contain 6,000,000 one-element arrays, 500,000 empty `/Pages` children, 15,000,000 numbers in
+  `/Kids`, an array of 4,000,000 numbers, or 5,000,000 references to the same page.
+  The page tree's depth limit, `MAX_NESTING`, also holds for arrays and dictionaries
+  nested in place: a file with one deeper in any object is refused as corrupt by the count, so for every range too,
+  because the library's parse and its save of a cut go down nested values on the call stack (measured on
   Windows, the smallest stack: they fail past about 13,000 levels). The cut copies the pages of the range that walk
   found, with what they inherit, and copies each object they refer to once, and fills each nested array and dictionary,
   in one loop, so neither a long chain of references nor deep nesting costs stack. A
