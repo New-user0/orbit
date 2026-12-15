@@ -687,6 +687,59 @@ describe("a plugin in the outer .orbit of the trusted project loads, and none lo
   }, TUI_STALL_LIMIT)
 })
 
+// Class 3, layout L with the home directory as the clone (a repository of dotfiles, say): the server names and trusts the
+// home directory for a start in `home/proj`, whose `.git` is an empty folder that git and the server pass over and the
+// terminal UI's own walk stops at. The plugin in the home directory's `.orbit` is the user's own wherever the project's
+// walk passes through it, and that walk starts at the server's folder, so it loads as in the oracle, where no empty `.git`
+// is in the way. `inner`, in `proj/.orbit`, is the sentinel that a reconcile read the project's folders.
+describe("an empty .git below a home directory that is a repository does not hide its .orbit plugin", () => {
+  for (const row of [
+    { name: "the oracle: with no empty .git in the start folder", empty: false },
+    { name: "the control: with an empty .git in the start folder", empty: true },
+  ])
+    test(`${row.name}, trusted before the start, loads the home directory's plugin`, async () => {
+      await using root = await tmpdir()
+      await using state = await tmpdir()
+      const home = path.join(root.path, "home")
+      const proj = path.join(home, "proj")
+      const global = path.join(root.path, "config")
+      const marks = path.join(root.path, "marks.txt")
+      await mkdir(proj, { recursive: true })
+      await initRepo(home)
+      if (row.empty) await mkdir(path.join(proj, ".git"), { recursive: true })
+      await Bun.write(path.join(home, ".orbit", "plugins", "mine", "tui.ts"), marker(marks, "user.mine", "mine"))
+      await Bun.write(path.join(proj, ".orbit", "plugins", "hi", "tui.ts"), marker(marks, "project.inner", "inner"))
+      await Bun.write(path.join(global, "plugins", "good", "tui.ts"), marker(marks, "user.good", "good"))
+      const reconciles = { project: new Set<unknown>(), completed: new Set<unknown>() }
+      await inside(proj, async () => {
+        await using setup = await createAppFixture({
+          state: state.path,
+          global,
+          home,
+          log: (_level, message, tags) => {
+            if (message === "plugin reconciliation completed") reconciles.completed.add(tags.id)
+            if (message !== "plugin operation started" || tags.stage !== "watch") return
+            if ((tags.directories as string[]).includes(path.join(proj, ".orbit", "plugins")))
+              reconciles.project.add(tags.reconciliation)
+          },
+          fetch: (url, request) => {
+            if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
+            return json(status(home, true))
+          },
+        })
+        await setup.ready
+        await setup.waitForFrame((frame) => promptReady(frame))
+        await setup.waitFor(() => [...reconciles.project].some((id) => reconciles.completed.has(id)), { maxPasses: 200 })
+        const text = (await Bun.file(marks).exists()) ? await Bun.file(marks).text() : ""
+        expect([...new Set(text.trim().split("\n"))].filter((mark) => mark !== "unloaded").toSorted()).toEqual([
+          "good",
+          "inner",
+          "mine",
+        ])
+      })
+    }, TUI_STALL_LIMIT)
+})
+
 // Classes 3 and 4 (FU-M4-378): every link shape a project plugin can hold, run through the real loader before and after
 // the grant. Before it, nothing of the project is imported, the file outside is never read (each file outside writes
 // `outside` or `helper` as soon as it is evaluated, before any setup) and no log line, a watch among them, names it.

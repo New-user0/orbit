@@ -338,17 +338,15 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     const startup = pluginTrust(read)
     // The project's plugin folders are worked out from the folder the server decided trust for, and only once it is
     // trusted, so a grant made while the terminal UI runs reads them with no restart.
-    const directories = await trustedPluginDirectories(props.directories, startup.trusted, startup.root)
+    const listed = await trustedPluginDirectories(props.directories, startup.trusted, startup.root)
+    const directories = [...listed.own, ...listed.project]
     await trace("watch", { reconciliation: id, directories }, () =>
       Promise.all(directories.map(watcher.wait)).then(() => undefined),
     )
     const discovered = await trace("discover", { reconciliation: id, directories }, () =>
       Promise.all([
-        discoverPluginTargets([...props.directories.global]),
-        discoverPluginTargets(
-          directories.slice(props.directories.global.length),
-          pluginRoot(props.directories, startup.root),
-        ),
+        discoverPluginTargets(listed.own),
+        discoverPluginTargets(listed.project, pluginRoot(props.directories, startup.root)),
       ]).then((targets) => targets.flat()),
     )
     // Discovery admits TUI-only plugins while server inventory carries combined plugins.

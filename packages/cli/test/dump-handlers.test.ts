@@ -540,3 +540,44 @@ test("orb plugin list names the user's own plugins beside the project's, whereve
       .map((entry) => entry[0]),
   ).toEqual(["configured", "mine", "kept"])
 })
+
+// Layout L with the home directory as the clone (a repository of dotfiles, say): the server names the home directory for
+// a start in `home/proj`, whose `.git` is an empty folder that the terminal UI's own walk stops at. The terminal UI loads
+// the home directory's `.orbit` plugins as the user's own wherever the project's walk from the server's folder passes
+// it, so the listing names them too, with a plugin there that links out of the home directory, as the user's own are not
+// bounded by the project's root (class 3). A server with no trust route leaves the walk at `proj`, which passes no home.
+test.each([
+  { name: "a server that names the home directory", answers: true, listed: ["mine", "away"] },
+  { name: "a server with no trust route", answers: false, listed: [] },
+])("orb plugin list names the home directory's plugins where $name decides the walk passes it", async (row) => {
+  const layout = path.join(root, `home-clone-${row.answers ? "named" : "old"}`)
+  const home = path.join(layout, "home")
+  const proj = path.join(home, "proj")
+  const outside = path.join(layout, "outside")
+  await fs.mkdir(path.join(home, ".git"), { recursive: true })
+  await Bun.write(path.join(home, ".git", "HEAD"), "ref: refs/heads/main\n")
+  await fs.mkdir(path.join(proj, ".git"), { recursive: true })
+  await Bun.write(path.join(home, ".orbit", "plugins", "mine", "tui.ts"), "export default {}\n")
+  await Bun.write(path.join(outside, "tui.ts"), "export default {}\n")
+  // A junction needs no privilege on Windows; elsewhere the type is ignored.
+  await fs.symlink(outside, path.join(home, ".orbit", "plugins", "away"), "junction")
+  if (row.answers) decided.set(proj, home)
+  const cwd = process.cwd()
+  process.chdir(proj)
+  const output = await written(
+    pluginList({ builtin: false }).pipe(
+      Effect.provide(plugins),
+      Effect.provide(Global.layerWith({ ...folders, config: path.join(layout, "config"), home })),
+    ) as Effect.Effect<unknown, unknown, never>,
+  ).finally(() => process.chdir(cwd))
+  const plugin = {
+    mine: path.join(home, ".orbit", "plugins", "mine"),
+    away: path.join(home, ".orbit", "plugins", "away"),
+  }
+
+  expect(
+    Object.entries(plugin)
+      .filter((entry) => output.includes(entry[1]))
+      .map((entry) => entry[0]),
+  ).toEqual([...row.listed])
+})

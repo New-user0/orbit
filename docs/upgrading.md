@@ -5255,7 +5255,9 @@ for, down to the folder they started in, whenever that folder holds the start fo
 that folder and their own walk, which stops at the nearest `.git` or `.hg`: a `.git` folder that holds no repository,
 below the real one, hid the outer `.orbit`, although the server trusts the outer folder and git passes over the empty
 one. The project's plugin folders are also worked out only once the folder is trusted, at the first reload after a
-grant, so before it the terminal UI does not look at them at all. A server that names no folder, or one that does not
+grant, so before it the terminal UI does not look at them at all. Where that walk passes the home directory, for
+example when the home directory is the repository the server names, the plugins in its `.orbit` load once trusted as
+the user's own, as they do where no empty `.git` is in the way. A server that names no folder, or one that does not
 hold the start folder, still gets the terminal UI's own walk. `orb plugin list` asks the server for the same folder and
 lists the plugins from it, whether or not the folder is trusted, and leaves out a project plugin folder that leads out of
 it, as the terminal UI does; before, it listed from its own walk and named such a folder.

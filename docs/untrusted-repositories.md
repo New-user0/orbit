@@ -2289,7 +2289,8 @@ its gate, before the first trust task. It names every surface that M1 found over
   untrusted and trusted.
 - The terminal UI's startup walk (`localPluginDirectories`) runs before any answer and stats `.git` and `.hg` above the
   working folder, and the user's own `.orbit` in the home directory where the walk passes it. The project's `.orbit`
-  folders are stat-ed only after the grant (`trustedPluginDirectories`). It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
+  folders are stat-ed only after the grant (`trustedPluginDirectories`), from the folder the server decided; where that
+  walk passes the home directory and the startup walk did not, its `.orbit` is stat-ed then too, as the user's own. It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
   that is a link to a share is "share", present but never stat-ed, and any other failure is one log line and an absent
   entry (class 6, 7). Proof: `packages/tui/test/plugin-discovery.test.ts`.
 - Look at what the libraries you call do by themselves: parsers, YAML tags, resolvers (classes 10 and 11).

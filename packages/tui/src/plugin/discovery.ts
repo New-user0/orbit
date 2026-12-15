@@ -55,23 +55,30 @@ export async function localPluginDirectories(
  *
  * The project's are worked out only here, after the grant, from `pluginRoot`: the `.orbit` folders from that root down
  * to the start folder. The root's own is always kept, so a plugins directory made there later is seen; one further down
- * only when it is a folder. Nothing above the root is looked at (D7).
+ * only when it is a folder. Nothing above the root is looked at (D7). Where that walk passes the home directory, its
+ * `.orbit` is the user's own, as before the grant: the walk can start above the terminal UI's own root, so the answer
+ * `localPluginDirectories` gave from that root is completed here (class 3, one folder for ask, grant and act).
  */
 export async function trustedPluginDirectories(directories: PluginDirectories, trusted: boolean, decided?: string) {
-  if (!trusted) return [...directories.global]
+  if (!trusted) return { own: [...directories.global], project: [] }
   const root = pluginRoot(directories, decided)
   const config = path.join(root, ".orbit")
-  const candidates = projectConfigDirectories(root, directories.start).filter(
-    (directory) => path.relative(directories.own, directory) !== "",
-  )
-  const exists = await Promise.all(
+  const walk = projectConfigDirectories(root, directories.start)
+  const home = path.join(directories.own, "plugins")
+  const candidates = walk.filter((directory) => path.relative(directories.own, directory) !== "")
+  const [mine, exists] = await Promise.all([
     // A folder that is a link to a share is not read.
-    candidates.map(async (directory) => directory === config || (await present(directory)) === "directory"),
-  )
-  return [
-    ...directories.global,
-    ...candidates.filter((_, index) => exists[index]).map((directory) => path.join(directory, "plugins")),
-  ]
+    walk.length !== candidates.length && !directories.global.includes(home)
+      ? present(directories.own).then((kind) => kind === "directory")
+      : false,
+    Promise.all(
+      candidates.map(async (directory) => directory === config || (await present(directory)) === "directory"),
+    ),
+  ])
+  return {
+    own: [...directories.global, ...(mine ? [home] : [])],
+    project: candidates.filter((_, index) => exists[index]).map((directory) => path.join(directory, "plugins")),
+  }
 }
 
 /**

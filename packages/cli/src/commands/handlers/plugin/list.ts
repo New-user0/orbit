@@ -41,12 +41,12 @@ export default Runtime.handler(
     )
     const local = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global))
     // A listing runs nothing, so the plugins a project keeps are listed whether or not its folder is trusted.
-    const project = yield* Effect.promise(() => trustedPluginDirectories(local, true, decided))
+    const listed = yield* Effect.promise(() => trustedPluginDirectories(local, true, decided))
     // A project's plugin that leads out of its root is not loaded, so it is not listed either (class 4).
     const discovered = yield* Effect.promise(() =>
       Promise.all([
-        discoverPluginTargets([...local.global]),
-        discoverPluginTargets(project.slice(local.global.length), pluginRoot(local, decided)),
+        discoverPluginTargets(listed.own),
+        discoverPluginTargets(listed.project, pluginRoot(local, decided)),
       ]).then((targets) => targets.flat()),
     )
     const npm = yield* Npm.Service
