@@ -4409,9 +4409,10 @@ already guarded elsewhere.
   tool error' and 'a workflow agent started after a revoke ...', `packages/sdk/test/host-session-trust.test.ts`,
   `packages/core/test/plugin/host-session-trust.test.ts` and `packages/server/test/trust-first.test.ts` 'a prompt is
   decided by the folder's trust when the gate reads it ...' and, for the mapping on each route, 'every session route
-  answers the core gate's refusal as the folder's 403 ...', which holds core's own trust read in each of its 16 rows
+  answers the core gate's refusal as the folder's 403 ...', which holds core's own trust read in each of its 18 rows
   (create, a child, import, fork, prompt, command, skill, synthetic, shell, compact, generate, recap, assist label and
-  suggestion, instructions, context usage), revokes, releases, and expects the 403 naming the folder with no session
+  suggestion, instructions, context usage, and a command's prompt and a command's subtask, each held at the read after
+  `Session.command`'s own), revokes, releases, and expects the 403 naming the folder with no session
   stored, nothing in the inbox and no model asked; its control releases before the revoke. 'a session's own folder
   decides its work, though the request names a trusted Location' pins the route's own check, not the core mapping.
 - The refusal has one set of words, made in one place: `WorkspaceTrust.UntrustedError`'s own `message` is
