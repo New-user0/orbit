@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url"
 import { LinkShare } from "@orbit/util/link-share"
 import { ParsedSize } from "@orbit/util/parsed-size"
 import type { EvalSuite } from "./eval.js"
+import { Store } from "./store.js"
 import type { Workflow } from "./workflow.js"
 import { compile, validate, type NodeSpec, type Spec } from "./yaml.js"
 
@@ -65,13 +66,13 @@ export async function suiteCommands(file: string) {
 }
 
 /**
- * The nodes of the YAML workflow in `file` whose agents have every action they ask permission for approved, once, where a
- * run rejects them unless it is told otherwise: an agent or verify node that sets `permissions` to `auto`, and each member
- * of a team that does, named `team/member`, with the value as written. That takes the answer to the user's own `ask`
- * rules out of the user's hands, as `--auto` does when the user passes it, so a file that brings it needs the same care
- * as a command. A value that is a template counts as well: `{{node.text}}` is filled in when the node starts, and the
- * reply of an agent can say `auto`. These are the only places `execute` in `yaml.ts` hands `permissions` on, and the runner
- * approves for `auto` and nothing else. Asked before `loadWorkflow` like `workflowCommands`, which it reads and validates
+ * The nodes of the YAML workflow in `file` whose agents run in the bypass permission mode, which lets through what a run
+ * otherwise rejects: an agent or verify node that sets `permissions` to `auto`, and each member of a team that does, named
+ * `team/member`, with the value as written. That decides for the user what the user would otherwise be asked, as `--auto`
+ * does when the user passes it, so a file that brings it needs the same care as a command. A value that is a
+ * template counts as well: `{{node.text}}` is filled in when the node starts, and the reply of an agent can say `auto`.
+ * These are the only places `execute` in `yaml.ts` hands `permissions` on, and the runner asks for bypass for `auto`, only
+ * in a run with `--auto`, and for nothing else. Asked before `loadWorkflow` like `workflowCommands`, which it reads and validates
  * as that does, and for the same reason only a YAML file is read: what a module passes on is known only once it runs.
  */
 export async function workflowApprovals(file: string) {
@@ -87,13 +88,33 @@ export async function workflowApprovals(file: string) {
 }
 
 /**
+ * The nodes of the YAML workflow in `file` whose sessions a run with `--auto` can start in bypass: each that
+ * `workflowApprovals` lists, and each agent or verify node and each team member that sets no `permissions`, which takes
+ * the run's `auto`. A run without `--auto` starts none in bypass. The runner reads this before its first node to decide
+ * whether it has to learn first that the server refuses bypass as root (`RunOptions.bypass`). Undefined for a module,
+ * whose nodes are known only once it runs.
+ */
+export async function workflowBypass(file: string) {
+  if (!isYaml(file)) return undefined
+  const nodes = validate((await read(file, "Workflow file")) as Spec, file)
+  return [...nodes.values()].flatMap((node) => {
+    const type = node.type ?? "agent"
+    if (type === "agent" || type === "verify") return inheriting(node.id, node.permissions)
+    if (type === "team")
+      return members(node).flatMap(([name, member]) => inheriting(`${node.id}/${name}`, member?.permissions))
+    return []
+  })
+}
+
+/**
  * The agents that a run of the YAML workflow in `file` runs its nodes as, which are whichever of the user's agents the file
  * names: the `agent` of an agent or verify node, the `agent` of a verify node's `judge`, named `node/judge`, and the `agent`
- * of each member of a team, named `team/member`, each with the value as written. An agent's own rules are added after the
- * user's global rules, and the last match wins, so naming one chooses the rules a node runs under. A file can name an agent
- * whose rules allow what the user's own would ask about, and then the action is done without asking, where the run
- * rejects it for a node that names none: the choice takes the answer to the user's own `ask` rules out of the user's hands,
- * as `permissions: auto` does, so a file that brings it needs the same care. A value that is a template counts as well:
+ * of each member of a team, named `team/member`, each with the value as written. An agent's own rules decide over Orbit's
+ * built-in rules and over the question no rule wrote, though never over a deny or an ask in the user's top-level rules, so
+ * naming one chooses the rules a node runs under. A file can name an agent whose rules allow what the user's other agents
+ * are asked about, such as reading a `.env` file, and then the action is done without asking, where the run rejects it for
+ * a node that names none: the choice takes the answer to those questions out of the user's hands, as `permissions: auto`
+ * does, so a file that brings it needs the same care. A value that is a template counts as well:
  * `{{node.text}}` is filled in when the node starts, and the reply of an agent can name one. These are the only places
  * where the runner reads an `agent` from what `execute` in `yaml.ts` hands it, and it sends any value that is not falsy to
  * the server as the agent of the session (see `attempt` in `agent.ts`). Asked before `loadWorkflow` like
@@ -128,10 +149,11 @@ export async function suiteAgents(file: string) {
 
 /**
  * What the YAML workflow in `file` chooses for the models its nodes run on, or for how much they spend: the `model` of an
- * agent or verify node and of each team member, the `retry.fallbackModels` and `retry.maxAttempts` of an agent or verify
- * node, the `model` of a verify node's `judge` (named `node/judge`), and the `maxIterations` of a verify node and
- * `maxRounds` of a team, each with the value as written. A node's `model` replaces the `--model` the person passed (see
- * `attempt` in `runner.ts`, `requested.model ?? defaultModel`), and the rest add models and attempts to a run, so a file
+ * agent or verify node and of each team member, the `retry.fallbackModels`, `retry.maxAttempts` and `retry.retryOn` of an
+ * agent or verify node, the `model` of a verify node's `judge` (named `node/judge`), and the `maxIterations` of a verify
+ * node and `maxRounds` of a team, each with the value as written. A node's `model` replaces the `--model` the person
+ * passed (see `attempt` in `runner.ts`, `requested.model ?? defaultModel`), and the rest add models and attempts to a run
+ * (`retry.retryOn` decides which failures spend another attempt), so a file
  * from an untrusted folder that sets any of them picks what the person's money is spent on. A template counts as well,
  * because it is filled in when the node starts. A value that is empty, or a list with nothing in it, chooses nothing. Asked
  * before `loadWorkflow` like `workflowCommands`, which it reads and validates as that does, and for the same reason only a
@@ -175,7 +197,7 @@ export async function suiteModels(file: string) {
   ]
 }
 
-const AGENT_CHOICES = ["model", "retry.fallbackModels", "retry.maxAttempts"] as const
+const AGENT_CHOICES = ["model", "retry.fallbackModels", "retry.maxAttempts", "retry.retryOn"] as const
 
 // The fields of `source`, named by path, that hold a value. A source that is not an object holds none, as the runner reads
 // nothing off it.
@@ -198,6 +220,12 @@ function choosing(id: unknown, source: unknown, fields: ReadonlyArray<string>) {
 function approving(id: string, permissions: unknown) {
   if (typeof permissions !== "string") return []
   return permissions === "auto" || permissions.includes("{{") ? [{ id, permissions }] : []
+}
+
+// A node that a run with `--auto` can start in bypass: one that `approving` names, or one that sets nothing and so takes
+// the run's `auto`.
+function inheriting(id: string, permissions: unknown) {
+  return permissions === undefined ? [id] : approving(id, permissions).map((item) => item.id)
 }
 
 // An agent the runner hands to the server: `attempt` sends any value that is not falsy as the agent of the session, so
@@ -231,12 +259,24 @@ function listed(id: unknown, checks: unknown) {
   }))
 }
 
-async function read(file: string, kind: string): Promise<unknown> {
+/**
+ * Refuses a workflow or suite `file` that leads to a network share or a device with `Store.ShareError`, before anything
+ * hands it to the file system, because checking that it exists already connects (class 6). Every reader here asks first,
+ * and so does `trustOptions` in the CLI for a module, which no reader opens before the trust question. The refusal
+ * stays, so the message says how to run the file anyway.
+ */
+export function requireLocal(file: string, kind: "Workflow file" | "Eval suite") {
+  if (LinkShare.ofSync(file) !== undefined)
+    throw new Store.ShareError(
+      file,
+      `${kind} ${file} leads to a network share, so it is not read: even checking that it is there would connect to the share. Copy it to a local folder and run it from there.`,
+    )
+}
+
+async function read(file: string, kind: "Workflow file" | "Eval suite"): Promise<unknown> {
   // Every reader above comes through here, before the trust question: `trustOptions` reads the file to decide what trust
-  // it needs, and `resume` takes the file name from the run store, which a clone ships. A path that leads to a share or a
-  // device is not handed to the file system, because checking that it exists already connects (class 6).
-  const share = LinkShare.ofSync(file)
-  if (share !== undefined) throw new Error(`${kind} ${JSON.stringify(file)} leads to a network share, so it is not read`)
+  // it needs, and `resume` takes the file name from the run store, which a clone ships.
+  requireLocal(file, kind)
   const handle = Bun.file(file)
   if (!(await handle.exists())) throw new Error(`${kind} not found: ${file}`)
   if (isYaml(file)) {

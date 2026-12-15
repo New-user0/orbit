@@ -1369,3 +1369,23 @@ describe("ModelsDev knowledge", () => {
     }),
   )
 })
+
+// clients-ux-26 (FU-M4-302): a model the catalog gives no price lists no entry, so a turn prices it at the default
+// model's rate, and a model priced at zero keeps its zero rates, so it counts zero. A mode's own price still applies to
+// a model with none.
+describe("ModelsDev cost", () => {
+  const usd = Money.USDPerMillionTokens.make
+  const zero = Money.USDPerMillionTokens.zero
+  for (const [id, expected] of [
+    ["acme-unpriced", []],
+    ["acme-free", [{ input: zero, output: zero, cache: { read: zero, write: zero } }]],
+    ["acme-priced", [{ input: usd(3), output: usd(15), cache: { read: usd(0.3), write: zero } }]],
+    ["acme-unpriced-priority", [{ input: usd(2), output: usd(4), cache: { read: zero, write: zero } }]],
+  ] as const)
+    isolated.effect(`lists the catalog's price of ${id}`, () =>
+      Effect.gen(function* () {
+        const catalog = (yield* ModelsDev.Service.use((service) => service.get())).flatMap((item) => item.models)
+        expect(catalog.find((model) => model.id === Model.ID.make(id))?.cost).toEqual(expected)
+      }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev-cost.json")))),
+    )
+})

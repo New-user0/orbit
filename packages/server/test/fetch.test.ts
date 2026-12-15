@@ -7,8 +7,9 @@ import { Effect, Schedule, Schema } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const options = {
   app: { version: "test-version" },
@@ -41,7 +42,8 @@ it.live("serves the HttpApi and enforces Basic auth like the Node server", () =>
       Effect.flatMap(Schema.decodeUnknownEffect(ServerInfo)),
     )
     expect(body.version).toBe("test-version")
-    expect(body.paths.tmp).toEndWith("orbit")
+    // Off Windows the temporary folder carries the user's ID.
+    expect(body.paths.tmp).toEndWith(process.platform === "win32" ? "orbit" : `orbit-${process.getuid!()}`)
   }),
 )
 

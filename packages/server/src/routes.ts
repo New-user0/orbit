@@ -10,6 +10,7 @@ import { EventLogger } from "@orbit/core/event-logger"
 import { FileSystemSearch } from "@orbit/core/filesystem/search"
 import { Credential } from "@orbit/core/credential"
 import { Config } from "@orbit/core/config"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { PermissionSaved } from "@orbit/core/permission/saved"
 import { PtyTicket } from "@orbit/core/pty/ticket"
 import { PersistentPty } from "@orbit/core/persistent-pty"
@@ -24,6 +25,7 @@ import { ShellSelect } from "@orbit/core/shell/select"
 import { Job } from "@orbit/core/job"
 import { Mcp } from "@orbit/core/mcp/index"
 import { Global } from "@orbit/util/global"
+import { FSUtil } from "@orbit/util/fs-util"
 import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { LocationActivity } from "@orbit/core/location-activity"
@@ -59,6 +61,9 @@ const applicationServiceNodes = [
   Global.node,
   // The effective-settings handler reports what the managed policy leaves open.
   ManagedPolicy.node,
+  // The same reading of the server's own process that session creation's root guard uses, so the effective-settings
+  // handler reports bypass as creation decides it.
+  PermissionMode.probeNode,
   Database.node,
   Bus.node,
   EventLogger.node,
@@ -87,6 +92,8 @@ const applicationServiceNodes = [
   Workspace.node,
   // Listing grants needs no location, so the handler reads the store the locations share.
   WorkspaceTrust.node,
+  // Every door that names a Location asks the disk whether it takes the name before a Location is built for it.
+  FSUtil.node,
 ] as const
 const applicationServices = LayerNode.group(applicationServiceNodes)
 

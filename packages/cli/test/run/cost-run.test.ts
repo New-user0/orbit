@@ -29,6 +29,8 @@ const full = {
   rows: [row, { ...row, modelID: "free", cost: 0, unrecorded: 1, tokens: { ...zero, input: 3 } }],
 }
 const bare = { cost: 0, own: 0, subagents: 0, rows: [] }
+// The catalog prices the model of `row`: a counted model the catalog does not list is an estimate (class 7).
+const pricedBig = { providerID: "provider", id: row.modelID, name: "Big", cost: [{ input: 1, output: 2 }] }
 
 const SESSION = "ses_cost_run"
 const answers: Record<string, () => Response> = {
@@ -37,6 +39,10 @@ const answers: Record<string, () => Response> = {
   ses_unpriced: () =>
     Response.json({
       data: { ...bare, rows: [{ ...row, providerID: "ollama", modelID: "llama3", responses: 3, cost: 0, zero: 3 }] },
+    }),
+  ses_estimated: () =>
+    Response.json({
+      data: { ...bare, cost: 0.0005, own: 0.0005, rows: [{ ...row, providerID: "ollama", modelID: "llama3", cost: 0.0005 }] },
     }),
   ses_nocatalog: () => Response.json({ data: { ...bare, rows: [{ ...row, providerID: "ollama", modelID: "llama3", responses: 3, cost: 0, zero: 3 }] } }),
   ses_old: () => new Response(null, { status: 404 }),
@@ -67,7 +73,7 @@ const stub = Bun.serve({
     if (pathname === "/api/model")
       return catalogDown
         ? new Response(null, { status: 500 })
-        : Response.json({ data: [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }] })
+        : Response.json({ data: [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }, pricedBig] })
     unexpected.push(`${request.method} ${pathname}`)
     return new Response(null, { status: 500 })
   },
@@ -86,7 +92,7 @@ test("costText prints line counts without thousands separators", () => {
 })
 
 test("costText prints every part of a full summary, and drops the parts a bare one lacks", () => {
-  const text = costText(full as never)
+  const text = costText(full as never, [pricedBig] as never)
   expect(text).toContain("Spent:")
   expect(text).toContain("Subagents:")
   expect(text).toContain("Model time:")
@@ -104,10 +110,13 @@ test("costText prints every part of a full summary, and drops the parts a bare o
   expect(text.split("\n").find((line) => line.includes("provider/free"))).toContain("+ unpriced")
   expect(text.split("\n").find((line) => line.includes("provider/big"))).not.toContain("unpriced")
 
-  // The whole block, so that each label keeps its own figure and the rows sit under their heading.
+  // The whole block, so that each label keeps its own figure and the rows sit under their heading. The counted tokens
+  // (clients-ux-26 p3, coordinator decision of 12 Dec) are what --max-tokens counts over both rows: 1,200 + 300 + 40 +
+  // 60 and 3, without the 500 read from the cache. Mutations: drop the row, count cache reads in it (2.6K).
   expect(text.split("\n")).toEqual([
     "Spent:           $0.75 + unpriced",
     "Subagents:       $0.2500 (included above)",
+    "Counted tokens:  1.6K (what --max-tokens counts)",
     "Model time:      4.0s",
     "Elapsed:         1m 5s",
     "Lines changed:   +1 / -2 lines",
@@ -130,10 +139,12 @@ test("costText prints every part of a full summary, and drops the parts a bare o
   expect(empty).not.toContain("Lines changed:")
   expect(empty).not.toContain("Per model:")
   expect(empty.split("\n").at(-1)).toBe(`${"Tokens:".padEnd(16)} in 0 · out 0 · from cache 0 · to cache 0`)
+  expect(empty).toContain(`${"Counted tokens:".padEnd(16)} 0 (what --max-tokens counts)\n`)
   expect(JSON.parse(costLine("ses_x", bare as never))).toEqual({ type: "cost", sessionID: "ses_x", cost: bare })
 })
 
-// Class 15: the upgrade note gives each renamed row of the report old to new. Subagents and Other kept their names.
+// Class 15: the upgrade note gives each renamed row of the report old to new. Subagents and Other kept their names, and
+// the note names the row clients-ux-26 p3 added.
 test("the upgrade note lists every renamed row of the report, old to new", async () => {
   const renamed = [
     ["Total cost", "Spent"],
@@ -145,11 +156,12 @@ test("the upgrade note lists every renamed row of the report, old to new", async
   ] as const
   const notes = (await Bun.file(path.join(import.meta.dir, "../../../../docs/upgrading.md")).text()).replace(/\s+/g, " ")
   for (const [before, now] of renamed) expect(notes).toContain(`\`${before}\` → \`${now}\``)
+  expect(notes).toContain("`Counted tokens`")
 
   const drawn = [full, bare].flatMap((summary) =>
     [...costText(summary as never).matchAll(/^(\S[^:]*):/gm)].map((match) => match[1]!),
   )
-  expect([...new Set(drawn.filter((label) => label !== "Subagents" && label !== "Other"))].toSorted()).toEqual(
+  expect([...new Set(drawn.filter((label) => !["Subagents", "Other", "Counted tokens"].includes(label)))].toSorted()).toEqual(
     renamed.map(([, now]): string => now).toSorted(),
   )
 })
@@ -183,6 +195,41 @@ test("a model listed without a price whose responses recorded $0 reads unknown, 
 
   const json = await capture({ format: "json", session: "ses_unpriced" })
   expect(JSON.parse(json.stdout).cost.rows[0]).toMatchObject({ modelID: "llama3", cost: 0, zero: 3 })
+})
+
+// clients-ux-26 part 3 (D2): a model the catalog lists without a price is priced by the server at the default model's
+// rate or a fixed one, so its cost is marked estimated, in the total and on its row, as the dialog marks it. Control: a
+// summary whose models the catalog prices has no note. Mutation: drop the note.
+test("the cost of a model listed without a price is marked estimated", async () => {
+  const run = await capture({ format: "default", session: "ses_estimated" })
+  expect(run.exitCode).toBe(0)
+  expect(run.stdout).toContain("Spent:           $0.0005 (estimated)")
+  expect(run.stdout).toContain("ollama/llama3 ($0.0005 (estimated)): in ")
+
+  const priced = await capture({ format: "default" })
+  expect(priced.stdout).toContain("Spent:")
+  expect(priced.stdout).not.toContain("estimated")
+})
+
+// A model listed without a price whose responses all recorded $0 (rows from before the server priced them) is unknown,
+// not an estimate, so a total beside a priced model says "+ unpriced" and no note. Mutation: mark a row estimated
+// whatever it recorded.
+test("a model listed without a price that recorded nothing is unpriced, not estimated", () => {
+  const catalog = [{ providerID: "ollama", id: "llama3", name: "Llama 3", cost: [] }, { ...pricedBig, id: "big" }]
+  const text = costText(
+    {
+      ...bare,
+      cost: 0.5,
+      own: 0.5,
+      rows: [
+        { ...row, modelID: "big", cost: 0.5 },
+        { ...row, providerID: "ollama", modelID: "llama3", responses: 1, cost: 0, zero: 1 },
+      ],
+    } as never,
+    catalog as never,
+  )
+  expect(text.split("\n")[0]).toBe("Spent:           $0.5000 + unpriced")
+  expect(text).not.toContain("estimated")
 })
 
 test("a catalog that cannot be read costs one line, and a recorded $0 stays $0", async () => {

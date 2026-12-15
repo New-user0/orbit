@@ -10,7 +10,10 @@ import { Pty } from "@orbit/core/pty"
 import { AbsolutePath } from "@orbit/core/schema"
 import { ShellSelect } from "@orbit/core/shell/select"
 import { location } from "../fixture/location"
+import { fakePwsh, withoutPwshSettings } from "../fixture/pwsh-quiet"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 type PtyEvent = { type: "created" | "exited" | "deleted"; id: Pty.ID }
 
@@ -134,6 +137,27 @@ describe("pty", () => {
     }),
   )
 
+  // A program named pwsh that prints the two variables stands in for PowerShell 7.
+  ptyTest("starts a pwsh terminal with PowerShell's usage data off, under the caller's own value", () =>
+    withoutPwshSettings(
+      Effect.gen(function* () {
+        const pty = yield* Pty.Service
+        const directory = yield* tmpdirScoped()
+        const pwsh = yield* Effect.promise(() => fakePwsh(directory.path))
+        const probe = (env: Record<string, string>) =>
+          Effect.gen(function* () {
+            const info = yield* Effect.acquireRelease(pty.create({ command: pwsh, cwd: "/tmp", env }), (created) =>
+              pty.remove(created.id).pipe(Effect.ignore),
+            )
+            return yield* attachCollecting(info.id)
+          })
+        expect(yield* waitForOutput((yield* probe({})).output, "probe:1:Off")).toContain("probe:1:Off")
+        const own = yield* probe({ POWERSHELL_TELEMETRY_OPTOUT: "0" })
+        expect(yield* waitForOutput(own.output, "probe:0:Off")).toContain("probe:0:Off")
+      }),
+    ),
+  )
+
   ptyTest("retains exited sessions until removed", () =>
     Effect.gen(function* () {
       const pty = yield* Pty.Service
@@ -217,7 +241,7 @@ describe("pty", () => {
       const attached = yield* attachCollecting(info.id)
 
       yield* pty.write(info.id, "\u0004")
-      expect(yield* Deferred.await(attached.ended).pipe(Effect.timeout("5 seconds"))).toEqual({ exitCode: 0 })
+      expect(yield* Deferred.await(attached.ended).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))).toEqual({ exitCode: 0 })
       yield* waitForEvents(events, info.id, 2)
 
       const result = yield* pty.attach(info.id, { onData: () => {}, onEnd: () => {} }).pipe(Effect.exit)

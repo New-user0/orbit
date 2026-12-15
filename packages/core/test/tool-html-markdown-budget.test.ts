@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 import { MAX_MARKDOWN_BYTES } from "../src/tool/html-markdown"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const budget = MAX_MARKDOWN_BYTES - 64 * 1024
 
@@ -31,7 +32,7 @@ test.each([
     let timer = setTimeout(() => {
       timeout = "startup"
       child.kill("SIGKILL")
-    }, 10_000)
+    }, CORE_STALL_LIMIT - 10_000)
     const stdout = (async () => {
       let output = ""
       for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
@@ -65,5 +66,5 @@ test.each([
       await child.exited
     }
   },
-  15_000,
+  CORE_STALL_LIMIT,
 )

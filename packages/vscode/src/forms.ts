@@ -1,22 +1,24 @@
 import vscode from "vscode"
+import { shown } from "./notify.js"
 import type { FormField, FormRequest } from "./protocol.js"
+import { choose, document, input, pick, pickMany } from "./ui.js"
 
 type Value = string | boolean | number | string[]
 
 const OTHER = "Type your own answer…"
-// Longer descriptions, such as a plan to approve, open beside the chat instead of squeezing into a picker.
-const INLINE_LIMIT = 200
 
 /**
  * Asks each field of a server form with VS Code's own pickers and input boxes. Returns undefined when the user
- * dismisses any of them, which cancels the whole form.
+ * dismisses any of them, which cancels the whole form. The model or a tool server wrote every title, description and
+ * label, so each goes through `shown` where VS Code gets it (class 9); the values name the answer and stay as they are.
  */
 export async function askForm(form: FormRequest): Promise<Record<string, Value> | undefined> {
   const answer: Record<string, Value> = {}
   for (const field of form.fields.filter((item) => item.type !== "external" && !item.hidden)) {
-    if (field.description && field.description.length > INLINE_LIMIT) {
-      const document = await vscode.workspace.openTextDocument({ content: field.description, language: "markdown" })
-      await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside, preview: true })
+    // The controller chose where the description goes (`formRequest`): it is either the picker's line or this document.
+    if (field.document) {
+      const opened = await document(shown(field.document, "lines"), "markdown")
+      await vscode.window.showTextDocument(opened, { viewColumn: vscode.ViewColumn.Beside, preview: true })
     }
     const value = await askField(form.title, field)
     if (value === undefined) return undefined
@@ -26,43 +28,33 @@ export async function askForm(form: FormRequest): Promise<Record<string, Value> 
 }
 
 async function askField(title: string, field: FormField): Promise<Value | undefined> {
-  const prompt = field.title ?? field.key
-  const placeHolder = !field.description
-    ? prompt
-    : field.description.length <= INLINE_LIMIT
-      ? field.description
-      : `${prompt} (shown beside)`
+  const placeHolder = field.description || (field.document ? `${field.title} (shown beside)` : field.title)
+  const options = { title: shown(title), placeHolder: shown(placeHolder), ignoreFocusOut: true }
   if (field.type === "boolean") {
-    const picked = await vscode.window.showQuickPick(["Yes", "No"], { title, placeHolder, ignoreFocusOut: true })
+    const picked = await choose([shown("Yes"), shown("No")], options)
     return picked === undefined ? undefined : picked === "Yes"
   }
-  if (field.type === "multiselect") {
-    const picked = await vscode.window.showQuickPick(
-      (field.options ?? []).map((option) => ({
-        label: option.label,
-        description: option.description,
-        value: option.value,
-      })),
-      { title, placeHolder, canPickMany: true, ignoreFocusOut: true },
-    )
-    return picked?.map((item) => item.value)
-  }
+  const choices = (field.options ?? []).map((option) => ({
+    label: shown(option.label),
+    description: shown(option.description),
+    value: option.value,
+  }))
+  if (field.type === "multiselect") return (await pickMany(choices, options))?.map((item) => item.value)
   if (field.type === "number" || field.type === "integer") {
-    const typed = await vscode.window.showInputBox({
-      title,
-      prompt: placeHolder,
+    const typed = await input({
+      title: shown(title),
+      prompt: shown(placeHolder),
       ignoreFocusOut: true,
-      validateInput: (text) => (Number.isFinite(Number(text)) ? undefined : "Enter a number"),
+      validateInput: (text) => (Number.isFinite(Number(text)) ? undefined : shown("Enter a number")),
     })
     return typed === undefined ? undefined : Number(typed)
   }
-  if (field.options && field.options.length > 0) {
-    const items = [
-      ...field.options.map((option) => ({ label: option.label, description: option.description, value: option.value })),
-      ...(field.custom ? [{ label: OTHER, description: undefined, value: OTHER }] : []),
-    ]
-    const picked = await vscode.window.showQuickPick(items, { title, placeHolder, ignoreFocusOut: true })
+  if (choices.length > 0) {
+    const picked = await pick(
+      [...choices, ...(field.custom ? [{ label: shown(OTHER), description: undefined, value: OTHER }] : [])],
+      options,
+    )
     if (picked?.value !== OTHER) return picked?.value
   }
-  return vscode.window.showInputBox({ title, prompt: placeHolder, ignoreFocusOut: true })
+  return input({ title: shown(title), prompt: shown(placeHolder), ignoreFocusOut: true })
 }

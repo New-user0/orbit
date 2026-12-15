@@ -3,7 +3,7 @@ export * as Session from "./session.js"
 import { DateTime, Effect, Fiber, Scope } from "effect"
 import type { Agent } from "@orbit/schema/agent"
 import type { Model } from "@orbit/schema/model"
-import type { Permission } from "@orbit/schema/permission"
+import { Permission } from "@orbit/schema/permission"
 import { Event } from "@orbit/schema/event"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Bus } from "../bus.js"
@@ -30,6 +30,7 @@ import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { StoredTitle } from "./stored-title.js"
 
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
@@ -71,7 +72,7 @@ export const make = Effect.fn("Session.make")(function* () {
   })
   const rename = Effect.fn("Session.rename")(function* (sessionID: SessionSchema.ID, input: { title: string }) {
     yield* get(sessionID)
-    yield* bus.publish(SessionEvent.Renamed, { sessionID, title: input.title })
+    yield* bus.publish(SessionEvent.Renamed, { sessionID, title: StoredTitle.of(input.title) })
   })
   const setMetadata = Effect.fn("Session.setMetadata")(function* (
     sessionID: SessionSchema.ID,
@@ -85,7 +86,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { permissions: Permission.Ruleset },
   ) {
     yield* get(sessionID)
-    yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: input.permissions })
+    yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: Permission.written(input.permissions) })
   })
   const switchAgent = Effect.fn("Session.switchAgent")(function* (
     sessionID: SessionSchema.ID,

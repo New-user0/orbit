@@ -2,6 +2,7 @@ import { Config } from "@orbit/core/config"
 import { HookSources } from "@orbit/core/config/hook-sources"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
+import { PermissionMode } from "@orbit/core/permission/mode"
 import { ShellSelect } from "@orbit/core/shell/select"
 import { realpath } from "node:fs/promises"
 import path from "node:path"
@@ -13,6 +14,8 @@ import { Api } from "../api"
 export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handlers) =>
   Effect.gen(function* () {
     const locations = yield* LocationServiceMap.Service
+    // The server's own process, the one reading of it that session creation's root guard also uses.
+    const host = yield* PermissionMode.Probe
     return handlers
       .handle("config.get", () => Config.Service.use((config) => config.entries()))
       .handle(
@@ -20,15 +23,25 @@ export const ConfigHandler = HttpApiBuilder.group(Api, "server.config", (handler
         Effect.fn(function* () {
           const config = yield* Config.Service
           const managed = yield* ManagedPolicy.Service
-          const restrictions = managed.current().restrictions
-          const organization = managed.current().organization
+          const policy = managed.current()
+          const restrictions = policy.restrictions
+          const organization = policy.organization
+          const entries = yield* config.entries()
+          // Whether a session asked for in bypass could run in it, decided as its creation decides it, so a client that
+          // reads this before it creates a session meets the same refusal (the root guard, a managed file that could not
+          // be read, a `permission.mode` statement of any scope) rather than a narrower one. The reason lets a flow run
+          // stop before its first node on the root guard, where a policy refusal only degrades its nodes.
+          const refused = PermissionMode.availability("bypass", { process: host, policy, entries, allowBypass: true })
           return {
             compatibility: yield* config.compatEnabled(),
             permissions: {
-              bypass: restrictions.disable_bypass_permissions !== true,
+              bypass: refused === undefined,
+              ...(refused === undefined ? {} : { bypass_reason: refused.reason }),
               always: restrictions.managed_permissions_only !== true,
+              // The mode a create that names none starts in, decided from the same reading as above.
+              mode: yield* PermissionMode.configuredStart({ process: host, policy, entries }),
             },
-            hooks: HookSources.limit(yield* config.entries(), restrictions),
+            hooks: HookSources.limit(entries, restrictions),
             mcp: { managed_only: restrictions.mcp?.managed_only === true },
             // The marketplaces list stays in ManagedPolicy for the extensibility work.
             plugins: {

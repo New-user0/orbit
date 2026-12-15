@@ -147,20 +147,44 @@ describe("plan plugin mutations", () => {
         const { planAgent } = yield* run(where)
         const real = yield* Effect.promise(() => fs.realpath(path.join(where, ".orbit")))
         const folders = new Set(
-          planAgent.permissions.filter((rule) => rule.action === "Edit" && rule.effect === "allow").map((rule) => rule.resource),
+          planAgent.permissions
+            .filter((rule) => rule.action === "Edit" && rule.effect === "allow")
+            .map((rule) => rule.resource),
         )
         expect(folders.has(path.join(where, ".orbit", "plan", "*"))).toBe(true)
         expect(folders.has(path.join(real, "plan", "*"))).toBe(true)
         expect(folders.size).toBe(linkAt === "none" ? 1 : 2)
+        // Re-plan round 3 of permissions-6-p1 (class 4): each allow for the folder, Edit and the folder question, is held
+        // to the folder in both spellings, so a place beside it or one a link inside it leads out to is not decided by it.
+        // Mutation: push the allows without `Agent.held` (every rule here is held to nothing). They are not among Orbit's
+        // own allows for its folders (`Agent.isOwnFolder`), so a place a link of an untrusted project leads to is decided
+        // by them as by any rule of the agent's. Mutation: let `Agent.held` give them an own-folder mark.
+        const spellings =
+          linkAt === "none"
+            ? [path.join(where, ".orbit", "plan")]
+            : [path.join(where, ".orbit", "plan"), path.join(real, "plan")]
+        const allows = planAgent.permissions.filter(
+          (rule) => (rule.action === "Edit" || rule.action === "external_directory") && rule.effect === "allow",
+        )
+        expect(allows.map((rule) => [rule.action, Agent.isOwnFolder(rule), Agent.heldFolders(rule)])).toEqual(
+          spellings.flatMap(() => [
+            ["Edit", false, spellings],
+            ["external_directory", false, spellings],
+          ]),
+        )
       }),
     )
 
-  it.effect("marks only its own deny of edits as the mode's, which shell probes skip", () =>
+  // Its ask for every command is the mode's too, so an allow of the person's still lifts it (permissions-3 D9).
+  it.effect("marks only its own deny of edits and its ask for every command as the mode's", () =>
     Effect.gen(function* () {
       const { planAgent } = yield* run()
       expect(
         planAgent.permissions.filter(Agent.isModeRule).map((rule) => [rule.action, rule.resource, rule.effect]),
-      ).toEqual([["Edit", "*", "deny"]])
+      ).toEqual([
+        ["Edit", "*", "deny"],
+        ["Bash", "*", "ask"],
+      ])
     }),
   )
 

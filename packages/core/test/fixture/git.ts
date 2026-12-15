@@ -13,17 +13,17 @@ const exec = promisify(execFile)
 export async function gitRemote(root: string) {
   const origin = path.join(root, "origin.git")
   const source = path.join(root, "source")
-  await git(root, "init", "--bare", origin)
-  await git(root, "init", source)
+  // Both start on `main`, so no git renames the branch or points the remote's HEAD at it afterwards: each git started
+  // here is one more program loaded from the disk git is installed on, which on a Windows runner is its slow C: disk.
+  await git(root, "init", "--bare", "-b", "main", origin)
+  await git(root, "init", "-b", "main", source)
   await git(source, "config", "user.email", "test@example.com")
   await git(source, "config", "user.name", "Test")
   await fs.writeFile(path.join(source, "README.md"), "one\n")
   await git(source, "add", "README.md")
   await git(source, "commit", "-m", "initial")
-  await git(source, "branch", "-M", "main")
   await git(source, "remote", "add", "origin", pathToFileURL(origin).href)
   await git(source, "push", "-u", "origin", "main")
-  await git(root, "--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/main")
   return {
     root,
     source,

@@ -6,7 +6,7 @@ import { Event } from "./event.js"
 import { FinishReason } from "./llm.js"
 import { Content } from "./tool.js"
 import { Model } from "./model.js"
-import { NonNegativeInt, PositiveInt, RelativePath } from "./schema.js"
+import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath } from "./schema.js"
 import { FileAttachment } from "./prompt.js"
 import { SessionID } from "./session-id.js"
 import { SessionMetadata } from "./session-metadata.js"
@@ -131,6 +131,48 @@ export const Permissions = Event.durable({
 })
 export type Permissions = typeof Permissions.Type
 
+/**
+ * The whole list of folders outside the project that a top-level session works in besides its own, as it was set. Its
+ * subagents read their top-level session's list; a fork and an import start with none.
+ */
+export const DirectoriesUpdated = Event.durable({
+  type: "session.directories.updated",
+  ...options,
+  schema: {
+    ...Base,
+    directories: Schema.Array(AbsolutePath),
+  },
+})
+export type DirectoriesUpdated = typeof DirectoriesUpdated.Type
+
+export const PermissionModeSelected = Event.durable({
+  type: "session.permission.mode.selected",
+  ...options,
+  schema: {
+    ...Base,
+    /**
+     * The selected mode, never plan: plan is the plan agent. Text rather than the literal, so that a row a newer build
+     * wrote with a mode this build does not know still decodes, and reads as default.
+     */
+    mode: Schema.String,
+    source: Permission.ModeSource,
+    /**
+     * Whether bypass may be selected from now on. The server's undo of a run (`source: "revert"`) always carries it;
+     * any other selection carries it only when it sets or changes it.
+     */
+    allow_bypass: Schema.Boolean.pipe(optional),
+    /** "run": the selection lasts for the run that made it, and the server undoes it when that run ends. */
+    scope: Schema.Literal("run").pipe(optional),
+    /** What undoing a run's selection returns to. Present only on the selection that arms the undo. */
+    restore: Schema.Struct({
+      mode: Schema.String,
+      allow_bypass: Schema.Boolean,
+      agent: Agent.ID.pipe(optional),
+    }).pipe(optional),
+  },
+})
+export type PermissionModeSelected = typeof PermissionModeSelected.Type
+
 export const Viewed = Event.durable({
   type: "session.viewed",
   ...options,
@@ -186,6 +228,39 @@ export const SideQueryRecorded = Event.durable({
   },
 })
 export type SideQueryRecorded = typeof SideQueryRecorded.Type
+
+/**
+ * A one-shot call charged to the Session (a title, a side query, a generation) is about to be sent. It carries what the
+ * call is estimated to cost when it is cut off with no usage reported: the whole prompt and the largest reply the
+ * request allows. The call ends it (`CallEnded`) in the same commit as what it records, so a call left open belongs
+ * to a process that stopped while it was in flight, and the next drain of its Session records the estimate.
+ */
+export const CallSent = Event.durable({
+  type: "session.call.sent",
+  ...options,
+  schema: {
+    ...Base,
+    callID: Schema.String,
+    /** Which record the call writes: a `UsageRecorded` (`title`) or a `SideQueryRecorded` (`side_query`). */
+    kind: Schema.Literals(["title", "side_query"]),
+    /** The side query's purpose, or `title`. */
+    purpose: Schema.String,
+    model: Model.Ref,
+    cost: Money.USD,
+    tokens: TokenUsage.Info,
+  },
+})
+export type CallSent = typeof CallSent.Type
+
+export const CallEnded = Event.durable({
+  type: "session.call.ended",
+  ...options,
+  schema: {
+    ...Base,
+    callID: Schema.String,
+  },
+})
+export type CallEnded = typeof CallEnded.Type
 
 export const UsageUpdated = Event.ephemeral({
   type: "session.usage.updated",
@@ -432,6 +507,8 @@ export namespace Step {
     schema: {
       ...Base,
       assistantMessageID: SessionMessage.ID,
+      /** The finish a restart ends the response with, when its stream gave one (see `SessionMessage.StreamFinish`). */
+      finish: SessionMessage.StreamFinish.pipe(optional),
     },
   })
   export type Streamed = typeof Streamed.Type
@@ -688,6 +765,7 @@ export namespace Compaction {
       reason: Schema.Literals(["auto", "manual"]),
       recent: Schema.String,
       inputID: SessionMessage.ID.pipe(optional),
+      model: SessionMessage.CompactionRunning.fields.model,
     },
   })
   export type Started = typeof Started.Type
@@ -759,6 +837,8 @@ export const Definitions = Event.inventory(
   Renamed,
   MetadataUpdated,
   Permissions,
+  PermissionModeSelected,
+  DirectoriesUpdated,
   Viewed,
   UsageUpdated,
   ContextUpdated,
@@ -811,6 +891,8 @@ export const DurableDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "durable"),
   UsageRecorded,
   SideQueryRecorded,
+  CallSent,
+  CallEnded,
   MessageContentUpdated,
   Tool.Overridden,
 )

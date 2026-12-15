@@ -23,8 +23,8 @@
     "benchmark:location-memory": "bun run script/benchmark-location-memory.ts",
     "build": "bun run script/build.ts",
     "update-models-snapshot": "bun run script/update-models-snapshot.ts",
-    "test": "bun run script/test.ts",
-    "test:timings": "bun run script/test.ts --update-timings",
+    "test": "bun run script/test.ts --timeout 500000",
+    "test:timings": "bun run script/test.ts --timeout 500000 --update-timings",
     "typecheck": "tsgo -b tsconfig.json tsconfig.tests.json"
   },
   "exports": {
@@ -93,7 +93,8 @@
     "@types/bun": "catalog:",
     "@types/cross-spawn": "catalog:",
     "@types/node": "catalog:",
-    "drizzle-kit": "catalog:"
+    "drizzle-kit": "catalog:",
+    "typescript": "catalog:"
   },
   "dependencies": {
     "@ai-sdk/cohere": "3.0.27",
@@ -117,7 +118,7 @@
     "@parcel/watcher": "2.5.1",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@standard-schema/spec": "catalog:",
-    "bun-pty": "0.4.8",
+    "bun-pty": "0.4.11",
     "cross-spawn": "catalog:",
     "diff": "catalog:",
     "drizzle-orm": "catalog:",

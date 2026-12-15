@@ -97,15 +97,15 @@ describe("SkillInstructions load", () => {
   it.effect("budgets against the context window and re-lists when the window changes", () =>
     Effect.gen(function* () {
       const service = yield* SkillInstructions.Service
-      const small = yield* service.load([], { contextWindow: 200_000, enabled: true }).pipe(Effect.flatMap(readInitial))
-      const large = yield* service.load([], { contextWindow: 1_000_000, enabled: true }).pipe(Effect.flatMap(readInitial))
+      const small = yield* service.load(() => false, { contextWindow: 200_000, enabled: true }).pipe(Effect.flatMap(readInitial))
+      const large = yield* service.load(() => false, { contextWindow: 1_000_000, enabled: true }).pipe(Effect.flatMap(readInitial))
       expect(small.text.length).toBeLessThan(8_000 + 600)
       expect(listed(small.text).every((line) => !line.includes("w".repeat(200)))).toBe(true)
       expect(listed(large.text).every((line) => line.includes("w".repeat(200)))).toBe(true)
 
-      const smaller = yield* service.load([], { contextWindow: 100_000, enabled: true })
+      const smaller = yield* service.load(() => false, { contextWindow: 100_000, enabled: true })
       expect((yield* readUpdate(smaller, large)).text).toContain("supersedes")
-      const same = yield* service.load([], { contextWindow: 1_000_000, enabled: true })
+      const same = yield* service.load(() => false, { contextWindow: 1_000_000, enabled: true })
       expect((yield* readUpdate(same, large)).changed).toBe(false)
     }).pipe(Effect.provide(layer(many))),
   )
@@ -113,14 +113,14 @@ describe("SkillInstructions load", () => {
   it.effect("is removed when the request does not offer the Skill tool", () =>
     Effect.gen(function* () {
       const service = yield* SkillInstructions.Service
-      expect((yield* service.load([], { contextWindow: 200_000, enabled: false }).pipe(Effect.flatMap(readInitial))).text).toBe("")
+      expect((yield* service.load(() => false, { contextWindow: 200_000, enabled: false }).pipe(Effect.flatMap(readInitial))).text).toBe("")
     }).pipe(Effect.provide(layer(() => [make("effect", "Build applications with Effect")]))),
   )
 
   it.effect("keeps an entry on one line and escapes envelope look-alikes in names and descriptions", () =>
     Effect.gen(function* () {
       const service = yield* SkillInstructions.Service
-      const initial = yield* service.load([], { contextWindow: 200_000, enabled: true }).pipe(Effect.flatMap(readInitial))
+      const initial = yield* service.load(() => false, { contextWindow: 200_000, enabled: true }).pipe(Effect.flatMap(readInitial))
       expect(listed(initial.text)).toHaveLength(1)
       expect(initial.text).not.toMatch(/<\s*\/?\s*system\s*-\s*(?:reminder|update)/i)
       expect(initial.text).toContain("&lt;/system-reminder>")

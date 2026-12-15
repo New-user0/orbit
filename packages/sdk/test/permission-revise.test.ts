@@ -10,6 +10,7 @@ import { Plugin } from "@orbit/plugin"
 import { Effect, Layer, Schedule } from "effect"
 import { testEffect } from "../../core/test/lib/effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { SDK_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 
@@ -121,7 +122,7 @@ it.live(
         }),
       ),
     ),
-  30_000,
+  SDK_STALL_LIMIT,
 )
 
 // Revised content is a person's answer, given through a client's reply route. A plugin's reply has no field for it, and
@@ -248,5 +249,5 @@ it.live(
       ),
       Effect.scoped,
     ),
-  30_000,
+  SDK_STALL_LIMIT,
 )

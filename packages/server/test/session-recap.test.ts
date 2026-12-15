@@ -8,8 +8,9 @@ import { Effect } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 type Server = { readonly base: string; readonly headers: Record<string, string> }
 
@@ -160,7 +161,7 @@ it.live(
         expect(llm.bodies.length).toBe(before + 1)
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -194,7 +195,7 @@ it.live(
         expect(await recaps(server, id)).toHaveLength(1)
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live("a session that does not exist answers 404 and asks no model", () =>
@@ -209,7 +210,7 @@ it.live("a session that does not exist answers 404 and asks no model", () =>
       expect(llm.bodies.length).toBe(before)
     })
   }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -243,5 +244,5 @@ it.live(
         })
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )

@@ -1,5 +1,6 @@
 import { EOL } from "node:os"
 import { Cause, Effect, Exit, Option } from "effect"
+import { body, plain } from "@orbit/flow/plain"
 import { Npm } from "@orbit/util/npm"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
@@ -11,7 +12,7 @@ export default Runtime.handler(
     const result = yield* inspect(Option.getOrUndefined(input.target))
     for (const item of result.items) {
       if (!item.error) continue
-      process.stderr.write(`Failed to check ${item.runtime} plugin "${item.name}": ${item.error}${EOL}`)
+      process.stderr.write(`Failed to check ${item.runtime} plugin "${plain(item.name)}": ${body(item.error)}${EOL}`)
     }
     const selected = result.items.filter((item) => item.outdated)
     if (!selected.length) {
@@ -35,11 +36,11 @@ export default Runtime.handler(
     )
     for (const item of updated) {
       if (Exit.isSuccess(item.result)) {
-        process.stdout.write(`Updated ${item.item.runtime} plugin "${item.item.name}"${EOL}`)
+        process.stdout.write(`Updated ${item.item.runtime} plugin "${plain(item.item.name)}"${EOL}`)
         continue
       }
       process.stderr.write(
-        `Failed to update ${item.item.runtime} plugin "${item.item.name}": ${Cause.pretty(item.result.cause)}${EOL}`,
+        `Failed to update ${item.item.runtime} plugin "${plain(item.item.name)}": ${body(Cause.pretty(item.result.cause))}${EOL}`,
       )
       process.exitCode = 1
     }

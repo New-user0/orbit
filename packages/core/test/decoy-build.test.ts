@@ -8,6 +8,7 @@ import path from "node:path"
 import { plant } from "./fixture/decoy"
 import { runProgram } from "./fixture/run-program"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const identity = async (file: string) => {
   const stat = await fs.stat(file, { bigint: true })
@@ -35,7 +36,7 @@ describe("decoy programs", () => {
     expect((await runProgram([files[2]!, "status"])).exitCode).toBe(0)
     expect(await ranSecond()).toEqual(["git.exe status"])
     expect(await ranFirst()).toEqual([])
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 
   // A build makes the folder it writes to, and callers rely on it (packages/vscode/test/program.test.ts plants into a
   // folder it never made), so a link into a folder that is not there yet makes the folder first.
@@ -64,5 +65,5 @@ describe("decoy programs", () => {
     } finally {
       process.env.ORBIT_TEST_PROGRAMS = shared
     }
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 })

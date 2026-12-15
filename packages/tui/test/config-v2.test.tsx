@@ -617,6 +617,46 @@ test("reloads the keybindings file when it changes, and a broken one does not di
   }
 })
 
+// Bun's fs.watch drops a change event for a file that comes within about 2 ms of the last one it delivered for it, so a
+// save landing just after the read an event started may bring no event of its own. This host forces that moment every
+// time: the first read returns the old cli.json and the new one lands as it returns, with no event for it.
+test("reads the folder once more after the last change event, so a save whose own event never comes is not missed", async () => {
+  await using folder = await configFolder()
+  let info: Info = { mouse: false }
+  const host: Interface = {
+    path: folder.cli,
+    get: async () => {
+      const seen = info
+      info = { mouse: true }
+      return seen
+    },
+    update: async () => info,
+  }
+  let context: ReturnType<typeof useConfig> | undefined
+
+  function Consumer() {
+    context = useConfig()
+    return <text>config</text>
+  }
+
+  const app = await testRenderTimed(() => (
+    <ConfigProvider config={resolve(info, { terminalSuspend: true })} service={host}>
+      <Consumer />
+    </ConfigProvider>
+  ))
+  try {
+    if (!context) throw new Error("Config context was not provided")
+    const current = () => context!.data
+    expect(current().mouse).toBe(false)
+
+    // A new folder beside cli.json is one event: the watcher reads once for it and gets the old cli.json.
+    await mkdir(path.join(folder.path, "trigger"))
+    await until(() => current().mouse === true)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("attention defaults: the bell is off and the idle reminder waits 60 seconds", () => {
   const attention = resolve({}, { terminalSuspend: true }).attention
   expect(attention.bell).toBe(false)

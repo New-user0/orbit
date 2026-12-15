@@ -229,17 +229,20 @@ describe("Open Responses cut-off function calls", () => {
     )
   })
 
-  // The same streams are live: a completed response lets the recovered call run.
+  // The same streams are live: a completed response reports the cut-off call as an input error, and never runs it.
   ;[cutOff, closedCutOff].forEach((events, index) => {
-    it.effect(`emits the recovered call when the same stream completes: ${index === 0 ? "unfinished" : "closed"}`, () =>
-      Effect.gen(function* () {
-        const response = yield* generate(...events, completed)
+    it.effect(
+      `fails the cut-off call as an input error when the same stream completes: ${index === 0 ? "unfinished" : "closed"}`,
+      () =>
+        Effect.gen(function* () {
+          const response = yield* generate(...events, completed)
 
-        expect(response.toolCalls).toMatchObject([
-          { id: "call_1", name: "write", input: { path: "a.ts", content: "par" }, partialInput: true },
-        ])
-        expect(response.finishReason.normalized).toBe("tool-calls")
-      }),
+          expect(response.toolCalls).toEqual([])
+          expect(response.events.filter(LLMEvent.is.toolInputError)).toMatchObject([
+            { id: "call_1", name: "write", raw: '{"path":"a.ts","content":"par' },
+          ])
+          expect(response.finishReason.normalized).toBe("tool-calls")
+        }),
     )
   })
 })

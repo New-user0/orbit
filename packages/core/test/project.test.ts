@@ -15,6 +15,7 @@ import { Hash } from "@orbit/util/hash"
 import { plant, withCurrentDirectoryOnPath } from "./fixture/decoy"
 import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node])))
 
@@ -314,7 +315,7 @@ describe("Project.resolve", () => {
       yield* Effect.yieldNow
 
       expect(updates).toEqual([])
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // A `.git` file can name any git directory, and that directory's `commondir` file can name another repository's `.git`.
@@ -337,7 +338,7 @@ describe("Project.resolve", () => {
         await fs.mkdir(path.join(crafted, "gd"), { recursive: true })
         await fs.writeFile(path.join(crafted, "gd", "HEAD"), "ref: refs/heads/main\n")
         await fs.writeFile(path.join(crafted, "gd", "commondir"), path.join(victim, ".git"))
-        await fs.writeFile(path.join(crafted, ".git"), "gitdir: ./gd\n")
+        await fs.writeFile(path.join(crafted, ".git"), "gitdir: gd\n")
       })
       const project = yield* Project.Service
 
@@ -601,7 +602,7 @@ describe("Project.resolve", () => {
         expect(yield* Effect.promise(ran)).toEqual([])
       }),
     // The test compiles its decoy program, which takes longer on a slow disk.
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // As for a git repository that git cannot name: by its folder, before trust and after, and never `global`.

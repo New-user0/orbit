@@ -1,5 +1,6 @@
 import { createTestRenderer } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 type Waits = {
   waitFor: (predicate: () => boolean | Promise<boolean>, options?: { maxPasses?: number }) => Promise<void>
@@ -19,11 +20,12 @@ type TimedWaits = {
 }
 
 /**
- * How long one wait keeps looking, unless the call names its own: the test's own limit (the package's --timeout of
- * 30 s), so a wait never gives up while its row still has time. A 10 s default ran out first on loaded runners in rows
- * that had time left ('server plugin failures are visible at width ...' at 10.5 s, run 45854983953).
+ * How long one wait keeps looking, unless the call names its own: the test's own limit (the package's --timeout, its
+ * stall limit in core/test/fixture/runner-stall.ts), so a wait never gives up while its row still has time. A 10 s
+ * default ran out first on loaded runners in rows that had time left ('server plugin failures are visible at width ...'
+ * at 10.5 s, run 45854983953).
  */
-const defaultTimeout = 30_000
+const defaultTimeout = TUI_STALL_LIMIT
 
 /**
  * OpenTUI's `waitFor` and `waitForFrame` count frames and give up as soon as the renderer has nothing scheduled to draw.

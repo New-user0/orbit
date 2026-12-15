@@ -3,6 +3,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Agent } from "@orbit/core/agent"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { Permission } from "@orbit/core/permission"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Skill } from "@orbit/core/skill"
 import { SkillInstructions } from "@orbit/core/skill/instructions"
@@ -55,7 +56,7 @@ describe("SkillInstructions", () => {
     let skills = [hidden, denied, manual, effect]
     return Effect.gen(function* () {
       const instructions = yield* SkillInstructions.Service
-      const initialized = yield* instructions.load(agent.permissions, window).pipe(Effect.flatMap(readInitial))
+      const initialized = yield* instructions.load(Permission.hiddenBy([agent.permissions]), window).pipe(Effect.flatMap(readInitial))
 
       expect(initialized.text).toBe(
         [
@@ -72,7 +73,7 @@ describe("SkillInstructions", () => {
       skills = []
       expect(
         yield* instructions
-          .load(agent.permissions, window)
+          .load(Permission.hiddenBy([agent.permissions]), window)
           .pipe(Effect.flatMap((context) => readUpdate(context, initialized))),
       ).toMatchObject({ text: "Skill guidance is no longer available. Do not use any previously listed skill." })
     }).pipe(Effect.provide(layer(() => skills)))
@@ -90,11 +91,11 @@ describe("SkillInstructions", () => {
     let skills = [effect]
     return Effect.gen(function* () {
       const instructions = yield* SkillInstructions.Service
-      const initialized = yield* instructions.load(agent.permissions, window).pipe(Effect.flatMap(readInitial))
+      const initialized = yield* instructions.load(Permission.hiddenBy([agent.permissions]), window).pipe(Effect.flatMap(readInitial))
 
       skills = [effect, debugging]
       const added = yield* instructions
-        .load(agent.permissions, window)
+        .load(Permission.hiddenBy([agent.permissions]), window)
         .pipe(Effect.flatMap((context) => readUpdate(context, initialized)))
       expect(added.text).toBe(
         [
@@ -105,7 +106,7 @@ describe("SkillInstructions", () => {
 
       skills = [debugging]
       const removed = yield* instructions
-        .load(agent.permissions, window)
+        .load(Permission.hiddenBy([agent.permissions]), window)
         .pipe(Effect.flatMap((context) => readUpdate(context, added)))
       expect(removed.text).toBe("The following skill IDs are no longer available and must not be used: effect.")
     }).pipe(Effect.provide(layer(() => skills)))
@@ -116,12 +117,12 @@ describe("SkillInstructions", () => {
     let skills = [effect]
     return Effect.gen(function* () {
       const instructions = yield* SkillInstructions.Service
-      const initialized = yield* instructions.load(agent.permissions, window).pipe(Effect.flatMap(readInitial))
+      const initialized = yield* instructions.load(Permission.hiddenBy([agent.permissions]), window).pipe(Effect.flatMap(readInitial))
 
       skills = [Skill.Info.make({ ...effect, description: "Build applications with Effect v4" })]
       expect(
         yield* instructions
-          .load(agent.permissions, window)
+          .load(Permission.hiddenBy([agent.permissions]), window)
           .pipe(Effect.flatMap((context) => readUpdate(context, initialized))),
       ).toMatchObject({
         text: expect.stringContaining(
@@ -138,7 +139,7 @@ describe("SkillInstructions", () => {
     })
     return Effect.gen(function* () {
       const instructions = yield* SkillInstructions.Service
-      expect((yield* instructions.load(agent.permissions, window).pipe(Effect.flatMap(readInitial))).text).toBe("")
+      expect((yield* instructions.load(Permission.hiddenBy([agent.permissions]), window).pipe(Effect.flatMap(readInitial))).text).toBe("")
     }).pipe(Effect.provide(layer(() => [effect])))
   })
 
@@ -152,7 +153,7 @@ describe("SkillInstructions", () => {
     })
     return Effect.gen(function* () {
       const instructions = yield* SkillInstructions.Service
-      expect((yield* instructions.load(agent.permissions, window).pipe(Effect.flatMap(readInitial))).text).toBe("")
+      expect((yield* instructions.load(Permission.hiddenBy([agent.permissions]), window).pipe(Effect.flatMap(readInitial))).text).toBe("")
     }).pipe(Effect.provide(layer(() => [effect])))
   })
 
@@ -167,7 +168,7 @@ describe("SkillInstructions", () => {
     return Effect.gen(function* () {
       const instructions = yield* SkillInstructions.Service
       expect(
-        (yield* instructions.load(agent.permissions, window).pipe(Effect.flatMap(readInitial))).text,
+        (yield* instructions.load(Permission.hiddenBy([agent.permissions]), window).pipe(Effect.flatMap(readInitial))).text,
       ).toContain("- effect: Build applications with Effect")
     }).pipe(Effect.provide(layer(() => [effect])))
   })
@@ -183,7 +184,7 @@ describe("SkillInstructions", () => {
     })
     return Effect.gen(function* () {
       const instructions = yield* SkillInstructions.Service
-      expect((yield* instructions.load(agent.permissions, window).pipe(Effect.flatMap(readInitial))).text).toBe("")
+      expect((yield* instructions.load(Permission.hiddenBy([agent.permissions]), window).pipe(Effect.flatMap(readInitial))).text).toBe("")
     }).pipe(Effect.provide(layer(() => [effect])))
   })
 })

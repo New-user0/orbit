@@ -5,8 +5,9 @@ import { Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // Sets environment variables for the rest of the test's scope.
 const environment = (values: Record<string, string>) =>
@@ -109,5 +110,5 @@ it.live("refuses with a 403 to update or check a plugin package that managed set
   ),
   // The two waits above allow 10 s each for the first activation and the registry request, so the row's own limit
   // covers them instead of the package's 5 s default.
-  30_000,
+  SERVER_STALL_LIMIT,
 )

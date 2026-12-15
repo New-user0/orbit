@@ -19,18 +19,56 @@ test("every setting the extension contributes has a decision on who may set it",
   const decisions: Record<string, string> = {
     "orbit.executable": "machine: the program the extension runs and the terminal starts",
     "orbit.placement": "window: where the chat opens, which runs and chooses nothing",
-    "orbit.notifications": "window: whether the extension shows its own in-editor notices, which runs and chooses nothing",
+    "orbit.notifications":
+      "application: user settings only, because a workspace must not silence the notices that say Orbit needs a review",
     "orbit.context.includeOpenFile":
       "application: user settings only, because it decides how much of the editor goes to the model",
     "orbit.ideBridge.enabled": "machine: opens a loopback listener, so only the person's own settings decide",
+    "orbit.allowDangerouslySkipPermissions":
+      "application: user settings only, because it is the one VS Code door that lets a session skip every permission prompt",
   }
   const properties = manifest.contributes.configuration.properties
 
   expect(Object.keys(properties).sort()).toEqual(Object.keys(decisions).sort())
   // Only a setting that chooses nothing to run keeps the scope that a workspace may set.
   for (const [key, setting] of Object.entries<{ scope?: string; default: string }>(properties))
-    if (key !== "orbit.placement" && key !== "orbit.notifications" && key !== "orbit.context.includeOpenFile")
+    if (
+      key !== "orbit.placement" &&
+      key !== "orbit.notifications" &&
+      key !== "orbit.context.includeOpenFile" &&
+      key !== "orbit.allowDangerouslySkipPermissions"
+    )
       expect({ key, scope: setting.scope }).toEqual({ key, scope: "machine" })
+})
+
+// clients-ux-21 T5, row 7 (class 8): the chat asks for bypass only when the person allowed it, and a repository's
+// workspace settings must not be able to allow it for them (the lesson of FU-M3-087). Application scope is user settings
+// only, never a workspace or a folder. With it off a configured permission_mode of bypass still starts a session in bypass
+// and offers it, as the bypass row of "before the first session the button shows the mode the chat starts in" in
+// `controller.test.ts` pins, so the description does not say such a session is not offered it.
+test("orbit.allowDangerouslySkipPermissions has application scope", () => {
+  const setting = manifest.contributes.configuration.properties["orbit.allowDangerouslySkipPermissions"]
+
+  expect(setting.type).toBe("boolean")
+  expect(setting.default).toBe(false)
+  expect(setting.scope).toBe("application")
+  expect(setting.markdownDescription).toContain("a workspace cannot set this")
+  expect(setting.markdownDescription).toContain("While this is off the chat never asks for it to be available")
+  expect(setting.markdownDescription).toContain("only when your config's `permission_mode` starts the chat in it")
+  expect(setting.markdownDescription).not.toContain("are not offered it")
+  // The limit "with the setting, a message sent before the mode is read starts a session without bypass" pins.
+  expect(setting.markdownDescription).toContain('a message sent while the mode button still reads "Reading mode…"')
+})
+
+// clients-ux-21 P5-T2, FU-M3-087 (class 8): the notices say that Orbit waits for the person's review or has finished. A
+// repository's workspace settings must not be able to silence them, so the setting has application scope: user settings
+// only, never a workspace or a folder. Window scope, which a workspace may set, is not allowed for it.
+test("orbit.notifications has application scope", () => {
+  const setting = manifest.contributes.configuration.properties["orbit.notifications"]
+
+  expect(setting.type).toBe("boolean")
+  expect(setting.default).toBe(true)
+  expect(setting.scope).toBe("application")
 })
 
 test("the IDE bridge starts when the window opens, is on by default, and only the person's own settings turn it off", () => {
@@ -73,13 +111,20 @@ test("every command the extension contributes says what stands between it and wo
     "orbit.explainSelection": "sends a prompt: Controller.send asks about trust first",
     "orbit.fixDiagnostics": "sends a prompt: Controller.send asks about trust first",
     "orbit.trust": "asks whether to trust the folder: Controller.review, which is the question itself",
-    "orbit.openTerminal": "starts the terminal UI, which asks about trust in its own process",
-    "orbit.runs.refresh": "starts orb flow ls, which reads the run store as untrusted text",
-    "orbit.runs.clean": "starts orb flow clean, which acts only on run names of one plain shape",
-    "orbit.runs.approve": "starts orb flow approve, which records a decision and runs nothing",
-    "orbit.runs.reject": "starts orb flow approve --reject, which records a decision and runs nothing",
-    "orbit.runs.resume": "starts orb flow resume in a terminal, which refuses an untrusted folder itself",
-    "orbit.runs.watch": "starts orb flow watch in a terminal, which only reads",
+    "orbit.openTerminal":
+      "starts the terminal UI in the chat's folder: Controller.workFolder asks about trust first and opens nothing in an untrusted folder",
+    "orbit.runs.refresh":
+      "before the chat connects, starts orb flow ls in the folder of the file in view, whose own gate refuses an untrusted folder; after that, only in the chat's folder once the server says it is trusted; reads the run store as untrusted text",
+    "orbit.runs.clean":
+      "starts orb flow clean in the chat's folder after Controller.workFolder asks about trust, and acts only on run names of one plain shape",
+    "orbit.runs.approve":
+      "starts orb flow approve in the chat's folder after Controller.workFolder asks about trust; records a decision and runs nothing",
+    "orbit.runs.reject":
+      "starts orb flow approve --reject in the chat's folder after Controller.workFolder asks about trust; records a decision and runs nothing",
+    "orbit.runs.resume":
+      "starts orb flow resume in a terminal in the chat's folder: Controller.workFolder asks about trust first, and orb refuses an untrusted folder itself",
+    "orbit.runs.watch":
+      "starts orb flow watch in a terminal in the chat's folder after Controller.workFolder asks about trust; it only reads",
     "orbit.mentionSelection":
       "starts nothing: sends a file reference to a connected terminal UI, which only inserts it into the prompt for the person to send",
     "orbit.review.accept":
@@ -104,12 +149,14 @@ test("a program is started in one place, and a session only by Controller.send",
   // Every way to start a process from the extension host: it goes through `launch`, which finds the program on PATH.
   expect(where(/\bchild_process\b/)).toEqual(["program.ts"])
   expect(where(/\b(?:execFile|execFileSync|exec|execSync|spawn|spawnSync|fork)\s*\(/)).toEqual(["program.ts"])
-  // A terminal runs a program too. Both callers start the one `find` returned and type no command into a shell.
-  expect(where(/\bcreateTerminal\s*\(/)).toEqual(["extension.ts", "runs-view.ts"])
+  // A terminal runs a program too. ui.ts makes every terminal with the program its callers give (`terminal`), and both
+  // callers start the one `find` returned and type no command into a shell.
+  expect(where(/\bcreateTerminal\s*\(/)).toEqual(["ui.ts"])
   expect(where(/\bsendText\s*\(/)).toEqual([])
+  expect(where(/(?<![.\w])terminal\s*\(\s*\{/)).toEqual(["extension.ts", "runs-view.ts"])
   for (const file of ["extension.ts", "runs-view.ts"]) {
     const text = sources.get(file) ?? ""
-    expect({ file, terminals: text.match(/\bcreateTerminal\s*\(/g)?.length }).toEqual({
+    expect({ file, terminals: text.match(/(?<![.\w])terminal\s*\(\s*\{/g)?.length }).toEqual({
       file,
       terminals: text.match(/shellPath:\s*program\b/g)?.length,
     })
@@ -119,7 +166,7 @@ test("a program is started in one place, and a session only by Controller.send",
   const controller = sources.get("controller.ts") ?? ""
   const send = controller.slice(controller.indexOf("async send("))
   expect(send.indexOf("await this.gate()")).toBeGreaterThan(-1)
-  expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("await this.create()"))
+  expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("await this.create(text)"))
   expect(send.indexOf("await this.gate()")).toBeLessThan(send.indexOf("session.prompt("))
 })
 

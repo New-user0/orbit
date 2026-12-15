@@ -12,6 +12,7 @@ import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { testEffect } from "../../core/test/lib/effect"
 import { AbsolutePath, Agent, Location, Orbit } from "../src/effect"
+import { SDK_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const it = testEffect(Layer.empty)
 const metadata = Schema.decodeUnknownSync(Schema.Struct({ threadID: Schema.String }))
@@ -141,7 +142,7 @@ it.live(
       yield* Scope.close(secondScope, Exit.void)
       expect(closed).toEqual([1, 2])
     }),
-  15_000,
+  SDK_STALL_LIMIT,
 )
 
 it.live(
@@ -234,7 +235,7 @@ it.live(
       expect(admitted.payload.text).toBe(`Moved:${secondWorkspace}`)
       expect(configured).toEqual(["same-thread", "same-thread"])
     }),
-  15_000,
+  SDK_STALL_LIMIT,
 )
 
 class Personas extends Context.Service<Personas, { readonly of: (threadID: string) => Effect.Effect<string> }>()(
@@ -301,5 +302,5 @@ it.live(
       yield* Scope.close(hostScope, Exit.void)
       expect(released).toEqual(["thread-7:1", "thread-7:2"])
     }),
-  15_000,
+  SDK_STALL_LIMIT,
 )

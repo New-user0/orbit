@@ -58,6 +58,7 @@ import { offlineModels } from "./fixture/models"
 import { it, testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const sessionID = Session.ID.make("ses_shell_output_cap")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
@@ -93,6 +94,8 @@ const executionNode = makeGlobalNode({
         isActive: () => Effect.succeed(false),
         resume: complete,
         wake: () => Effect.void,
+        hold: () => Effect.void,
+        release: () => Effect.void,
         interrupt: () => Effect.succeed(false),
         awaitIdle: (id) => complete(id).pipe(Effect.exit, Effect.asVoid),
       })
@@ -307,7 +310,7 @@ describe("ShellTool output cap", () => {
           expect((yield* Effect.promise(() => fs.stat(result.saved ?? ""))).nlink).toBe(2)
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // The head that stands for output that did not fit starts at its first line that is not blank and keeps no trailing
@@ -332,7 +335,7 @@ describe("ShellTool output cap", () => {
           expect(saved).toEndWith(`${" ".repeat(2_000)}output-end`)
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 7: output that did not fit is never reported as no output, even when its head is blank once trimmed. The model
@@ -355,7 +358,7 @@ describe("ShellTool output cap", () => {
           expect(shown).toEndWith("</saved-output>")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 7: the saved copy stands for the output, and the notes after it follow the wrapper. Fails when a blank head
@@ -378,7 +381,7 @@ describe("ShellTool output cap", () => {
           expect(shown.slice(closed)).toContain("Command exceeded timeout of 3000 ms")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // The control for the small case, which passes on the base.
@@ -392,7 +395,7 @@ describe("ShellTool output cap", () => {
           expect(text(result.outcome)).toBe("hello")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Fails on the base, which stores the uncut tail. PowerShell's exit codes are not judged, so this runs where the shell
@@ -413,7 +416,7 @@ describe("ShellTool output cap", () => {
             expect(result.outcome.metadata?.error).toBe(true)
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   // Fails on the base, whose `timeout` is an integer schema that refuses every string.
@@ -438,7 +441,7 @@ describe("ShellTool output cap", () => {
           expect(definition?.inputSchema).toHaveProperty("properties.timeout.type", "integer")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 4. Fails on the base only through the head check: nothing is saved there either.
@@ -462,7 +465,7 @@ describe("ShellTool output cap", () => {
           ),
         (outside) => Effect.promise(() => outside[Symbol.asyncDispose]()),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 5. `msg_tool_test` has an underscore, so it cannot name a file. Fails on the base only through the head check.
@@ -481,7 +484,7 @@ describe("ShellTool output cap", () => {
           expect(yield* Effect.promise(() => fs.readdir(result.root).catch(() => []))).toEqual([])
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 5. Fails on the base, which saves nothing.
@@ -496,7 +499,7 @@ describe("ShellTool output cap", () => {
           expect(yield* Effect.promise(() => fs.readdir(path.dirname(result.root)))).not.toContain("escape")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 4. Fails on the base, which saves nothing. The copy is cut to 64 MB; the marker keeps the original size.
@@ -515,7 +518,7 @@ describe("ShellTool output cap", () => {
           expect(shown).not.toMatch(/\ball of it\b|\bfull output\b/i)
         }),
       ),
-    { timeout: 180_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // A replay of the same call keeps the copy saved first: the link onto that name fails, and so does the copy after it.
@@ -533,7 +536,7 @@ describe("ShellTool output cap", () => {
           expect((yield* Effect.promise(() => fs.stat(second.saved ?? ""))).size).toBe(overflowBytes(40_000))
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 7: neither a link nor a copy can be made in a session folder nobody may write to, so the head goes whole and
@@ -558,7 +561,7 @@ describe("ShellTool output cap", () => {
             expect(yield* Effect.promise(() => fs.readdir(folder))).toEqual([])
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   // Fails on the base, which always writes "When output is large ..." without a number.
@@ -609,7 +612,7 @@ describe("ShellTool output cap", () => {
         expect((yield* advertised(undefined)).shell.description).toMatch(/30,?000/)
         expect((yield* advertised({ tool_output: { max_bytes: 1_000 } })).shell.description).toMatch(/\b1,?000\b/)
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Fails on the base, which has no `background_tasks`. The defaults are the control.
@@ -630,7 +633,7 @@ describe("ShellTool output cap", () => {
         expect(off.agent.properties).not.toContain("background")
         expect(off.agent.description).not.toMatch(/background/i)
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Fails on the base, which moves the command to the background at its deadline.
@@ -647,7 +650,7 @@ describe("ShellTool output cap", () => {
           expect(text(result)).toContain("Command exceeded timeout of 1000 ms")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Fails on the base, which returns at once with a running background command.
@@ -663,7 +666,7 @@ describe("ShellTool output cap", () => {
           expect(text(result)).toBe("hello")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Fails on the base, where the session's signal moves the command and the call returns the background notice.
@@ -690,7 +693,7 @@ describe("ShellTool output cap", () => {
           expect(text(result)).toContain("done")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // With background tasks off no command can leave the foreground, so its job carries no restart record and the call's
@@ -722,7 +725,7 @@ describe("ShellTool output cap", () => {
           expect(yield* jobs.get(String(shellIDs[25]))).toBeDefined()
         }),
       ),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 8, the trusted control is "kills a command at its timeout ...". This passes on the base, where nothing reads the
@@ -740,7 +743,7 @@ describe("ShellTool output cap", () => {
           if (typeof result.metadata?.shellID === "string") yield* shell.kill(ID.make(result.metadata.shellID))
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 8 control. Fails on the base, where `max_bytes` bounds the tail.
@@ -754,7 +757,7 @@ describe("ShellTool output cap", () => {
           expect(shown.length).toBeLessThanOrEqual(1_000)
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 8. The repository's 1,000 is withheld, so the head is the default 30,000. Fails on the base through the head check.
@@ -769,7 +772,7 @@ describe("ShellTool output cap", () => {
           expect(shown.length).toBeGreaterThan(29_000)
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Class 8. Fails on the base, which has no such key.
@@ -814,13 +817,14 @@ describe("ShellTool output cap", () => {
           expect(output).toContain(ShellResult.savedNotice(file))
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 
 // A folder on another volume than the test's temporary folder, where the machine has one: tmpfs on Linux, or on Windows
-// the folder ORBIT_TEST_OTHER_VOLUME names (Windows CI keeps the temporary folder on D:, the checkout's drive, and names
-// the runner's own temporary folder on C:) or else the drive of the checkout (its ignored `tmp` folder).
+// the folder ORBIT_TEST_OTHER_VOLUME names (Windows CI keeps the temporary folder on D:, or on a virtual disk stored on
+// D: when D: is ReFS, and names the runner's own temporary folder on C:) or else the drive of the checkout (its ignored
+// `tmp` folder).
 const otherVolume = await (async () => {
   const device = (await fs.stat(os.tmpdir())).dev
   const candidate = isWindows
@@ -867,7 +871,7 @@ const linkedShellGlobal = (volume: string) =>
 // The shell file is on another volume than the session's tool-output folder, so no hard link can be made and the saved
 // copy is a copy. Fails when a failed link saves nothing, which sends the head whole. Runs where the machine has a second
 // volume: Linux CI, the Docker gate and Windows CI (ORBIT_TEST_OTHER_VOLUME names a folder on C:, and the temporary
-// folder is on D:).
+// folder is on D: or on the virtual disk stored on it).
 if (otherVolume !== undefined)
   it.live(
     "copies the output to the session's folder when the shell file is on another volume",
@@ -894,7 +898,7 @@ if (otherVolume !== undefined)
           ]),
         ),
       ),
-    { timeout: 60_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
 // FU-M3-152, class 12: a moved command is watched. Fails on the base, which has no `Shell.nodeWith` (and no watchdog).
@@ -926,5 +930,5 @@ it.live(
         ]),
       ),
     ),
-  { timeout: 60_000 },
+  { timeout: CORE_STALL_LIMIT },
 )

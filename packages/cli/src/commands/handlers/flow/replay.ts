@@ -5,7 +5,7 @@ import path from "node:path"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, load, runStore } from "./execute"
+import { connect, directory, load, refuseShares, runStore } from "./execute"
 
 export default Runtime.handler(
   Commands.commands.flow.commands.replay,
@@ -14,7 +14,7 @@ export default Runtime.handler(
     // that a clone ships, so the folder has to be trusted before the store is opened, which only a server can say.
     const client = yield* connect(input)
     yield* requireTrust(client, directory(), { grant: input.trust, strict: "recorded" })
-    const { importsModule, run } = yield* Effect.promise(() => import("@orbit/flow"))
+    const { importsModule, requireLocal, run } = yield* Effect.promise(() => import("@orbit/flow"))
     const store = yield* runStore(client)
     const recorded = store.run(input.run)
     store.close()
@@ -28,7 +28,8 @@ export default Runtime.handler(
     // folder that holds it has to be trusted as well, as for `orb flow run`. A YAML workflow is only read: a replay
     // answers every check from the recording, so the shell commands that the workflow defines never run here. It answers
     // every agent from the recording as well, which opens no session, so the agents that the workflow names, and the
-    // approvals it sets, choose nothing.
+    // approvals it sets, choose nothing. A file on a share is refused before either, as `orb flow run` refuses it.
+    yield* Effect.try({ try: () => requireLocal(file, "Workflow file"), catch: (cause) => cause })
     if (importsModule(file)) yield* requireTrust(client, directory(), { grant: input.trust, imports: file })
     const workflow = yield* Effect.tryPromise({ try: () => load(file), catch: (cause) => cause })
     // No server: a replay answers every node from the recording.
@@ -55,5 +56,5 @@ export default Runtime.handler(
     if (changed.length > 0)
       process.stderr.write(`Nodes whose inputs changed since the recording: ${plain(changed.join(", "))}${EOL}`)
     if (!result.replay?.identical) process.exitCode = 1
-  }),
+  }, refuseShares),
 )

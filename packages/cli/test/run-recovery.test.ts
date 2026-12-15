@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // `orb run` against a real private server and a model whose first answer stops short, as a connection that drops does.
 // The runner continues after it and the run ends with an answer, so the step that failed is not the failure of the run.
@@ -87,7 +88,7 @@ test("orb run does not report a step that failed when the runner continued after
     ],
     {
       cwd: path.join(import.meta.dir, ".."),
-      env: isolatedEnv(root, { USERPROFILE: root, PWD: path.join(root, "work"), OLLAMA_CONTEXT_LENGTH: undefined }),
+      env: isolatedEnv(root, { USERPROFILE: root, ORBIT_DEV_DIRECTORY: path.join(root, "work"), OLLAMA_CONTEXT_LENGTH: undefined }),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -111,4 +112,4 @@ test("orb run does not report a step that failed when the runner continued after
     "The answer is forty-tw",
     "o.",
   ])
-}, 60_000)
+}, CLI_STALL_LIMIT)

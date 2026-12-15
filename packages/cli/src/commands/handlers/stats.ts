@@ -1,3 +1,4 @@
+import { json, plain } from "@orbit/flow/plain"
 import { ClientError, Orbit, type SessionStatsInfo } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
 import { TokenUsage } from "@orbit/schema/token-usage"
@@ -7,7 +8,7 @@ import { EOL } from "node:os"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
-import { errorMessage } from "../../util/error"
+import { printError } from "../../util/error"
 
 const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Commands.commands.stats>) {
   const days = Option.getOrUndefined(input.days)
@@ -44,13 +45,14 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
     ),
   )
   const output = input.json
-    ? JSON.stringify(stats, null, 2)
+    ? json(stats)
     : renderStats(stats, {
         label: range.label,
         scope: project === undefined ? "all projects" : project === "." ? "current project" : "selected project",
         models: input.models || input.full,
         tools: input.tools || input.full,
         cost: input.cost || input.full,
+        estimate: input.cost || input.full ? yield* estimateOf(client, stats) : "none",
         limit: input.limit,
         color: process.stdout.isTTY && process.env.NO_COLOR === undefined,
         width: process.stdout.columns ?? 80,
@@ -60,14 +62,37 @@ const handler = Effect.fn("cli.stats")(function* (input: Runtime.Input<typeof Co
 
 export default Runtime.handler(Commands.commands.stats, (input) =>
   handler(input).pipe(
-    Effect.catch((error) =>
-      Effect.sync(() => {
-        process.stderr.write(errorMessage(error) + EOL)
-        process.exitCode = 1
-      }),
-    ),
+    Effect.catch((error) => Effect.sync(() => printError(error))),
   ),
 )
+
+/**
+ * Whether the cost counts a model that the catalog lists without a price, or does not list, which the server prices at
+ * the default model's rate or at a fixed rate: the text then says the cost is estimated. A catalog that cannot be read
+ * says it may be (class 7). JSON carries no note.
+ */
+export function estimateOf(client: Pick<ReturnType<typeof Orbit.make>, "model">, stats: SessionStatsInfo) {
+  return Effect.tryPromise(() =>
+    client.model.list({ location: { directory: process.cwd() } }, { signal: AbortSignal.timeout(30_000) }),
+  ).pipe(
+    // A counted model the catalog does not list (removed from config, or listed only in another project's while `--all`
+    // reads this folder's catalog) has no price here either, so only a priced entry of its own makes its cost exact.
+    Effect.map((catalog): Estimate =>
+      stats.models.some(
+        (item) =>
+          item.cost > 0 &&
+          !catalog.data.some(
+            (model) => model.providerID === item.model.providerID && model.id === item.model.id && model.cost.length > 0,
+          ),
+      )
+        ? "estimated"
+        : "none",
+    ),
+    Effect.catch(() => Effect.succeed<Estimate>("unknown")),
+  )
+}
+
+type Estimate = "none" | "estimated" | "unknown"
 
 export function request<A>(url: string, run: (signal: AbortSignal) => Promise<A>) {
   return Effect.tryPromise({
@@ -85,6 +110,8 @@ type RenderOptions = {
   models: boolean
   tools: boolean
   cost: boolean
+  /** Whether the cost is an estimate, as `estimateOf` decides; "none" when it is not. */
+  estimate?: Estimate
   limit: number
   color: boolean
   width: number
@@ -134,7 +161,7 @@ export function renderStats(stats: SessionStatsInfo, options: RenderOptions) {
           style("orbit.invalid", "2", options.color),
         ]
 
-  if (options.cost) lines.push(...(lines.length > 0 ? [""] : []), ...renderCost(stats))
+  if (options.cost) lines.push(...(lines.length > 0 ? [""] : []), ...renderCost(stats, options.estimate ?? "none"))
   if (options.models)
     lines.push(...(lines.length > 0 ? [""] : []), ...renderModels(stats, options.limit, options.width))
   if (options.tools) lines.push(...(lines.length > 0 ? [""] : []), ...renderTools(stats, options.limit, options.width))
@@ -193,12 +220,18 @@ function renderActivity(
   ]
 }
 
-function renderCost(stats: SessionStatsInfo) {
+function renderCost(stats: SessionStatsInfo, estimate: Estimate) {
   const input = stats.tokens.input + stats.tokens.cache.read + stats.tokens.cache.write
   const cached = input === 0 ? 0 : (stats.tokens.cache.read / input) * 100
+  const note =
+    estimate === "estimated"
+      ? " (estimated: a model has no price in the catalog)"
+      : estimate === "unknown"
+        ? " (may be estimated: the model catalog could not be read)"
+        : ""
   return [
     "COST & TOKENS",
-    row("cost", `$${stats.cost.toFixed(2)}`),
+    row("cost", `$${stats.cost.toFixed(2)}${note}`),
     row("input", formatNumber(stats.tokens.input)),
     row("output", formatNumber(stats.tokens.output)),
     row("reasoning", formatNumber(stats.tokens.reasoning)),
@@ -217,7 +250,7 @@ function renderModels(stats: SessionStatsInfo, limit: number, width: number) {
       "MODELS",
       ...models.flatMap((item) => [
         truncate(
-          `${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`,
+          plain(`${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`),
           width,
         ),
         `  ${formatNumber(TokenUsage.total(item.tokens))} tokens · ${formatNumber(item.steps)} steps · $${item.cost.toFixed(2)}`,
@@ -229,7 +262,7 @@ function renderModels(stats: SessionStatsInfo, limit: number, width: number) {
     tableHeader("model", "tokens", "steps", "cost"),
     ...models.map((item) =>
       tableRow(
-        `${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`,
+        plain(`${item.model.providerID}/${item.model.id}${item.model.variant ? `#${item.model.variant}` : ""}`),
         formatNumber(TokenUsage.total(item.tokens)),
         formatNumber(item.steps),
         `$${item.cost.toFixed(2)}`,
@@ -250,7 +283,7 @@ function renderTools(stats: SessionStatsInfo, limit: number, width: number) {
       ...tools.flatMap((tool) => {
         const terminal = tool.succeeded + tool.failed
         return [
-          truncate(tool.name, width),
+          truncate(plain(tool.name), width),
           `  ${formatNumber(tool.calls)} calls · ${terminal === 0 ? "-" : formatPercent((tool.failed / terminal) * 100)} error · ${tool.durationP50 === undefined ? "-" : formatDuration(tool.durationP50)} p50`,
         ]
       }),
@@ -264,7 +297,7 @@ function renderTools(stats: SessionStatsInfo, limit: number, width: number) {
     ...tools.map((tool) => {
       const terminal = tool.succeeded + tool.failed
       return tableRow(
-        tool.name,
+        plain(tool.name),
         formatNumber(tool.calls),
         terminal === 0 ? "-" : formatPercent((tool.failed / terminal) * 100),
         tool.durationP50 === undefined ? "-" : formatDuration(tool.durationP50),

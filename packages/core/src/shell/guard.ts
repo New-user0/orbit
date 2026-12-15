@@ -333,8 +333,8 @@ export type Authorize = {
   portable: boolean
   /** The folders the command may write when it runs inside the sandbox. Unset when it runs without one. */
   writable?: readonly string[]
-  /** Who asks: the session, the agent and the tool call, when there is one. */
-  base: Pick<Permission.AssertInput, "sessionID" | "agent" | "source">
+  /** Who asks: the session, the agent and the tool call, when there is one, and traits when no tool call brings them. */
+  base: Pick<Permission.AssertInput, "sessionID" | "agent" | "source" | "traits">
   /** More for the shell request's metadata, such as the text a client titles it with. */
   metadata?: Record<string, unknown>
 }
@@ -435,16 +435,40 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
   const folders = access.externalRequest([input.cwd, ...gathered.external, ...escaped], input.base)
   const external = folders && { ...folders, shell: true }
   const requested = request(analysis, input.command, scanned, gathered.findings)
-  const shell: Permission.AssertInput | undefined = requested && {
+  // Accept-edits may allow a command of file-system commands alone (`ShellPaths.Facts.fileEdit`) only when every place it
+  // names really is in the session's folder or the project's: a place the sandbox may write elsewhere, or one that cannot
+  // be placed, keeps the question (class 4). The working directories are Permission's (`Permission.workingDirectories`).
+  const location = yield* Location.Service
+  const fs = yield* FSUtil.Service
+  const working = Permission.workingDirectories(
+    yield* Effect.forEach([location.directory, location.project.directory], fs.resolve),
+  )
+  const fileEdit =
+    analysis.paths.fileEdit &&
+    gathered.places.every(
+      (place) =>
+        place.status !== "unresolved" &&
+        place.real.every((real) => working.some((folder) => FSUtil.contains(folder, real))),
+    )
+  const command = (asked: Request): Permission.AssertInput => ({
     action: "Bash",
-    resources: requested.resources,
-    ...(requested.save.length > 0 ? { save: requested.save } : {}),
-    ...(requested.aliases ? { aliases: requested.aliases } : {}),
+    resources: asked.resources,
+    // A command that runs in PowerShell is named by `PowerShell` rules, and every rule for it ignores case.
+    ...(ps ? { powershell: true } : {}),
+    ...(asked.save.length > 0 ? { save: asked.save } : {}),
+    ...(asked.aliases ? { aliases: asked.aliases } : {}),
+    ...(fileEdit ? { fileEdit } : {}),
     // The folder the command runs in, as resolved here, so a client shows it rather than the input's spelling, and the
     // real folder when a link in an untrusted project leads there. The findings only describe, for now.
     metadata: { workdir: input.cwd.place, findings: gathered.findings, ...input.metadata },
     ...input.base,
-  }
+  })
+  // A command that asks nothing (an assignment, a comment, a change of folder) is asked about as a whole only when a
+  // native rule of the shell denies or asks it (a whole-tool ask, or a rule the command meets), and the question shows
+  // the command. Any other rule (a mode's ask, a legacy whole ask, a native rule for another command) leaves it unasked.
+  const whole = command({ resources: [input.command.trim()], save: [] })
+  const permission = yield* Permission.Service
+  const shell = requested !== undefined ? command(requested) : (yield* permission.nativelyAsked(whole)) ? whole : undefined
   const requests = [
     ...(shell ? [shell] : []),
     ...(external ? [external] : []),
