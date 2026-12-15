@@ -128,7 +128,9 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
       const inherited = new Array<PDFObject | undefined>(capacity * inheritable.length)
       let count = 0
       const entries = new Array<PDFObject | undefined>(MAX_NESTING + 1)
-      const nodes = new Array<PDFPageTree | undefined>(MAX_NESTING + 1)
+      // The nearest value of each inherited key at every open level, carried down as each node opens, so a page reads
+      // what it inherits from its own level's slots instead of searching the levels above it.
+      const nearest = new Array<PDFObject | undefined>((MAX_NESTING + 1) * inheritable.length)
       const shared = new Array<boolean>(MAX_NESTING + 1)
       const kids = new Array<PDFArray | undefined>(MAX_NESTING + 1)
       // pdf-lib builds an argument array per lookup. Read direct kids in place and compare the interned /Parent
@@ -139,7 +141,9 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
         const children = node.get(kidsKey)
         shared[top] = children instanceof PDFRef
         entries[top] = entry
-        nodes[top] = node
+        for (let index = 0; index < inheritable.length; index++)
+          nearest[top * inheritable.length + index] =
+            node.get(inheritable[index]) ?? (top === 0 ? undefined : nearest[(top - 1) * inheritable.length + index])
         kids[top] = children instanceof PDFArray ? children : node.Kids()
         next[top] = 0
         top++
@@ -157,7 +161,6 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
         if (next[slot] === children.size()) {
           top--
           entries[top] = undefined
-          nodes[top] = undefined
           kids[top] = undefined
           continue
         }
@@ -179,18 +182,11 @@ export const load = Effect.fnUntraced(function* (bytes: Uint8Array, resource: st
         if (!(node instanceof PDFPageLeaf)) continue
         pageEntries[count] = entry
         pageNodes[count] = node
-        // Reserve every key's slot, even for a page with its own value. Open ancestors are nearest last.
-        for (let index = 0; index < inheritable.length; index++) {
-          const key = inheritable[index]
-          let value: PDFObject | undefined
-          if (!node.has(key)) {
-            for (let ancestor = slot; ancestor >= 0; ancestor--) {
-              value = nodes[ancestor]!.get(key)
-              if (value !== undefined) break
-            }
-          }
-          inherited[count * inheritable.length + index] = value
-        }
+        // Reserve every key's slot, even for a page with its own value.
+        for (let index = 0; index < inheritable.length; index++)
+          inherited[count * inheritable.length + index] = node.has(inheritable[index])
+            ? undefined
+            : nearest[slot * inheritable.length + index]
         count++
       }
       pageEntries.length = count

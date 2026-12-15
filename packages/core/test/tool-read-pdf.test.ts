@@ -49,6 +49,7 @@ import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
 import fs from "node:fs/promises"
 import os from "node:os"
 import {
+  deepWidePdf,
   encryptedPdf,
   heavyPagePdf,
   makePdf,
@@ -1958,6 +1959,52 @@ describe("counting pages raises peak memory by less than 1.2 times the increase 
     expect(parse.growth).toBeGreaterThan(100)
     expect(cut.growth).toBeLessThan(parse.growth * 2.6)
   }, CORE_STALL_LIMIT)
+})
+
+// Coordinator addendum (15 Dec, after review round 9), class 7: a page reads the keys it inherits from values carried
+// down the walk's stack, so counting a valid deep, wide tree costs time in its pages, not in its pages times its depth.
+// The file is a chain of 999 /Pages nodes, none of which sets an inherited key, whose last lists the leaves in place.
+// CPU ms of the count alone (pdf-wide.ts load deep), Bun 1.4.5:
+//                         1,000,000 leaves        600,000 leaves
+// Windows, idle           1390 1454               937 1046
+// Windows, loaded         1390-1735               937-1172           4 busy loops, 2 counts at a time
+// Linux Docker, loaded    1795-1904               1029-1314          4 CPUs, 2 busy loops, 2 counts at a time
+// CI ran the 650,000-page memory row 1.4 times slower than this machine (2.37 s Linux, 2.53 s Windows, run 49621385656).
+// Searching the open ancestors at each leaf (round 8's walk) took 13,391 and 7,419 ms on Windows, idle, and 11,845 and
+// 7,062 ms of CPU in this row; through Read the 1,000,000-leaf file then failed with timeout. DEEP_COUNT_CPU_MS is
+// twice the worst loaded time, 1,904 ms, rounded up to 5 s.
+const DEEP_COUNT_CPU_MS = 5_000
+describe("a valid deep, wide page tree is counted in time linear in its pages", () => {
+  test.each([1_000_000, 600_000])("%d leaves under 999 levels are counted within the measured CPU time", async (leaves) => {
+    const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), "load", "deep", String(leaves)], {
+      deadline: CORE_STALL_LIMIT - 10_000,
+    })
+    expect({ code: result.exitCode, stderr: result.exitCode === 0 ? "" : result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    })
+    const count = JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!) as {
+      outcome: string
+      bytes: number
+      cpu: number
+    }
+    expect(count.bytes).toBeLessThan(ReadToolFileSystem.MAX_PDF_SOURCE_BYTES)
+    expect({ leaves, outcome: count.outcome, cpu: count.cpu, within: count.cpu < DEEP_COUNT_CPU_MS }).toMatchObject({
+      outcome: `pages:${leaves}`,
+      within: true,
+    })
+  }, CORE_STALL_LIMIT)
+
+  it.live("Read counts the 1,000,000-leaf file within the count's deadline and asks for a range", () =>
+    Effect.gen(function* () {
+      const { put, read } = yield* fixture
+      yield* put("deep.pdf", deepWidePdf(999, 1_000_000))
+      const error = yield* read("deep.pdf").pipe(Effect.flip)
+      expect(error).toBeInstanceOf(ReadToolFileSystem.PdfPagesRequiredError)
+      expect(error).toMatchObject({ pages: 1_000_000, resource: "deep.pdf" })
+    }),
+    CORE_STALL_LIMIT,
+  )
 })
 
 // Supporting rows that the CI coverage of this process can see: the child's program for each runtime, the child's

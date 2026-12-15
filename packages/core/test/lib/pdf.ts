@@ -98,6 +98,20 @@ export const pageTreePdf = (depth: number, shared: boolean) => {
 }
 
 /**
+ * A valid PDF whose page tree is a chain of `levels` /Pages nodes, the root first and each the only node its parent
+ * lists, the last of which lists `leaves` pages written in place. No node sets a key that a page inherits.
+ */
+export const deepWidePdf = (levels: number, leaves: number) =>
+  rawPdf([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    ...Array.from({ length: levels }, (_, level) => {
+      const parent = level === 0 ? "" : ` /Parent ${level + 1} 0 R`
+      const kids = level + 1 === levels ? `<</Type/Page/Parent ${level + 2} 0 R>>`.repeat(leaves) : `${level + 3} 0 R`
+      return `<< /Type /Pages${parent} /Kids [${kids}] >>`
+    }),
+  ])
+
+/**
  * A value written in place, `depth` levels of arrays or dictionaries deep: all arrays, all dictionaries, or both in
  * turn with an array outermost.
  */

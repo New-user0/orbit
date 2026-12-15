@@ -4890,6 +4890,10 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   for eight files. Three list one page reference followed by 300,000, 500,000 or 650,000 in-place pages.
   The others contain 6,000,000 one-element arrays, 500,000 empty `/Pages` children, 15,000,000 numbers in
   `/Kids`, an array of 4,000,000 numbers, or 5,000,000 references to the same page.
+  A page reads the keys it inherits from one slot per key and open level, filled from the level above as each node
+  opens, so the count costs time in its pages, not its pages times its depth: "a valid deep, wide page tree is counted
+  in time linear in its pages" counts a 999-level chain over 1,000,000 and over 600,000 in-place pages within 5 s of
+  processor time each, and its Read row is asked for a range for the 1,000,000-page file within the count's deadline.
   The page tree's depth limit, `MAX_NESTING`, also holds for arrays and dictionaries
   nested in place: a file with one deeper in any object is refused as corrupt by the count, so for every range too,
   because the library's parse and its save of a cut go down nested values on the call stack (measured on

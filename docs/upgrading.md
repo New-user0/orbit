@@ -7700,7 +7700,11 @@ The reader reuses space for dictionary values and keys, avoiding a separate list
 on eight PDFs, parsing and counting raised peak memory by less than 1.2 times the increase from parsing alone.
 Three files contained 300,001, 500,001 or 650,001 pages. The others contained 6,000,000 one-element arrays,
 500,000 empty page groups, 15,000,000 numbers in the page list, an array of 4,000,000 numbers, or 5,000,000
-references to the same page.
+references to the same page. A page takes what it inherits (`/Resources`, `/MediaBox`, `/CropBox`, `/Rotate`) from
+values the walk carries down as it opens each node, so the count's time grows with the pages and not with the pages
+times the tree's depth: in tests, a 30 MB file whose 1,000,000 pages hang under a chain of 999 page-tree nodes, and the
+same with 600,000 pages, are each counted in less than 5 seconds of processor time, and Read asks for a page range for
+the larger one within the count's 10 seconds.
 
 A file that holds an array or a dictionary nested in place more than
 1,000 levels deep, in any object, whether a page names it or not, is refused the same way, whole and for every range.
