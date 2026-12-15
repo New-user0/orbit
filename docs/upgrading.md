@@ -6766,7 +6766,8 @@ A load of instructions enters at most 256 folders under your rules folders and t
 your own first, then the project's from the outermost folder in; the folders past that are not entered, and one
 warning says so. The administrator's rules folder has 256 of its own, so no folder of a repository keeps its rules from
 loading. A read of a file enters at most 256 folders under the nested rules folders it passes through, with one
-warning. This is a limit of Orbit's own: the reference has no such cap. Before, each rules folder had its own 256, so a
+warning; a rules folder that a read could not finish is looked at again by the next read, so a rule it did not reach
+still loads then. This is a limit of Orbit's own: the reference has no such cap. Before, each rules folder had its own 256, so a
 repository that filled the rules folders of every level with empty subfolders delayed the first request of a session
 started a few levels down (about 28 seconds on Windows with 400 in each rules folder of four levels, against 3 seconds
 without them).

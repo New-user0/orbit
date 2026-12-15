@@ -897,7 +897,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   the project's rules folders hold"; mutations: the administrator's folder spending from the pass budget, and the
   project scanned before the person, each fail it). One read shares one budget over every folder it passes through, and
   a folder a recent read remembered spends nothing (proof: "enters at most MAX_FOLDERS folders in one read, over all
-  the folders it passes through" in `test/session-instructions.test.ts`; mutation: a budget for each scan fails it).
+  the folders it passes through" in `test/session-instructions.test.ts`; mutation: a budget for each scan fails it). A
+  scan the budget cut short holds only part of its folder, so it is not remembered, and a later read with budget left
+  scans that folder again (proof: "loads a rule that a read starved of folders missed, on a later read with budget left"
+  and the second read of the row above; mutation: remembering a scan cut short fails both).
   Before, each scan had its own budget, and a clone that filled every rules folder on the way with empty subfolders
   delayed the first request of a session started a few levels down by about 28 s on Windows (FU-M4-r2-rule-scan, fixed).
   A pass is a refresh, a read of the folders on the way, or a request for note targets. What is left unbounded is the
