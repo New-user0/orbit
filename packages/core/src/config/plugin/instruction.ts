@@ -354,7 +354,7 @@ export const Plugin = define({
               ruleRoots.add(real)
               yield* watchDirectory(real)
             }
-            return yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow, folders: input.folders })
+            return (yield* ConfigInstructionRules.scan({ directory, fs, leads: trust.leads, allow: input.allow, folders: input.folders })).found
           }),
         )
         const wanted = scanned

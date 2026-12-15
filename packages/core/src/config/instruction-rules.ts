@@ -42,6 +42,9 @@ export interface Found {
  * a file was expected, and anything `allow` refuses are skipped. A network path, or a link that leads to one, is never
  * opened (class 6). `allow` is asked of every real folder, with the path the walk built for it, and of every file reached through a link, just before it is listed, and
  * is where a caller keeps a repository's link out of the project from supplying a file (class 4).
+ *
+ * `complete` is false when the folder budget ran out before the scan had entered every folder it reached: `found` then
+ * holds only part of the folder, so a caller that remembers scans must not keep it.
  */
 export const scan = Effect.fn("ConfigInstructionRules.scan")(function* (input: {
   readonly directory: string
@@ -64,6 +67,7 @@ export const scan = Effect.fn("ConfigInstructionRules.scan")(function* (input: {
   const files = new Set<string>()
   const found: Found[] = []
   let capped = false
+  let starved = false
 
   // A path that names a share or a device, or links that were never followed to their end, is not handed to the file system.
   const unreachable = (path: string) => /^[\\/]{2}/.test(path) || LinkShare.isUnresolved(path)
@@ -77,6 +81,7 @@ export const scan = Effect.fn("ConfigInstructionRules.scan")(function* (input: {
           yield* Effect.logWarning("instruction rules skipped", { path: input.directory, reason: `more than ${MAX_FOLDERS} folders` })
         budget.warned = true
         capped = true
+        starved = true
         return
       }
       budget.left--
@@ -117,5 +122,5 @@ export const scan = Effect.fn("ConfigInstructionRules.scan")(function* (input: {
     })
 
   yield* visit(input.directory)
-  return found as readonly Found[]
+  return { found: found as readonly Found[], complete: !starved }
 })
