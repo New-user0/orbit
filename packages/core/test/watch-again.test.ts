@@ -160,6 +160,11 @@ describe("a plugin whose package is installed later", () => {
         // The load returns once the watch is ready, so an install at once comes after it.
         if (row.wait) yield* Effect.sleep(row.wait)
         yield* Effect.promise(() => install(plugin))
+        if (row.other) {
+          // The install is complete before the change is waited for, so the load that the first change causes finds it.
+          yield* until(() => changes > 0)
+          return expect(yield* modules.load(operation)).toMatchObject({ id: "installed" })
+        }
         const loaded = yield* Effect.gen(function* () {
           for (let seen = 0; ; ) {
             yield* until(() => changes > seen)

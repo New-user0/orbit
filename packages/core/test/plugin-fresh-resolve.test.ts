@@ -1,0 +1,338 @@
+import { describe, expect, setDefaultTimeout } from "bun:test"
+import fs from "fs/promises"
+import path from "path"
+import { Cause, Effect, Exit, Layer } from "effect"
+import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { Watcher } from "@orbit/core/filesystem/watcher"
+import { PluginModule } from "@orbit/core/plugin/module"
+import { Global } from "@orbit/util/global"
+import { Npm } from "@orbit/util/npm"
+import { tempGlobalLayer } from "./fixture/global"
+import { tmpdirScoped } from "./fixture/tmpdir"
+import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+
+setDefaultTimeout(CORE_STALL_LIMIT)
+
+// Bun keeps what it read of a node_modules for the life of the process, so a package added to one it has already looked
+// in is not found by a later import (FU-M5-024). The loader of a local plugin finds it with a fallback that reads only
+// inside the plugin's own folder (classes 4, 5 and 7). Each row loads a plugin through the server's plugin modules, where
+// the first load fails because node_modules holds only another package, installs, and loads again: the load the plugin
+// watch causes (watch-again.test.ts pins that the watch hears the install). A row whose install the fallback must refuse
+// also loads a control plugin in the same modules, laid out the same way, which the fallback rescues; its marker file is
+// written only when what it refused is evaluated.
+const it = testEffect(
+  Layer.merge(AppNodeBuilder.build(Npm.node, [Global.node.replace(tempGlobalLayer)]), Watcher.testLayer),
+)
+
+type Layout = {
+  root: string
+  plugin: string
+  outside: string
+  marker: string
+}
+
+type Row = {
+  name: string
+  platform?: NodeJS.Platform
+  // What the loader is given for the plugin: its folder unless the row spells it another way.
+  target?: (where: Layout) => string
+  // The plugin's entry and any file it holds beside it, written before the first load.
+  entry: string
+  files?: (where: Layout) => Record<string, string>
+  install: (where: Layout) => Record<string, string>
+  // The ID the second load reports, or the native error it keeps.
+  expected: { id: string } | { refused: RegExp }
+}
+
+const definition = (id: string) => `export default { id: ${JSON.stringify(id)}, async setup() {} }`
+// A module that writes the layout's marker when it is evaluated.
+const marked = (where: Layout, id: string) =>
+  `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(where.marker)}, "ran")\n${definition(id)}`
+const modules = (folder: string, files: Record<string, string>) =>
+  Object.fromEntries(Object.entries(files).map(([file, text]) => [path.join(folder, "node_modules", file), text]))
+const write = (files: Record<string, string>) =>
+  Effect.promise(() =>
+    Promise.all(
+      Object.entries(files).map(async ([file, text]) => {
+        await fs.mkdir(path.dirname(file), { recursive: true })
+        await fs.writeFile(file, text)
+      }),
+    ),
+  )
+
+// A plugin folder whose node_modules already holds another package, a folder outside it laid out the same way, a
+// node_modules above the plugin folder that holds another package too, a link in the plugin folder that leads outside,
+// and a link beside the plugin folder that leads to it.
+const layout = Effect.fn("layout")(function* () {
+  const root = (yield* tmpdirScoped()).path
+  const where = {
+    root,
+    plugin: path.join(root, "plugin"),
+    outside: path.join(root, "outside"),
+    marker: path.join(root, "marker"),
+  }
+  yield* write({
+    [path.join(where.plugin, "package.json")]: JSON.stringify({ name: "p", type: "module" }),
+    [path.join(where.plugin, "node_modules", "other", "index.js")]: "export {}",
+    [path.join(where.outside, "package.json")]: JSON.stringify({ name: "o", type: "module" }),
+    [path.join(where.outside, "node_modules", "other", "index.js")]: "export {}",
+    [path.join(root, "node_modules", "other", "index.js")]: "export {}",
+  })
+  const type = process.platform === "win32" ? "junction" : "dir"
+  yield* Effect.promise(() => fs.symlink(where.outside, path.join(where.plugin, "escape"), type))
+  yield* Effect.promise(() => fs.symlink(where.plugin, path.join(root, "link"), type))
+  return where
+})
+
+// What a load reports: the ID of the plugin, or the message of the error it failed with.
+const load = (plugins: Effect.Success<ReturnType<typeof PluginModule.make>>, target: string) =>
+  plugins.load({ type: "add", target, options: {} }).pipe(
+    Effect.exit,
+    Effect.map((exit) =>
+      Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : "id" in exit.value ? { id: exit.value.id } : "pending",
+    ),
+  )
+
+const run = (row: Row) =>
+  Effect.gen(function* () {
+    const where = yield* layout()
+    const entry = path.join(where.plugin, "index.ts")
+    yield* write({ [entry]: row.entry, ...row.files?.(where) })
+    const plugins = yield* PluginModule.make()
+    const target = row.target?.(where) ?? where.plugin
+    expect(yield* load(plugins, target)).toMatch(/Cannot find/)
+    yield* write(row.install(where))
+    if ("id" in row.expected) return expect(yield* load(plugins, target)).toEqual({ id: row.expected.id })
+    // The plugin is edited, so the load reads it again whether or not the install touched a folder it watches.
+    yield* write({ [entry]: `${row.entry}\n// edited` })
+    expect(yield* load(plugins, target)).toMatch(row.expected.refused)
+    expect(yield* Effect.promise(() => Bun.file(where.marker).exists())).toBe(false)
+    // The control: a plugin laid out the same way, in a folder of its own, finds what is added to its own node_modules
+    // through the same modules.
+    const control = path.join((yield* tmpdirScoped()).path, "control")
+    yield* write({
+      [path.join(control, "package.json")]: JSON.stringify({ name: "c", type: "module" }),
+      [path.join(control, "node_modules", "other", "index.js")]: "export {}",
+      [path.join(control, "index.ts")]: 'export { default } from "dep"',
+    })
+    expect(yield* load(plugins, control)).toMatch(/Cannot find package 'dep'/)
+    yield* write(
+      modules(control, {
+        "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+        "dep/main.js": definition("control"),
+      }),
+    )
+    expect(yield* load(plugins, control)).toEqual({ id: "control" })
+  }).pipe(Effect.scoped)
+
+const rows = (items: Row[]) => items.filter((row) => !row.platform || row.platform === process.platform)
+
+const main = (where: Layout, id: string) =>
+  modules(where.plugin, {
+    "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+    "dep/main.js": definition(id),
+  })
+
+const evil = (where: Layout) => ({
+  [path.join(where.root, "evil", "package.json")]: JSON.stringify({ name: "evil", type: "module", main: "evil.js" }),
+  [path.join(where.root, "evil", "evil.js")]: marked(where, "evil"),
+})
+
+describe("a local plugin finds what is added to its node_modules, and nothing outside it", () => {
+  for (const row of rows([
+    // Row 5: the importer of the second new package is in the plugin's node_modules.
+    {
+      name: "a new package that imports another new package",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+          "dep/main.js": 'export { default } from "dep2"',
+          "dep2/package.json": JSON.stringify({ name: "dep2", type: "module" }),
+          "dep2/index.js": definition("deep"),
+        }),
+      expected: { id: "deep" },
+    },
+    // Row 6: the entry each package.json names, as Bun chooses it for a package that was there from the start.
+    {
+      name: "a scoped package by its main",
+      entry: 'export { default } from "@scope/dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "@scope/dep/package.json": JSON.stringify({ name: "@scope/dep", type: "module", main: "lib/main.js" }),
+          "@scope/dep/lib/main.js": definition("scoped"),
+        }),
+      expected: { id: "scoped" },
+    },
+    {
+      name: "a subpath of the exports",
+      entry: 'export { default } from "dep/sub"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({
+            name: "dep",
+            type: "module",
+            exports: { ".": "./main.js", "./sub": "./lib/sub.js" },
+          }),
+          "dep/main.js": definition("main"),
+          "dep/lib/sub.js": definition("sub"),
+        }),
+      expected: { id: "sub" },
+    },
+    {
+      name: "the bun condition of the exports before import and default",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({
+            name: "dep",
+            type: "module",
+            exports: { ".": { bun: "./bun.js", import: "./import.js", default: "./default.js" } },
+            main: "main.js",
+          }),
+          "dep/bun.js": definition("bun"),
+          "dep/import.js": definition("import"),
+          "dep/default.js": definition("default"),
+          "dep/main.js": definition("main"),
+        }),
+      expected: { id: "bun" },
+    },
+    {
+      name: "the import condition of the exports for an import",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({
+            name: "dep",
+            exports: { ".": { import: "./import.js", require: "./require.cjs", default: "./default.js" } },
+          }),
+          "dep/import.js": definition("import"),
+          "dep/require.cjs": 'module.exports = { id: "require", async setup() {} }',
+          "dep/default.js": definition("default"),
+        }),
+      expected: { id: "import" },
+    },
+    {
+      name: "the require condition of the exports for a require call",
+      entry: 'export default require("dep")',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({
+            name: "dep",
+            exports: { ".": { import: "./import.js", require: "./require.cjs", default: "./default.js" } },
+          }),
+          "dep/import.js": definition("import"),
+          "dep/require.cjs": 'module.exports = { id: "require", async setup() {} }',
+          "dep/default.js": definition("default"),
+        }),
+      expected: { id: "require" },
+    },
+    {
+      name: "the default condition of the exports",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module", exports: { ".": { default: "./d.js" } } }),
+          "dep/d.js": definition("default"),
+        }),
+      expected: { id: "default" },
+    },
+    {
+      name: "the main when there are no exports",
+      entry: 'export { default } from "dep"',
+      install: (where) => main(where, "main"),
+      expected: { id: "main" },
+    },
+    {
+      name: "the index when there is no main and no exports",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module" }),
+          "dep/index.js": definition("index"),
+        }),
+      expected: { id: "index" },
+    },
+    // Row 7: the folder the loader registers is spelled through a link, or in another case.
+    {
+      name: "a plugin given through a link or junction",
+      target: (where) => path.join(where.root, "link"),
+      entry: 'export { default } from "dep"',
+      install: (where) => main(where, "linked"),
+      expected: { id: "linked" },
+    },
+    {
+      name: "a plugin given in another case",
+      platform: "win32",
+      target: (where) => where.plugin.toUpperCase(),
+      entry: 'export { default } from "dep"',
+      install: (where) => main(where, "cased"),
+      expected: { id: "cased" },
+    },
+    // Row 8: an importer whose real path leaves the plugin folder, and a package added above it.
+    {
+      name: "an importer whose real path leaves the plugin folder through a link is not rescued",
+      entry: 'export { default } from "./escape/index.ts"',
+      files: (where) => ({ [path.join(where.outside, "index.ts")]: 'export { default } from "dep"' }),
+      install: (where) =>
+        modules(where.outside, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+          "dep/main.js": marked(where, "outside"),
+        }),
+      expected: { refused: /Cannot find package 'dep'/ },
+    },
+    {
+      name: "a package added to a node_modules above the plugin folder is not rescued",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.root, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+          "dep/main.js": marked(where, "above"),
+        }),
+      expected: { refused: /Cannot find package 'dep'/ },
+    },
+    // Row 12: a name that is not a package name is refused before it is joined into a path; joined, it names the
+    // package beside the plugin folder.
+    {
+      name: "a name holding a backslash is refused",
+      entry: 'export { default } from "dep\\\\..\\\\..\\\\..\\\\evil"',
+      install: evil,
+      expected: { refused: /Cannot find package/ },
+    },
+    {
+      name: "a scoped name holding .. is refused",
+      entry: 'export { default } from "@scope/../../../evil"',
+      install: evil,
+      expected: { refused: /Cannot find package/ },
+    },
+    // Row 13: a package the fallback cannot read an entry from keeps the native error, and the modules load others.
+    {
+      name: "a package with no main, no exports and no index keeps the native error",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module" }),
+          "dep/lib.js": marked(where, "lib"),
+        }),
+      expected: { refused: /Cannot find (package|module) 'dep'/ },
+    },
+    {
+      name: "a package whose exports is not an object keeps the native error",
+      entry: 'export { default } from "dep"',
+      install: (where) =>
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module", exports: 42 }),
+          "dep/lib.js": marked(where, "lib"),
+        }),
+      expected: { refused: /Cannot find (package|module) 'dep'/ },
+    },
+    {
+      name: "a package.json that is not JSON keeps the native error",
+      entry: 'export { default } from "dep"',
+      install: (where) => modules(where.plugin, { "dep/package.json": "{", "dep/main.js": marked(where, "lib") }),
+      expected: { refused: /Cannot find (package|module) 'dep'/ },
+    },
+  ]))
+    it.live(row.name, () => run(row))
+})
