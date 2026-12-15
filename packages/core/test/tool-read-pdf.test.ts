@@ -1563,7 +1563,7 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     const heavy = Buffer.from(crypto.getRandomValues(new Uint8Array(100_000))).toString("hex")
     const bytes = rawPdf([
       "<< /Type /Catalog /Pages 2 0 R >>",
-      "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 150 200] >>",
+      "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 150 200] /Rotate 90 >>",
       "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] /Contents 7 0 R >>",
       "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 200] /Missing 99 0 R >>",
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 130 200] /Heavy <${heavy}> >>`,
@@ -1580,6 +1580,11 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     expect(cut.length).toBeLessThan(10_000)
     const document = await PDFDocument.load(cut, { updateMetadata: false })
     const [first, second] = document.getPages()
+    // A number the pages inherit, such as /Rotate, is written on each page itself.
+    expect([first, second].map((page) => page.node.get(PDFName.of("Rotate")))).toEqual([
+      PDFNumber.of(90),
+      PDFNumber.of(90),
+    ])
     const annotation = first.node.Annots()!.lookup(0, PDFDict)
     expect(annotation.lookup(PDFName.of("Dest"), PDFArray).get(0)).toBe(second.ref)
     const contents = first.node.lookup(PDFName.of("Contents"), PDFStream)
