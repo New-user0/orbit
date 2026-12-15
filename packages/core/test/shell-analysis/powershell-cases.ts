@@ -218,6 +218,10 @@ export const arrayAndNetworkOk = ["Get-Date -Format HH:mm", "Get-Date -Format:HH
 // with Windows PowerShell 5.1.
 export const chain = ["Get-ChildItem && Get-Content a", "Get-Content a || Get-Content b", "Get-ChildItem && Get-ChildItem"]
 
+// Command names whose escapes pwsh 7 reads as it reads a word's (review round 14 of permissions-3a-p2). Recorded with pwsh 7
+// only: Windows PowerShell 5.1 reads `` `u `` as `u` and the brace as a script block.
+export const escapedNames = ["Invoke-Expressio`u{6e} 'x'", "i`u{65}x $s"]
+
 // git, gh, docker and dotnet (shell-safety-5): the validators judge the argv that PowerShell hands the program.
 export const toolReadOnly = [
   "git log -n 10",
@@ -326,6 +330,9 @@ export const safety = [
   // the security checks
   "iex $s",
   "Invoke-Expression 'x'",
+  // A command name the one escape reader cannot read is dynamic (review round 14 of permissions-3a-p2): Windows PowerShell
+  // 5.1 parses it as the string `Get-Contenu{zz}`, while pwsh refuses to parse it.
+  '& "Get-Conten`u{zz}" x',
   "& ('i'+'ex') x",
   "pwsh -c x",
   "powershell.exe -e AAAA",

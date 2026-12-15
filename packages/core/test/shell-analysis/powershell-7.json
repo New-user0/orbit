@@ -438,5 +438,13 @@
  "Get-ChildItem | Select-Object -First 1": {
   "code": 0,
   "output": "{\"errors\":[],\"statements\":[{\"kind\":\"PipelineAst\",\"text\":\"Get-ChildItem | Select-Object -First 1\",\"top\":true,\"elements\":[{\"kind\":\"command\",\"text\":\"Get-ChildItem\",\"command\":0},{\"kind\":\"command\",\"text\":\"Select-Object -First 1\",\"command\":1}],\"redirects\":[],\"memberAccess\":false,\"subexpression\":false,\"expandable\":false,\"scriptBlock\":false,\"assignment\":false}],\"commands\":[{\"name\":\"Get-ChildItem\",\"written\":\"Get-ChildItem\",\"text\":\"Get-ChildItem\",\"operator\":\"Unknown\",\"nested\":false,\"arguments\":[],\"redirects\":[]},{\"name\":\"Select-Object\",\"written\":\"Select-Object\",\"text\":\"Select-Object -First 1\",\"operator\":\"Unknown\",\"nested\":false,\"arguments\":[{\"kind\":\"CommandParameterAst\",\"text\":\"-First\",\"parameter\":\"First\",\"bound\":null},{\"kind\":\"ConstantExpressionAst\",\"text\":\"1\",\"value\":\"1\"}],\"redirects\":[]}],\"variables\":[],\"types\":[],\"stopParsing\":false,\"usings\":[],\"requires\":false}"
+ },
+ "Invoke-Expressio`u{6e} 'x'": {
+  "code": 0,
+  "output": "{\"errors\":[],\"statements\":[{\"kind\":\"PipelineAst\",\"text\":\"Invoke-Expressio`u{6e} 'x'\",\"top\":true,\"elements\":[{\"kind\":\"command\",\"text\":\"Invoke-Expressio`u{6e} 'x'\",\"command\":0}],\"redirects\":[],\"memberAccess\":false,\"subexpression\":false,\"expandable\":false,\"scriptBlock\":false,\"assignment\":false}],\"commands\":[{\"name\":\"Invoke-Expression\",\"written\":\"Invoke-Expressio`u{6e}\",\"text\":\"Invoke-Expressio`u{6e} 'x'\",\"operator\":\"Unknown\",\"nested\":false,\"arguments\":[{\"kind\":\"StringConstantExpressionAst\",\"text\":\"'x'\",\"value\":\"x\"}],\"redirects\":[]}],\"variables\":[],\"types\":[],\"stopParsing\":false,\"usings\":[],\"requires\":false}"
+ },
+ "i`u{65}x $s": {
+  "code": 0,
+  "output": "{\"errors\":[],\"statements\":[{\"kind\":\"PipelineAst\",\"text\":\"i`u{65}x $s\",\"top\":true,\"elements\":[{\"kind\":\"command\",\"text\":\"i`u{65}x $s\",\"command\":0}],\"redirects\":[],\"memberAccess\":false,\"subexpression\":false,\"expandable\":false,\"scriptBlock\":false,\"assignment\":false}],\"commands\":[{\"name\":\"iex\",\"written\":\"i`u{65}x\",\"text\":\"i`u{65}x $s\",\"operator\":\"Unknown\",\"nested\":false,\"arguments\":[{\"kind\":\"VariableExpressionAst\",\"text\":\"$s\",\"value\":null}],\"redirects\":[]}],\"variables\":[{\"name\":\"s\",\"scope\":\"\",\"splatted\":false}],\"types\":[],\"stopParsing\":false,\"usings\":[],\"requires\":false}"
  }
 }

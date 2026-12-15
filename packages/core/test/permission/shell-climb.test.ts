@@ -644,3 +644,30 @@ describe("permissions-3a-p2: tilde prefixes, brace lists and PowerShell's `u{} a
     round7(powershell!, ROUND9_POWERSHELL, [["foreach ($i in 1,2) { Get-Content other.txt; Set-Location deep }", "repo/other.txt"]]),
   )
 })
+
+// Review round 14 of permissions-3a-p2 (class 4): pwsh 7 reads a command name's escapes with the reader it reads a word's
+// with (`ShellWords.powerShellEscape`), so `` Get-Conten`u{74} `` runs Get-Content and `` Set-Locatio`u{6e} `` moves the
+// folder (pwsh 7.4.6 printed s.txt for each row). Windows PowerShell 5.1 reads `` `u `` as `u` and then a script block, so
+// it runs `Get-Contenu`, which does not exist: these rows run with pwsh wherever it is installed (the Linux image and
+// GitHub's Windows runners). Run on 154c5b28 with pwsh 7.4, all three ran in the default mode and in bypass (the name was
+// read with `/`(.)/`, which gives `Get-Contenu{74}`). Mutation: the name read with `/`(.)/` again (all three run).
+const ROUND14_PWSH: ReadonlyArray<string> = [
+  "Set-Locatio`u{6e} plain; Get-Content s.txt",
+  "Get-Conten`u{74} plain/s.txt",
+  '& "Get-Conten`u{74}" plain/s.txt',
+]
+const pwshHost = Bun.which("pwsh") ? "pwsh" : undefined
+
+// Text piped into pwsh is read by pwsh, so the raw-fragment scan cuts it with escapes read by the same reader
+// (`ShellWords.unescapedPowerShell`): its words as bash or PowerShell reads them keep the single-quoted `` `u{78} ``.
+// Mutation: the scan's cut read with `/`(.)/` again (the row runs in bypass).
+const ROUND14_PIPED: ReadonlyArray<string> = ["echo 'Get-Content plain/s.t`u{78}t' | pwsh -Command -"]
+
+describe("permissions-3a-p2: a PowerShell command name as pwsh reads it (round 14)", () => {
+  it.live(`bash (${windows ? "Git Bash" : "Linux"}): text piped into pwsh, refused in default and in bypass`, () =>
+    round7("bash", ROUND14_PIPED),
+  )
+  ;(pwshHost ? it.live : it.live.skip)(`pwsh (${pwshHost ?? "no host"}): refused in default and in bypass`, () =>
+    round7(pwshHost!, ROUND14_PWSH, [["Set-Locatio`u{6e} deep; Get-Content s.txt", "repo/deep/s.txt"]]),
+  )
+})

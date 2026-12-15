@@ -308,6 +308,32 @@ export function powershell(text: string): Word[] {
 }
 
 /**
+ * A PowerShell command name as written (`` Get-Conten`u{74} ``, `"Get-Content"`, `'Get-Content'`), read as `powershell`
+ * reads one word, so its escapes go through `powerShellEscape` as pwsh reads them when it looks the command up (pwsh runs
+ * `` Get-Conten`u{74} `` as `Get-Content`: review round 14 of permissions-3a-p2; class 4). A name that is not one word, or
+ * holds an escape the reader refuses (a malformed `` `u{ ``) or a `$`, is not literal: no command is known by it.
+ */
+export function powershellName(written: string): Word {
+  const words = powershell(written)
+  return words.length === 1 && words[0]!.raw === written ? words[0]! : { raw: written, value: written, literal: false, glob: false }
+}
+
+/**
+ * PowerShell text with every backtick escape read by `powerShellEscape`, the one reader, where no word boundary is known
+ * (the fragment scans of text no parse decides). An escape the reader refuses (a malformed `` `u{ ``, a backtick that ends
+ * the text) loses only its backtick.
+ */
+export function unescapedPowerShell(text: string) {
+  const out: string[] = []
+  for (let at = 0; at < text.length; at++) {
+    const escape = text[at] === "`" ? powerShellEscape(text, at) : undefined
+    out.push(escape?.value ?? (text[at] === "`" ? "" : text[at]!))
+    at = escape?.end ?? at
+  }
+  return out.join("")
+}
+
+/**
  * PowerShell text with the lines a backtick continues joined, as pwsh joins them: a backtick and the line break after it
  * (a CR and LF together) are taken out before a word starts, inside double quotes, and before an LF inside a bare word,
  * whose word goes on. Inside a bare word a backtick before a CR escapes the CR alone, and the LF after it ends the statement,

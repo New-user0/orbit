@@ -759,7 +759,8 @@ function command(raw: RawCommandType): Command {
     nested: raw.nested,
     arguments: many(raw.arguments).map((argument) => ({
       ...constant(argument),
-      // The parser keeps a backtick escape in a parameter name (-Rec`urse is -Recurse), so resolve it here.
+      // The parser keeps a backtick escape in a parameter name (-Rec`urse is -Recurse), so resolve it here. Not the word
+      // reader (`ShellWords.powerShellEscape`): pwsh does not decode `` `u{} `` in a parameter name.
       ...(argument.parameter ? { parameter: argument.parameter.replace(/`(.)/gs, "$1") } : {}),
       ...(argument.bound ? { bound: constant(argument.bound) } : {}),
       ...(argument.kind === "ArrayLiteralAst"

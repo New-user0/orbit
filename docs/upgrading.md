@@ -4712,6 +4712,11 @@ decided in this order, the reference's:
    `u{78}`, an escaped blank before a word as part of it, and a backtick, CR and LF inside a word as one line, which hid
    the next line's command, also from the check that refuses a removal of your home or a drive in text PowerShell
    cannot parse. A malformed `` `u{...} ``, which pwsh does not parse, now leaves the word unread.
+   A command's name is read the same way, so `` Get-Conten`u{74} `` is Get-Content and `` Set-Locatio`u{6e} `` changes
+   the folder. Before, Orbit read those names as `Get-Contenu{74}` and `Set-Locatiou{6e}`, commands it did not know,
+   while pwsh 7 ran them, so the file they read escaped a Read deny in the default mode and in bypass. A name with a
+   malformed `` `u{...} `` (Windows PowerShell 5.1 runs one inside quotes) now asks as a computed name does, and text
+   piped into PowerShell is scanned with its escapes read the same way.
 2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
 3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
    specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,

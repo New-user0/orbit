@@ -1148,18 +1148,21 @@ format-hex: fhx
 const EXTENSIONS = /\.(exe|cmd|bat|com)$/i
 const PATH_START = /^([A-Za-z]:|\\\\|\.{1,2}\\)/
 
+// The name is read by the one reader of PowerShell escapes (`ShellWords.powershellName`), as pwsh reads it when it looks the
+// command up; a name it cannot read as one literal word is dynamic, so its command is asked about (class 4).
 function powershellHead(written: string, kind: Dialect, platform: NodeJS.Platform) {
-  const given = written.replace(/^(["'])(.*)\1$/s, "$2").replace(/`(.)/gs, "$1")
+  const name = ShellWords.powershellName(written)
+  const given = name.value
+  const dynamic = !name.literal
   const lower = given.toLowerCase()
-  if (lower === "where.exe") return { head: "where.exe", application: false }
+  if (lower === "where.exe") return { head: "where.exe", application: false, dynamic }
   // A module qualifier makes the name a path: only the part after it is kept, to match rules.
   const qualified = given.includes("\\") && !PATH_START.test(given) && !given.endsWith("\\")
-  const program = qualified || /[./\\]|[^\x00-\x7f]/.test(given)
-  if (program) {
-    const name = qualified ? lower.slice(lower.lastIndexOf("\\") + 1) : lower
-    return { head: /[\\/]/.test(name) ? name : name.replace(EXTENSIONS, ""), application: true }
+  if (qualified || /[./\\]|[^\x00-\x7f]/.test(given)) {
+    const program = qualified ? lower.slice(lower.lastIndexOf("\\") + 1) : lower
+    return { head: /[\\/]/.test(program) ? program : program.replace(EXTENSIONS, ""), application: true, dynamic }
   }
-  return { head: aliasTarget(lower, kind, platform) ?? lower, application: false }
+  return { head: aliasTarget(lower, kind, platform) ?? lower, application: false, dynamic }
 }
 
 /** The cmdlet a lower-case name stands for on this edition and platform, or undefined when PowerShell defines no such alias. */
@@ -1208,7 +1211,7 @@ function analyzePowerShell(ctx: Context, kind: Dialect, parse?: Parse): Analysis
       head: source.placeholder ? "" : named.head,
       inner: unwrapped.inner,
       ...(unwrapped.unanalysable ? { wrapper: "unanalysable" as const } : {}),
-      dynamicHead: source.placeholder || source.dynamic,
+      dynamicHead: source.placeholder || source.dynamic || named.dynamic,
       application: named.application,
       source,
       origin,

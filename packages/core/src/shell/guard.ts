@@ -1763,10 +1763,9 @@ const STILL_CMDLETS = new Set([
  * (`/c`) name no file.
  */
 function rawFragments(text: string) {
-  const cuts = [/\\(.)/gs, /`(.)/gs].flatMap((escape) => [
-    ...text.split(RAW_CUT).map((piece) => piece.replace(escape, "$1")),
-    ...text
-      .replace(escape, "$1")
+  const cuts = [ShellWords.unescaped, ShellWords.unescapedPowerShell].flatMap((unescape) => [
+    ...text.split(RAW_CUT).map(unescape),
+    ...unescape(text)
       .split(/[\s;&|()<>`${},=]+/)
       .map((piece) => piece.replace(/['"‘’‚‛“”„]/g, "")),
   ])

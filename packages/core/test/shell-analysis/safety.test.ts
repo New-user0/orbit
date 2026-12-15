@@ -205,6 +205,9 @@ describe("critical removal on Windows", () => {
     "Remove-Item `\r\n ~ ; <parse error>",
     'Remove-Item "a`\r\n" ~ ; <parse error>',
     "Remove-Item a`\n -Recurse ~ ; <parse error>",
+    // Review round 14: the fragments read every backtick with the one escape reader, as pwsh reads the name
+    // (`` Remove-It`u{65}m `` is Remove-Item). Mutation: backticks dropped, as before (`Remove-Itu{65}m` is no removal).
+    "Remove-It`u{65}m ~ ; <parse error>",
   ]
   test.each(opaque)("an unparsed PowerShell text %s is still refused through the fragment scan", (text) => {
     const ctx = pwsh(dir)
@@ -217,6 +220,11 @@ describe("critical removal on Windows", () => {
 
   test("the fragments split as the permission flow does", () => {
     expect(ShellSafety.fragments("$a = $b = Remove-Item `\n ~; if ($x) { & 'del' / } | foo")).toEqual(["Remove-Item  ~", "if", "$x", "'del' /", "foo"])
+  })
+
+  // Review round 14: escapes read by `ShellWords.unescapedPowerShell`, and a malformed `` `u{ `` loses only its backtick.
+  test("the fragments read a backtick as pwsh does", () => {
+    expect(ShellSafety.fragments("Get-Conten`u{74} s.t`u{78}t; Ge`t-Content a`u{zz}")).toEqual(["Get-Content s.txt", "Ge\t-Content au", "zz"])
   })
 
   test("PowerShell on Linux runs the native rm, which asks", () => {
@@ -510,6 +518,23 @@ describe("PowerShell security checks", () => {
 
   test("a computed name is reported once, as too-complex", () => {
     expectHit(runPowershell("& ('i'+'ex') x"), complex("dynamic-head"))
+  })
+
+  // Review round 14 of permissions-3a-p2 (class 4): a command name is read by the one escape reader, as pwsh 7 reads it
+  // (recorded with pwsh 7.4.6, which runs both as Invoke-Expression). Run on 154c5b28 neither was found: the name was read
+  // with `/`(.)/`, which gives `invoke-expressiou{6e}`. Mutation: that reading again (both rows fail).
+  test.each([
+    ["Invoke-Expressio`u{6e} 'x'", "invoke-expression"],
+    ["i`u{65}x $s", "invoke-expression"],
+  ] as const)("the escaped name %j finds %s", (text, reason) => {
+    expectHit(runPowershell(text), `powershell:${reason}:ask`)
+  })
+
+  // Windows PowerShell 5.1 parses this name as the string `Get-Contenu{zz}`; the one escape reader refuses the malformed
+  // `` `u{ `` (pwsh will not parse it), so no command is known by the name and it is asked about as a computed name.
+  // Mutation: a name the reader refuses counted as literal (no finding).
+  test("a command name the escape reader cannot read is a computed name", () => {
+    expectHit(runPowershell('& "Get-Conten`u{zz}" x', pwsh({ shell: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" })), complex("dynamic-head"))
   })
 
   test("a script block that is not a filter asks and a filter does not", () => {

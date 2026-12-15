@@ -239,6 +239,40 @@ describe("ShellWords: a word as its shell reads it", () => {
       expect(ShellWords.continued(raw)).toBe(text)
     })
 
+  // Review round 14: a command name read as one word by the one escape reader, as pwsh looks the command up. Mutations:
+  // the name read with `/`(.)/` (the `u{} rows give `Get-Contenu{74}`, the single-quoted row decodes); a name the reader
+  // refuses, or of more than one word, counted as literal.
+  const NAMES: ReadonlyArray<readonly [string, string, boolean]> = [
+    ["Get-Conten`u{74}", "Get-Content", true],
+    ['"Get-Conten`u{74}"', "Get-Content", true],
+    ["Set-Locatio`u{6e}", "Set-Location", true],
+    ["Ge`t-Content", "Ge\t-Content", true],
+    ["'Get-Conten`u{74}'", "Get-Conten`u{74}", true],
+    ['"Get-Conten`u{zz}"', "Get-Conten`u{zz}", false],
+    ['"Get Content"', "Get Content", true],
+    ["a b", "a b", false],
+    ['"Get-$x"', "Get-$x", false],
+  ]
+  for (const [raw, value, literal] of NAMES)
+    test(`PowerShell command name ${raw}`, () => {
+      const name = ShellWords.powershellName(raw)
+      expect([name.value, name.literal]).toEqual([value, literal])
+    })
+
+  // Review round 14: text whose word boundaries are not known (the fragment scans), every backtick read by the one reader;
+  // a malformed `` `u{ `` or a backtick that ends the text loses only its backtick. Mutation: `/`(.)/` (the `u{} rows).
+  const UNESCAPED: ReadonlyArray<readonly [string, string]> = [
+    ["Get-Conten`u{74} s.t`u{78}t", "Get-Content s.txt"],
+    ["a``b `$x", "a`b $x"],
+    ["`n`t", "\n\t"],
+    ["s`u{zz}t", "su{zz}t"],
+    ["a`", "a"],
+  ]
+  for (const [raw, text] of UNESCAPED)
+    test(`PowerShell unescaped ${JSON.stringify(raw)}`, () => {
+      expect(ShellWords.unescapedPowerShell(raw)).toBe(text)
+    })
+
   // The decision of 13 Dec after review round 8: a parenthesised or array expression of one quoted string is that string,
   // as a parameter binds it; anything else in parentheses is code or more than one value, and gives nothing. Mutations:
   // the quote check left out (`(plain)`, which runs a command `plain`, is read as a string); the one-word check left out

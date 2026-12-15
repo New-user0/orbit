@@ -245,7 +245,8 @@ function visit(level: Level, world: World, options: Options, add: Add) {
     // PowerShell 5.1 drops an empty argument when it starts a program, so `sudo '' bash` runs bash.
     if (ps && command.inner[0] === "") add("too-complex", "empty-head", here)
     if (analysis.dialect === "bash") semantic(command, (reason) => add("too-complex", reason, here))
-    if (command.source ? !command.source.placeholder && command.source.dynamic : command.dynamicHead)
+    // A PowerShell name the one escape reader cannot read as a literal (a malformed `` `u{ ``) is dynamic too.
+    if (command.source?.placeholder !== true && command.dynamicHead)
       // In PowerShell this is a security ask, which beats every allow rule, an exact one included.
       add("too-complex", "dynamic-head", here, ps ? { exact: false } : {})
     if (ShellLaunch.launch(command, options.platform)?.kind === "opaque") add("too-complex", "nested-shell", here)
@@ -540,12 +541,12 @@ function removals(level: Level, index: number, world: World, options: Options, a
 /**
  * Splits PowerShell text into the fragments a deny rule or the removal scan looks at: the lines a backtick continues joined
  * as pwsh joins them (`ShellWords.continued`, so a backtick before a CR and LF inside a word still ends the statement) and
- * remaining backticks dropped, then split at `;`, `|`, line breaks, braces, parentheses and `&`. In each fragment, leading
+ * remaining backticks read by the one escape reader (`ShellWords.unescapedPowerShell`, so `` Get-Conten`u{74} `` is
+ * `Get-Content`), then split at `;`, `|`, line breaks, braces, parentheses and `&`. In each fragment, leading
  * variable assignments are removed repeatedly, then a leading `& ` or `. `.
  */
 export function fragments(text: string) {
-  return ShellWords.continued(text)
-    .replaceAll("`", "")
+  return ShellWords.unescapedPowerShell(ShellWords.continued(text))
     .split(/[;|\r\n{}()&]/)
     .map((piece) => {
       let rest = piece.trim()
