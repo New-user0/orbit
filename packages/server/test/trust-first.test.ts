@@ -1177,6 +1177,72 @@ for (const order of orders)
     }),
   )
 
+// The session routes that check the folder, by where they check it, so a note that says what "every route" does in the
+// window between the route's check and core's names a set this file pins (class 15). `heldRoutes` are the rows of the
+// held-read table below, each with the handler it drives: the route checks the folder and maps core's refusal.
+const heldRoutes = {
+  create: "session.create",
+  "create a child": "session.create",
+  import: "session.import",
+  fork: "session.fork",
+  prompt: "session.prompt",
+  command: "session.command",
+  skill: "session.skill",
+  synthetic: "session.synthetic",
+  shell: "session.shell",
+  compact: "session.compact",
+  generate: "session.generate",
+  recap: "session.recap",
+  "assist label": "session.assist.label",
+  "assist suggestion": "session.assist.suggestion",
+  instructions: "session.instructions.preview",
+  "context usage": "session.contextUsage",
+  "command's prompt": "session.command",
+  "command's subtask": "session.command",
+} as const
+// Routes that check the folder only themselves and map no refusal of core's: the folders a session's tools may open,
+// and an update with an empty title, which asks a model for one (FU-M6-023).
+const routeOnly = [
+  ["directories", "session.directories.set"],
+  ["title", "session.update"],
+] as const
+// Routes that check nothing themselves and answer core's refusal, which is then their answer whenever the folder is not
+// trusted.
+const coreOnly = [
+  ["move", "session.move"],
+  ["revert files", "session.revert.files"],
+] as const
+
+// Read from the handler file: a handler checks the folder when it calls `requireTrusted` or `requireTrustedAt`, and maps
+// core's refusal when it names `WorkspaceTrust.UntrustedError` or hands its work to `moveFailures`, which does. Mutation:
+// add `requireTrusted()` to another session handler, or drop one route's mapping of the refusal, and this fails.
+it.live("every session route that checks the folder or maps core's refusal is in one list", () =>
+  Effect.promise(async () => {
+    const code = await Bun.file(path.join(import.meta.dir, "../src/handlers/session.ts")).text()
+    const found = code
+      .split(/\.handle(?:Raw)?\(\s*"/)
+      .slice(1)
+      .flatMap((handler) => {
+        const checks = /\brequireTrusted(?:At)?\(/.test(handler)
+        const maps = /WorkspaceTrust\.UntrustedError|\bmoveFailures\(/.test(handler)
+        if (!checks && !maps) return []
+        return [[handler.slice(0, handler.indexOf('"')), checks && maps ? "held" : checks ? "route" : "core"] as const]
+      })
+    expect(Object.fromEntries(found)).toEqual({
+      ...Object.fromEntries(Object.values(heldRoutes).map((route) => [route, "held"])),
+      ...Object.fromEntries(routeOnly.map(([, route]) => [route, "route"])),
+      ...Object.fromEntries(coreOnly.map(([, route]) => [route, "core"])),
+    })
+    // No route is in two lists, where the later list would hide the earlier one's claim.
+    const listed = [
+      ...new Set(Object.values(heldRoutes)),
+      ...routeOnly.map(([, route]) => route),
+      ...coreOnly.map(([, route]) => route),
+    ]
+    expect(listed).toHaveLength(new Set(listed).size)
+  }),
+)
+
 // sweep-m6-b-trust-2 §2.3, forced, one row per route that maps the core refusal (class 12, class 13): each route asks
 // for its own Location first (the session's, or for a create or an import the folder named), so the core gate's
 // refusal reaches a route only when the folder's trust ends after that check. The held read is core's: the revoke lands
@@ -1264,6 +1330,8 @@ for (const order of orders)
             async (id) => ["POST", `/api/session/${id}/command`, { name: "clone-subtask", text: "" }],
           ],
         ]
+      // The rows are the held routes of the list above, so that list's partition covers this table.
+      expect(rows.map(([name]) => name)).toEqual(Object.keys(heldRoutes))
       // Every session the server holds (a list names no parent, so children count too) and what waits in one session's
       // inbox, read for the folder after the revoke: history reads are not gated.
       const stored = () =>

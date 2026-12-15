@@ -26,6 +26,7 @@ const CREATE_ORDER =
   "a session is created in one order: the Location, the folder's trust, the mode, then the directories"
 const OPERATIONS =
   "every core session operation that starts work, reads the folder or asks a model refuses an untrusted folder"
+const PARTITION = "every session route that checks the folder or maps core's refusal is in one list"
 const QUOTED = /"([^"]+)"/g
 const TUPLE = /\[\s*"([^"]+)",/g
 const sessionTrustTables: readonly Table[] = [
@@ -84,6 +85,27 @@ const sessionTrustTables: readonly Table[] = [
     title: ROUTES,
     row: QUOTED,
   },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const heldRoutes = {",
+    to: "} as const",
+    title: PARTITION,
+    row: /^ {2}(?:"([^"]+)"|(\w+)): /gm,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const routeOnly = [",
+    to: "] as const",
+    title: PARTITION,
+    row: TUPLE,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const coreOnly = [",
+    to: "] as const",
+    title: PARTITION,
+    row: TUPLE,
+  },
 ]
 const tables: readonly Table[] = [
   {
@@ -132,20 +154,30 @@ const trustNotes = [
   },
 ]
 
+// The notes of sweep-m6-b-trust-2 (FU-M4-373): the upgrade note and the untrusted-repositories bullets of the core gate,
+// of the routes that map it, and of the refusal's words.
+const sessionTrustNote = {
+  doc: "docs/upgrading.md",
+  start: "### Core session operations refuse a folder that is not trusted themselves",
+}
+const sessionTrustNotes = [
+  sessionTrustNote,
+  { doc: "docs/untrusted-repositories.md", start: "- Core `Session` holds the gate for sessions itself" },
+  { doc: "docs/untrusted-repositories.md", start: "- Each session route of the held-read table below checks" },
+  { doc: "docs/untrusted-repositories.md", start: "- The refusal has one set of words, made in one place" },
+]
+
 // A register row moved to Fixed names every test that the notes of its fix cite, so a commit that adds a visible change
 // and its note, and leaves the row as it was, fails here rather than in a review (class 15).
 const covers = [
   { row: { doc: "docs/follow-ups.md", start: "| FU-M4-376 |" }, notes: locationNotes },
   { row: { doc: "docs/follow-ups.md", start: "| FU-M4-371 |" }, notes: trustNotes },
+  { row: { doc: "docs/follow-ups.md", start: "| FU-M4-373 |" }, notes: sessionTrustNotes },
 ]
 
 // A note that says what a door answers names every HTTP status that the test it cites takes as an answer, so a status
 // the test accepts and the note leaves out fails here rather than in a review (class 15).
 // A test that answers with numbers (`status: 403`, `ran(200)`) names its statuses by `status`.
-const sessionTrustNote = {
-  doc: "docs/upgrading.md",
-  start: "### Core session operations refuse a folder that is not trusted themselves",
-}
 const NUMBERED = /\b(?:status: |ran\()([1-5]\d\d)\b/g
 const answered: readonly {
   readonly note: { readonly doc: string; readonly start: string }
@@ -170,9 +202,10 @@ const spans = [
   { doc: "docs/follow-ups.md", start: "| FU-M1-082 |" },
   { doc: "docs/follow-ups.md", start: "| FU-M4-43 |" },
   { doc: "docs/follow-ups.md", start: "| FU-M4-113 |" },
+  { doc: "docs/follow-ups.md", start: "| FU-M6-023 |" },
   { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
+  { doc: "docs/untrusted-repositories.md", start: "- The top-level `permission_mode`, the mode a new top-level" },
   ...covers.flatMap((cover) => [cover.row, ...cover.notes]),
-  sessionTrustNote,
 ]
 
 // The session import's notes, wrapped as the repository wraps prose, at 120 columns: no line is longer, and no line
@@ -183,7 +216,7 @@ const wrapped = [
   { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
   ...locationNotes,
   ...trustNotes,
-  sessionTrustNote,
+  ...sessionTrustNotes,
 ]
 
 const source = async (file: string) => {
@@ -271,13 +304,18 @@ const rowsOf = (code: string, table: Table) => {
   )
 }
 
-// What is wrong with a span of a doc, one line each: a span not found once, a span that cites nothing, a quoted name its
-// file does not have, and a row of a cited table that the span does not list.
+// What is wrong with a span of a doc, one line each: a span not found once, a name in single quotes, a span that cites
+// nothing, a quoted name its file does not have, and a row of a cited table that the span does not list. A name in single
+// quotes is a citation this check cannot read, so a test renamed under it would stay cited: a span quotes in double
+// quotes only (an apostrophe within a word, or a quote in a code span, is not a quote).
 const problems = async (doc: string, start: string, read: (file: string) => Promise<string>, known = tables) => {
   const text = spanText(doc, start)
   if (text === undefined) return [`${start} is not found once`]
+  const single = [...text.replace(/`[^`]*`/g, "code").matchAll(/(?:^|[\s(])'(\w[^']*)'/g)].map(
+    (match) => `'${match[1]}' is in single quotes`,
+  )
   const cited = citations(text)
-  if (cited.length === 0) return [`${start} cites no test`]
+  if (cited.length === 0) return [...single, `${start} cites no test`]
   const missing = await Promise.all(
     cited.map(async (citation) => {
       const code = citation.file ? await read(citation.file) : ""
@@ -297,7 +335,7 @@ const problems = async (doc: string, start: string, read: (file: string) => Prom
         return rows.filter((row) => !quoted.has(row)).map((row) => `"${table.title}" has row "${row}", not listed`)
       }),
   )
-  return [...missing.flat(), ...unlisted.flat()]
+  return [...single, ...missing.flat(), ...unlisted.flat()]
 }
 
 // The lines of a section or bullet that are too long or end early. A code span counts as one word, as it is never cut.
@@ -430,6 +468,16 @@ describe("docs that name the tests pinning them", () => {
     ])
     expect(await check('- one "a test" `core/test/a.test.ts`')).toEqual(['no file has no test or row "a test"'])
     expect(await check("- one `core/test/a.test.ts` and no name")).toEqual(["- one cites no test"])
+    // A name in single quotes is refused, whether or not the span also cites in double quotes; an apostrophe within a
+    // word, or single quotes in a code span, are not quotes.
+    expect(await check("- one `core/test/a.test.ts` 'a test'")).toEqual([
+      "'a test' is in single quotes",
+      "- one cites no test",
+    ])
+    expect(await check("- one `core/test/a.test.ts` \"a test\" and ('a gone test')")).toEqual([
+      "'a gone test' is in single quotes",
+    ])
+    expect(await check("- one `core/test/a.test.ts` \"a test\", the session's own, `'in code'`")).toEqual([])
     expect(await check("- one\n- one")).toEqual(["- one is not found once"])
     expect(await check('- one `core/test/a.test.ts` "a table"', [{ ...table, from: "gone" }])).toEqual([
       '"a table" has no rows',

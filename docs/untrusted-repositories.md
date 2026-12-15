@@ -3214,9 +3214,10 @@ runs" is a permission.
   accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
   `orbit.local.json` asks for bypass or accept-edits starts no session at all, as core `Session` refuses the folder
   before it reads a mode, and the same folder trusted starts in the mode it names
-  (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
-  is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its top-level
-  session's mode at each check (`packages/core/test/permission/mode.test.ts`). `PermissionMode.Inputs.allowBypass` in
+  (`packages/core/test/permission/mode-trust.test.ts` "a clone's permission_mode never sets the mode", with the
+  classification row there). A mode is kept per top-level session and never copied: a fork starts in default, and a
+  subagent session follows its top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
+  `PermissionMode.Inputs.allowBypass` in
   `packages/core/src/permission/mode.ts` keeps the one list of how a session gets bypass and loses it; every way in
   holds only while the server's environment and policy allow bypass. It is given by the `allow_bypass` field of `POST
 /api/session` or of `POST /api/session/:sessionID/permission-mode`, and by a create whose session starts in bypass:
@@ -4407,36 +4408,49 @@ already guarded elsewhere.
   host's `sessions`, a plugin's session doors, the model's Agent and Workflow tools, any later in-core caller) meets the
   refusal the routes give. `SessionTrust.requireFor` (a session's own folder, asked in its Location) and
   `SessionTrust.requireAt` (a folder where no session works yet, by its project's canonical root) in
-  `packages/core/src/session/trust.ts` run first in `create`, `fork`, `prompt`, `command`, `skill`, `synthetic`, `shell`,
-  `compact`, `resume`, `generate`, `instructions`, `contextUsage`, `SessionTransfer.import`, the assist label and
-  suggestion and the recap, and fail with `WorkspaceTrust.UntrustedError`; the server maps it to `UntrustedFolderError`
-  on each route, and the history reads are not gated. A session route runs in the session's own Location
-  (`sessionLocationMiddleware`), whatever Location the request names, so its own `requireTrusted()` refuses an
-  untrusted session folder before core is reached; the core refusal reaches a route only when the folder's trust ends
-  between the two checks, and that is the case the per-route mapping answers. `Session.notice`, which records the outcome of work that already
-  ran (a shell command, a subagent), asks nothing: it starts no work, and the drain check in `SessionExecution` keeps
-  that notice waiting until the folder is trusted. Proof: `packages/core/test/session-trust.test.ts` (every operation,
-  trusted and revoked), `packages/core/test/session-runner.test.ts` 'a subagent started after a revoke gets a typed
-  tool error' and 'a workflow agent started after a revoke ...', `packages/sdk/test/host-session-trust.test.ts`,
-  `packages/core/test/plugin/host-session-trust.test.ts` and `packages/server/test/trust-first.test.ts` 'a prompt is
-  decided by the folder's trust when the gate reads it ...' and, for the mapping on each route, 'every session route
-  answers the core gate's refusal as the folder's 403 ...', which holds core's own trust read in each of its 18 rows
-  (create, a child, import, fork, prompt, command, skill, synthetic, shell, compact, generate, recap, assist label and
-  suggestion, instructions, context usage, and a command's prompt and a command's subtask, each held at the read after
-  `Session.command`'s own), revokes, releases, and expects the 403 naming the folder with no session
-  stored, nothing in the inbox and no model asked; its control releases before the revoke. 'a session's own folder
-  decides its work, though the request names a trusted Location' pins the route's own check, not the core mapping.
+  `packages/core/src/session/trust.ts` run first in each operation of `packages/core/test/session-trust.test.ts` "every
+  core session operation that starts work, reads the folder or asks a model refuses an untrusted folder" ("create, no
+  parent", "create, with a parent", "import", "fork", "prompt", "command", "skill", "synthetic", "shell", "generate",
+  "instructions", "context usage", "assist label", "assist suggestion", "recap", "compact" and "resume"), which fail
+  with `WorkspaceTrust.UntrustedError` once the folder's trust ends, while `get` and `messages`, the history reads,
+  still answer. The embedded SDK host's `sessions` meet the same refusal (`packages/sdk/test/host-session-trust.test.ts`
+  "an SDK host's core session operations refuse a folder whose trust ended, and its history still reads"), and so do a
+  plugin's session doors (`packages/core/test/plugin/host-session-trust.test.ts` "a plugin's session doors meet the core
+  gate once a session's folder is no longer trusted"). Through the real runner, a subagent and a workflow agent started
+  after a revoke end as a typed tool error (`packages/core/test/session-runner.test.ts` "a subagent started after a
+  revoke gets a typed tool error" and "a workflow agent started after a revoke gets a typed tool error").
+  `Session.notice`, which records the outcome of work that already ran (a shell command, a subagent), asks nothing, so
+  that outcome is kept: in "a background command's notice is kept when the folder's trust ends" the notice waits in the
+  inbox and no model is asked.
+- Each session route of the held-read table below checks the folder itself before core is reached and maps core's
+  refusal to `UntrustedFolderError`, so that refusal reaches it only when the folder's trust ends between the two
+  checks. `packages/server/test/trust-first.test.ts` "every session route that checks the folder or maps core's refusal
+  is in one list" reads the session handlers and sorts every one that does either. "directories" and "title" (an update
+  whose empty title asks a model for one) check the folder only at the route (FU-M6-023). "move" and "revert files"
+  check nothing at the route and map core's refusal. In "every session route answers the core gate's refusal as the
+  folder's 403" the server holds core's own trust read in each row ("create", "create a child", "import", "fork",
+  "prompt", "command", "skill", "synthetic", "shell", "compact", "generate", "recap", "assist label", "assist
+  suggestion", "instructions", "context usage", "command's prompt" and "command's subtask", the last two held at the
+  read after `Session.command`'s own). In "revoke while the gate's read is held" each answers 403 naming the folder with
+  no session stored, nothing in the inbox and no model asked; "release before the revoke (control)" releases the read
+  first. "a prompt is decided by the folder's trust when the gate reads it" holds a prompt's read the same way. A
+  session's route runs in the session's own Location (`sessionLocationMiddleware`), whatever Location the request names:
+  "a session's own folder decides its work, though the request names a trusted Location" pins that route check, not the
+  core mapping.
 - The refusal has one set of words, made in one place: `WorkspaceTrust.UntrustedError`'s own `message` is
   `untrustedMessage` (the folder through `plain`, and how to trust it), so every edge that turns an error into text says
   it without knowing about trust: the Agent and Workflow tool results, a subagent job's failure and the background
-  notice made from it. `Command.execute` lets the error through as itself, so a command whose own prompt or child is
-  refused answers the route's 403 rather than a failed command. A caller that switches a session's agent or model before
-  handing it work does it through `Session.prompt`'s `switchTo`, under the prompt's one trust read, so a folder whose
-  trust ended gets neither the switch nor the prompt. Proof: `packages/core/test/session-trust-matrix.test.ts` 'the
-  refusal of a folder whose trust ended, at every door and moment' (Agent spawn, continue, Workflow, background, a
-  command's prompt and a command's subagent, each revoked before the call, inside it at its own permission question,
-  after admission before the job's resume, and never), and the command's prompt and subtask rows of 'every session route
-  answers the core gate's refusal as the folder's 403'.
+  notice made from it (`packages/core/test/tool-subagent.test.ts` "a child core refused is answered with the untrusted
+  folder, or else the call site's own message"). `Command.execute` lets the error through as itself, so a command whose
+  own prompt or child is refused answers the route's 403 rather than a failed command: the
+  `packages/server/test/trust-first.test.ts` rows "command's prompt" and "command's subtask". A caller that switches a
+  session's agent or model before handing it work does it through `Session.prompt`'s `switchTo`, under the prompt's one
+  trust read, so a folder whose trust ended gets neither the switch nor the prompt
+  (`packages/core/test/session-trust-matrix.test.ts` "sweep-m6-b-trust-2 a switch that moves with a prompt" pins that a
+  switch is recorded only for what differs). "sweep-m6-b-trust-2 the refusal of a folder whose trust ended, at every
+  door and moment" runs each door ("Agent spawn", "Agent continue", "Workflow", "Agent background", "command inner
+  prompt" and "command subagent create") at each moment ("before", the call; "inside", at its own permission question;
+  "admitted", after admission and before the job's resume; and "never revoked").
 - `--trust` forces a private server and trusts for its lifetime without storing the grant (it rejects `--server`).
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and

@@ -5284,8 +5284,8 @@ Location, the folder's trust, the mode, then the directories" answers as follows
 For a folder trusted throughout the call, the change over HTTP is the three refused taken-ID cells: `POST /api/session`
 used to answer them 200 with the session that holds the ID. The route already answered 403 `UntrustedFolderError` for an
 untrusted folder before core was asked, with a taken ID or without one, so that answer is not new. When the folder's
-trust ends between the route's own check and core's, every session route, `POST /api/session` included, now answers 403
-too, where it used to run; the route table at the end of this section pins that window.
+trust ends between the route's own check and core's, every route of the table at the end of this section,
+`POST /api/session` among them, now answers 403 too, where it used to run; that table pins the window.
 
 For code that calls core `Session.create` itself (an SDK host, a plugin, an in-core tool), the folder's trust is now
 decided before a taken ID is adopted. In `core/test/session-runner.test.ts` "core create decides the folder's trust,
@@ -5357,12 +5357,12 @@ still reported once the trust ends: in "a background command's notice is kept wh
 work to the background after a revoke records its notice and asks no model" the notice waits in the inbox and no model
 is asked.
 
-A route checks the folder for its own Location before core is asked, so core's refusal reaches a route only when the
-trust ends between the two. `server/test/trust-first.test.ts` "every session route answers the core gate's refusal as
-the folder's 403" holds core's trust read and, in "revoke while the gate's read is held", revokes the folder while the
-read is held; in "release before the revoke (control)" it releases the read first. With the read held across the revoke,
-every route below answers 403 `UntrustedFolderError` naming the folder, stores no session, admits nothing to the inbox
-and asks no model. In the control:
+Each route of the table below checks the folder for its own Location before core is asked, so core's refusal reaches it
+only when the trust ends between the two. `server/test/trust-first.test.ts` "every session route answers the core gate's
+refusal as the folder's 403" holds core's trust read and, in "revoke while the gate's read is held", revokes the folder
+while the read is held; in "release before the revoke (control)" it releases the read first. With the read held across
+the revoke, every route below answers 403 `UntrustedFolderError` naming the folder, stores no session, admits nothing to
+the inbox and asks no model. In the control:
 
 - "create" answers 200 and stores one session.
 - "create a child" answers 200 and stores one session.
@@ -5382,6 +5382,12 @@ and asks no model. In the control:
 - "context usage" answers 200.
 - "command's prompt", the prompt a command hands on in the thread, held after the command's own check, answers 204.
 - "command's subtask", the child a subtask command starts, held after the command's own check, answers 204.
+
+`server/test/trust-first.test.ts` "every session route that checks the folder or maps core's refusal is in one list"
+reads the session handlers and pins which routes those are. Each route of the table above checks the folder and maps
+core's refusal. "directories" (`session.directories.set`) and "title" (`session.update`, whose empty title asks a model
+for one) check the folder only at the route and map no refusal of core's, so the table does not cover them (FU-M6-023).
+"move" and "revert files" check nothing at the route and map core's refusal.
 
 The same test file's "a prompt is decided by the folder's trust when the gate reads it" holds the read of a prompt:
 revoked while held, the prompt answers 403 `UntrustedFolderError` and nothing waits in the inbox; released first, it
