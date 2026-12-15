@@ -57,7 +57,7 @@ import { testEffect } from "./lib/effect"
 // before the prompt's own trust read in `Session.prompt`, and the continue and command-prompt rows inside record the
 // switched agent; drop the continued child's `switchTo`, or a command's, and their admitted and control rows keep the
 // old agent; answer a tool's refusal with the call site's own message, and the Workflow rows before and inside lose the
-// folder.
+// folder; drop `Session.command`'s own gate, and both command rows before expand the template and ask for its shell span.
 
 const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Unexpected request", "matrix-unexpected") })
 const it = testEffect(
@@ -145,6 +145,8 @@ type Observed = {
   readonly refusal: string | undefined
   /** The tag of the error `Session.command` failed with. */
   readonly typed?: string
+  /** Questions a command's template shell span asked: none once the command's own gate refused it. */
+  readonly spans?: number
   /** Children made by the call. */
   readonly children: number
   /** The agent and model of the session the call could switch: the continued child, or the command's session. */
@@ -258,7 +260,9 @@ const run = Effect.fnUntraced(function* (entry: Entry, moment: Moment) {
   const armed = { inside: moment === "inside", admitted: moment === "admitted" }
   const revoke = trust.revoke(directory).pipe(Effect.asVoid)
   const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(parent.location)))
+  const spans = { asked: 0 }
   yield* hooks.register("permission", "evaluate", (event) => {
+    if (command && event.sessionID === parent.id) spans.asked++
     if (!armed.inside || (command ? event.sessionID !== parent.id : event.action !== "Agent")) return Effect.void
     armed.inside = false
     return revoke
@@ -318,6 +322,7 @@ const run = Effect.fnUntraced(function* (entry: Entry, moment: Moment) {
   const observed: Observed = {
     refusal: moment === "never revoked" ? undefined : (typed?.message ?? failed ?? noticed),
     ...(typed === undefined ? {} : { typed: typed._tag }),
+    ...(command ? { spans: spans.asked } : {}),
     children: children.length - (continued.id === undefined ? 0 : 1),
     agent: changed?.agent,
     model: changed?.model?.id,
@@ -392,19 +397,37 @@ function expected(entry: Entry, moment: Moment, directory: string): Observed {
       admitted: { refusal, children: 1, ...child, asked: 0, waiting: 1 },
       "never revoked": { refusal: undefined, children: 1, ...child, asked: 1, waiting: 0 },
     },
+    // Refused before its template is expanded, a command asks no question for its shell span; once past its gate, it asks
+    // one.
     "command inner prompt": {
-      before: { ...nothing, typed, ...kept },
-      inside: { ...nothing, typed, ...kept },
+      before: { ...nothing, typed, ...kept, spans: 0 },
+      inside: { ...nothing, typed, ...kept, spans: 1 },
       // Admitted under a trusted read: the command ran, the session is switched and the prompt waits.
-      admitted: { refusal: undefined, children: 0, agent: "switched", model: "switched", asked: 0, waiting: 1 },
-      "never revoked": { refusal: undefined, children: 0, agent: "switched", model: "switched", asked: 1, waiting: 0 },
+      admitted: {
+        refusal: undefined,
+        children: 0,
+        agent: "switched",
+        model: "switched",
+        asked: 0,
+        waiting: 1,
+        spans: 1,
+      },
+      "never revoked": {
+        refusal: undefined,
+        children: 0,
+        agent: "switched",
+        model: "switched",
+        asked: 1,
+        waiting: 0,
+        spans: 1,
+      },
     },
     "command subagent create": {
-      before: { ...nothing, typed, ...kept },
-      inside: { ...nothing, typed, ...kept },
+      before: { ...nothing, typed, ...kept, spans: 0 },
+      inside: { ...nothing, typed, ...kept, spans: 1 },
       // The command ran and made the child; the job's resume is refused and the notice waits in the parent's inbox.
-      admitted: { refusal, children: 1, ...kept, asked: 0, waiting: 1 },
-      "never revoked": { refusal: undefined, children: 1, ...kept, asked: 1, waiting: 0 },
+      admitted: { refusal, children: 1, ...kept, asked: 0, waiting: 1, spans: 1 },
+      "never revoked": { refusal: undefined, children: 1, ...kept, asked: 1, waiting: 0, spans: 1 },
     },
   }
   return cells[entry][moment]
