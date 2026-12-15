@@ -152,8 +152,9 @@ describe("ShellWords: a word as its shell reads it", () => {
     ['"`u{1F600}"', "\u{1F600}", true, false],
     ["“s.t`u{78}t”", "s.txt", true, false],
     ["'s.t`u{78}t'", "s.t`u{78}t", true, false],
-    // A code point past the last one is no escape: the backtick escapes the `u` alone.
-    ['"`u{110000}"', "u{110000}", true, false],
+    // A code point past the last one is no escape that pwsh parses, so Orbit cannot tell the word (the decision of 16 Dec
+    // after review round 11: the reader refuses it, and the word is not literal).
+    ['"`u{110000}"', "`u{110000}", false, false],
     // Test gate on b429c5d4: the last code point, in six digits, is one (mutations: the bound made `<`, or the digits
     // made `{1,5}`: the row reads `u{10FFFF}`), and pwsh 7.4 reads a bare word's `` `u{} `` as it reads a double-quoted
     // one (`Write-Output a`u{78}b` prints `axb`; mutation: the `unicode` step kept to quotes, the row reads `s.tu{78}t`).
@@ -170,6 +171,70 @@ describe("ShellWords: a word as its shell reads it", () => {
         literal,
         glob,
       ])
+    })
+
+  // permissions-3a-p2, the coordinator's decision of 16 Dec after review round 11 (classes 3 and 4): one reader of
+  // PowerShell's backtick escapes (`ShellWords.powerShellEscape`), which the scanner, these words and the guard's fragment
+  // cut share, and which reads each escape where pwsh 7.4 reads it. Each row is what pwsh 7.4.6 printed for `show <input>`
+  // (a function that prints its arguments) in the linux-test image, and Windows PowerShell 5.1 where the row says so.
+  // Mutations, each failing its rows: `u{} decoded only inside quotes (the bare `s.t`u{78}t` rows); the boundary left
+  // out (`` ` b ``, the line continued before a word, and after a quoted word, read as words); a refused escape kept
+  // literal (the malformed `u{} rows and the backtick that ends the text).
+  const ESCAPES: ReadonlyArray<readonly [string, string[], boolean]> = [
+    ["s.t`u{78}t", ["s.txt"], true],
+    ['"s.t`u{78}t"', ["s.txt"], true],
+    ["“s.t`u{78}t”", ["s.txt"], true],
+    ["'s.t`u{78}t'", ["s.t`u{78}t"], true],
+    ["s`u{000078}t", ["sxt"], true],
+    ["`u{78}b", ["xb"], true],
+    ['"s.t`u{78}t"x`u{78}', ["s.txt", "xx"], true],
+    ["s`0t`at`bt`et`ft`nt`rt`tt`vt`xt", ["s\0t\x07t\bt\x1bt\ft\nt\rt\tt\vtxt"], true],
+    // An escaped blank or line break before a word starts continues the line and is no word (a CR and LF together); an
+    // escape that decodes to a blank starts one.
+    ["` b", ["b"], true],
+    ["a `\r\nb", ["a", "b"], true],
+    ["`\nb", ["b"], true],
+    ["'a'`\r\nb", ["a", "b"], true],
+    ["a `\r\n", ["a"], true],
+    ["`tb", ["\tb"], true],
+    ["`u{20}b", [" b"], true],
+    ["a `u{20}b", ["a", " b"], true],
+    // Inside a word a backtick escapes the one character after it: a blank, an LF, or a CR, after which an LF still
+    // ends the statement (pwsh and 5.1 run the next line as a command).
+    ["a` b", ["a b"], true],
+    ["a`\nb", ["a\nb"], true],
+    ["a`\rb", ["a\rb"], true],
+    ["a`\r\nb", ["a\r", "b"], true],
+    // pwsh will not parse a malformed `u{} (past U+10FFFF, empty, not hex, more than six digits, no closing brace), and
+    // a backtick that ends the text escapes nothing.
+    ["s`u{110000}t", ["s`u{110000}t"], false],
+    ["s`u{}t", ["s`u{}t"], false],
+    ["s`u{zz}t", ["s`u{zz}t"], false],
+    ["s`u{0000078}t", ["s`u{0000078}t"], false],
+    ["s`u{78t", ["s`u{78t"], false],
+    ["a`", ["a`"], false],
+  ]
+  for (const [raw, values, literal] of ESCAPES)
+    test(`PowerShell escape ${JSON.stringify(raw)}`, () => {
+      const words = ShellWords.powershell(raw)
+      expect([words.map((word) => word.value), words.every((word) => word.literal)]).toEqual([values, literal])
+    })
+
+  // The text the guard and `ShellSafety.fragments` cut into commands: the lines a backtick continues joined where pwsh
+  // joins them. Mutations: a CR inside a bare word joined (the `Set-Location` row is one line); the boundary left out (the
+  // continued line before a word stays); an LF inside a word, or a line break inside double quotes, not joined.
+  const CONTINUED: ReadonlyArray<readonly [string, string]> = [
+    ["Write-Output x`\r\nSet-Location sub", "Write-Output x`\r\nSet-Location sub"],
+    ["Write-Output `\r\nx", "Write-Output x"],
+    ["Write-Output `\nx", "Write-Output x"],
+    ["Write-Output 'a'`\r\nb", "Write-Output 'a'b"],
+    ["Write-Output x`\ny", "Write-Output xy"],
+    ['Write-Output "x`\r\ny"', 'Write-Output "xy"'],
+    ["Write-Output 'x`\ny'", "Write-Output 'x`\ny'"],
+  ]
+  for (const [raw, text] of CONTINUED)
+    test(`PowerShell continued ${JSON.stringify(raw)}`, () => {
+      expect(ShellWords.continued(raw)).toBe(text)
     })
 
   // The decision of 13 Dec after review round 8: a parenthesised or array expression of one quoted string is that string,

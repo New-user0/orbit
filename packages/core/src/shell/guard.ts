@@ -2133,7 +2133,9 @@ const parenthesisedWords = (text: string) =>
 // `cat s'`, read as the script `'cat s'`), and as it is, so a quote this reading takes wrongly (a PowerShell
 // here-string, an apostrophe in a word) can only add words; both readings are marked `inside`. Bash cuts at a brace only where the brace stands alone (a
 // group, `{ cd x; }`), since inside a word it is an expansion that `ShellWords` makes (`pl{a..a}in` is `plain`);
-// PowerShell cuts at every brace, and a backtick before a line break joins the lines. As `ShellSafety.fragments` does, a
+// PowerShell cuts at every brace, but not inside `` `u{78} ``, and joins the lines a backtick continues as pwsh does
+// (`ShellWords.continued`: a backtick before a CR and LF inside a bare word escapes the CR, and the LF still cuts). As
+// `ShellSafety.fragments` does, a
 // piece loses a PowerShell assignment before its command and a leading `&` or `.`, which `callee` keeps, so the script
 // they run stays a word of the piece.
 //
@@ -2144,7 +2146,7 @@ const parenthesisedWords = (text: string) =>
 // permissions-3a-p2, review round 8). In PowerShell a piece that a `)` ends right before is a `member` when it is only
 // properties read from that value, with no blank before the first and no call after the last (`(Get-Location).Path`).
 function pieces(text: string, ps: boolean, callee = false) {
-  const source = ps ? text.replace(/`\r?\n/g, "") : text.replace(/(^|[\s;&|()])[{}](?=[\s;&|()]|$)/g, "$1;")
+  const source = ps ? ShellWords.continued(text) : text.replace(/(^|[\s;&|()])[{}](?=[\s;&|()]|$)/g, "$1;")
   const found: { text: string; inside: boolean; resumes: boolean; member: boolean }[] = []
   const member = (piece: string, next: string) => ps && /^(?:\.[A-Za-z_]\w*)+\s*$/.test(piece) && next !== "("
   let quote: string | undefined
@@ -2155,9 +2157,10 @@ function pieces(text: string, ps: boolean, callee = false) {
   for (let at = 0; at < source.length; at++) {
     const char = source[at]!
     const closing = quote === undefined ? undefined : ps ? ShellWords.CLOSING[quote]! : quote
-    // An escape: a backslash in bash outside single quotes, a backtick in PowerShell outside single quotes.
+    // An escape: a backslash in bash outside single quotes, a backtick in PowerShell outside single quotes, which takes
+    // what `ShellWords.powerShellEscape` reads (only itself where the reader refuses it, as a malformed `` `u{ ``).
     if ((ps ? char === "`" : char === "\\") && !closing?.startsWith("'")) {
-      at++
+      at = ps ? (ShellWords.powerShellEscape(source, at)?.end ?? at) : at + 1
       continue
     }
     if (closing === undefined && (ps ? ShellWords.CLOSING[char] !== undefined : char === "'" || char === '"')) quote = char

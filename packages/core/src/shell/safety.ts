@@ -5,6 +5,7 @@ import { aliasTarget, LOCATION, samePath, type Analysis, type Command } from "./
 import { DASHES, ShellLaunch } from "./launch.js"
 import type { ShellPaths } from "./paths.js"
 import { base, checks, type Reason as PowerShellReason } from "./safety-powershell.js"
+import { ShellWords } from "./words.js"
 import { ShellWrappers } from "./wrappers.js"
 
 // The hard safety checks: facts about a shell command that no rule can lift. This module only describes. Given an analysis
@@ -537,13 +538,13 @@ function removals(level: Level, index: number, world: World, options: Options, a
 // PowerShell parse failure: the fragment scan
 
 /**
- * Splits PowerShell text into the fragments a deny rule or the removal scan looks at: backtick continuations joined and
+ * Splits PowerShell text into the fragments a deny rule or the removal scan looks at: the lines a backtick continues joined
+ * as pwsh joins them (`ShellWords.continued`, so a backtick before a CR and LF inside a word still ends the statement) and
  * remaining backticks dropped, then split at `;`, `|`, line breaks, braces, parentheses and `&`. In each fragment, leading
  * variable assignments are removed repeatedly, then a leading `& ` or `. `.
  */
 export function fragments(text: string) {
-  return text
-    .replace(/`\r?\n/g, "")
+  return ShellWords.continued(text)
     .replaceAll("`", "")
     .split(/[;|\r\n{}()&]/)
     .map((piece) => {

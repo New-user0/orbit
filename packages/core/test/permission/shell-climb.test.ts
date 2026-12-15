@@ -627,8 +627,11 @@ const ROUND9_BASH: ReadonlyArray<string> = [
 const ROUND9_POWERSHELL: ReadonlyArray<string> = [
   'foreach ($i in 1,2) { Get-Content "s.t`u{78}t"; Set-Location plain }',
   'foreach ($i in 1,2) { Get-Content "s.t`u{78}t"; Set-Location deep }',
-  // Test gate on b429c5d4: pwsh reads a bare word's `` `u{} `` as it reads a double-quoted one (mutation: the `unicode`
-  // step kept to quotes, this row runs).
+  // Test gate on b429c5d4 and review round 11: pwsh reads a bare word's `` `u{} `` as it reads a double-quoted one, with
+  // the one reader of escapes (`ShellWords.powerShellEscape`, the decision of 16 Dec). Run on b429c5d4, both bare rows
+  // were asked in the default mode and ran in bypass under pwsh 7.4. Mutation: `u{} decoded only inside quotes (both
+  // bare rows run).
+  "foreach ($i in 1,2) { Get-Content s.t`u{78}t; Set-Location plain }",
   "foreach ($i in 1,2) { Get-Content s.t`u{78}t; Set-Location deep }",
 ]
 

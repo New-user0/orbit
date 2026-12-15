@@ -191,7 +191,21 @@ describe("critical removal on Windows", () => {
     expectHit(run("pwsh -c 'Remove-Item -Recurse ~'", windows(dir)), DENY)
   })
 
-  const opaque = ["Remove-Item ~ ; <parse error>", "$x = Remove-Item ~", "& 'rm' /"]
+  const opaque = [
+    "Remove-Item ~ ; <parse error>",
+    "$x = Remove-Item ~",
+    "& 'rm' /",
+    // permissions-3a-p2, the decision of 16 Dec after review round 11: the fragments join the lines a backtick continues
+    // as pwsh joins them (`ShellWords.continued`). Inside a word a backtick escapes a CR alone, and the LF ends the
+    // statement, so the next line is a command of its own; before a word starts, inside double quotes, and before an LF
+    // inside a word, the line goes on, and the removal keeps its target. Mutations: a CR inside a word joined (the first
+    // row is one command, `Get-Content`); the boundary, the quotes or the LF inside a word left unjoined (the target is
+    // cut off its `Remove-Item` in the row that shows it).
+    "Get-Content x`\r\nRemove-Item ~ ; <parse error>",
+    "Remove-Item `\r\n ~ ; <parse error>",
+    'Remove-Item "a`\r\n" ~ ; <parse error>',
+    "Remove-Item a`\n -Recurse ~ ; <parse error>",
+  ]
   test.each(opaque)("an unparsed PowerShell text %s is still refused through the fragment scan", (text) => {
     const ctx = pwsh(dir)
     const analysis = ShellAnalysis.analyze(text, ctx, { valid: false, reason: "parse-errors" })

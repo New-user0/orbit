@@ -2705,6 +2705,38 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       }),
     )
 
+  // permissions-3a-p2, the coordinator's decision of 16 Dec after review round 11 (classes 3 and 4): the words and the
+  // commands of PowerShell input Orbit cannot place are read with the one reader of backtick escapes, as pwsh 7.4 reads
+  // them (each row's reading checked with pwsh 7.4.6 in the linux-test image and Windows PowerShell 5.1). Each row: the
+  // file the loop reads, and whether it is placed in `sub`, where the loop's `Set-Location sub` (or the one the escape
+  // hides or shows) moves. Run on 9613baf8, the bare `` `u{78} `` row placed `s.tu` (the cut at its brace), the escaped
+  // blank placed ` s`, and the `Set-Location` after a CR a backtick escapes inside a word was no command (the line was
+  // joined), so none of the three was placed in `sub`. Mutations: the cut taking one character after a backtick (the
+  // `` `u{78} `` row); no boundary in the reader (the blank row); the CR inside a word joined (the CR row); every line
+  // break after a backtick kept (the continued row reads `s` as a command). The LF row is the control: pwsh reads
+  // `x<LF>Set-Location` as one word, so nothing moves to `sub`.
+  for (const [command, file, inSub] of [
+    ["foreach ($i in 1,2) { Get-Content s.t`u{78}t; Set-Location sub }", "s.txt", true],
+    ['foreach ($i in 1,2) { Get-Content "s.t`u{78}t"; Set-Location sub }', "s.txt", true],
+    ["foreach ($i in 1,2) { Get-Content ` s; Set-Location sub }", "s", true],
+    ["foreach ($i in 1,2) { Write-Output x`\r\nSet-Location sub; Get-Content s }", "s", true],
+    ["foreach ($i in 1,2) { Get-Content `\r\ns; Set-Location sub }", "s", true],
+    ["foreach ($i in 1,2) { Write-Output x`\nSet-Location sub; Get-Content s }", "s", false],
+  ] as const)
+    it.live(`reads a PowerShell escape as pwsh does (trusted): ${JSON.stringify(command)}`, () =>
+      Effect.gen(function* () {
+        const { project } = yield* layout
+        const prepared = yield* prepare(command, project, "pwsh")
+        const reads = prepared.requests
+          .filter((request) => request.action === "Read" && request.trailing !== true)
+          .flatMap((request) => request.resources.map((resource) => slash(path.resolve(project, resource))))
+        expect([reads.includes(slash(path.join(project, file))), reads.includes(slash(path.join(project, "sub", file)))]).toEqual([
+          true,
+          inSub,
+        ])
+      }),
+    )
+
   // The coordinator's decision of 12 Dec after review round 6: the folders a command Orbit cannot place can reach are
   // capped at 64; past the cap they count as untold, so a deny meets each relative word as a trailing path and the root
   // of the drive is asked about. `cd d` in a loop reaches one folder deeper on each pass while `d/d/...` exists. The

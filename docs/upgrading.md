@@ -4661,8 +4661,8 @@ decided in this order, the reference's:
 
 1. A deny refuses it, in every mode, bypass included: a deny written for the whole text or for one of its fragments, or
    a Read or Edit deny of a file one of its words names from any folder the command can reach. Each word, folder target
-   and option value is read as the shell reads it in these forms: quotes, backslash and PowerShell backtick escapes
-   (`` `u{hex} `` in double quotes too), `$'...'` and a brace list of up to 64 words are applied first, so `s\.txt`,
+   and option value is read as the shell reads it in these forms: quotes, backslash and PowerShell backtick escapes,
+   `$'...'` and a brace list of up to 64 words are applied first, so `s\.txt`,
    `s"".txt` and `s{,}.txt` are `s.txt`, `cd "pl"ain` and `cd pl{a..a}in` go to `plain`, and a `$` before a closing
    quote is itself (`"a$"b` is `a$b`). A word in another form is not read as a name: a tilde prefix other than `~` and
    `~/` (`cd ~+`, `cd ~-`, `cd ~user`) or a brace list past 64 words leaves the folders untold, as below. Those folders
@@ -4699,10 +4699,19 @@ decided in this order, the reference's:
    (`./go.sh`) is not read, in either. Whatever Orbit makes of such a command, every fragment of its raw text, cut at
    every blank, quote, separator, bracket, brace, `$`, `=` and `,` and read without escapes, also meets every Read and
    Edit deny as the end of a path, a fragment with a wildcard as a pattern, and so does every word as Orbit reads it
-   (a PowerShell `` `u{hex} `` escape decoded), so a file named only in an assignment
+   (a PowerShell escape decoded), so a file named only in an assignment
    (`for i in 1 2; do X=s.txt; cat "$X"; cd plain; done`) is refused by a deny of `repo/plain/s.txt`. This can refuse a
    command that never opens the denied file (`for i in 1 2; do cat s.txt; cd ..; done`, or a quoted `'[s].txt'`, which
    is read as a wildcard there).
+   A PowerShell backtick is read as pwsh 7 reads it, outside single quotes, in a bare word and inside double quotes
+   alike: `` `u{hex} `` (one to six hex digits, up to U+10FFFF) is that character, so `Get-Content s.t`u{78}t` names
+   `s.txt` with or without quotes; `` `0 `a `b `e `f `n `r `t `v `` are their control characters; a backtick before any
+   other character is that character. Before a word starts, a backtick before a blank or a line break continues the
+   line, so `` Get-Content ` s.txt `` names `s.txt`; inside a word a backtick before a CR and LF escapes the CR alone,
+   and the next line is a command of its own, as PowerShell runs it. Before, Orbit read a bare word's `` `u{78} `` as
+   `u{78}`, an escaped blank before a word as part of it, and a backtick, CR and LF inside a word as one line, which hid
+   the next line's command, also from the check that refuses a removal of your home or a drive in text PowerShell
+   cannot parse. A malformed `` `u{...} ``, which pwsh does not parse, now leaves the word unread.
 2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
 3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
    specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,

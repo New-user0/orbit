@@ -255,16 +255,72 @@ export function parenthesised(text: string) {
   return words.length === 1 && words[0]!.raw === inner && words[0]!.literal ? words[0] : undefined
 }
 
-const BACKTICK: Record<string, string> = { "0": "\0", a: "\x07", b: "\b", e: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" }
+const POWERSHELL_ESCAPES: Record<string, string> = {
+  "0": "\0",
+  a: "\x07",
+  b: "\b",
+  e: "\x1b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+}
+
+/**
+ * The backtick escape at `start`, read as pwsh 7 reads it: Orbit's one reader of PowerShell escapes, which `ShellScan`,
+ * `powershell` below and `ShellGuard`'s fragment cut all use (the coordinator's decision of 16 Dec after review round 11 of
+ * permissions-3a-p2; class 4). Outside single quotes, in a bare word and inside double quotes alike:
+ *
+ * - `` `u{hex} `` is that character, for one to six hex digits up to U+10FFFF;
+ * - `` `0 `a `b `e `f `n `r `t `v `` are NUL, bell, backspace, escape, form feed, line feed, carriage return, tab and
+ *   vertical tab;
+ * - a backtick before any other character is that character, a line break included: inside a word a backtick before a CR
+ *   and LF escapes the CR alone, and the LF still ends the statement.
+ *
+ * Where no word has started (`boundary`), a backtick before a blank or a line break (a CR and LF together) continues the
+ * line and reads as nothing; an escape that only decodes to a blank (`` `t ``, `` `u{20} ``) starts the word. Nothing at
+ * the end of the input, or for a malformed `` `u{ `` (no closing brace, no digits, a digit that is not hex, more than six,
+ * or past U+10FFFF), which pwsh refuses to parse. Windows PowerShell 5.1 reads `` `u `` and `` `e `` as `u` and `e`.
+ */
+export function powerShellEscape(input: string, start: number, boundary = false) {
+  const char = input[start + 1]
+  if (char === undefined) return
+  if (boundary && /\s/.test(char)) return { value: "", end: start + (char === "\r" && input[start + 2] === "\n" ? 2 : 1) }
+  if (char === "u" && input[start + 2] === "{") {
+    const code = /^u\{([0-9a-f]{1,6})\}/i.exec(input.slice(start + 1))
+    if (!code || Number.parseInt(code[1], 16) > 0x10ffff) return
+    return { value: String.fromCodePoint(Number.parseInt(code[1], 16)), end: start + code[0].length }
+  }
+  return { value: POWERSHELL_ESCAPES[char] ?? char, end: start + 1 }
+}
 
 /**
  * The words of a piece of PowerShell text, as its argument mode reads them: quoted pieces and plain text next to each
  * other are one word (`a"b c"` is `ab c`), a doubled quote inside quotes is one quote character, and a backtick outside
- * single quotes escapes the character after it. A `$` outside single quotes is expanded as the command runs, and a
- * wildcard is matched against the disk by the cmdlets that take a path.
+ * single quotes is read by `powerShellEscape`, the reader the scanner (`ShellScan`) uses too (the coordinator's
+ * decision of 16 Dec after review round 11 of permissions-3a-p2; class 4). An escape the reader refuses (a malformed
+ * `` `u{ ``, which pwsh will not parse, or a backtick that ends the text) leaves the word not literal. A `$` outside single
+ * quotes is expanded as the command runs, and a wildcard is matched against the disk by the cmdlets that take a path.
  */
 export function powershell(text: string): Word[] {
+  return walk(text).words
+}
+
+/**
+ * PowerShell text with the lines a backtick continues joined, as pwsh joins them: a backtick and the line break after it
+ * (a CR and LF together) are taken out before a word starts, inside double quotes, and before an LF inside a bare word,
+ * whose word goes on. Inside a bare word a backtick before a CR escapes the CR alone, and the LF after it ends the statement,
+ * so that line break stays (`Write-Output x`, a backtick, CR, LF and `Set-Location sub` are two commands). The text
+ * `ShellSafety.fragments` and `ShellGuard` cut into commands.
+ */
+export function continued(text: string) {
+  return walk(text).joins.reduceRight((out, [from, to]) => out.slice(0, from) + out.slice(to), text)
+}
+
+function walk(text: string) {
   const words: Word[] = []
+  const joins: [number, number][] = []
   let raw = ""
   let value = ""
   let literal = true
@@ -281,24 +337,20 @@ export function powershell(text: string): Word[] {
       push()
       continue
     }
-    raw += char
     const single = quote !== undefined && CLOSING[quote]!.startsWith("'")
-    // PowerShell 6 and later read `` `u{hex} `` outside single quotes, in double quotes and in a bare word alike, as that
-    // character; Windows PowerShell 5.1 reads a `u` there, and the stricter reading is the one a deny can meet (the
-    // coordinator's decision of 13 Dec after review round 9 of permissions-3a-p2; class 4).
-    const unicode = char === "`" && !single ? /^u\{([0-9A-Fa-f]{1,6})\}/.exec(text.slice(at + 1)) : null
-    if (unicode !== null && Number.parseInt(unicode[1]!, 16) <= 0x10ffff) {
-      raw += unicode[0]
-      value += String.fromCodePoint(Number.parseInt(unicode[1]!, 16))
-      at += unicode[0].length
+    const escape = char === "`" && !single ? powerShellEscape(text, at, quote === undefined && raw === "") : undefined
+    if (escape !== undefined) {
+      const lineBreak = text[at + 1] === "\r" || text[at + 1] === "\n"
+      if (lineBreak && (quote !== undefined || raw === "" || text[at + 1] === "\n"))
+        joins.push([at, at + (text.startsWith("\r\n", at + 1) ? 3 : 2)])
+      // A line continued before a word starts belongs to no word.
+      if (escape.value !== "") raw += text.slice(at, escape.end + 1)
+      value += escape.value
+      at = escape.end
       continue
     }
-    if (char === "`" && !single && at + 1 < text.length) {
-      const next = text[++at]!
-      raw += next
-      value += BACKTICK[next] ?? next
-      continue
-    }
+    raw += char
+    if (char === "`" && !single) literal = false
     if (char === "$" && !single) literal = false
     if (quote === undefined) {
       if (CLOSING[char] === undefined) value += char
@@ -320,5 +372,5 @@ export function powershell(text: string): Word[] {
     if (CLOSING[raw[0]!] !== undefined) push()
   }
   push()
-  return words
+  return { words, joins }
 }

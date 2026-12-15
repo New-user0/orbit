@@ -60,7 +60,9 @@ describe("ShellScan adversarial corpus", () => {
     ["Get-ChildItem | ForEach-Object { Remove-Item $_ }", ["Get-ChildItem", "ForEach-Object", "Remove-Item"]],
     ['Write-Output "$(Get-ChildItem)"', ["Write-Output", "Get-ChildItem"]],
     ["Remove-`Item victim", ["Remove-Item"]],
-    ["Remove-Item`\r\n victim", ["Remove-Item\r\n"]],
+    // Inside a word a backtick escapes a CR alone, and the LF ends the statement: pwsh 7.4 and Windows PowerShell 5.1 run
+    // the next line as a command of its own (permissions-3a-p2, the decision of 16 Dec after review round 11).
+    ["Remove-Item`\r\n victim", ["Remove-Item\r", "victim"]],
     ["Invoke-`\nExpression 'Remove-Item victim'", ["Invoke-\nExpression"]],
     ["<# ignored #> Remove-Item victim", ["Remove-Item"]],
     ["[string]$x = Remove-Item victim", ["Remove-Item"]],

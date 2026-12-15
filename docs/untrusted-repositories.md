@@ -5022,8 +5022,20 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   in closed under its plain folder changes and option folders, both ways, up to 64 folders), refuses it in every mode.
   Each word, target and option value is read by the one reader the straight-line walk of bash shares (`ShellWords`),
   which follows the shell only in the forms its rows list (`shell-words.test.ts`): quotes, backslash escapes, `$'...'`,
-  a literal brace list of up to 64 words, PowerShell's backtick escapes (`` `u{hex} `` in double quotes among them), and
-  a PowerShell parenthesised or array expression of one string. A word in any other form is not a literal, among them a
+  a literal brace list of up to 64 words, PowerShell's backtick escapes, and a PowerShell parenthesised or array
+  expression of one string. One reader decodes a PowerShell backtick (`ShellWords.powerShellEscape`), for these words,
+  for the fragments the guard and `ShellSafety.fragments` cut, and for the portable scanner (`ShellScan`), as pwsh 7
+  reads it, outside single quotes, in a bare word and inside double quotes alike: `` `u{hex} `` (one to six hex digits,
+  up to U+10FFFF) is that character, `` `0 `a `b `e `f `n `r `t `v `` are their control characters, and a backtick before
+  any other character is that character. Before a word starts, a backtick before a blank or a line break (a CR and LF
+  together) continues the line; inside a word a backtick before a CR escapes the CR alone, and the LF after it ends the
+  statement, so the next line is a command (pwsh 7.4 and Windows PowerShell 5.1 both run it). A malformed `` `u{ ``,
+  which pwsh will not parse, and a backtick that ends the text leave the word not a literal. Windows PowerShell 5.1
+  reads `` `u `` and `` `e `` as `u` and `e`; the raw fragment scan below also reads each backtick as the character
+  after it (`shell-words.test.ts`, "PowerShell escape" and "PowerShell continued";
+  `shell-scan/powershell-syntax.test.ts`, "reads a backtick before a line break or a blank as pwsh does";
+  `shell-guard.test.ts`, "reads a PowerShell escape as pwsh does"; `shell-analysis/safety.test.ts`, "an unparsed
+  PowerShell text"). A word in any other form is not a literal, among them a
   tilde prefix other than `~` and `~/` (`~+`, `~-`, `~2`, `~user`) and a brace list past 64 words, so a folder change to
   it leaves the folders untold. The folders count as told only by positive accounting: every
   command of the input is a keyword, builtin, program or cmdlet of a closed list that changes no folder (`STILL`,
