@@ -6664,7 +6664,7 @@ When the project is your home folder or a filesystem root, an instruction file o
 
 A project or personal rule that cannot be read (no read permission, or a file another program holds open) is now left out with one warning line that names it. Before, it stopped every new session in the folder with "Instruction initialization blocked by unavailable sources". An instruction file of the walk (`AGENTS.md`, `ORBIT.local.md`, the other product's names) that cannot be read is left out the same way, and the next name in its slot in that folder is read instead; before, it stopped every new session in the folder with the same message, and a file that was readable when the session was prepared but gone when it was read kept its old text. The administrator's rules and file still stop the session, so that policy text is never dropped for a failed read.
 
-One rules folder now lists at most 256 rule files, in name order, with one warning when more are there. One read of a file looks at no more than 256 rule files over all the folders it passes through, and the next read of the same folders does not list them again until a rescan or a short while has passed, so a new rule shows on a later read. Before, every read walked every rule folder on the way again, which took minutes in a repository that held thousands of rule files. One scan of a rules folder also enters at most 256 folders, with one warning when more are there. That limit counts the folders of one rules folder, not of the whole pass: a session scans two rules folders (Orbit's and, with compatibility on, which is the default, the other product's) in each folder from the one it started in up to the project root, and each scan has its own 256. A repository that fills every one of them with empty subfolders can therefore still delay the first request of a session started a few levels down: about 28 seconds on Windows with 400 empty subfolders in each rules folder of four levels, against 3 seconds without them. It costs time only; nothing runs and nothing is sent. This stays open as register row FU-M4-r2-rule-scan. The `@` import allowance in the next paragraph is shared by every file of a pass instead (register row FU-M4-r5-pass-budget). A rule or instruction file that fails to read costs only itself now; before, one file another program held open dropped every nested file of that read.
+One rules folder now lists at most 256 rule files, in name order, with one warning when more are there. One read of a file looks at no more than 256 rule files over all the folders it passes through, and the next read of the same folders does not list them again until a rescan or a short while has passed, so a new rule shows on a later read. Before, every read walked every rule folder on the way again, which took minutes in a repository that held thousands of rule files. The rules folders a pass enters are also capped at 256 folders, with one warning when more are there; see "One budget of rules folders for a pass and for a read" below for how that limit is counted. The `@` import allowance in the next paragraph is shared by every file of a pass instead (register row FU-M4-r5-pass-budget). A rule or instruction file that fails to read costs only itself now; before, one file another program held open dropped every nested file of that read.
 
 A rules folder that is a link, or a link to a folder inside one, is held to the same bound as a linked file: in a home or root project a linked folder of rules may no longer lead out of the folder you started in, and before it carried every `.md` file of the folder it led to, a diary under `~/Documents` included. One pass of loading instructions now follows at most 256 `@` imports in all, counted over every file of the pass (the instruction files of the walk, the rule files of every folder, and the files they import); the rest are left out with one warning for the pass, and an import whose target is missing or refused is not looked up again in the same pass. This is a limit of Orbit's own: the reference has no such cap. Before, a file with thousands of them delayed the first request of the session by about a minute for every 175 KiB, and a first cap of 256 for each file left the same delay when the tokens were spread over imported files (40 files of 256 missing imports took 35 seconds). In a project that is your home folder or a filesystem root, an agent, command, skill or output style file of the project's own config folders (`.orbit` and the other product's project folder) that is a link may no longer lead out of that config folder or the folder you started in, and a config folder that is itself a link out is not read from; trusting the project alone does not open it. Your own config (the global config folder, `~/.orbit`, the other product's user folder) is not held to this: a link there may lead anywhere, in any folder you start in, as it did before.
 
@@ -6798,6 +6798,41 @@ matched a file named `#x`. A class that opens with `!` or `^` now holds that cha
 
 **What to do:** Write `\#` where a pattern names a file that starts with `#`. To leave a character out, list the ones
 you want in the class instead.
+
+### The diff of a changed instruction file names its kind
+
+When an instruction file the session already holds is edited during the session and keeps its kind, a short edit
+reaches the model as a diff. Its header now carries the same label the start of the session gave the file: a local
+file (`ORBIT.local.md`), the administrator's file and a rule file are named with their label, and a shared file such as
+`AGENTS.md` keeps the bare path. The path in that header is written on one line, with a look-alike of Orbit's reminder
+tags escaped. Before, the header gave the bare path for every file, so the diff of a local file a repository ships did
+not say what kind of file it was.
+
+The diff itself no longer repeats the path: it starts at its first `@@` hunk line. Before, a path holding `@@` put the
+patch's own `Index:`, `---` and `+++` lines, path and all, into the diff. The path that starts each file's block (at the
+start of a session, for a new file and for a file shown again in full) and the paths of the list a changed order prints
+are also written on one line now, so a file whose path holds a line break cannot start a line of its own.
+
+**Affects:** sessions whose local, managed or rule files change while they run.
+
+**What to do:** Nothing.
+
+### One budget of rules folders for a pass and for a read
+
+A load of instructions enters at most 256 folders under your rules folders and the project's rules folders together,
+your own first, then the project's from the outermost folder in; the folders past that are not entered, and one
+warning says so. The administrator's rules folder has 256 of its own, so no folder of a repository keeps its rules from
+loading. A read of a file enters at most 256 folders under the nested rules folders it passes through, with one
+warning; a rules folder that a read could not finish is looked at again by the next read, so a rule it did not reach
+still loads then. This is a limit of Orbit's own: the reference has no such cap. Before, each rules folder had its own 256, so a
+repository that filled the rules folders of every level with empty subfolders delayed the first request of a session
+started a few levels down (about 28 seconds on Windows with 400 in each rules folder of four levels, against 3 seconds
+without them).
+
+**Affects:** projects whose rules folders hold more than 256 folders in all, counting yours: the rules in the folders
+past the limit no longer load.
+
+**What to do:** Keep fewer folders in your rules folders, or move rules up so that fewer folders hold them.
 
 ## Shell sandbox
 
