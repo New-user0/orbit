@@ -4920,7 +4920,11 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   parse's peak", with the hex string, name and stream rows beside it, where a copy per page added about 100 times). A
   reference to a page of the range names its copy; every other page or page-tree node the copy meets, named by a
   reference or written in place (a page's `/Parent`, a link, an annotation's page, an action, a form's dictionary, a
-  private entry), is written as null, so a cut holds the pages asked for and nothing of any other page. The child writes the count, then for a range the cut from the same parse, and exits,
+  private entry), is written as null, so a cut holds the pages asked for and nothing of any other page. A page that
+  holds an inherited key as null takes the inherited value too, and the cut's copy of it never reads the target's own
+  references as the source's ("a page that holds an inheritable key as null inherits it, and the cut takes no other
+  page's object", one row per kind under each key, where another page's content stream had taken the value's place).
+  The child writes the count, then for a range the cut from the same parse, and exits,
   so the library's memory and its pool of interned references go with it. The count must arrive within 10 s of the
   start and the cut within 120 s of the count; a missed deadline, a child that ends without the line it owes and an
   answer past the stdout bound each end the child and refuse the read with one log line, and an interrupted read ends

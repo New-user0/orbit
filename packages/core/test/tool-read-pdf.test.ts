@@ -1314,6 +1314,71 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     }),
   )
 
+  // Review round 12, class 7: a page that holds an inheritable key as explicit null inherits it, as one that lacks the
+  // key does. Each kind is written in place on the root under every inheritable key, page 1 holds all four as null, and
+  // page 2's content streams take every object number the one-page cut gives out after its page (page 2 itself takes
+  // the first). Read cuts page 1: each key must resolve to the root's value, and no content of page 2 rides along.
+  // Mutation: fill the page before dropping the keys it inherits (round 11's head); every kind but the number gets
+  // another page's stream, or null, in place of its value, and the stream's marker reaches the cut.
+  it.effect("a page that holds an inheritable key as null inherits it, and the cut takes no other page's object", () =>
+    Effect.gen(function* () {
+      const kinds = [
+        { kind: "dictionary", value: "<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>" },
+        { kind: "array", value: "[0 0 150 200]" },
+        { kind: "string", value: "(inherited)" },
+        { kind: "hex string", value: "<696e686572697465>" },
+        { kind: "name", value: "/Inherited" },
+        { kind: "stream", value: "<< /Length 9 >>\nstream\ninherited\nendstream" },
+        { kind: "boolean", value: "true" },
+        { kind: "number", value: "90" },
+        { kind: "reference", value: "25 0 R" },
+      ]
+      const keys = ["Resources", "MediaBox", "CropBox", "Rotate"]
+      const marker = "SECRET-PAGE-TWO"
+      const shown = (value: unknown) =>
+        value instanceof PDFStream ? `stream ${Buffer.from(value.getContents()).toString()}` : String(value)
+      const results = yield* withReadTool(passThrough, (tool) =>
+        Effect.forEach(kinds, (row) =>
+          Effect.gen(function* () {
+            const source = rawPdf([
+              "<< /Type /Catalog /Pages 2 0 R >>",
+              `<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 ${keys.map((key) => `/${key} ${row.value}`).join(" ")} >>`,
+              `<< /Type /Page /Parent 2 0 R ${keys.map((key) => `/${key} null`).join(" ")} >>`,
+              `<< /Type /Page /Parent 2 0 R /Contents [${Array.from({ length: 20 }, (_, index) => `${index + 5} 0 R`).join(" ")}] >>`,
+              ...Array.from({ length: 20 }, () => `<< /Length ${marker.length} >>\nstream\n${marker}\nendstream`),
+              "<696e686572697465>",
+            ])
+            const name = `null-${row.kind.replace(" ", "-")}.pdf`
+            yield* tool.put(name, source)
+            const part = yield* tool.read(name, "1")
+            if (part.status !== "completed") return { kind: row.kind, status: part.status }
+            const bytes = decode(part.output as never)
+            const root = (yield* Effect.promise(() => PDFDocument.load(source, { updateMetadata: false }))).catalog.Pages()
+            const pages = (yield* Effect.promise(() => PDFDocument.load(bytes, { updateMetadata: false }))).getPages()
+            return {
+              kind: row.kind,
+              pages: pages.length,
+              values: keys.map((key) => ({
+                key,
+                held: root.lookup(PDFName.of(key)) !== undefined,
+                same: shown(pages[0].node.lookup(PDFName.of(key))) === shown(root.lookup(PDFName.of(key))),
+              })),
+              marker: Buffer.from(bytes).includes(marker),
+            }
+          }),
+        ),
+      )
+      expect(results).toEqual(
+        kinds.map((row) => ({
+          kind: row.kind,
+          pages: 1,
+          values: keys.map((key) => ({ key, held: true, same: true })),
+          marker: false,
+        })),
+      )
+    }),
+  )
+
   // P9, row 12, and the coordinator decision of 13 Dec: every page and page-tree node must name as its /Parent the node
   // that lists it, and the root must name none. A page or a root whose chain loops, passes through a plain dictionary
   // or a node outside the tree, is missing or names a missing object is refused in the count line, before any cut,

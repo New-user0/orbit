@@ -288,8 +288,12 @@ const cut = (loaded: Effect.Success<ReturnType<typeof load>>, first: number, las
       const pages = refs.map((ref, offset) => {
         const page = from + offset
         const node = loaded.pages.nodes[page].clone(target.context)
+        // A page that holds an inherited key as explicit null still lists it. Drop each such key before the fill takes
+        // the node's keys, and set it after, so the fill never reads the target's value as a source reference.
+        inheritable.forEach((key, index) => {
+          if (loaded.pages.inherited[page * inheritable.length + index] !== undefined) node.delete(key)
+        })
         fill(node)
-        // Set after the fill took the node's keys, so the fill never copies them again: each names the target's copy.
         inheritable.forEach((key, index) => {
           const value = loaded.pages.inherited[page * inheritable.length + index]
           if (value !== undefined) node.set(key, inherit(value))
