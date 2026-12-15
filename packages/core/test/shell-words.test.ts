@@ -64,6 +64,19 @@ describe("ShellWords: a word as its shell reads it", () => {
     ["'pla*'", "pla*", true, false],
     ['"s?txt"', "s?txt", true, false],
     ["pla\\*", "pla*", true, false],
+    // The decision of 13 Dec after review round 9: a tilde prefix other than `~` and `~/` names a folder the shell knows
+    // as it runs (`$PWD`, `$OLDPWD`, the folder stack, a user's home), so the word is not a literal; a quoted tilde is
+    // no prefix. Mutation: `~+` taken as a literal (`read` without the tilde check: the `~+`, `~-`, `~2` and `~root`
+    // rows are literal).
+    ["~", "~", true, false],
+    ["~/x", "~/x", true, false],
+    ["~+/../outside", "~+/../outside", false, false],
+    ["~+", "~+", false, false],
+    ["~-/s.txt", "~-/s.txt", false, false],
+    ["~2/s.txt", "~2/s.txt", false, false],
+    ["~root/s.txt", "~root/s.txt", false, false],
+    ["'~+'/s.txt", "~+/s.txt", true, false],
+    ["\\~+/s.txt", "~+/s.txt", true, false],
   ]
   for (const [raw, value, literal, glob] of BASH)
     test(`bash ${raw}`, () => {
@@ -96,6 +109,10 @@ describe("ShellWords: a word as its shell reads it", () => {
     // `sequence`, which then builds an array past the longest there is and throws).
     ["{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}", ["{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"], false],
     ["{1..99999999999}", ["{1..99999999999}"], false],
+    // The reviewer's spelling of round 9: an empty choice drops the last letter (`secret.tx{t,}` is two names). A brace
+    // list bash expands before it reads a tilde, so a tilde prefix in a choice is still one.
+    ["secret.tx{t,}", ["secret.txt", "secret.tx"], true],
+    ["{~+,x}/s.txt", ["~+/s.txt", "x/s.txt"], false],
   ]
   for (const [raw, values, literal] of BRACES)
     test(`bash braces ${raw}`, () => {
@@ -128,6 +145,15 @@ describe("ShellWords: a word as its shell reads it", () => {
     ["'$X'", "$X", true, false],
     ["pl*n", "pl*n", true, true],
     ["'pl*n'", "pl*n", true, true],
+    // PowerShell 6 and later decode `` `u{hex} `` inside double quotes (the decision of 13 Dec after review round 9);
+    // single quotes keep it as written. Mutation: `u{}` not decoded (`powershell` without the `unicode` step: the
+    // double-quoted rows read `u{78}`).
+    ['"s.t`u{78}t"', "s.txt", true, false],
+    ['"`u{1F600}"', "\u{1F600}", true, false],
+    ["“s.t`u{78}t”", "s.txt", true, false],
+    ["'s.t`u{78}t'", "s.t`u{78}t", true, false],
+    // A code point past the last one is no escape: the backtick escapes the `u` alone.
+    ['"`u{110000}"', "u{110000}", true, false],
   ]
   for (const [raw, value, literal, glob] of POWERSHELL)
     test(`PowerShell ${raw}`, () => {

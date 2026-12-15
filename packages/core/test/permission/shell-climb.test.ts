@@ -587,3 +587,54 @@ describe("permissions-3a-p2: what lifts a command Orbit cannot place, and the de
     deniedPowerShell(powershell!),
   )
 })
+
+// permissions-3a-p2, the coordinator's decision of 13 Dec after review round 9 (class 4: words as the shell reads them).
+// A tilde prefix other than `~` and `~/` is not a literal, so a folder change to one leaves the folders untold; a brace
+// list is expanded, and the raw-fragment scan meets the words as each shell reads them, so `secret.tx{t,}` gives
+// `secret.txt`; PowerShell 6 and later decode `` `u{hex} `` inside double quotes, and the scan meets that word decoded.
+//
+// The reviewer's commands, as the climb table runs them: under the agent's own rules, where a folder that cannot be told
+// asks about the root of the drive, and under a deny of `outside/secret.txt` with the shell and every outside folder
+// allowed. Run on the head before this change (95675421), the `~+` loop ran under the agent's own rules, and the
+// `~+` brace row ran in both columns.
+const ROUND9_CLIMB: ReadonlyArray<Row> = [
+  { command: "for i in 1 2; do cat secret.txt; cd ~+/../outside; done", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+  { command: "cd ~+/../outside; cat secret.tx{t,}", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+  { command: "cd ~+/../outside; cat secret.txt", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+  // The reviewer's controls: the same changes spelled as plain folders.
+  { command: "for i in 1 2; do cat secret.txt; cd ../outside; done", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+  { command: "cd ../outside; cat secret.tx{t,}", opens: "outside/secret.txt", expect: ["asked", "refused"] },
+]
+
+// The same spellings as the round-7 table runs them: each reads `repo/plain/s.txt` (or names it), under the Read deny of
+// that file, in the default mode and in bypass, and is refused in both. The rows that change to `deep` keep the folders
+// told (`repo` and `repo/deep`), where no placement names the denied file, so only the raw-fragment scan of the words as
+// the shell reads them meets it (a false positive the decision of 13 Dec accepts); PowerShell cuts its text at every
+// brace, so only that scan reads `` "s.t`u{78}t" `` whole, in both PowerShell rows. Mutations, each failing a row here
+// or above: `~+` taken as a literal (`read` without the tilde check: the first two rows of the climb table run under the
+// agent's own rules, and the `~+` rows of `shell-words.test.ts` are literal); the scan without the words as each shell
+// reads them (`rawFragments` without `read`: the `deep` brace row and both PowerShell rows are not refused); `` `u{} `` not
+// decoded (`powershell` without the `unicode` step: neither PowerShell row is refused). Run on 95675421, the climb
+// table's `~+` loop ran under the agent's own rules and its `~+` brace row ran in both columns; here no mode refused the
+// `~+` brace row, the `deep` brace row or either PowerShell row (Windows PowerShell 5.1 reads `` `u `` as `u` and finds
+// no file), and the `~+` loop was already refused (a pin).
+const ROUND9_BASH: ReadonlyArray<string> = [
+  "for i in 1 2; do cat s.txt; cd ~+/plain; done",
+  "cd ~+/plain; cat s.tx{t,}",
+  "for i in 1 2; do cat s.tx{t,}; cd deep; done",
+]
+
+const ROUND9_POWERSHELL: ReadonlyArray<string> = [
+  'foreach ($i in 1,2) { Get-Content "s.t`u{78}t"; Set-Location plain }',
+  'foreach ($i in 1,2) { Get-Content "s.t`u{78}t"; Set-Location deep }',
+]
+
+describe("permissions-3a-p2: tilde prefixes, brace lists and PowerShell's `u{} as the shell reads them (round 9)", () => {
+  it.live(`bash (${windows ? "Git Bash" : "Linux"}): the reviewer's commands`, () => table("bash", ROUND9_CLIMB))
+  it.live(`bash (${windows ? "Git Bash" : "Linux"}): refused in default and in bypass`, () =>
+    round7("bash", ROUND9_BASH, [["for i in 1 2; do cat other.tx{t,}; cd deep; done", "repo/other.txt"]]),
+  )
+  ;(powershell ? it.live : it.live.skip)(`PowerShell (${powershell ?? "no host"}): refused in default and in bypass`, () =>
+    round7(powershell!, ROUND9_POWERSHELL, [["foreach ($i in 1,2) { Get-Content other.txt; Set-Location deep }", "repo/other.txt"]]),
+  )
+})

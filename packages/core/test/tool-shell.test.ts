@@ -4785,6 +4785,9 @@ describe("ShellTool guard (PowerShell)", () => {
                   path.join(item, "*").replaceAll("\\", "/"),
                 ),
               })
+              // The question about the root stands for every folder, so it offers no "always", which would save the whole
+              // drive; the home folder alone keeps its save (permissions-3a-p2, review round 10, class 8).
+              expect(result.requests[0]?.save ?? []).toHaveLength(padded ? 0 : 1)
               expectDeclined(result.exit)
             }),
           ),
@@ -5196,4 +5199,42 @@ describe("ShellGuard: a policy for the path a command names", () => {
         ),
       { timeout: 120_000 },
     )
+})
+
+// permissions-3a-p2, review round 10 (class 8: an approval never saves more than the person was shown). Where the folder a
+// command opens a file from cannot be told, the command is asked about as the root of the working folder's drive, which
+// stands for every folder. An "always" to that question would save an allow of the whole drive (`/*` on POSIX) that lifts
+// every later folder question, so the question saves nothing and no client offers "always" for it; a folder that is told
+// keeps its save. `ShellGuard.prepare` builds the requests the tool asks without running the command, so the row runs on
+// every platform. Mutation: the root's question saving as any other (`prepare` without the `anywhere` check): the untold
+// row offers the outside folder and the root.
+describe("ShellGuard: the question about the root of the drive", () => {
+  permissionIt.live("saves nothing, while a told folder keeps its save", () =>
+    Effect.gen(function* () {
+      const tmp = realpathSync((yield* tmpdirScoped()).path)
+      const active = path.join(tmp, "active")
+      const outside = path.join(tmp, "outside")
+      yield* Effect.promise(() => Promise.all([fs.mkdir(active), fs.mkdir(outside)]))
+      const spelled = outside.replaceAll("\\", "/")
+      const asked = yield* withSession(active, () =>
+        Effect.gen(function* () {
+          const access = yield* FileAccess.Service
+          const cwd = yield* access.resolve({ path: active, kind: "directory" })
+          const external = (command: string) =>
+            ShellGuard.prepare({ command, shell: "sh", cwd, env: {}, portable: true, base: { sessionID } }).pipe(
+              Effect.provideService(PowerShellParse.Service, noHost),
+              Effect.map((prepared) => ({ resources: prepared.external?.resources, save: prepared.external?.save })),
+            )
+          return {
+            untold: yield* external(`cd '${spelled}'; cd "$X"; cat k`),
+            told: yield* external(`cd '${spelled}'; cat k`),
+          }
+        }),
+      )
+      expect(asked).toEqual({
+        untold: { resources: [`${spelled}/*`, `${path.parse(tmp).root.replaceAll("\\", "/")}*`], save: [] },
+        told: { resources: [`${spelled}/*`], save: [`${spelled}/*`] },
+      })
+    }),
+  )
 })

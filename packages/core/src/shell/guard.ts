@@ -65,6 +65,11 @@ export type Facts = {
    * 14 Oct (`Permission.AssertInput.unplaced`).
    */
   unplaced: boolean
+  /**
+   * The folders the command may open a file in cannot be told, so it is asked about as the root of the working folder's
+   * drive, which stands for every folder: an "always" would save an allow of all of them, so the question offers none.
+   */
+  anywhere: boolean
 }
 
 export type Input = {
@@ -601,6 +606,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       ...(unplacedInput ? [ShellSafety.finding("too-complex", "unplaced")] : []),
     ].filter(unique),
     unplaced: unplacedInput,
+    anywhere: unknown.length > 0,
   } satisfies Facts
 })
 
@@ -812,7 +818,9 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
       : []
   const escaped = yield* access.escaped(yield* read([...literal, ...opened]))
   const folders = access.externalRequest([input.cwd, ...gathered.external, ...escaped], input.base)
-  const external = folders && { ...folders, shell: true }
+  // The question about the root of the drive stands for "any folder", so it saves nothing: an "always" would allow every
+  // folder of the drive, all of `/` on POSIX (class 8).
+  const external = folders && { ...folders, shell: true, ...(gathered.anywhere ? { save: [] } : {}) }
   // Input whose words cannot all be placed is asked about as input Orbit cannot analyse is: the whole text and its
   // fragments, so a deny written for any of them meets it, with no "always" (the coordinator's decision of 12 Dec).
   const requested = gathered.unplaced
@@ -1749,18 +1757,27 @@ const STILL_CMDLETS = new Set([
  * The fragments of the raw text of input Orbit cannot place, which no parse decides (the coordinator's decision of 13 Dec
  * after review round 8): the text cut at every shell metacharacter, once with quotes as cuts and once with quotes taken
  * out, and read without escapes, as bash reads a backslash and PowerShell a backtick (so `s\.txt`, `s"".txt`,
- * `$'s.txt'` and ``s`.txt`` are `s.txt`). The null device and `cmd`'s own switches (`/c`) name no file.
+ * `$'s.txt'` and ``s`.txt`` are `s.txt`). The words of the text as each shell reads them (`ShellWords`) are cut the same
+ * way, so a brace list is expanded and a PowerShell escape decoded before a deny meets them (`s.tx{t,}` and
+ * ``"s.t`u{78}t"`` give `s.txt`: the decision of 13 Dec after review round 9). The null device and `cmd`'s own switches
+ * (`/c`) name no file.
  */
 function rawFragments(text: string) {
   const cuts = [/\\(.)/gs, /`(.)/gs].flatMap((escape) => [
-    ...text.split(/[\s;&|()<>`$'"‘’‚‛“”„{},=]+/).map((piece) => piece.replace(escape, "$1")),
+    ...text.split(RAW_CUT).map((piece) => piece.replace(escape, "$1")),
     ...text
       .replace(escape, "$1")
       .split(/[\s;&|()<>`${},=]+/)
       .map((piece) => piece.replace(/['"‘’‚‛“”„]/g, "")),
   ])
-  return distinct(cuts).filter((piece) => piece !== "" && !/^\/[A-Za-z?]$/.test(piece) && !ShellReadOnly.nullSink(piece))
+  const read = [...ShellWords.bash(text), ...ShellWords.powershell(text)].flatMap((word) => word.value.split(RAW_CUT))
+  return distinct([...cuts, ...read]).filter(
+    (piece) => piece !== "" && !/^\/[A-Za-z?]$/.test(piece) && !ShellReadOnly.nullSink(piece),
+  )
 }
+
+// Every shell metacharacter, quotes included, where the raw-fragment scan cuts.
+const RAW_CUT = /[\s;&|()<>`$'"‘’‚‛“”„{},=]+/
 
 // The most folders `ShellGuard.facts` places a word of input it cannot place from; past it, the folders count as untold.
 const REACH = 64

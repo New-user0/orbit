@@ -67,9 +67,11 @@ function split(text: string) {
   return words
 }
 
-// One word of bash as written, read: each part by its kind.
+// One word of bash as written, read: each part by its kind. A tilde prefix other than `~` and `~/` (`~+`, `~-`, `~2`,
+// `~user`) names a folder the shell knows as it runs (`$PWD`, `$OLDPWD`, the stack, a user's home), so the word is not a
+// literal (the coordinator's decision of 13 Dec after review round 9 of permissions-3a-p2; class 4).
 function read(raw: string): Word {
-  const word = { raw, value: "", literal: true, glob: false }
+  const word = { raw, value: "", literal: !/^~(?!\/|$)/.test(raw), glob: false }
   for (let at = 0; at < raw.length; ) {
     const char = raw[at]!
     const end = part(raw, at)
@@ -281,6 +283,16 @@ export function powershell(text: string): Word[] {
     }
     raw += char
     const single = quote !== undefined && CLOSING[quote]!.startsWith("'")
+    // PowerShell 6 and later read `` `u{hex} `` inside double quotes as that character; Windows PowerShell 5.1 reads a
+    // `u` there, and the stricter reading is the one a deny can meet (the coordinator's decision of 13 Dec after review
+    // round 9 of permissions-3a-p2; class 4).
+    const unicode = char === "`" && quote !== undefined && !single ? /^u\{([0-9A-Fa-f]{1,6})\}/.exec(text.slice(at + 1)) : null
+    if (unicode !== null && Number.parseInt(unicode[1]!, 16) <= 0x10ffff) {
+      raw += unicode[0]
+      value += String.fromCodePoint(Number.parseInt(unicode[1]!, 16))
+      at += unicode[0].length
+      continue
+    }
     if (char === "`" && !single && at + 1 < text.length) {
       const next = text[++at]!
       raw += next
