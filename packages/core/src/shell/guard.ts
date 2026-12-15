@@ -1632,6 +1632,8 @@ function accounted(text: string, ps: boolean, dialect: Analysis["dialect"], plat
   return pieces(readable(text, ps, true), ps, true).every((piece) => {
     // A piece that starts inside quotes is text of a string, read either way (`inside`), and runs no command of its own.
     if (piece.inside) return true
+    // Properties read from the value a parenthesis gives (`(Get-Location).Path`) run no command, as a value does.
+    if (piece.member) return true
     const words = peeled(uncommented(fragmentTokens(piece.text, ps), ps), ps)
     const head = words[0]
     if (head === undefined) return true
@@ -2122,10 +2124,12 @@ const parenthesisedWords = (text: string) =>
 // change to a folder the text gives). A piece that starts where a `)` or a closing backtick ends a substitution, a
 // subshell or a parenthesis `resumes` the command around it: its first word is an argument of that command, not a
 // program (`cat $(true) s.txt`, `` cat `true` s.txt ``, `cat <(true) s.txt`, `Get-Content (Get-Item x) s.txt`:
-// permissions-3a-p2, review round 8).
+// permissions-3a-p2, review round 8). In PowerShell a piece that a `)` ends right before is a `member` when it is only
+// properties read from that value, with no blank before the first and no call after the last (`(Get-Location).Path`).
 function pieces(text: string, ps: boolean, callee = false) {
   const source = ps ? text.replace(/`\r?\n/g, "") : text.replace(/(^|[\s;&|()])[{}](?=[\s;&|()]|$)/g, "$1;")
-  const found: { text: string; inside: boolean; resumes: boolean }[] = []
+  const found: { text: string; inside: boolean; resumes: boolean; member: boolean }[] = []
+  const member = (piece: string, next: string) => ps && /^(?:\.[A-Za-z_]\w*)+\s*$/.test(piece) && next !== "("
   let quote: string | undefined
   let open = ""
   let start = 0
@@ -2144,14 +2148,16 @@ function pieces(text: string, ps: boolean, callee = false) {
       if (ps && closing.includes(source[at + 1] ?? "\0")) at++
       else quote = undefined
     } else if ((ps ? /[;|\r\n{}()&]/ : /[;|\r\n()&`]/).test(char)) {
-      found.push(...cut(open, source.slice(start, at)).map((piece) => ({ ...piece, resumes })))
+      const read = source.slice(start, at)
+      found.push(...cut(open, read).map((piece) => ({ ...piece, resumes, member: resumes && member(read, char) })))
       start = at + 1
       open = quote ?? ""
       if (char === "`") ticks++
       resumes = char === ")" || (char === "`" && ticks % 2 === 0)
     }
   }
-  found.push(...cut(open, source.slice(start)).map((piece) => ({ ...piece, resumes })))
+  const tail = source.slice(start)
+  found.push(...cut(open, tail).map((piece) => ({ ...piece, resumes, member: resumes && member(tail, "") })))
   return found
     .map((piece) => {
       const rest = piece.text.trim()

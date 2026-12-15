@@ -297,7 +297,8 @@ const callFor = (s: Runner, spelling: Spelling, tool: Tool, tag: string): Call =
     return {
       id,
       name: "Grep",
-      input: { pattern: "TOKEN", path: spelling.spell(s, SECRET) },
+      // The matching lines, which hold the token, rather than the default list of file names.
+      input: { pattern: "TOKEN", path: spelling.spell(s, SECRET), outputMode: "content" },
       marker: token(`repo/${SECRET}`),
     }
   if (tool === "Glob")

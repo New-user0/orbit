@@ -4722,6 +4722,9 @@ describe("ShellTool guard (PowerShell)", () => {
 
   // A folder change that the shell's parser cannot analyse (the pad makes the input too long) is asked about as its short
   // form is, and a rejected question keeps the file. Each spelling is one that PowerShell accepts for the same folder.
+  // Unplaced input whose folder change is not one plain folder leaves the folders it reaches untold, so the root of the
+  // drive is asked about too (the coordinator's decision of 13 Dec after review round 8 of permissions-3a-p2: positive
+  // accounting).
   for (const spelling of [
     "Set-Location ../out\"side\"",
     "Set-Location -Path:../outside",
@@ -4749,8 +4752,12 @@ describe("ShellTool guard (PowerShell)", () => {
               yield* permissions([{ action: "Bash", resource: "*", effect: "allow" }])
               const command = `${spelling}; Remove-Item s${padded ? ` #${"x".repeat(10_050)}` : ""}`
               const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "k"), ["reject"])
+              const untold = padded && spelling.includes("$env:") ? [path.parse(fixture.active).root] : []
               expect(result.requests).toHaveLength(1)
-              expect(result.requests[0]).toMatchObject({ action: "external_directory", resources: [path.join(fixture.outside, "*").replaceAll("\\", "/")] })
+              expect(result.requests[0]).toMatchObject({
+                action: "external_directory",
+                resources: [fixture.outside, ...untold].map((item) => path.join(item, "*").replaceAll("\\", "/")),
+              })
               expectDeclined(result.exit)
               expect(yield* absent(path.join(fixture.outside, "s"))).toBe(false)
             }),
@@ -4759,6 +4766,8 @@ describe("ShellTool guard (PowerShell)", () => {
       )
 
   // PowerShell 7 goes home for a location change with no path: an empty one, or only parameters that take none (class 8).
+  // In unplaced input a change with no target is not one plain folder, so the root of the drive is asked about too (the
+  // coordinator's decision of 13 Dec after review round 8).
   for (const spelling of ["Set-Location", "cd", "Set-Location ''", 'cd ""', "sl -Path ''", "cd -Path:''", "cd -PassThru", "cd -ErrorAction Stop", "cd --", "cd -PassThru --", "cd -Verbose --", "cd -ea Stop <#p#>", "Write-Output '<#'; cd -PassThru"])
     for (const padded of [false, true])
       test(
@@ -4772,7 +4781,9 @@ describe("ShellTool guard (PowerShell)", () => {
               expect(result.requests).toHaveLength(1)
               expect(result.requests[0]).toMatchObject({
                 action: "external_directory",
-                resources: [path.join(os.homedir(), "*").replaceAll("\\", "/")],
+                resources: [os.homedir(), ...(padded ? [path.parse(fixture.active).root] : [])].map((item) =>
+                  path.join(item, "*").replaceAll("\\", "/"),
+                ),
               })
               expectDeclined(result.exit)
             }),
@@ -4827,10 +4838,12 @@ describe("ShellTool guard (PowerShell)", () => {
       )
 
   // A `<#` inside a word or quotes is not a comment opener (class 3/4/8): the raw reading keeps the text as written too.
-  for (const [name, line, home] of [
-    ["a word that ends in the opener", "Set-Location -ErrorVariable e<# ../outside #>\nRemove-Item s", true],
-    ["a stack name that ends in the opener", "Push-Location -StackName a<# ../outside #>\nRemove-Item s", false],
-    ["quoted openers", "Write-Output x<#\nSet-Location -ErrorVariable '<#' ../outside -OutVariable '#>'\nRemove-Item s", false],
+  // A change with a parameter that takes no folder (`-ErrorVariable`) is not one plain folder, so the root of the drive is
+  // asked about too (the coordinator's decision of 13 Dec after review round 8).
+  for (const [name, line, home, untold] of [
+    ["a word that ends in the opener", "Set-Location -ErrorVariable e<# ../outside #>\nRemove-Item s", true, true],
+    ["a stack name that ends in the opener", "Push-Location -StackName a<# ../outside #>\nRemove-Item s", false, false],
+    ["quoted openers", "Write-Output x<#\nSet-Location -ErrorVariable '<#' ../outside -OutVariable '#>'\nRemove-Item s", false, true],
   ] as const)
     test(
       `a removal after ${name} asks for the folder, and a reject keeps the file`,
@@ -4849,7 +4862,11 @@ describe("ShellTool guard (PowerShell)", () => {
             expect(result.requests[0]).toMatchObject({
               action: "external_directory",
               // The comment-blanked reading of the first row is a parameter-only Set-Location, which asks for home first.
-              resources: [...(home ? [path.join(os.homedir(), "*")] : []), path.join(fixture.outside, "*")].map((item) => item.replaceAll("\\", "/")),
+              resources: [
+                ...(home ? [os.homedir()] : []),
+                fixture.outside,
+                ...(untold ? [path.parse(fixture.active).root] : []),
+              ].map((item) => path.join(item, "*").replaceAll("\\", "/")),
             })
             expectDeclined(result.exit)
             expect(yield* absent(path.join(fixture.outside, "s"))).toBe(false)

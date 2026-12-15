@@ -795,13 +795,14 @@ describe("ShellGuard.authorize", () => {
     // An absolute word after a change that leads somewhere unknown is still placed where it is, with no question.
     ["popd; /usr/bin/wsl /bin/cat /etc/hostname", false, false],
     // A folder a wrapper's option names, which Orbit does not read, that is a Windows share: it is never asked the disk
-    // (class 6), so the folders cannot be told, and the deny meets `s` as a trailing path. Elsewhere `//host` is a folder
-    // from the root. Mutation: `close` without the share check (the share is looked up, and the row is placed).
-    ["env -C //host/share cat s", process.platform === "win32", process.platform === "win32"],
+    // (class 6), so the folders cannot be told. Elsewhere `//host` is a folder from the root. The raw-fragment scan of the
+    // decision of 13 Dec meets `s` as a trailing path on every platform. Mutation: `close` without the share check (the
+    // share is looked up, and the row is placed).
+    ["env -C //host/share cat s", process.platform === "win32", true],
     // Test gate on db619fec. Git Bash opens a share through /proc/sys, so that spelling of an option folder leaves the
     // folders untold too (mutation: `share` by its leading separators alone, the row is placed). An option folder built as
     // the command runs leaves them untold (mutation: no `optionMoves(...).lost`, the row is placed from where it starts).
-    ["env -C /proc/sys/Device/Mup/host/share cat s", process.platform === "win32", process.platform === "win32"],
+    ["env -C /proc/sys/Device/Mup/host/share cat s", process.platform === "win32", true],
     ['env -C "$X" cat s; eval x', true, true],
     // Test gate on 08332ff8: `.` of the null device runs no code, so the folders stay told (mutation: `pieceKind` taking
     // every `.` for code run unread in the shell, the root is asked about). The raw-fragment scan of the decision of 13
@@ -2679,6 +2680,17 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
     ["for i in 1 2; do cat s; trap 'frob x' EXIT; cd sub; done", "sh", false],
     ["for i in 1 2; do cat s; : ${HOME:=sub}; cd ~; done", "sh", false],
     ["for i in 1 2; do cat s; PWD=sub; cd a; done", "sh", false],
+    // Test gate on 13baca1e: a PowerShell property read from a parenthesis's value runs no command, as a value does, at
+    // the end of the text too (mutations: no `member` check, or none for the last piece: the first two rows are untold).
+    // A call of a member after it, a blank before it, a `.` after another separator, and the same text in bash, where a
+    // `.x` after a pattern's `)` is a command, are no property read (mutations: no `(` check, the blank allowed,
+    // `member` without `resumes`, `member` without `ps`: each of the other rows is told).
+    ["foreach ($i in 1,2) { Get-Content s; (Get-Location).Path.Length; Set-Location sub }", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s; Set-Location sub }; (Get-Location).Path", "pwsh", true],
+    ["foreach ($i in 1,2) { Get-Content s;.Path; Set-Location sub }", "pwsh", false],
+    ["foreach ($i in 1,2) { Get-Content s; (Get-Location).Invoke('x'); Set-Location sub }", "pwsh", false],
+    ["foreach ($i in 1,2) { Get-Content s; (Get-Location) .Path; Set-Location sub }", "pwsh", false],
+    ["for i in 1 2; do cat s; case a in a).x;; esac; cd sub; done", "sh", false],
   ] as const)
     it.live(`keeps the folders told only for changes it knows (trusted): ${command}`, () =>
       Effect.gen(function* () {
