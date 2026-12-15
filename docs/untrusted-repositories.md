@@ -4627,8 +4627,9 @@ decision that is still open. Do not claim otherwise in docs or in a PR, and do n
 is carried by it, and one that names none has no task yet: give it one. An entry reads `Accepted by the owner until
 <task>` once the owner has said so in writing. The owner's rules of 2026-10-14 ("What ever reference is doing") and
 2026-10-18 ("same as free-code-main repo does", "reference decides") count as that writing for the gaps the reference
-decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080 and FU-M1-088. The first two have an entry below that says
-so; the other three have no entry, and their register rows record the acceptance. Any other entry is not accepted, so a
+decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080, FU-M1-088 and FU-M6-022. FU-M1-013, FU-M1-026 and
+FU-M6-022 have an entry below that says so; the other three have no entry, and their register rows record the
+acceptance. Any other entry is not accepted, so a
 change that touches that surface fixes it or asks.
 
 The program-wide register of every follow-up, these gaps included, with each one's carrier and status, is [follow-ups.md](follow-ups.md).
@@ -5019,19 +5020,23 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   command (`ShellGuard`'s `unplaced`; FU-M3-236) is decided in the owner's order of 14 Oct: a deny of its text or a
   fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder it starts
   in closed under its plain folder changes and option folders, both ways, up to 64 folders), refuses it in every mode.
-  Every word, target and option value is read as its shell reads it by the one reader the straight-line walk of bash
-  shares (`ShellWords`: quotes, escapes, `$'...'`, PowerShell backticks, brace expansion, and a PowerShell
-  parenthesised or array expression of one string). The folders count as told only by positive accounting: every
+  Each word, target and option value is read by the one reader the straight-line walk of bash shares (`ShellWords`),
+  which follows the shell only in the forms its rows list (`shell-words.test.ts`): quotes, backslash escapes, `$'...'`,
+  a literal brace list of up to 64 words, PowerShell's backtick escapes (`` `u{hex} `` in double quotes among them), and
+  a PowerShell parenthesised or array expression of one string. A word in any other form is not a literal, among them a
+  tilde prefix other than `~` and `~/` (`~+`, `~-`, `~2`, `~user`) and a brace list past 64 words, so a folder change to
+  it leaves the folders untold. The folders count as told only by positive accounting: every
   command of the input is a keyword, builtin, program or cmdlet of a closed list that changes no folder (`STILL`,
   `STILL_CMDLETS`), or a folder change to one plain folder once read, after any assignments and redirections, and no
   code runs unread in the shell itself (a name off the lists, a wildcard or built target, a substitution anywhere, an
   assignment to `HOME`, `OLDPWD`, `CDPATH` or `PWD`, `cdable_vars`, `source`, `.`, `eval`, a sourced or called
   PowerShell script, a script block made from a string and a program named as it runs all leave them untold), and where
   they cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`); whatever the parse
-  made of the input, every fragment of its raw text meets every Read and Edit deny as a trailing path too (the raw
-  fragment scan); a word that is still a wildcard once read meets a deny of a file it could match
-  (`AssertInput.glob`, `PermissionWitness`), in placed code too (`shell-words.test.ts`; `shell-climb.test.ts`, "words as
-  the shell reads them" and "bounded only by positive accounting"; `shell-guard.test.ts`, "keeps the folders told only
+  made of the input, every fragment of its raw text, and of its words as `ShellWords` reads them, meets every Read and
+  Edit deny as a trailing path too (the raw fragment scan); a word that is still a wildcard once read meets a deny of a
+  file it could match (`AssertInput.glob`, `PermissionWitness`), in placed code too (`shell-words.test.ts`;
+  `shell-climb.test.ts`, "words as the shell reads them" and "bounded only by positive accounting";
+  `shell-guard.test.ts`, "keeps the folders told only
   for changes it knows"; `mode-working.test.ts`, "a wildcard word meets a deny"); then
   a rule for its whole text decides; otherwise it asks with no "always", which bypass and an allow of the shell with no
   specifier lift and a prefix allow does not. A folder outside the project it can change to is asked about, and the
@@ -5043,7 +5048,21 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
-  ("permissions-3a test 14", FU-M3-335).
+  ("permissions-3a test 14", FU-M3-335). The placement of an unplaced command's words from every folder it can reach,
+  and the raw fragment scan, go beyond the reference and are best-effort: the next entry is the boundary they rest on.
+- **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-022).** For such a
+  command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
+  and an allow of the shell with no specifier lift that ask. Orbit keeps that order and adds two checks before the ask:
+  each word placed from every folder the input can reach, and the raw fragment scan (the entry above). Both are
+  best-effort strengthening beyond the reference, not a guarantee: they read only the forms `ShellWords` and the walk
+  model, and a shell reads more. A spelling that evades both runs when bypass, a tool-wide shell allow or an allow of
+  the command's whole text lifts the ask, as it does in the reference; under a prefix allow the command still asks, and
+  a deny written for its whole text or for one of its fragments still refuses it in every mode
+  (`permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed";
+  `shell-climb.test.ts`, "what lifts a command Orbit cannot place"). Accepted by the owner until `shell-safety-12` (the
+  rule of 2026-10-14, "What ever reference is doing"), next to FU-M3-314. Not accepted, and fixed where found: a
+  spelling that makes input Orbit cannot place count as placed, or one that defeats the deny match of the whole text or
+  of its fragments.
 - **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23` and
   `permissions-3`).** A place a link leads to is decided without Orbit's own allows (`Agent.folders`). They are marked
   where they are made, and `Permission` leaves out the marked rules instead of comparing values, so a rule of the

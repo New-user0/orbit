@@ -4661,11 +4661,14 @@ decided in this order, the reference's:
 
 1. A deny refuses it, in every mode, bypass included: a deny written for the whole text or for one of its fragments, or
    a Read or Edit deny of a file one of its words names from any folder the command can reach. Each word, folder target
-   and option value is read as the shell reads it: quotes, backslash and PowerShell backtick escapes, `$'...'` and brace
-   expansion are applied first, so `s\.txt`, `s"".txt` and `s{,}.txt` are `s.txt`, `cd "pl"ain` and `cd pl{a..a}in`
-   go to `plain`, and a `$` before a closing quote is itself (`"a$"b` is `a$b`). Those folders are the folder it starts in and every folder its plain folder changes lead to, in any
-   order and any number of times, both by the name and where the system opens it (a change into a folder that is not
-   there is not followed further). A command's own folder option is such a change: `env -C`/`--chdir`, `git -C`, `make
+   and option value is read as the shell reads it in these forms: quotes, backslash and PowerShell backtick escapes
+   (`` `u{hex} `` in double quotes too), `$'...'` and a brace list of up to 64 words are applied first, so `s\.txt`,
+   `s"".txt` and `s{,}.txt` are `s.txt`, `cd "pl"ain` and `cd pl{a..a}in` go to `plain`, and a `$` before a closing
+   quote is itself (`"a$"b` is `a$b`). A word in another form is not read as a name: a tilde prefix other than `~` and
+   `~/` (`cd ~+`, `cd ~-`, `cd ~user`) or a brace list past 64 words leaves the folders untold, as below. Those folders
+   are the folder it starts in and every folder its plain folder changes lead to, in any order and any number of times,
+   both by the name and where the system opens it (a change into a folder that is not there is not followed further).
+   A command's own folder option is such a change: `env -C`/`--chdir`, `git -C`, `make
    -C`/`--directory`, `tar -C`/`--directory`, `npm --prefix`, `pnpm -C`/`--dir`, `yarn --cwd`, `cargo
    --manifest-path` (its folder), `sudo -D`/`--chdir`, `chroot`'s folder and PowerShell's `-WorkingDirectory`, also
    behind `timeout`, `nice` or another program. The folders are told only when every command of the input is one Orbit
@@ -4695,7 +4698,8 @@ decided in this order, the reference's:
    in input Orbit cannot read too (before, only `source ./go.sh` was refused there). A bash program run by its path
    (`./go.sh`) is not read, in either. Whatever Orbit makes of such a command, every fragment of its raw text, cut at
    every blank, quote, separator, bracket, brace, `$`, `=` and `,` and read without escapes, also meets every Read and
-   Edit deny as the end of a path, a fragment with a wildcard as a pattern, so a file named only in an assignment
+   Edit deny as the end of a path, a fragment with a wildcard as a pattern, and so does every word as Orbit reads it
+   (a PowerShell `` `u{hex} `` escape decoded), so a file named only in an assignment
    (`for i in 1 2; do X=s.txt; cat "$X"; cd plain; done`) is refused by a deny of `repo/plain/s.txt`. This can refuse a
    command that never opens the denied file (`for i in 1 2; do cat s.txt; cd ..; done`, or a quoted `'[s].txt'`, which
    is read as a wildcard there).
@@ -4704,6 +4708,14 @@ decided in this order, the reference's:
    specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,
    a saved approval or the managed rules, does not; don't-ask refuses it. A plugin hook's allow answers it, as it
    answers any question no rule wrote.
+
+This is the reference's boundary. For a command it cannot place, the reference meets denies with the whole text and its
+fragments and then asks, and bypass or an allow of the whole shell lifts that question. The two further checks of step
+1, each word placed from every folder the command can reach and the raw fragment scan, go beyond the reference and are
+best-effort: they read only the forms listed above, and a shell reads more. A spelling they miss runs when bypass, an
+allow of the whole shell or an allow of the command's whole text lifts the question, as it does in the reference. This
+is a known gap, carried to `shell-safety-12` (FU-M6-022 in [follow-ups.md](follow-ups.md)). A deny written for the
+whole text or for one of its fragments refuses the command in every mode, and a prefix allow still leaves it asking.
 
 A folder outside the project that such a command can change to is asked about as the folder it is; where the folders
 reach the root of the drive (`cd ..` repeated) or cannot be told, the command is asked about as that root. Such commands
