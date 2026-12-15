@@ -137,18 +137,20 @@ function knowledge(value: SourceModel["knowledge"]) {
   return month === undefined ? {} : { knowledge: Model.Knowledge.make(month) }
 }
 
+// A model the catalog gives no price has no entry, so it is not mistaken for a free one, whose rates are zeros.
 function cost(input: SourceModel["cost"]): Model.Info["cost"] {
+  if (!input) return []
   const base = {
-    input: input?.input ?? Money.USDPerMillionTokens.zero,
-    output: input?.output ?? Money.USDPerMillionTokens.zero,
+    input: input.input ?? Money.USDPerMillionTokens.zero,
+    output: input.output ?? Money.USDPerMillionTokens.zero,
     cache: {
-      read: input?.cache_read ?? Money.USDPerMillionTokens.zero,
-      write: input?.cache_write ?? Money.USDPerMillionTokens.zero,
+      read: input.cache_read ?? Money.USDPerMillionTokens.zero,
+      write: input.cache_write ?? Money.USDPerMillionTokens.zero,
     },
   }
   return [
     base,
-    ...(input?.tiers?.map((item) => ({
+    ...(input.tiers?.map((item) => ({
       tier: item.tier,
       input: item.input,
       output: item.output,

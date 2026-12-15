@@ -759,7 +759,7 @@ describe("ToolTraits", () => {
       Effect.gen(function* () {
         const service = yield* Tool.Service
         yield* register(service, make(declared))
-        const disabled = yield* service.snapshot([{ action: "echo", resource: "*", effect: "deny" }])
+        const disabled = yield* service.snapshot(Permission.hiddenBy([[{ action: "echo", resource: "*", effect: "deny" }]]))
         const enabled = yield* service.snapshot()
 
         expect(disabled.describe("echo")).toBeUndefined()

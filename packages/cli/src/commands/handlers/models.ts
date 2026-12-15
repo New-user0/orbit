@@ -1,6 +1,7 @@
 import { Orbit } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
 import { Effect, Option } from "effect"
+import { plain } from "@orbit/flow/plain"
 import { EOL } from "node:os"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
@@ -19,7 +20,7 @@ export default Runtime.handler(
       headers: Service.headers(server.endpoint),
     })
     const models = (yield* Effect.promise(() => settledModels(client)))
-      .map((model) => `${model.providerID}/${model.id}`)
+      .map((model) => plain(`${model.providerID}/${model.id}`))
       .toSorted((a, b) => a.localeCompare(b))
     if (models.length > 0) return process.stdout.write(models.join(EOL) + EOL)
     process.stderr.write(`No models are available. \`orb doctor\` shows which providers are configured.${EOL}`)

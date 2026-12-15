@@ -2,8 +2,11 @@ export * as ConfigOverlay from "./config-overlay"
 
 import { ConfigAgent } from "@orbit/schema/config/agent"
 import { ConfigMCP } from "@orbit/schema/config/mcp"
+import { FolderName } from "@orbit/util/folder-name"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
-import { plain } from "@orbit/util/plain"
+import { LinkShare } from "@orbit/util/link-share"
+import { body, plain } from "@orbit/util/plain"
 import { Service } from "@orbit/client/effect/service"
 import { Orbit, type OrbitClient } from "@orbit/client/promise"
 import { Effect, Schema, SchemaIssue } from "effect"
@@ -14,6 +17,7 @@ import path from "node:path"
 import { ServiceConfig } from "./services/service-config"
 import { latestSessionOf } from "./session-target"
 import { errorMessage } from "./util/error"
+import { inputText, MissingInputError, readInputFile } from "./util/input-file"
 
 /** The largest merged document one run may carry, checked before any process starts. */
 export const MAX_BYTES = 4 * 1024 * 1024
@@ -53,6 +57,12 @@ export type Input = {
   readonly mcpConfig?: ReadonlyArray<string>
   /** The --agents value. */
   readonly agents?: string
+  /** Each --add-dir value, in order. */
+  readonly addDir?: ReadonlyArray<string>
+  /** The --append-system-prompt text. */
+  readonly appendSystemPrompt?: string
+  /** The --append-system-prompt-file name. */
+  readonly appendSystemPromptFile?: string
   /** The inherited ORBIT_CONFIG_CONTENT, which the flags layer on top of. */
   readonly inherited?: string
   /** The folder a relative file name and an inline value's relative paths are taken from. */
@@ -66,39 +76,61 @@ export function conflict(input: { readonly server: string | undefined; readonly 
 }
 
 /** The flags of the overlay that were given, as they are typed. */
-export function given(input: {
-  readonly settings?: ReadonlyArray<string>
-  readonly mcpConfig?: ReadonlyArray<string>
-  readonly agents?: string
-}) {
+export function given(input: Omit<Input, "cwd" | "inherited">) {
   return [
     ...(input.settings?.length ? ["--settings"] : []),
     ...(present(input.mcpConfig).length ? ["--mcp-config"] : []),
     ...(input.agents !== undefined && input.agents.trim() !== "" ? ["--agents"] : []),
+    ...(present(input.addDir).length ? ["--add-dir"] : []),
+    // Empty text is no text, as an empty append_system_prompt in config is none.
+    ...(input.appendSystemPrompt ? ["--append-system-prompt"] : []),
+    ...(input.appendSystemPromptFile?.trim() ? ["--append-system-prompt-file"] : []),
   ]
 }
 
 /**
+ * What the values of the overlay flags say wrong about themselves, read from the values alone before anything reads
+ * the disk or a server starts: both forms of the appended text, and an --add-dir value that cannot name a folder.
+ */
+export function usage(input: Omit<Input, "inherited">) {
+  if (input.appendSystemPrompt !== undefined && input.appendSystemPromptFile !== undefined)
+    return {
+      error:
+        "--append-system-prompt and --append-system-prompt-file cannot be used together; give the text or the file",
+    }
+  return addDirFolders(present(input.addDir), input.cwd)
+}
+
+/**
  * Reads, validates and merges the flags into one config document: the inherited ORBIT_CONFIG_CONTENT, then an inline
- * --settings, then each --mcp-config in order, then --agents. A --settings file is not merged: its real path is
- * returned beside the document, so the references inside it resolve beside it. Returns undefined when no flag was
- * given. Every error names the flag and, for a value that does not fit the schema, the path inside it.
+ * --settings, then each --mcp-config in order, then --agents, the --add-dir folders (`additional_directories`) and the
+ * appended text (`append_system_prompt`). A --settings file is not merged: its real path is returned beside the
+ * document, so the references inside it resolve beside it. Returns undefined when no flag was given. Every error names
+ * the flag and, for a value that does not fit the schema, the path inside it.
  */
 export async function build(input: Input) {
   // An empty or blank --mcp-config or --agents value is skipped, as a script that passes an unset variable expects.
   const mcpConfig = present(input.mcpConfig)
   const agents = input.agents?.trim() === "" ? undefined : input.agents
   if (given({ ...input, mcpConfig, agents }).length === 0) return undefined
+  const checked = usage(input)
+  if ("error" in checked) throw new Error(checked.error)
   const settings = input.settings?.length
     ? await settingsSource(input.settings, input.cwd)
     : { layer: undefined, file: undefined, servers: 0 }
   const mcpLayers = await Promise.all(mcpConfig.map((value) => mcpLayer(value, input.cwd)))
   // Whether the --mcp-config and --settings values name a server, counted from the documents the server will read.
   const named = mcpLayers.some((layer) => layer.count > 0) || settings.servers > 0
+  const directories = await addDirectories(checked.folders)
+  const append = input.appendSystemPromptFile?.trim()
+    ? await appendFile(input.appendSystemPromptFile, input.cwd)
+    : input.appendSystemPrompt
   const layers = [
     ...(settings.layer ? [settings.layer] : []),
     ...mcpLayers.map((layer) => ({ mcp: layer.mcp })),
     ...(agents === undefined ? [] : [await agentsLayer(agents, input.cwd)]),
+    ...(directories.length === 0 ? [] : [{ additional_directories: directories }]),
+    ...(append ? [{ append_system_prompt: append }] : []),
   ]
   // A file alone leaves the inherited content where it is: the server still reads it from the environment.
   if (layers.length === 0) return { file: settings.file, named }
@@ -110,7 +142,7 @@ export async function build(input: Input) {
   const size = Buffer.byteLength(content)
   if (size > MAX_BYTES)
     throw new Error(
-      `The config given with --settings, --mcp-config and --agents is ${size} bytes; the most one run takes is ${MAX_BYTES}`,
+      `The config given with ${given(input).join(", ")} is ${size} bytes; the most one run takes is ${MAX_BYTES}`,
     )
   return { content, file: settings.file, named }
 }
@@ -155,7 +187,7 @@ export async function consume(file: string) {
   // holding the file on Windows) must not cost the run its config; the CLI removes the folder when the run ends.
   await fs
     .rm(file, { force: true })
-    .catch((error) => console.error("could not delete the overlay file", errorMessage(error)))
+    .catch((error) => console.error("could not delete the overlay file", body(errorMessage(error))))
   return { content: envelope.success.content, file: envelope.success.file }
 }
 
@@ -174,7 +206,9 @@ export const apply = (input: Omit<Input, "cwd" | "inherited"> & { readonly serve
 export const applyNamed = Effect.fn("cli.config-overlay.apply")(function* (
   input: Omit<Input, "cwd" | "inherited"> & { readonly server: string | undefined },
 ) {
-  const refused = conflict({ server: input.server, flags: given(input) })
+  // A value that is wrong in itself is reported before the --server conflict, as any usage error is.
+  const checked = usage({ ...input, cwd: process.cwd() })
+  const refused = "error" in checked ? checked.error : conflict({ server: input.server, flags: given(input) })
   if (refused !== undefined) return yield* Effect.fail(new Error(refused))
   const document = yield* Effect.tryPromise({
     try: () => build({ ...input, cwd: process.cwd(), inherited: process.env.ORBIT_CONFIG_CONTENT }),
@@ -254,7 +288,7 @@ export const refuseActive = Effect.fn("cli.config-overlay.refuse-active")(functi
   if (target in active)
     return yield* Effect.fail(
       new Error(
-        `Session ${target} is running in the background service. A run with --settings, --mcp-config or --agents uses a private server and would run it a second time; stop it there or start a new session`,
+        `Session ${target} is running in the background service. A run with --settings, --mcp-config, --agents, --add-dir or --append-system-prompt uses a private server and would run it a second time; stop it there or start a new session`,
       ),
     )
   return target
@@ -424,44 +458,123 @@ function present(values: ReadonlyArray<string> | undefined) {
   return (values ?? []).filter((value) => value.trim() !== "")
 }
 
+/**
+ * The --add-dir values as folders, each read from the folder the command was typed in (`~` from the home folder), or the
+ * usage error of the first that cannot name one. A share or device spelling connects to what it names when it is read,
+ * and the server places an allow for each folder that reads `*` and `?` as wildcards and, outside Windows, a backslash
+ * as a separator, so such a name would open the folders beside it. Each is checked as typed and as read, as the server
+ * checks it, before anything follows a link or a server starts (class 4). On Windows a local name whose links lead to a
+ * share or a device is refused as one: the links are read one part at a time and never followed, since the stat that
+ * follows would connect to the host a clone's link names before the folder's trust is decided.
+ */
+function addDirFolders(values: ReadonlyArray<string>, cwd: string) {
+  const read = values.map((value) => ({ value, folder: FSUtil.resolveNamed(cwd, value, Global.Path.home) }))
+  const error = read.map((item) => addDirError(item.value, item.folder)).find((item) => item !== undefined)
+  if (error !== undefined) return { error }
+  return {
+    folders: read.flatMap((item) => (item.folder === undefined ? [] : [{ value: item.value, folder: item.folder }])),
+  }
+}
+
+function addDirError(value: string, folder: string | undefined) {
+  if (folder === undefined) return `--add-dir: ${shown(value)} holds a null byte or is relative to another drive`
+  const refused = FolderName.refusalAt(value, folder)
+  if (refused === "share") return `--add-dir: ${shown(value)} is a network share or device path; give a local folder`
+  if (refused === "wildcard")
+    return `--add-dir: ${shown(value)} holds "*", "?" or, outside Windows, "\\", which a folder named here cannot`
+  return undefined
+}
+
+/**
+ * The --add-dir folders that are there. One that is not is skipped with no line; a file is skipped with one line that
+ * names the folder holding it, which is likely the one meant. Where each really leads is asked too, as the server's
+ * `WorkingDirectories` asks it (classes 3 and 7): a folder on a mapped network drive leads to the share, and outside
+ * Windows a link can lead to a folder whose name holds a wildcard. The server would skip such a folder with a line only
+ * in its own log and the run would ask for every read in it, so the value is refused here in one line. The links on
+ * the way were read and found local (`addDirError`), so the real path follows only local links.
+ */
+async function addDirectories(folders: ReadonlyArray<{ readonly value: string; readonly folder: string }>) {
+  const found = await Promise.all(
+    folders.map(async (item) => {
+      const target = await fs
+        .realpath(item.folder)
+        .then(async (real) => ({ real, stat: await fs.stat(real) }))
+        .catch(() => undefined)
+      if (target === undefined) return undefined
+      const led = FolderName.refusal(target.real)
+      if (led === "share")
+        throw new Error(`--add-dir: ${shown(item.value)} leads to a network share or device path; give a local folder`)
+      if (led === "wildcard")
+        throw new Error(
+          `--add-dir: ${shown(item.value)} leads to a folder whose name holds "*", "?" or, outside Windows, "\\", which a folder named here cannot`,
+        )
+      if (target.stat.isDirectory()) return item.folder
+      process.stderr.write(
+        `--add-dir: ${plain(item.folder)} is a file, not a folder, so it is skipped; its folder is ${plain(path.dirname(item.folder))}\n`,
+      )
+      return undefined
+    }),
+  )
+  return found.filter((folder) => folder !== undefined)
+}
+
+/**
+ * The text of --append-system-prompt-file, read by the reader every CLI file input shares, with the overlay's limit.
+ * A file that is not there is named by the path it was looked for at.
+ */
+async function appendFile(name: string, cwd: string) {
+  const flag = "--append-system-prompt-file"
+  const read = await readInputFile(name, cwd, MAX_BYTES).catch((error: Error) => {
+    throw new Error(
+      error instanceof MissingInputError ? `${flag}: ${plain(error.file)} was not found` : `${flag}: ${error.message}`,
+    )
+  })
+  return inputText(read.bytes)
+}
+
 // The file is checked the way core reads it, so a file that passes here is one core loads: UTF-8 with or without a
 // byte-order mark. It is `stat`ed before anything opens it, so a device or a pipe is refused rather than waited on.
 async function settingsFile(value: string, cwd: string) {
   const flag = "--settings"
   const typed = path.resolve(cwd, value)
   const refuse = (why: string) => new Error(`${flag}: ${shown(value)} ${why}`)
+  // A share or device spelling (two separators or the NT `\??\`, as typed or once a share working folder is put in
+  // front) is refused before anything opens it, as core refuses it for ORBIT_CONFIG: opening it connects to the host it
+  // names, and core cannot match it to the local file it may name without connecting (class 4). The value is checked as
+  // typed, since on POSIX path.resolve makes `//host/x` a local `/host/x`. On Windows `ofSync` answers for the resolved
+  // path: its own share or device spelling, a local link on the way to a share or a device, or a chain of links not
+  // followed to its end, found by reading the links alone, as core finds it, and refused before the stat that would
+  // follow it.
+  const share = "is a network or device path; copy the file to a local drive"
+  if (LinkShare.isShare(value) || LinkShare.ofSync(typed) !== undefined) throw refuse(share)
   const device =
     process.platform === "win32"
-      ? DEVICE.test(path.basename(typed).replace(/[. ]+$/, "")) || /^[\\/]{2}[.?][\\/]/.test(typed)
+      ? DEVICE.test(path.basename(typed).replace(/[. ]+$/, ""))
       : /^\/(dev|proc)\//.test(typed)
   if (device) throw refuse("is not a regular file; pass the JSON itself instead")
   const stat = await fs.stat(typed).catch(() => undefined)
   if (!stat?.isFile()) throw refuse("is not a file that exists and is not JSON")
   if (stat.size > MAX_BYTES) throw refuse(`is ${stat.size} bytes; the most one run takes is ${MAX_BYTES}`)
-  // A UNC path stays as typed: resolving a link would reach the network a second time.
-  // A failure after the stat (permission denied, a file another program holds open) names the flag, like the rest.
-  const unreadable = (error: unknown) => refuse(`could not be read: ${errorMessage(error)}`)
-  const file =
-    process.platform === "win32" && /^[\\/]{2}[^\\/]/.test(typed)
-      ? typed
-      : await fs.realpath(typed).catch((error) => {
-          throw unreadable(error)
-        })
-  const bytes = await Bun.file(file)
-    .arrayBuffer()
-    .then(
-      (buffer) => new Uint8Array(buffer),
-      (error) => {
-        throw unreadable(error)
-      },
-    )
-  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))
+  // A failure after the stat (permission denied, a file another program holds open, a file removed since) names the
+  // flag, like the rest, whether resolving the file or reading it fails. A real path that is a share (a file on a mapped
+  // network drive) is not read: core would refuse it as the explicit file, so the run would start without it.
+  const read = await fs
+    .realpath(typed)
+    .then(async (file) => ({
+      file,
+      bytes: LinkShare.isShare(file) ? undefined : new Uint8Array(await Bun.file(file).arrayBuffer()),
+    }))
+    .catch((error) => {
+      throw refuse(`could not be read: ${errorMessage(error)}`)
+    })
+  if (read.bytes === undefined) throw refuse(share)
+  if ((read.bytes[0] === 0xff && read.bytes[1] === 0xfe) || (read.bytes[0] === 0xfe && read.bytes[1] === 0xff))
     throw refuse("is UTF-16; save it as UTF-8")
-  const text = new TextDecoder().decode(bytes)
+  const text = new TextDecoder().decode(read.bytes)
   // An empty file is an empty document, as in any other config file, and there is nothing for the server to load.
   if (text.trim() === "") return { path: undefined, servers: 0 }
   const document = object(`${flag} ${shown(value)}`, parseJsonc(`${flag} ${shown(value)}`, text))
-  return { path: file, servers: serverCount(document) }
+  return { path: read.file, servers: serverCount(document) }
 }
 
 // What a value says about itself in an error: short, and without characters that act on a terminal.
@@ -502,9 +615,12 @@ function merge(base: Json, layer: Json, at = ""): Json {
       const left = base[key]
       const right = layer[key]
       if (!(key in layer)) return [key, left]
-      if (isObject(left) && isObject(right) && !WHOLE_ENTRIES.has(at)) return [key, merge(left, right, at ? `${at}.${key}` : key)]
-      // Rules add up across documents, as the config layers do, so an agent's flag rules do not drop the inherited ones.
-      if (key === "permissions" && Array.isArray(left) && Array.isArray(right)) return [key, [...left, ...right]]
+      if (isObject(left) && isObject(right) && !WHOLE_ENTRIES.has(at))
+        return [key, merge(left, right, at ? `${at}.${key}` : key)]
+      // Rules and working directories add up across documents, as the config layers do, so a flag's do not drop the
+      // inherited ones.
+      if ((key === "permissions" || key === "additional_directories") && Array.isArray(left) && Array.isArray(right))
+        return [key, [...left, ...right]]
       return [key, right]
     }),
   )

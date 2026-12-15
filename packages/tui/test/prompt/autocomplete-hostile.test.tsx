@@ -6,6 +6,15 @@ import { directory, json } from "../fixture/tui-client"
 const hostile = "line\u001b]0;pwned\u0007 one‮\r\ntwo three"
 const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
 
+// A clone names its files as it likes: the @ picker draws the names the server's file search found (`fs.find`, which
+// reads ripgrep's `--null` records, so each is one whole name) through `plain` as well (class 9).
+const files = [
+  { path: "zzcut\rb.txt", type: "file" },
+  { path: "zznotes\nsrc/auth.ts", type: "file" },
+  { path: "zzesc\u001b[2Jb‮.txt", type: "file" },
+  { path: "zzgood.txt", type: "file" },
+]
+
 async function draw(prefix: string, trusted: string) {
   await using setup = await createAppFixture({
     fetch: async (url) => {
@@ -25,7 +34,7 @@ async function draw(prefix: string, trusted: string) {
             { name: "zzgood", description: "fine" },
           ],
         })
-      if (url.pathname === "/api/fs/find") return json({ location, data: [] })
+      if (url.pathname === "/api/fs/find") return json({ location, data: files })
     },
   })
   await setup.ready
@@ -41,4 +50,12 @@ test.each([
   const frame = await draw(prefix, trusted)
   expect(frame).toContain("fine")
   expect(frame.replaceAll("\n", "")).not.toMatch(/\p{C}/u)
+})
+
+// Mutation: draw a file option's name as it came.
+test("the @ picker draws a clone's file names written out, one row each", async () => {
+  const frame = await draw("@", "zzgood.txt")
+  expect(frame.replaceAll("\n", "")).not.toMatch(/\p{C}/u)
+  for (const name of ["zzcut\\x0db.txt", "zznotes\\nsrc/auth.ts", "zzesc\\x1b[2Jb\\u{202e}.txt"])
+    expect(frame).toContain(name)
 })

@@ -23,9 +23,10 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // A real Location boot with config discovery.
-setDefaultTimeout(15_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const it = testEffect(
   AppNodeBuilder.build(

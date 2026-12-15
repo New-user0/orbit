@@ -24,7 +24,8 @@ import { ShellTool } from "@orbit/core/tool/plugin/shell"
 import { SessionSystemPrompt } from "@orbit/core/session/system-prompt"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
 import { Model } from "@orbit/schema/model"
-import { Effect, Layer, Logger, Schema } from "effect"
+import { Effect, Layer, Logger, Option, Schema } from "effect"
+import { classifySqliteError, SqlError } from "effect/unstable/sql/SqlError"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Location } from "@orbit/core/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -445,6 +446,51 @@ describe("system prompt keys", () => {
       expect(yield* templateRequest(entries, { sessionID: child.id })).toBe(
         `${base}\n\n${SessionSystemPrompt.renderGit(defaults)}`,
       )
+    }),
+  )
+
+  // FU-M4-154 (class 7): only a source that is gone makes a fork a fresh main conversation. A lookup of the source that
+  // fails for another reason says nothing about it, so the answer is "not known", as it is for the fork itself. Each
+  // caller reads "not known" its own way: prompt-config leaves the system_prompt keys off for that request, and
+  // subagent-prompt takes the session for one that is not a subagent. Neither remembers an earlier answer (FU-M6-010).
+  const forkLookup = (host: Effect.Success<ReturnType<typeof setup>>["host"], fork: Session.Info, failing?: Session.ID) => ({
+    session: {
+      ...host.session,
+      get: (input: { readonly sessionID: Session.ID }) =>
+        input.sessionID === fork.id
+          ? Effect.succeed(fork)
+          : input.sessionID === failing
+            ? Effect.fail(
+                new SqlError({
+                  reason: classifySqliteError(new Error("database is locked"), {
+                    message: "Failed to execute statement",
+                    operation: "execute",
+                  }),
+                }),
+              )
+            : host.session.get(input),
+    },
+  })
+
+  it.effect("a fork whose source was deleted reads as a main conversation", () =>
+    Effect.gen(function* () {
+      const { host, root, child } = yield* setup()
+      // The source is a subagent, so only its being gone makes the fork a main conversation.
+      const fork = { ...root, id: Session.ID.make("ses_fork_of_deleted"), fork: { sessionID: child.id, boundary: {} as never } }
+      yield* host.session.remove({ sessionID: child.id })
+      const main = yield* PromptConfigPlugin.mainThreadOf(forkLookup(host, fork), fork.id)
+      expect(main).toEqual(Option.some(true))
+    }),
+  )
+
+  it.effect("a fork whose source lookup fails with another error keeps its baseline", () =>
+    Effect.gen(function* () {
+      const { host, root, child } = yield* setup()
+      const fork = { ...root, id: Session.ID.make("ses_fork_of_unread"), fork: { sessionID: child.id, boundary: {} as never } }
+      // The source is still there; the control reads it and takes the fork of a subagent for one.
+      expect(yield* PromptConfigPlugin.mainThreadOf(forkLookup(host, fork), fork.id)).toEqual(Option.some(false))
+      const main = yield* PromptConfigPlugin.mainThreadOf(forkLookup(host, fork, child.id), fork.id)
+      expect(main).toEqual(Option.none())
     }),
   )
 

@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { runOrb } from "./fixture/orb"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-managed-add-"))
 const managed = path.join(root, "managed")
@@ -147,5 +148,5 @@ describe("orb plugin add under managed settings", () => {
     const before = requests.length
     await orb("plugin", "add", "@corp/fine@^1")
     expect(requests.length).toBeGreaterThan(before)
-  }, 55_000)
+  }, CLI_STALL_LIMIT)
 })

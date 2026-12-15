@@ -51,6 +51,11 @@ async function runHandler(files: Record<string, string>, root: string) {
         agent: Option.none(),
         prompt: Option.none(),
         demo: false,
+        permissionMode: Option.none(),
+        dangerouslySkipPermissions: false,
+        yolo: false,
+        auto: false,
+        allowDangerouslySkipPermissions: false,
       }).pipe(
         Effect.provide(Config.layer),
         Effect.provide(Global.layerWith({ config: configDirectory, state: stateDirectory })),

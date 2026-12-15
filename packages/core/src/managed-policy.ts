@@ -29,6 +29,8 @@ export interface State {
   readonly mcp?: McpDefinitions
   /** Organization name for denial messages, when the source knows it. */
   readonly organization?: string
+  /** A managed settings file is there and could not be used, so what it restricts is unknown. Only the file source. */
+  readonly unreadable?: boolean
 }
 
 /** The sources merged. */
@@ -42,6 +44,8 @@ export interface Current {
   readonly mcp: McpDefinitions
   /** The file's organization, else the connection's. */
   readonly organization?: string
+  /** Set when a managed settings file is there and could not be used, so its restrictions are unknown. */
+  readonly unreadable?: true
 }
 
 export interface Interface {
@@ -66,6 +70,7 @@ export const layer = Layer.sync(Service, () => {
         agentRules: sources.file.agentRules ?? {},
         restrictions: sources.file.restrictions ?? {},
         mcp: sources.file.mcp ?? { servers: {} },
+        ...(sources.file.unreadable === true ? { unreadable: true as const } : {}),
         ...(organization === undefined ? {} : { organization }),
       }
     },

@@ -35,9 +35,11 @@ import {
 import { answeredLabel } from "../src/webview/approval"
 import { serve, until } from "./fixture/serve"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { shortPath } from "../../core/test/fixture/short-name"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(VSCODE_STALL_LIMIT)
 
 // A scripted OpenAI-compatible model. A prompt `CALLS <steps> END` names the tool calls of each step; once they are spent,
 // and for any other prompt, it answers with text.
@@ -144,7 +146,7 @@ beforeAll(async () => {
   server = await serve(root)
   for (const folder of [project, main, work])
     await server.client.location.trust.update({ location: { directory: folder }, trust: true, persist: false })
-}, 120_000)
+}, VSCODE_STALL_LIMIT)
 
 afterEach(() => {
   for (const controller of opened.splice(0)) controller.dispose()
@@ -554,10 +556,7 @@ test("a path the disk cannot resolve for another reason than its absence is refu
 
 test.skipIf(process.platform !== "win32")("a case variant or short name of an inside file is inside", async () => {
   const variant = inside.replace(/project/i, "PROJECT")
-  const result = await runProgram([process.env.ComSpec ?? "cmd.exe", "/d", "/s", "/c", `"for %I in ("${inside}") do @echo %~sI"`], {
-    windowsVerbatimArguments: true,
-  })
-  const short = result.stdout.toString().trim()
+  const short = shortPath(inside) ?? ""
   for (const place of [variant, ...(short && short !== inside ? [short] : [])]) {
     const seen = recorded()
     const shown = editor({ folders: [project.toUpperCase()], window: [root] })
@@ -861,7 +860,12 @@ describe("answers from a review tab", () => {
     const opened = await chat(work, options)
     await opened.controller.send(calls([read(name)], [write(name, "two\n")]))
     const question = await opened.question()
-    if (!question) throw new Error("no question was asked")
+    // What the chat saw, so a run without the question says where the work stopped: never sent, never admitted, a
+    // failed step, or a session still busy.
+    if (!question)
+      throw new Error(
+        `no question was asked; the chat saw:\n${opened.updates.map((update) => JSON.stringify(update).slice(0, 300)).join("\n")}`,
+      )
     return { ...opened, file, question }
   }
   const replies = (sent: ReturnType<typeof recording>["sent"]) =>
@@ -1686,6 +1690,24 @@ test("a prompt the server does not admit gets no message ID, says why, and leave
   expect(run.notes().at(-1)?.tone).toBe("error")
   expect(refused.sent.filter((request) => request.path.endsWith("/prompt"))).toHaveLength(1)
   expect(run.updates.findLast((update) => update.type === "busy")).toEqual({ type: "busy", busy: false })
+})
+
+// clients-ux-21 part 2, FU-M2-083 (class 9): the server's sentence about a prompt it did not admit reaches the chat's
+// note on one line, written out. Mutation: drop `plain` where `send` writes the note, and the raw characters reach it.
+test("a prompt the server does not admit is noted written out", async () => {
+  const refused = recording((url, init) =>
+    url.pathname.endsWith("/prompt") && init?.method === "POST"
+      ? Promise.resolve(
+          Response.json({ _tag: "InvalidRequestError", message: "Refused ‮\x9b here" }, { status: 400 }),
+        )
+      : undefined,
+  )
+  const run = await chat(work, { fetcher: refused.fetcher })
+  await run.controller.send("not admitted")
+  const text = run.notes().at(-1)?.text
+  expect(text).toContain("Refused \\u{202e}\\x9b here")
+  expect(text).not.toContain("‮")
+  expect(text).not.toContain("\x9b")
 })
 
 // The neighbours of the new controller methods. Bun's line coverage counts the lines before a function as part of it, so

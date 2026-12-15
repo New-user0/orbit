@@ -9,11 +9,12 @@ import { ProviderPlugins } from "@orbit/core/plugin/provider"
 import { Provider } from "@orbit/core/provider"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { describe, expect } from "bun:test"
-import { Clock, Duration, Effect, Layer, Schema } from "effect"
+import { Clock, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { HttpClient } from "effect/unstable/http"
 import { waitingClock } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const decode = Schema.decodeUnknownSync(Info)
@@ -288,7 +289,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -307,7 +308,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   // Control: a discovery that answered in time is not asked again before its interval, so a retry after a failure
@@ -327,7 +328,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   // A server whose /api/tags answers come from `tags`, and plugins of it that run on a clock that moves only while the
@@ -529,7 +530,7 @@ describe("OllamaPlugin", () => {
           yield* plugin("second")
           expect(asked.filter((entry) => entry.by === "second").length).toBeGreaterThanOrEqual(1)
         }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
   // Control: a server that answered with no models has answered; the plugin has nothing, but it does not ask again
@@ -557,7 +558,7 @@ describe("OllamaPlugin", () => {
           }),
         ({ server }) => Effect.promise(() => server.stop(true)),
       ),
-    15_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("replaces and restores the same-ID Models.dev provider", () =>
@@ -695,7 +696,58 @@ describe("OllamaPlugin", () => {
           }),
         ({ initial, configured }) => Effect.promise(() => Promise.all([initial.stop(true), configured.stop(true)])),
       ),
-    10_000,
+    CORE_STALL_LIMIT,
+  )
+
+  // Forced: the first server holds the first discovery, and the config change is published while it is held, before the
+  // plugin has started. A plugin that subscribed only after that discovery would miss it and keep the first server, and
+  // one that ended its activation with that dropped answer would leave the new server's models to the unawaited reload.
+  it.live("uses a config change published while the first discovery is held", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const asked = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const serve = (model: string, hold: boolean) =>
+          Bun.serve({
+            port: 0,
+            fetch: async (request) => {
+              if (request.method === "POST") return Response.json(show({ capabilities: ["completion"], context: 4096 }))
+              if (hold) {
+                asked.resolve()
+                await release.promise
+              }
+              return Response.json({ models: [summary(model, `${model}-digest`)] })
+            },
+          })
+        return { asked, release, first: serve("first-model", true), next: serve("configured-model", false) }
+      }),
+      (state) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const providers = yield* Provider.Service
+          const modelState = yield* Model.Service
+          const config = yield* Config.Test
+          const providerID = Provider.ID.make("ollama")
+          const start = yield* addPlugin(state.first.url.origin).pipe(Effect.forkChild)
+          yield* Effect.promise(() => state.asked.promise)
+
+          const baseURL = `${state.next.url.origin}/v1`
+          yield* config.setEntries([configuration({ baseURL })])
+          yield* bus.publish(Event.Updated, {})
+          state.release.resolve()
+          yield* Fiber.join(start)
+
+          // Activation ends only once the new endpoint's models are in, as the ACP catalog's single read needs.
+          expect(yield* modelState.get(providerID, Model.ID.make("configured-model"))).toBeDefined()
+          expect(yield* modelState.get(providerID, Model.ID.make("first-model"))).toBeUndefined()
+          expect((yield* providers.get(providerID))?.settings?.baseURL).toBe(baseURL)
+        }),
+      (state) =>
+        Effect.promise(() => {
+          state.release.resolve()
+          return Promise.all([state.first.stop(true), state.next.stop(true)])
+        }),
+    ),
   )
 })
 

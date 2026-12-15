@@ -175,18 +175,22 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
     },
     variants: variants(remote, messages),
     time: { released: Number.isFinite(released) ? released : 0 },
-    cost: [
-      {
-        input: Money.USDPerMillionTokens.make((prices?.default.input_price ?? 0) * usdPerMillion),
-        output: Money.USDPerMillionTokens.make((prices?.default.output_price ?? 0) * usdPerMillion),
-        cache: {
-          read: Money.USDPerMillionTokens.make(
-            (prices?.default.cache_read_price ?? prices?.default.cache_price ?? 0) * usdPerMillion,
-          ),
-          write: Money.USDPerMillionTokens.zero,
-        },
-      },
-    ],
+    // A model Copilot reports no token prices for has no entry, so it is not mistaken for a free one.
+    cost:
+      usdPerMillion === 0
+        ? []
+        : [
+            {
+              input: Money.USDPerMillionTokens.make((prices?.default.input_price ?? 0) * usdPerMillion),
+              output: Money.USDPerMillionTokens.make((prices?.default.output_price ?? 0) * usdPerMillion),
+              cache: {
+                read: Money.USDPerMillionTokens.make(
+                  (prices?.default.cache_read_price ?? prices?.default.cache_price ?? 0) * usdPerMillion,
+                ),
+                write: Money.USDPerMillionTokens.zero,
+              },
+            },
+          ],
     status: "active",
     enabled: remote.model_picker_enabled,
     limit: {

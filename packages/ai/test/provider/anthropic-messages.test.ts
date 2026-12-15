@@ -5,6 +5,7 @@ import {
   CacheHint,
   LLM,
   AIError,
+  LLMEvent,
   LLMRequest,
   Message,
   ToolCallPart,
@@ -1926,21 +1927,22 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("emits a tool call recovered from cut-off input before a tool-calls finish", () =>
+  it.effect("fails a cut-off tool call as an input error before a tool-calls finish", () =>
     Effect.gen(function* () {
       const response = yield* LLMClient.generate(writeRequest).pipe(
         Effect.provide(fixedResponse(writeStream("tool_use"))),
       )
 
-      expect(response.toolCalls).toMatchObject([
-        { id: "call_1", name: "write", input: { path: "a.ts", content: "par" }, partialInput: true },
+      expect(response.toolCalls).toEqual([])
+      expect(response.events.filter(LLMEvent.is.toolInputError)).toEqual([
+        { type: "tool-input-error", id: "call_1", name: "write", raw: '{"path":"a.ts","content":"par' },
       ])
       expect(response.events.map((event) => event.type)).toEqual([
         "step-start",
         "tool-input-start",
         "tool-input-delta",
         "tool-input-end",
-        "tool-call",
+        "tool-input-error",
         "step-finish",
         "finish",
       ])
@@ -1962,7 +1964,7 @@ describe("Anthropic Messages route", () => {
   recoveries.forEach(([stopReason, normalized, runs]) => {
     ;[true, false].forEach((closeBlock) => {
       it.effect(
-        `${runs ? "emits" : "drops"} a recovered tool call on ${stopReason ?? "a missing stop reason"} ${closeBlock ? "after" : "without"} content_block_stop`,
+        `${runs ? "fails" : "drops"} a cut-off tool call${runs ? " as an input error" : ""} on ${stopReason ?? "a missing stop reason"} ${closeBlock ? "after" : "without"} content_block_stop`,
         () =>
           Effect.gen(function* () {
             const response = yield* LLMClient.generate(writeRequest).pipe(
@@ -1971,8 +1973,8 @@ describe("Anthropic Messages route", () => {
 
             expect(response.finishReason.normalized).toBe(normalized)
             // Counted first: Bun's toEqual takes a list of `undefined` markers for an empty list.
-            expect(response.toolCalls).toHaveLength(runs ? 1 : 0)
-            expect(response.toolCalls.every((call) => call.partialInput === true)).toBe(true)
+            expect(response.toolCalls).toHaveLength(0)
+            expect(response.events.filter(LLMEvent.is.toolInputError)).toHaveLength(runs ? 1 : 0)
           }),
       )
     })

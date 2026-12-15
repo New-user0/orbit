@@ -4,6 +4,7 @@ import {
   buildEffortSelectOption,
   buildModeSelectOption,
   buildModelSelectOption,
+  buildPermissionModeSelectOption,
   formatVariantName,
   parseModelSelection,
   type ConfigOptionProvider,
@@ -102,6 +103,36 @@ describe("acp config options", () => {
     expect(options.map((option) => option.category)).toEqual(["model", "thought_level", "mode"])
     expect(options[0]?.currentValue).toBe("anthropic/claude/sonnet-4")
     expect(options[1]?.currentValue).toBe("very-high")
+  })
+
+  // clients-ux-19 §2.7: the permission option comes last, and lists the mode in force first when a selection would not
+  // take it now, then what the server would take. Mutation: list only `available` (bypass, in force, is lost).
+  test("builds the permission mode option from the server's state, after the others", () => {
+    const options = buildConfigOptions({
+      providers,
+      currentModel: { providerID: "anthropic", modelID: "claude-haiku" },
+      modes: [{ id: "build", name: "Build" }],
+      currentModeId: "build",
+      permission: { mode: "bypass", available: ["default", "accept-edits", "plan"] },
+    })
+    expect(options.map((option) => option.id)).toEqual(["model", "mode", "permission_mode"])
+    expect(buildPermissionModeSelectOption({ mode: "plan", available: ["default", "plan"] })).toEqual({
+      id: "permission_mode",
+      name: "Permissions",
+      type: "select",
+      currentValue: "plan",
+      options: [
+        { value: "plan", name: "Plan (read only)" },
+        { value: "default", name: "Ask before changes" },
+      ],
+    })
+    const option = options[2]
+    expect(option?.type === "select" ? option.options.map((item) => ("value" in item ? item.value : "")) : []).toEqual([
+      "bypass",
+      "default",
+      "accept-edits",
+      "plan",
+    ])
   })
 
   test("full config options omit effort for models without variants", () => {

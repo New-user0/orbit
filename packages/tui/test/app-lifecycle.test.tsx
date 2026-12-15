@@ -8,6 +8,7 @@ import { createEventStream, createFetch, directory, json } from "./fixture/tui-c
 import { tmpdir } from "./fixture/fixture"
 import { createAppFixture, promptReady } from "./fixture/app"
 import type { OrbitEvent, PluginInfo } from "@orbit/client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test.each([100, 44])("Ctrl-O is immediate, dismissible, and prunes cached deletions at width %s", async (width) => {
   await using state = await tmpdir()
@@ -2036,5 +2037,5 @@ test.each([44, 100])(
     })
     await setup.waitForFrame((frame) => !frame.includes("Retrying") && !frame.includes("Retry due"))
   },
-  15_000,
+  TUI_STALL_LIMIT,
 )

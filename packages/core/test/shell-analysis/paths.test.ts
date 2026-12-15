@@ -336,11 +336,11 @@ describe("fileEdit in bash", () => {
     "rmdir d",
     "mv a b",
     "cp a b",
-    "echo hi > notes.txt",
     "mkdir a > log",
-    "ls && mkdir x",
-    "cat a | tee-not-here",
-  ].filter((text) => !text.includes("tee-not-here"))
+    "sed -i s/a/b/ f",
+    "sed -i -E s/a+/b/g f g",
+    "sed --in-place s/a/b/ f",
+  ]
   test.each(yes)("%s", (text) => expect(bash(text).paths.fileEdit).toBe(true))
 
   const no = [
@@ -357,7 +357,27 @@ describe("fileEdit in bash", () => {
     "install a b",
     "ln -s a b",
     "chmod 600 f",
-    "sed -i s/a/b/ f",
+    // Accept-edits takes the file-system commands alone: a list that mixes in any other command, read-only or not, asks.
+    "echo hi > notes.txt",
+    "ls && mkdir x",
+    // sed only to substitute in place: no backup suffix (it can name another folder), no script of more than one `s`,
+    // no `w` or `e` flag, no script from a file and nothing built when the command runs.
+    "sed -i.bak s/a/b/ f",
+    "sed -i s/a/b/w out f",
+    "sed -i s/a/b/e f",
+    "sed -i 1d f",
+    // The `s` command alone, with no address, `/` as its delimiter and at most one digit of count.
+    "sed -i 1s/a/b/ f",
+    "sed -i 's/a/b/;s/c/d/' f",
+    "sed -i 's|a|b|' f",
+    "sed -i s/a/b/10 f",
+    "sed -i -e s/a/b/ f",
+    "sed -i -f s.sed f",
+    'sed -i "$S" f',
+    // A replacement built when the command runs can end the `s` command early and add a `w` flag of its own.
+    'sed -i "s/a/$X/" f',
+    "sed s/a/b/ f",
+    "sed -i s/a/b/",
     "dd of=x",
     "echo hi > ~root/x",
     "echo hi > $(date)",
@@ -365,11 +385,24 @@ describe("fileEdit in bash", () => {
     "rm ~root/x",
     "rm a -/../x",
     "ls | xargs rm",
+    // A redirect that reads a file names a place no operand shows, a share among them (class 4, 6).
+    "mkdir made < //host/share/in",
+    "touch t < ../outside/in",
+    "rm x 3< in",
   ]
   test.each(no)("%s", (text) => expect(bash(text).paths.fileEdit).toBe(false))
+  // Control: what a redirect copies or writes is no read of a place.
+  test.each(["mkdir made 2>/dev/null", "mkdir made 2>&1", "rm a <<< x"])("%s", (text) =>
+    expect(bash(text).paths.fileEdit).toBe(true),
+  )
 
   test.each(["touch 'x. '", "rm 'f.txt:s'", "rm 'PROGRA~1/x'", "rm '.../x'", "rm '\\\\srv\\s\\x'", "echo a > 'x. '"])("%s on Windows", (text) => {
     expect(bash(text, windows()).paths.fileEdit).toBe(false)
+  })
+  // Windows finds a program whatever the case of its name and with or without `.exe`, so these are the same commands.
+  // Mutation: take the command's name as written (each row reads false).
+  test.each(["RM x", "Mkdir made", "rm.exe x", "SED.EXE -i s/a/b/ f"])("%s on Windows", (text) => {
+    expect(bash(text, windows()).paths.fileEdit).toBe(true)
   })
 
   // Class 4: a reader's operands are reads whatever its redirects are, and a program in the working folder is no `rm`.
@@ -654,15 +687,16 @@ describe("fileEdit in PowerShell", () => {
   const yes = [
     "Set-Content f 'x'",
     "Remove-Item build -Recurse",
-    "Set-Content f x | Out-Null",
-    "Get-ChildItem; Remove-Item x",
-    "Remove-Item x; Get-Date",
     "Clear-Content f",
     "del a",
   ]
   test.each(yes)("%s", (text) => expect(powershell(text, pwsh()).paths.fileEdit).toBe(true))
 
   const no = [
+    // Only the four cmdlets: a pipeline that mixes in any other command, read-only or not, asks.
+    "Set-Content f x | Out-Null",
+    "Get-ChildItem; Remove-Item x",
+    "Remove-Item x; Get-Date",
     "New-Item -ItemType Directory build",
     "Copy-Item a b",
     "Move-Item a b",

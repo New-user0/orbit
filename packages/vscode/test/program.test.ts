@@ -6,6 +6,7 @@ import path from "node:path"
 import { currentDirectoryOnPath, plant, plantFrom } from "../../core/test/fixture/decoy"
 import { configured, find, launch, missing } from "../src/program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The program the extension starts is `orb`, found on PATH and started by its full path. The workspace is the folder that
 // a repository chooses, and a program that is started by a bare name is looked for there first on Windows, by Node's
@@ -16,6 +17,8 @@ const windows = process.platform === "win32"
 // What a program named `orb` is called on disk.
 const file = windows ? "orb.exe" : "orb"
 const node = Bun.which("node")
+// How long a start of `orb` may take: a stall of the runner's C: disk holds it (core's test/fixture/runner-stall.ts).
+const START = VSCODE_STALL_LIMIT - 10_000
 
 afterAll(() => removeTree(root))
 
@@ -58,7 +61,7 @@ async function script(directory: string) {
 // What the extension did before: `execFile` of the bare name, with the workspace as the working folder.
 function bare(cwd: string, env: NodeJS.ProcessEnv) {
   return new Promise<void>((resolve) =>
-    execFile("orb", ["--version"], { cwd, env, windowsHide: true, timeout: 20_000 }, () => resolve()),
+    execFile("orb", ["--version"], { cwd, env, windowsHide: true, timeout: START }, () => resolve()),
   )
 }
 
@@ -145,10 +148,10 @@ test("starts the orb on PATH and never the one in the workspace", async () => {
 
   // The control: the planted program in the workspace does run when it is started by its path, so a test that sees it
   // not run is seeing the lookup and not a program that cannot start.
-  await launch(path.join(folders.workspace, file), ["control"], { cwd: folders.workspace, env, timeout: 20_000 })
+  await launch(path.join(folders.workspace, file), ["control"], { cwd: folders.workspace, env, timeout: START })
   expect(await folders.ranInWorkspace()).toEqual(["control"])
 
-  await launch("orb", ["--version"], { cwd: folders.workspace, env, timeout: 20_000 })
+  await launch("orb", ["--version"], { cwd: folders.workspace, env, timeout: START })
 
   expect(await folders.ranOnPath()).toEqual(["--version"])
   expect(await folders.ranInWorkspace()).toEqual(["control"])
@@ -164,7 +167,7 @@ test("a bare execFile runs the workspace's orb when PATH names the working folde
   expect(await before.ranOnPath()).toEqual([])
 
   const after = await plantAll()
-  await launch("orb", ["--version"], { cwd: after.workspace, env: withPath(".", after.bin), timeout: 20_000 })
+  await launch("orb", ["--version"], { cwd: after.workspace, env: withPath(".", after.bin), timeout: START })
   expect(await after.ranInWorkspace()).toEqual([])
   expect(await after.ranOnPath()).toEqual(["--version"])
 })
@@ -179,7 +182,7 @@ test.skipIf(!windows)(
     expect(await before.ranOnPath()).toEqual([])
 
     const after = await plantAll()
-    await launch("orb", ["--version"], { cwd: after.workspace, env: withPath(after.bin), timeout: 20_000 })
+    await launch("orb", ["--version"], { cwd: after.workspace, env: withPath(after.bin), timeout: START })
     expect(await after.ranInWorkspace()).toEqual([])
     expect(await after.ranOnPath()).toEqual(["--version"])
   },
@@ -205,7 +208,7 @@ import { launch } from "./program.mjs"
 const [mode, cwd, bin] = process.argv.slice(2)
 const env = { ...process.env, PATH: (process.platform === "win32" ? [bin] : [".", bin]).join(process.platform === "win32" ? ";" : ":") }
 if (mode === "bare") await new Promise((resolve) => execFile("orb", ["--version"], { cwd, env, windowsHide: true }, resolve))
-else await launch("orb", ["--version"], { cwd, env, timeout: 20000 })
+else await launch("orb", ["--version"], { cwd, env, timeout: ${START} })
 `,
     )
     const start = async (mode: "bare" | "launch", folders: { workspace: string; bin: string }) => {
@@ -234,7 +237,7 @@ else await launch("orb", ["--version"], { cwd, env, timeout: 20000 })
     expect(await after.ranInWorkspace()).toEqual([])
     expect(await after.ranOnPath()).toEqual(["--version"])
   },
-  60_000,
+  VSCODE_STALL_LIMIT,
 )
 
 test("reports a program it cannot find, and starts nothing", async () => {

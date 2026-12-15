@@ -5,6 +5,9 @@ import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
+import { LocationServiceMap } from "../location-service-map.js"
+import { ManagedPolicy } from "../managed-policy.js"
+import { PermissionMode } from "../permission/mode.js"
 import { ProjectTrust } from "../project-trust.js"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { SessionEvent } from "./event.js"
@@ -20,10 +23,24 @@ export interface Interface {
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
-  /** Starts execution while idle or joins the active execution. */
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionRunner.RunError>
-  /** Registers newly recorded work. Repeated wakeups may coalesce. */
+  /**
+   * Starts execution while idle or joins the active execution. `recover` is startup recovery's: the drain it starts
+   * enters where the stopped drain stood (`SessionRunner` `recover`) instead of forcing a step.
+   */
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly recover?: boolean },
+  ) => Effect.Effect<void, SessionRunner.RunError>
+  /** Registers newly recorded work. Repeated wakeups may coalesce. A held Session keeps the wake for its recovery. */
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /**
+   * Holds idle Sessions for startup recovery (`SessionRestart.revertRuns`): no wake or plain `resume` starts a busy
+   * period for one until `resume` with `recover` takes it, so a prompt admitted before recovery reaches a Session never
+   * runs ahead of the turn a stopped process left; `release` frees one that recovery does not resume.
+   */
+  readonly hold: (sessionIDs: ReadonlyArray<SessionSchema.ID>) => Effect.Effect<void>
+  /** Frees a held Session and rings the wake it kept. */
+  readonly release: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
@@ -48,9 +65,18 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/Sessi
 
 type InterruptReason = "user" | "shutdown" | "inactivity"
 
+/**
+ * How a busy period ended. `reason` is the one its interrupt gave (`interrupt`); a drain that ended itself as an
+ * interruption carries its own (`SessionRunner.stop`), such as the person's decline of a call. An interruption with
+ * neither is the process stopping, which keeps the execution claim.
+ */
 export function terminal(exit: Exit.Exit<void, SessionRunner.RunError>, reason?: InterruptReason) {
   if (Exit.isSuccess(exit)) return { type: "succeeded" as const }
-  if (Cause.hasInterrupts(exit.cause)) return { type: "interrupted" as const, reason: reason ?? "shutdown" }
+  if (Cause.hasInterrupts(exit.cause))
+    return {
+      type: "interrupted" as const,
+      reason: reason ?? Context.getOrUndefined(Cause.annotations(exit.cause), SessionRunner.Stopped) ?? "shutdown",
+    }
   return { type: "failed" as const, error: toSessionError(Cause.squash(exit.cause)) }
 }
 
@@ -80,6 +106,30 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const jobs = yield* Job.Service
     const db = (yield* Database.Service).db
+    // What the undo of a run's mode reads, as starting a session reads it.
+    const undo = {
+      bus,
+      db,
+      policy: yield* ManagedPolicy.Service,
+      host: yield* PermissionMode.Probe,
+      locations: yield* LocationServiceMap.Service,
+    }
+    const boot = (yield* PermissionMode.Boot).id
+    // The top-level session that a session runs under, by its parents. A parent that is missing, or a chain that loops,
+    // ends the walk where it is, as the mode's own walk reads such a chain as default.
+    const root = (
+      sessionID: SessionSchema.ID,
+      seen: ReadonlySet<SessionSchema.ID> = new Set(),
+    ): Effect.Effect<SessionSchema.ID> =>
+      store
+        .get(sessionID)
+        .pipe(
+          Effect.flatMap((session) =>
+            session?.parentID === undefined || seen.has(session.parentID)
+              ? Effect.succeed(sessionID)
+              : root(session.parentID, new Set([...seen, sessionID])),
+          ),
+        )
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -107,16 +157,17 @@ export const layer = Layer.effect(
       force: boolean,
       continuation?: SessionRunner.Continuation,
       promotable: SessionInbox.Promotable = "input",
+      recover = false,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* Effect.gen(function* () {
-        // A drain in a folder that is not trusted ends as an interruption the coordinator did not ask for, which it
-        // settles as a shutdown: the execution claim stays, so the Session resumes once the folder is trusted. The
-        // check runs in the Location the runner uses, so a wake-up waits for nothing more than it did.
-        if (!(yield* permitted(session))) return yield* Effect.interrupt
+        // A drain in a folder that is not trusted ends as a shutdown: the execution claim stays, so the Session resumes
+        // once the folder is trusted. The check runs in the Location the runner uses, so a wake-up waits for nothing
+        // more than it did.
+        if (!(yield* permitted(session))) return yield* SessionRunner.stop("shutdown")
         const runner = yield* SessionRunner.Service
-        return yield* runner.drain({ sessionID, force, continuation, promotable })
+        return yield* runner.drain({ sessionID, force, continuation, promotable, recover })
       }).pipe(
         instances.provide(session),
         Effect.tapCause((cause) =>
@@ -133,18 +184,34 @@ export const layer = Layer.effect(
       })
     })
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
+      // A run's selection that another server process armed ended with that process, so it is undone before this busy
+      // period claims the session and runs any of its work. A subagent session runs in its root's mode, so the arming
+      // undone is the root's.
       started: (sessionID) =>
         reportLifecycle(
           sessionID,
-          bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID)),
+          root(sessionID).pipe(Effect.flatMap((id) => PermissionMode.revert(undo, id, (owner) => owner !== boot))),
+        ).pipe(
+          Effect.andThen(
+            reportLifecycle(
+              sessionID,
+              bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID)),
+            ),
+          ),
         ),
-      drain: (sessionID, force, promotable) => drain(sessionID, force, undefined, promotable),
+      drain: (sessionID, force, promotable, recover) => drain(sessionID, force, undefined, promotable, recover),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
+            // A run's selection of the mode lasts for the busy period that releases the claim, and is undone before its
+            // end is published, so a client that waits for idle and then selects again arms the next busy period. A
+            // shutdown keeps the claim and the selection, which the next start undoes before it resumes the work (a server
+            // that does not recover undoes it as it stops).
+            if (outcome.type !== "interrupted" || outcome.reason !== "shutdown")
+              yield* PermissionMode.revert(undo, sessionID)
             if (outcome.type === "succeeded") {
               yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, releaseOnCommit(sessionID))
               return
@@ -194,6 +261,8 @@ export const layer = Layer.effect(
         }),
       resume: coordinator.run,
       wake: coordinator.wake,
+      hold: coordinator.hold,
+      release: coordinator.release,
       awaitIdle: coordinator.awaitIdle,
     })
   }),
@@ -202,7 +271,17 @@ export const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node],
+  deps: [
+    SessionStore.node,
+    Instance.node,
+    Bus.node,
+    Database.node,
+    Job.node,
+    ManagedPolicy.node,
+    PermissionMode.probeNode,
+    PermissionMode.bootNode,
+    LocationServiceMap.node,
+  ],
 })
 
 /** Low-level compatibility layer for callers that only need durable Session recording. */
@@ -213,6 +292,8 @@ export const noopLayer = Layer.succeed(
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
     wake: () => Effect.void,
+    hold: () => Effect.void,
+    release: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
   }),

@@ -1,116 +1,37 @@
-import { describe, expect } from "bun:test"
-import { Cause, Context, Effect, Exit, Fiber, Layer } from "effect"
+import { describe, expect, test } from "bun:test"
+import path from "path"
+import { Cause, Effect, Exit, Fiber, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
-import type { HttpClientError } from "effect/unstable/http"
-import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
-import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Permission } from "@orbit/core/permission"
-import { KV } from "@orbit/core/kv"
+import { Agent } from "@orbit/core/agent"
 import { Form } from "@orbit/core/form"
-import { WebSearch } from "@orbit/core/websearch"
+import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
+import { SessionMessage } from "@orbit/core/session/message"
+import { WebSearch } from "@orbit/core/websearch"
 import { toSessionError } from "@orbit/core/session/to-session-error"
 import { Tool } from "@orbit/core/tool"
 import { WebSearchTool } from "@orbit/core/tool/plugin/websearch"
-import { makeLocationNode } from "@orbit/util/effect/app-node"
-import { Image } from "@orbit/core/image"
 import { ToolOutput } from "@orbit/core/tool-output"
 import { testEffect } from "./lib/effect"
-import { imagePassthrough } from "./lib/image"
-import { permissionLayer } from "./lib/permission"
-import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
-import { webSearchHost } from "./plugin/host"
+import { toolIdentity, executeTool, toolDefinitions, toolTraits, waitForTool } from "./lib/tool"
+import { agentsKnown, DONT_ASK, inSession, project } from "./lib/permission-mode-transform"
 import { TestWebSearch } from "./lib/websearch"
-
-const webSearchToolNode = makeLocationNode({
-  name: "test/websearch-tool-plugin",
-  layer: Layer.effectDiscard(
-    Effect.gen(function* () {
-      const websearch = yield* WebSearch.Service
-      yield* registerToolPlugin(WebSearchTool.Plugin, { websearch: webSearchHost(websearch) })
-    }),
-  ),
-  deps: [Tool.node, Permission.node, WebSearch.node, Form.node],
-})
-
-const sessionID = Session.ID.make("ses_websearch_test")
-const providers = [
-  { id: WebSearch.ID.make("exa"), name: "Exa" },
-  { id: WebSearch.ID.make("parallel"), name: "Parallel" },
-]
-
-class Fixture {
-  assertions: Permission.AssertInput[] = []
-  events: string[] = []
-  providerInputs: unknown[] = []
-  formRequests: Form.CreateInput[] = []
-  formResponse: Form.TerminalState = { status: "cancelled" }
-  formResponses: Form.TerminalState[] = []
-  formWait: Effect.Effect<void, Form.InvalidFormError> = Effect.void
-  error: HttpClientError.HttpClientError | undefined
-  results: readonly WebSearch.Result[] = [
-    { url: "https://example.com", title: "Search results", content: "search results", time: {} },
-  ]
-}
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+import { runProgram } from "./fixture/run-program"
+import {
+  call,
+  expectNotEnabled,
+  expectNothingHappened,
+  pending,
+  sessionID,
+  setup,
+  setupBare,
+  setupReal,
+  start,
+} from "./tool-websearch-fixture"
 
 const it = testEffect(TestWebSearch.layer)
-// `realForm` keeps the real Form service, so a test answers, cancels or times out a form the way a client does.
-const makeSetup = (realForm: boolean) => Effect.gen(function* () {
-  const fixture = new Fixture()
-  const websearch = yield* TestWebSearch.Service
-  const kv = yield* KV.Service
-  yield* websearch.transform((editor) =>
-    providers.forEach((provider) =>
-      editor.add({
-        ...provider,
-        execute: (input) =>
-          Effect.gen(function* () {
-            fixture.events.push("query")
-            fixture.providerInputs.push(input)
-            if (fixture.error) return yield* fixture.error
-            return fixture.results
-          }),
-      }),
-    ),
-  )
-  const context = yield* Layer.build(
-    AppNodeBuilder.build(LayerNode.group([Tool.node, webSearchToolNode, Form.node]), [
-      Permission.node.replace(
-        permissionLayer({
-          assert: (input) =>
-            Effect.sync(() => {
-              fixture.events.push("permission")
-              fixture.assertions.push(input)
-            }),
-        }),
-      ),
-      WebSearch.node.replace(Layer.succeed(WebSearch.Service, websearch)),
-      ...(realForm
-        ? []
-        : [
-            Form.node.replace(
-              Layer.mock(Form.Service, {
-                ask: (input) =>
-                  Effect.gen(function* () {
-                    fixture.formRequests.push(input)
-                    yield* fixture.formWait
-                    return fixture.formResponses.shift() ?? fixture.formResponse
-                  }),
-              }),
-            ),
-          ]),
-      Image.node.replace(imagePassthrough),
-    ]),
-  )
-  return Object.assign(fixture, {
-    websearch,
-    kv,
-    registry: Context.get(context, Tool.Service),
-    forms: Context.get(context, Form.Service),
-  })
-})
-const setup = makeSetup(false)
-const setupReal = makeSetup(true)
+const real = testEffect(Layer.empty)
 
 describe("WebSearchTool registration", () => {
   it.effect("asserts permission before delegating to WebSearch", () =>
@@ -530,7 +451,7 @@ describe("WebSearchTool registration", () => {
           ...toolIdentity,
           call: { type: "tool-call", id: "call-disable", name: "WebSearch", input: { query: "effect" } },
         }),
-      ).toMatchObject({ status: "error" })
+      ).toMatchObject({ status: "error", error: { type: "websearch.not-enabled" } })
       expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe(false)
       expect(yield* fixture.websearch.default().pipe(Effect.flip)).toBeInstanceOf(WebSearch.DisabledError)
       expect(fixture.websearch.queries).toHaveLength(1)
@@ -642,51 +563,6 @@ describe("WebSearchTool registration", () => {
 })
 
 describe("WebSearchTool consent stays a user decision", () => {
-  const call = (id: string, query = "effect") =>
-    ({ sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "WebSearch", input: { query } } }) as const
-
-  // Waits until a consent form is pending, the way a client sees it.
-  const pending = (fixture: Effect.Success<typeof setupReal>, exclude: readonly string[] = []) =>
-    Effect.gen(function* () {
-      for (let i = 0; i < 200; i++) {
-        const form = (yield* fixture.forms.list({ sessionID })).find((item) => !exclude.includes(item.id))
-        if (form) return form
-        yield* Effect.yieldNow
-      }
-      return yield* Effect.die("no pending form")
-    })
-  const start = (fixture: Effect.Success<typeof setupReal>, id: string, progress: unknown[] = []) =>
-    Effect.gen(function* () {
-      const tools = yield* fixture.registry.snapshot()
-      const fiber = yield* tools
-        .execute({ ...call(id), progress: (metadata) => Effect.sync(() => progress.push(metadata)) })
-        .pipe(Effect.flip, Effect.forkChild)
-      return { fiber, form: yield* pending(fixture) }
-    })
-  const expectNothingHappened = (fixture: Effect.Success<typeof setupReal>, progress: unknown[] = []) =>
-    Effect.gen(function* () {
-      expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBeUndefined()
-      expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
-      expect(progress).toEqual([])
-    })
-  const expectNotEnabled = (error: Tool.Error) => {
-    // The raw failure must already be the coded one: mapError may not wrap it as a generic execution failure.
-    expect({ message: error.message, code: error.code, error: error.error }).toEqual({
-      message: WebSearchTool.NOT_ENABLED,
-      code: Tool.ErrorCode.WebSearchNotEnabled,
-      error: undefined,
-    })
-    expect(toSessionError(error)).toEqual({ type: "websearch.not-enabled", message: WebSearchTool.NOT_ENABLED })
-    expect(WebSearchTool.NOT_ENABLED).toContain("websearch")
-    expect(WebSearchTool.NOT_ENABLED).toContain("do not change any Orbit config or settings file yourself")
-    expect(WebSearchTool.NOT_ENABLED).toContain("some other way")
-  }
-
-  // A broken timeout would leave the call holding the provider lock, so the join is bounded in real time: the test
-  // fails by itself instead of cascading into every test after it.
-  const joinBounded = (fiber: Fiber.Fiber<Tool.Error, unknown>) =>
-    Fiber.join(fiber).pipe(Effect.timeout("200 millis"), TestClock.withLive, Effect.orDie)
-
   it.effect("fails not-enabled when the first form is cancelled, with or without a message", () =>
     Effect.gen(function* () {
       for (const options of [undefined, { message: "no thanks" }]) {
@@ -710,35 +586,6 @@ describe("WebSearchTool consent stays a user decision", () => {
       expectNotEnabled(yield* Fiber.join(started.fiber))
       yield* expectNothingHappened(fixture, progress)
     }),
-  )
-
-  it.effect("fails not-enabled after a minute, cancels the form and stores nothing for a late reply", () =>
-    Effect.gen(function* () {
-      const fixture = yield* setupReal
-      const started = yield* start(fixture, "call-timeout")
-      yield* TestClock.adjust("1 minute")
-      expectNotEnabled(yield* joinBounded(started.fiber))
-      expect(yield* fixture.forms.state(started.form.id)).toMatchObject({ status: "cancelled" })
-      expect(yield* fixture.forms.list({ sessionID })).toEqual([])
-      const late = yield* fixture.forms.reply({ id: started.form.id, answer: { choice: "allow" } }).pipe(Effect.flip)
-      expect(late).toBeInstanceOf(Form.AlreadySettledError)
-      yield* expectNothingHappened(fixture)
-    }),
-    1_000,
-  )
-
-  it.effect("fails not-enabled when the minute runs out during the provider form", () =>
-    Effect.gen(function* () {
-      const fixture = yield* setupReal
-      const started = yield* start(fixture, "call-timeout-2")
-      yield* fixture.forms.reply({ id: started.form.id, answer: { choice: "choose" } })
-      const second = yield* pending(fixture, [started.form.id])
-      yield* TestClock.adjust("1 minute")
-      expectNotEnabled(yield* joinBounded(started.fiber))
-      expect(yield* fixture.forms.state(second.id)).toMatchObject({ status: "cancelled" })
-      yield* expectNothingHappened(fixture)
-    }),
-    1_000,
   )
 
   it.effect("fails not-enabled when the form service closes while the form is pending", () =>
@@ -818,6 +665,52 @@ describe("WebSearchTool consent stays a user decision", () => {
     }),
   )
 
+  // clients-ux-52 T11 (FU-M3-109, D5): an interactive client shows the consent form until the person answers it, as the
+  // reference waits; only unattended doors (`orb run`, stream-json, flow and eval) refuse it, and they cancel it at once.
+  // The client here answers after 70 s of fake time. Mutation: the one-minute timeout on the consent wait, which cancels
+  // the form first, so the answer is refused as already settled and nothing is searched.
+  it.effect(
+    "an interactive consent form waits",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupReal
+        const tools = yield* fixture.registry.snapshot()
+        const fiber = yield* tools.execute(call("call-wait")).pipe(Effect.forkChild)
+        const form = yield* pending(fixture)
+        yield* TestClock.adjust("70 seconds")
+        expect(yield* fixture.forms.state(form.id)).toMatchObject({ status: "pending" })
+        const replied = yield* fixture.forms.reply({ id: form.id, answer: { choice: "allow" } }).pipe(Effect.exit)
+        expect(Exit.isSuccess(replied)).toBe(true)
+        yield* Fiber.join(fiber).pipe(Effect.timeout("200 millis"), TestClock.withLive, Effect.orDie)
+        expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
+        expect(fixture.events.filter((event) => event === "query")).toHaveLength(1)
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Now that a shown form has no time limit, a form one session leaves open must not hold another session's search: each
+  // session waits only on its own form, which its own client (or a flow run, which cancels it at once) settles. The row
+  // (tool-websearch-sessions.child.ts) runs in a child process that is killed at a deadline, so neither session's wait
+  // can hang this run, even one that blocks its process. Mutation: one consent wait for the whole process (a single
+  // module semaphore, as before, or `RcMap.get(selections, "all")`), and B's call waits on A's form and never opens one,
+  // so the child's `pending` for B finds none and the child fails.
+  test(
+    "a session's pending consent form does not hold another session's search",
+    async () => {
+      const child = await runProgram([process.execPath, "test", "./test/tool-websearch-sessions.child.ts"], {
+        cwd: path.join(import.meta.dir, ".."),
+        deadline: CORE_STALL_LIMIT - 10_000,
+      })
+      const log = child.stdout.toString() + child.stderr.toString()
+      expect({ code: child.exitCode, passed: /\b1 pass\b/.test(log), log: child.success ? "" : log }).toEqual({
+        code: 0,
+        passed: true,
+        log: "",
+      })
+    },
+    CORE_STALL_LIMIT,
+  )
+
   it.effect("still stores false when the user disables", () =>
     Effect.gen(function* () {
       const fixture = yield* setupReal
@@ -827,5 +720,180 @@ describe("WebSearchTool consent stays a user decision", () => {
       expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe(false)
       expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
     }),
+  )
+})
+
+// sweep-m6-b-web-tools T1 (FU-M3-107, class 13). Every refusal before a search is sent reaches each client as
+// `websearch.not-enabled`, with a fixed text that never repeats the model's query (marker `marker-q-7f3`), and the raw
+// failure is already coded, so no layer has to unwrap it. A don't-ask root refuses before any form with the refusal of
+// `Permission.consult` as it is. A search that was sent and failed keeps `tool.execution` and its HTTP text. Each row is
+// a WebSearch call through the tool registry with the real Form service; Permission allows the query as the default
+// rules do, and the don't-ask row runs the real Permission and mode services over a real repository. Mutations: drop the
+// `DisabledError` mapping (the Disable rows fail); rewrap a `BlockedError` (the don't-ask row fails).
+describe("WebSearchTool refusals", () => {
+  const marker = "marker-q-7f3"
+  type Fixture = Effect.Success<typeof setupReal>
+  const refusal = (fixture: Fixture, id: string) =>
+    fixture.registry.snapshot().pipe(
+      Effect.flatMap((tools) => tools.execute(call(id, marker))),
+      Effect.flip,
+      Effect.map((error) => ({ error, session: toSessionError(error) })),
+    )
+  const expectFixed = (failure: Effect.Success<ReturnType<typeof refusal>>) => {
+    expect({ code: failure.error.code, type: failure.session.type }).toEqual({
+      code: Tool.ErrorCode.WebSearchNotEnabled,
+      type: "websearch.not-enabled",
+    })
+    expect(failure.error.message).not.toContain(marker)
+    expect(failure.session.message).not.toContain(marker)
+  }
+
+  it.effect(
+    "fails every refusal as websearch.not-enabled with fixed text that never repeats the query: the consent form answered Disable",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupReal
+        const fiber = yield* refusal(fixture, "call-disable").pipe(Effect.forkChild)
+        yield* fixture.forms.reply({ id: (yield* pending(fixture)).id, answer: { choice: "disable" } })
+        const failure = yield* Fiber.join(fiber)
+        expectFixed(failure)
+        expect(failure.session.message).toBe(WebSearchTool.DISABLED)
+        expect(WebSearchTool.DISABLED).toContain("websearch")
+        expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe(false)
+        expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
+      }),
+  )
+
+  it.effect(
+    "fails every refusal as websearch.not-enabled with fixed text that never repeats the query: a call after Disable was stored",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupReal
+        yield* fixture.websearch.select(false)
+        const failure = yield* refusal(fixture, "call-disabled")
+        expectFixed(failure)
+        expect(failure.session.message).toBe(WebSearchTool.DISABLED)
+        expect(yield* fixture.forms.list({ sessionID })).toEqual([])
+        expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
+      }),
+  )
+
+  it.effect(
+    "fails every refusal as websearch.not-enabled with fixed text that never repeats the query: no search provider loaded",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupBare
+        const failure = yield* refusal(fixture, "call-bare")
+        expectFixed(failure)
+        expect(failure.session.message).toBe(WebSearchTool.UNAVAILABLE)
+        expect(yield* fixture.forms.list({ sessionID })).toEqual([])
+      }),
+  )
+
+  // The provider was offered when the forms were built and is gone by the time the search runs.
+  it.effect(
+    "fails every refusal as websearch.not-enabled with fixed text that never repeats the query: the chosen provider is gone before the search",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupReal
+        const scope = yield* Scope.make()
+        yield* fixture.websearch
+          .transform((editor) =>
+            editor.add({ id: WebSearch.ID.make("gone"), name: "Gone", execute: () => Effect.succeed([]) }),
+          )
+          .pipe(Effect.provideService(Scope.Scope, scope))
+        const fiber = yield* refusal(fixture, "call-gone").pipe(Effect.forkChild)
+        const first = yield* pending(fixture)
+        yield* fixture.forms.reply({ id: first.id, answer: { choice: "choose" } })
+        const second = yield* pending(fixture, [first.id])
+        yield* Scope.close(scope, Exit.void)
+        yield* fixture.forms.reply({ id: second.id, answer: { provider: "gone" } })
+        const failure = yield* Fiber.join(fiber)
+        expectFixed(failure)
+        expect(failure.session.message).toBe(WebSearchTool.UNAVAILABLE)
+        expect(failure.session.message).not.toContain("gone")
+        expect(fixture.events.filter((event) => event === "query")).toHaveLength(0)
+      }),
+  )
+
+  it.effect(
+    "fails every refusal as websearch.not-enabled with fixed text that never repeats the query: control, the consent form cancelled",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupReal
+        const fiber = yield* refusal(fixture, "call-cancel").pipe(Effect.forkChild)
+        yield* fixture.forms.cancel((yield* pending(fixture)).id)
+        const failure = yield* Fiber.join(fiber)
+        expectNotEnabled(failure.error)
+        expectFixed(failure)
+      }),
+  )
+
+  it.effect(
+    "fails every refusal as websearch.not-enabled with fixed text that never repeats the query: control, HTTP 429 from the provider",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setupReal
+        yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+        fixture.error = TestWebSearch.httpError(429)
+        const failure = yield* refusal(fixture, "call-429")
+        expect(failure.error.code).toBeUndefined()
+        expect(failure.session).toEqual({ type: "tool.execution", message: "Web search rate limited (HTTP 429)" })
+        expect(fixture.events.filter((event) => event === "query")).toHaveLength(1)
+      }),
+  )
+
+  // A root session in don't-ask, before any provider is chosen: `Permission.consult` refuses before the consent form,
+  // and that refusal reaches the client as it is, with its own type and text.
+  real.live(
+    "fails every refusal as websearch.not-enabled with fixed text that never repeats the query: a don't-ask root keeps its own refusal",
+    () =>
+      Effect.gen(function* () {
+        const setup = yield* project()
+        yield* Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const root = (yield* sessions.create({ location: setup.location, permissionMode: "dont-ask" })).id
+          yield* agentsKnown(root, ["build"])
+          const queried: string[] = []
+          const failure = yield* inSession(
+            root,
+            Effect.gen(function* () {
+              // A provider that is offered but not chosen, so the first search would ask the person which may receive it.
+              const websearch = yield* WebSearch.Service
+              yield* websearch.transform((editor) =>
+                editor.add({
+                  id: WebSearch.ID.make("probe"),
+                  name: "Probe",
+                  execute: (input) => Effect.sync(() => void queried.push(input.query)).pipe(Effect.as([])),
+                }),
+              )
+              const registry = yield* Tool.Service
+              yield* waitForTool(registry, "WebSearch").pipe(Effect.orDie)
+              const tools = yield* registry.snapshot(undefined, root)
+              const error = yield* tools
+                .execute({
+                  sessionID: root,
+                  agent: Agent.ID.make("build"),
+                  messageID: SessionMessage.ID.make("msg_websearch_refusal"),
+                  call: { type: "tool-call", id: "call-dont-ask", name: "WebSearch", input: { query: marker } },
+                })
+                .pipe(Effect.flip)
+              const forms = yield* Form.Service
+              return { error, forms: yield* forms.list({ sessionID: root }) }
+            }),
+          )
+          expect(failure.forms).toEqual([])
+          expect(queried).toEqual([])
+          expect(failure.error.error).toBeInstanceOf(Permission.BlockedError)
+          expect(failure.error.message).toBe(Permission.dontAskMessage("WebSearch"))
+          expect(failure.error.message).toMatch(DONT_ASK)
+          expect(failure.error.message).not.toContain(marker)
+          expect(toSessionError(failure.error)).toEqual({
+            type: "permission.rejected",
+            message: Permission.dontAskMessage("WebSearch"),
+          })
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    CORE_STALL_LIMIT,
   )
 })

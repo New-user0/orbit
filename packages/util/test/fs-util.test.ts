@@ -1,6 +1,12 @@
 import path from "path"
+import { realpathSync } from "fs"
+import { mkdtemp, mkdir, rm, symlink } from "fs/promises"
+import { tmpdir } from "os"
 import { describe, expect, test } from "bun:test"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Effect, Layer } from "effect"
 import { FSUtil } from "../src/fs-util.js"
+import { xdgBase } from "../src/path.js"
 
 const windows = process.platform === "win32"
 
@@ -70,5 +76,74 @@ describe("FSUtil.resolveFrom with an injected platform", () => {
     expect(FSUtil.windowsPath("/c/x", "linux")).toBe("/c/x")
     expect(FSUtil.windowsTrim("C:\\work\\x. ", "win32")).toBe("C:\\work\\x")
     expect(FSUtil.windowsTrim("/work/x. ", "linux")).toBe("/work/x. ")
+  })
+})
+
+// A Location's folder and an explicit config file are taken only when absolute in this sense, because a server or a
+// host would read any other spelling from a folder of its own (class 3, FU-M4-376).
+describe("FSUtil.fullyAbsolute", () => {
+  const rows: [NodeJS.Platform, string, boolean][] = [
+    ["linux", "/work/repo", true],
+    ["linux", "repo", false],
+    ["linux", "./repo", false],
+    ["linux", "../repo", false],
+    ["linux", "~/repo", false],
+    ["linux", "", false],
+    ["darwin", "/", true],
+    ["win32", String.raw`C:\work\repo`, true],
+    ["win32", "c:/work/repo", true],
+    ["win32", String.raw`\\server\share\repo`, true],
+    ["win32", "//server/share", true],
+    ["win32", "repo", false],
+    ["win32", String.raw`..\repo`, false],
+    ["win32", String.raw`~\repo`, false],
+    ["win32", String.raw`\repo`, false],
+    ["win32", "/repo", false],
+    ["win32", "/c/repo", false],
+    ["win32", "C:repo", false],
+    ["win32", "C:", false],
+    ["win32", String.raw`\\?\C:\repo`, false],
+    ["win32", String.raw`\\.\C:\repo`, false],
+    ["win32", "//?/C:/repo", false],
+    ["win32", String.raw`\\server`, false],
+    ["win32", "\\\\server\\", false],
+    ["win32", "", false],
+  ]
+  for (const [platform, input, expected] of rows)
+    test(`${platform} ${JSON.stringify(input)} is ${expected ? "" : "not "}absolute`, () => {
+      expect(FSUtil.fullyAbsolute(input, platform)).toBe(expected)
+      // Class 3: an XDG base folder is used only when it is fully absolute, and is otherwise ignored.
+      expect(xdgBase(input, platform)).toBe(expected ? input : undefined)
+    })
+  test("an unset XDG base folder names none", () => expect(xdgBase(undefined)).toBeUndefined())
+})
+
+// `real` answers the real path the system gives, undefined for a path that is not there, and an error for a name the
+// disk refuses (side fix round 2 of foundations-14 part 1, which places recorded session folders by it). Mutations:
+// answering undefined for every failure fails the refused-name expectation; the part-by-part `realpath` keeps a link in
+// the answer on no platform but keeps the spelled case on Windows, which fails the case expectation there.
+describe("FSUtil.real", () => {
+  test("gives the real path, undefined for a path that is not there, and an error for a name the disk refuses", async () => {
+    const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), "fs-real-")))
+    try {
+      const folder = path.join(root, "Folder")
+      await mkdir(folder)
+      await symlink(folder, path.join(root, "link"), "junction")
+      const answer = async (file: string) => {
+        const result = await Effect.runPromise(
+          FSUtil.Service.use((fs) => fs.real(file)).pipe(
+            Effect.provide(FSUtil.layer.pipe(Layer.provide(NodeFileSystem.layer))),
+            Effect.result,
+          ),
+        )
+        return result._tag === "Success" ? result.success : "error"
+      }
+      expect(await answer(path.join(root, "link"))).toBe(folder)
+      expect(await answer(path.join(root, "missing", "deeper"))).toBeUndefined()
+      expect(await answer(path.join(root, "a".repeat(40_000)))).toBe("error")
+      if (process.platform === "win32") expect(await answer(folder.toUpperCase())).toBe(folder)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })

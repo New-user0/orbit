@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { ORBIT_VERSION } from "../src/version"
 import type { FormFields } from "@orbit/client"
 import { runOrb } from "./fixture/orb"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const consoleForm = [
   { type: "string", key: "server", hidden: true, format: "uri", default: "https://orbit.invalid/console" },
@@ -38,7 +39,7 @@ describe("auth command", () => {
     expect(login.stdout).toContain("--answer")
     expect(logout.exitCode).toBe(0)
     expect(logout.stdout).toContain("orb auth logout [flags] [<target>] [<credential>]")
-  }, 70_000)
+  }, CLI_STALL_LIMIT)
 
   test("lists stored and environment connections", async () => {
     const requests: string[] = []

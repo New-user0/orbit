@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "./fixture/environment"
 import { scriptedModel } from "./fixture/scripted-model"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // A command the auto-background timeout moved is still the run's business: the headless runner waits for it and for the
 // step its completion notice starts, instead of stopping the server under it (task shell-safety-7, M3 verification).
@@ -62,7 +63,7 @@ test.each([
         cwd: path.join(import.meta.dir, ".."),
         env: isolatedEnv(root, {
           USERPROFILE: root,
-          PWD: workspace,
+          ORBIT_DEV_DIRECTORY: workspace,
           ORBIT_CONFIG: undefined,
           ORBIT_CONFIG_CONTENT: undefined,
         }),
@@ -79,5 +80,5 @@ test.each([
       model.stop()
     }
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )

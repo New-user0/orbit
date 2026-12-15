@@ -5,11 +5,12 @@ import path from "node:path"
 import { autoload } from "../../cli/script/autoload"
 import { makePdf } from "./lib/pdf"
 import { removeTree } from "./fixture/remove-tree"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The PDF library loads with a dynamic import, which a compiled binary must bundle: a name the bundle leaves open is
 // looked up in the folder the binary starts in, and that folder can be a repository that is not trusted yet. These tests
 // compile fixture/pdf-pages.ts, start the binary in a folder that holds a marker-writing `pdf-lib`, and cut pages through it.
-setDefaultTimeout(120_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-pdf-compiled-"))
 const repository = path.join(root, "repository")

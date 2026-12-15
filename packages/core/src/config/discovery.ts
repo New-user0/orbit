@@ -48,14 +48,20 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   const global = yield* Global.Service
   const location = yield* Location.Service
   const globalDirectory = AbsolutePath.make(global.config)
-  const globalRoot = yield* fs.resolve(globalDirectory)
-  const homeDirectory = yield* fs.resolve(global.home)
+  // The global folder and home are compared by their native real paths, so the walk recognises them when it spells them
+  // through a link, in another case or by an 8.3 short name on Windows (class 4): the runtime's own link resolution
+  // keeps a short name as typed, and only the native real path expands it. A folder that does not resolve (a link to a
+  // share, which resolving would connect to) keeps its lexical spelling, read from no disk: nothing in a project can
+  // resolve to it.
+  const linkedRoot = yield* LinkShare.resolve(fs, globalDirectory)
+  const globalRoot = linkedRoot === undefined ? path.resolve(globalDirectory) : FSUtil.normalizePath(linkedRoot)
+  const homeDirectory = FSUtil.normalizePath(yield* fs.resolve(global.home))
   const start = yield* fs.resolve(location.directory)
   // As the reference reads a project's settings only from the project it starts in, the walk ends at the project's root
   // (D7): a folder above it supplies nothing, even one whose grant covers the project. Both ends are real paths, so a
   // start folder reached through a link walks where it really is, and the case Windows ignores does not count (class 4).
   const directories =
-    start === globalRoot || options?.project === false
+    same(FSUtil.normalizePath(start), globalRoot) || options?.project === false
       ? []
       : projectWalk(start, yield* fs.resolve(location.project.directory))
 
@@ -84,19 +90,29 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   )
 
   const globalEnabled = options?.global !== false
-  const globalFiles = yield* Effect.forEach([...names, ...localNames], (name) =>
-    fs.resolve(path.join(globalDirectory, name)),
-  )
-  const reentersGlobal = ({ resolved }: { readonly resolved: string }) =>
-    globalEnabled
-      ? resolved === globalRoot || globalFiles.includes(resolved)
-      : resolved === globalRoot || resolved.startsWith(globalRoot + path.sep)
+  const globalFiles = (yield* Effect.forEach([...names, ...localNames], (name) =>
+    LinkShare.resolve(fs, path.join(globalDirectory, name)),
+  ))
+    .filter((file) => file !== undefined)
+    .map(FSUtil.normalizePath)
+  // Enabled, only the folder and its own files are the user's: a project kept inside the global folder is still a
+  // project. Disabled, nothing at or below the folder is read. A candidate's path is one LinkShare.resolve found no share
+  // on, so asking for its native real path connects nowhere new.
+  const reentersGlobal = (candidate: { readonly resolved: string }) => {
+    const resolved = FSUtil.normalizePath(candidate.resolved)
+    return globalEnabled
+      ? same(resolved, globalRoot) || globalFiles.some((file) => same(resolved, file))
+      : FSUtil.contains(globalRoot, resolved)
+  }
   // Global sources must not re-enter through the project walk. The home directory is the user's own config, not a
   // project's, so the walk leaves its Orbit files to the home source below. realpath keeps the spelling it is given
   // while Windows ignores case, and a lowercase cwd then names home differently from Global.home: path.relative
   // compares case-insensitively there, where === would send home's files through the walk as project config.
   const visible = discovered
-    .filter((candidate) => path.relative(candidate.parent, homeDirectory) !== "" && !reentersGlobal(candidate))
+    .filter(
+      (candidate) =>
+        path.relative(FSUtil.normalizePath(candidate.parent), homeDirectory) !== "" && !reentersGlobal(candidate),
+    )
     .map(({ item }) => item)
 
   // Home-level files are probed directly so they apply wherever the project sits, and under --bare.
@@ -126,7 +142,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   return {
     global: globalEnabled ? globalDirectory : undefined,
     home: homeVisible ? yield* level(homeVisible) : undefined,
-    explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
+    explicit: yield* explicit(fs, options?.file),
     ...(yield* level(visible)),
     compat,
     compatSettings: CompatSettings.files(yield* Effect.filter(compat, (root) => fs.isDir(root.path))).map(
@@ -134,6 +150,38 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     ),
     compatMcp: mcp.find((candidate) => !reentersGlobal(candidate))?.item,
   } satisfies Sources
+})
+
+// Whether two real paths name one file: path.relative folds case where the platform does (Windows), and === would not.
+function same(a: string, b: string) {
+  return path.relative(a, b) === ""
+}
+
+/**
+ * The explicit config file (`--settings <file>` or ORBIT_CONFIG), or undefined when it is not read. Each refusal is one
+ * log line, and the rest of the config loads without it (class 7).
+ * - A share or device spelling cannot be matched to the local file it may name without connecting, so it is refused
+ *   before any disk access, as permissions-23 refuses such spellings (class 4). It is judged as typed first: on POSIX
+ *   `//host/x` starts with `/` like an absolute path.
+ * - A relative name would be read from this process's working folder, which for a server or a host is not the folder
+ *   the person meant, so it is not used (class 3). The CLI makes a person's value absolute against the folder they
+ *   started `orb` in before any server reads it, so one typed in a folder on a share reaches the next check as a share.
+ * - An absolute name then has the links on its way only read (`blocked`): a local link to a share, or a chain of links
+ *   not followed to its end, is refused too. Only then is its native real path asked for, the one the identity in
+ *   config.ts takes, which names the share behind a mapped network drive (the runtime's own link resolution keeps the
+ *   drive letter): that is the person's own drive, so asking connects only where they chose, and the file is refused as
+ *   the --settings door refuses it. Leaving it unset also keeps the watch off it.
+ */
+const explicit = Effect.fnUntraced(function* (fs: FSUtil.Interface, file: string | undefined) {
+  if (!file) return undefined
+  const share = Effect.logWarning("explicit config file not read", { file, reason: "a network or device path" })
+  if (LinkShare.isShare(file)) return yield* share.pipe(Effect.as(undefined))
+  if (!FSUtil.fullyAbsolute(file))
+    return yield* Effect.logWarning("ignoring ORBIT_CONFIG: not an absolute path", { file }).pipe(Effect.as(undefined))
+  const resolved = path.resolve(file)
+  if ((yield* LinkShare.blocked(fs, resolved)) || LinkShare.isShare(FSUtil.normalizePath(resolved)))
+    return yield* share.pipe(Effect.as(undefined))
+  return AbsolutePath.make(resolved)
 })
 
 /**

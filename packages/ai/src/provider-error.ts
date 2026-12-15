@@ -55,7 +55,8 @@ const patterns = [
 
 const payloadPatterns = [/request entity too large/i, /payload too large/i, /request too large/i]
 
-const exclusions = [/^(throttling error|service unavailable):/i, /rate limit/i, /too many requests/i]
+// Bedrock throttles with "Too many tokens, please wait before trying again.", which the overflow wording also matches.
+const exclusions = [/^(throttling error|service unavailable):/i, /rate limit/i, /too many requests/i, /please wait/i]
 
 export const isContextOverflow = (message: string) =>
   !exclusions.some((pattern) => pattern.test(message)) &&
@@ -356,16 +357,22 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   // (e.g. overflow phrases nested in a JSON error body) still classify.
   const text = [input.message, body].filter((value) => value.length > 0).join("\n")
   const clientScoped = input.status === undefined || (input.status >= 400 && input.status < 500)
+  // A 429 or a throttle code is a rate limit whatever its text says ("Too many tokens", "Request too large ... tokens per
+  // min"): it is retried after a wait, never compacted or refused as too large.
+  const throttled =
+    input.status === 429 ||
+    codes.some((code) => code.includes("rate_limit") || code === "too_many_requests" || code === "throttlingexception")
 
   if (
     clientScoped &&
+    !throttled &&
     (codes.includes("context_length_exceeded") ||
       codes.includes("model_context_window_exceeded") ||
       codes.includes("request_too_large") ||
       isContextOverflow(text))
   )
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
-  if (input.status === 413 || isPayloadTooLarge(text))
+  if (input.status === 413 || (!throttled && isPayloadTooLarge(text)))
     return new InvalidRequestError({ ...details, classification: "payload-too-large" })
   if (codes.some((code) => CONTENT_POLICY_CODES.has(code)) || (clientScoped && CONTENT_POLICY_TEXT.test(input.message)))
     return new ContentPolicyError(details)
@@ -385,13 +392,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   // An outright overload signal wins over the throttle below, because some gateways report overload as a 429.
   if (overloadSignal(input.status, codes))
     return new ProviderInternalError({ ...details, retryAfterMs: input.retryAfterMs, classification: "overloaded" })
-  if (
-    input.status === 429 ||
-    codes.some(
-      (code) => code.includes("rate_limit") || code === "too_many_requests" || code === "throttlingexception",
-    ) ||
-    RATE_LIMIT_TEXT.test(text)
-  )
+  if (throttled || RATE_LIMIT_TEXT.test(text))
     return new RateLimitError({
       ...details,
       retryAfterMs: input.retryAfterMs,

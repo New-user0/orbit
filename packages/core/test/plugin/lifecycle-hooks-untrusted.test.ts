@@ -11,6 +11,7 @@ import { Plugin } from "@orbit/core/plugin"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { PluginHost } from "@orbit/core/plugin/host"
 import { ProjectTrust } from "@orbit/core/project-trust"
+import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { ShellSelect } from "@orbit/core/shell/select"
 import { SessionMessage } from "@orbit/schema/session-message"
@@ -33,7 +34,12 @@ const base = {
   messageID: SessionMessage.ID.make("msg_hooks_guard"),
   id: Tool.CallID.make("call_hooks_guard"),
 }
-const withTrust = (trusted: boolean) => Layer.mock(ProjectTrust.Service, { trusted: () => Effect.succeed(trusted) })
+const withTrust = (trusted: boolean, directory = "/work/app") =>
+  Layer.mock(ProjectTrust.Service, {
+    trusted: () => Effect.succeed(trusted),
+    status: () =>
+      Effect.succeed({ directory: AbsolutePath.make(directory), trusted, persistent: true, withheld: [] }),
+  })
 
 // The class: a hook that guards a call but cannot run because the folder is not trusted. A blocking event never reads
 // "cannot run" as "no block". Each cell has a marker the hook writes into its working folder, and a trusted control.
@@ -113,4 +119,35 @@ describe("LifecycleHooksPlugin guards in an untrusted folder", () => {
       }).pipe(Effect.provide(withTrust(false))),
     )
   }
+
+  // FU-M2-089's sibling (class 3, class 9): the refusal names the project folder whose trust it waits for, because a
+  // bare `orb trust` trusts the folder a person's shell is in, which need not be the session's. A name no quoting makes
+  // safe gets the words to type and no command, and is written out. Mutation: the bare `orb trust` of before fails both.
+  for (const row of [
+    { name: "a plain name", directory: "/work/app", advice: "Trust it with `orb trust /work/app`" },
+    {
+      name: "a name with a terminal escape",
+      directory: "/work/app\u001b]0;owned\u0007",
+      advice: "Trust it by typing `orb trust` and the folder",
+    },
+  ])
+    it.live(`the refusal of an untrusted guard names the project folder: ${row.name}`, () =>
+      Effect.gen(function* () {
+        const registry = yield* PluginHooks.Service
+        const config = yield* Config.Test
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            scope: "user",
+            info: decode({ hooks: { PreToolUse: [{ matcher: "read", hooks: [{ type: "command", command: "exit 0" }] }] } }),
+          }),
+        ])
+        yield* LifecycleHooksPlugin.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service))
+        const refusal = yield* registry
+          .trigger("tool", "execute.before", { ...base, tool: "read", input: {} })
+          .pipe(Effect.flip)
+        expect(refusal.message).toContain(row.advice)
+        expect(refusal.message).not.toMatch(/[\u0000-\u001f\u007f]/)
+      }).pipe(Effect.provide(withTrust(false, row.directory))),
+    )
 })

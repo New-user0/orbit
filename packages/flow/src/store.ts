@@ -58,7 +58,24 @@ const PASSING = new Set(["rate-limit", "transient", "timeout"])
 // the store neither lists it nor returns it.
 const RUN_ID_GLOB = `run_${"[0-9]".repeat(14)}_${"[0-9a-f]".repeat(6)}`
 
+/**
+ * A run store, workflow or suite refused without being opened because `path` leads to a network share, where checking
+ * that it exists already connects to a host (class 6). Typed, so that a command can report it as one line, or as a JSON
+ * error, instead of a stack (class 13).
+ */
+class ShareError extends Error {
+  readonly path: string
+
+  constructor(file: string, message: string) {
+    super(message)
+    this.name = "ShareError"
+    this.path = file
+  }
+}
+
 export class Store {
+  static readonly ShareError = ShareError
+
   private readonly db: Database
 
   constructor(file: string) {
@@ -82,7 +99,10 @@ export class Store {
     const file = path.join(directory, ".orbit", "runs.db")
     const share = ["", "-wal", "-shm", "-journal"].find((suffix) => LinkShare.ofSync(`${file}${suffix}`) !== undefined)
     if (share !== undefined)
-      throw new Error(`The run store ${JSON.stringify(`${file}${share}`)} leads to a network share, so it is not opened`)
+      throw new ShareError(
+        `${file}${share}`,
+        `The run store ${file}${share} leads to a network share, so it is not opened`,
+      )
     return new Store(file)
   }
 

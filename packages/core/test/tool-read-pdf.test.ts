@@ -14,6 +14,7 @@ import { testEffect } from "./lib/effect"
 import fs from "node:fs/promises"
 import os from "node:os"
 import { encryptedPdf, heavyPagePdf, makePdf, pageTreePdf, pageWidth, rawPdf, strayInvalidObjectPdf, widths } from "./lib/pdf"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const fixtureFile = (name: string) => path.join(import.meta.dir, "fixture", name)
 
@@ -325,7 +326,7 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
     await Bun.write(file, bytes)
     const child = Bun.spawn([process.execPath, probe, file, ...range.map(String)], { stdout: "pipe", stderr: "pipe" })
     // The deadline is the point: a parser that walks 2^depth nodes never answers.
-    const timer = setTimeout(() => child.kill(), 20_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
     clearTimeout(timer)
     await fs.rm(file, { force: true })
@@ -338,7 +339,7 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
 
     expect(await run(shared)).toEqual({ code: 0, result: { refused: "corrupt" } })
     expect(await run(shared, 1, 2)).toEqual({ code: 0, result: { refused: "corrupt" } })
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 
   test("a page tree that lists itself as a child", async () => {
     const loop = rawPdf([
@@ -353,7 +354,7 @@ describe("a PDF is refused when a few bytes would make the parser stall", () => 
 
     expect(await run(nested)).toEqual({ code: 0, result: { total: 40 } })
     expect(await run(nested, 2, 4)).toEqual({ code: 0, result: { total: 40, cut: 3 } })
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 
   test("a page tree entry that is missing or not a dictionary", async () => {
     for (const kids of ["[9 0 R]", "[42]", "[]"]) {

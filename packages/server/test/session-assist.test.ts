@@ -2,14 +2,16 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect, setDefaultTimeout } from "bun:test"
 import { Effect } from "effect"
+import { Session } from "@orbit/schema/session"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 import { startServer } from "./fixture/server"
 import LABEL_SYSTEM from "./fixture/prompt-text/assist-label-system.txt"
 import SUGGESTION_PROMPT from "./fixture/prompt-text/assist-suggestion.txt"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 // clients-ux-37: the two routes a client calls for a tool label and a prompt suggestion. Nothing they do is durable: they
 // ask the model beside the session, never through it, and answer with the text or with why there is none.
@@ -26,6 +28,18 @@ type Reply = {
 type Recorded = {
   readonly kind: "step" | "suggestion" | "other"
   readonly body: { model?: string; messages: Array<{ role: string; content?: unknown }>; tools?: unknown }
+}
+
+// An export's JSON under new IDs. Each session gets an ID made as Orbit makes one, since an import refuses any other
+// shape, and each message and part keeps its own with `suffix` added.
+const renamed = (exported: unknown, suffix: string) => {
+  const sessions = new Map<string, string>()
+  return JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, (_, id: string) => {
+    if (!id.startsWith("ses_")) return `"${id}${suffix}"`
+    const made = sessions.get(id) ?? Session.ID.create()
+    sessions.set(id, made)
+    return `"${made}"`
+  })
 }
 
 // The text of a recorded message, whether the provider protocol sent it as a string or as parts.
@@ -287,7 +301,7 @@ it.live(
         }
       })
     }),
-  120_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live("an unknown session is a typed not-found on either route; a known one is answered (the control)", () =>
@@ -352,7 +366,7 @@ it.live(
         expect(JSON.stringify(asked[0].body.messages)).not.toContain("read the notes")
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 // The intent is the message's last text, which can follow its calls, so the header may not say that it came before them.
@@ -365,9 +379,7 @@ it.live(
       yield* Effect.promise(async () => {
         const batch = await withBatch(server, llm, notes, folders.repo)
         const exported = (await request(server, "GET", `/api/experimental/session/${batch.id}/export`)).body?.data
-        const copy = JSON.parse(
-          JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, '"$1after"'),
-        ) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
+        const copy = JSON.parse(renamed(exported, "after")) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
         const messageID = `${batch.messageID}after`
         copy.messages.find((message) => message.id === messageID)?.content?.push({ type: "text", text: "TRAILING-TEXT" })
         const imported = await request(server, "POST", "/api/experimental/session/import", {
@@ -382,7 +394,7 @@ it.live(
         expect(header).toBe("The assistant's own words in the message that made these calls: TRAILING-TEXT")
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 // The header quotes words, so a message without any starts at the batch; the message with words is the control.
@@ -402,9 +414,7 @@ it.live(
         ]
         const seen: Array<readonly [string, string]> = []
         for (const [name, text] of texts) {
-          const copy = JSON.parse(
-            JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, `"$1${name}"`),
-          ) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
+          const copy = JSON.parse(renamed(exported, name)) as { info: { id: string }; messages: Array<{ id: string; content?: Array<{ type: string; text?: string }> }> }
           const messageID = `${batch.messageID}${name}`
           const content = copy.messages.find((message) => message.id === messageID)?.content
           const at = content?.findIndex((part) => part.type === "text") ?? -1
@@ -427,7 +437,7 @@ it.live(
         ])
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -473,7 +483,7 @@ it.live(
         expect((await ask(batch.id, own)).body).toEqual({ data: { label: "Read the notes" } })
       })
     }),
-  90_000,
+  SERVER_STALL_LIMIT,
 )
 
 // A call still waiting for its approval has not finished, and a call the interruption ended is not labelled, as in the
@@ -525,7 +535,7 @@ it.live(
         expect(llm.requests.length).toBe(asked)
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 // ---- suggestions ----------------------------------------------------------------------------------------------------
@@ -572,7 +582,7 @@ it.live(
         expect(await assistants(server, id)).toHaveLength(2)
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 // Each row leaves a session in the state that suppresses a suggestion, checks that state through the API first, and
@@ -772,7 +782,7 @@ for (const row of suppressions)
           await request(server, "POST", `/api/session/${id}/interrupt`)
         })
       }),
-    90_000,
+    SERVER_STALL_LIMIT,
   )
 
 // The reference's filters, in its order, with a kept row beside each rule that has a boundary. They are English, as in
@@ -918,7 +928,7 @@ it.live(
         )
       })
     }),
-  120_000,
+  SERVER_STALL_LIMIT,
 )
 
 // The spend guard counts every kind of token of the last response that the prompt cache did not cover, and not the ones
@@ -946,9 +956,7 @@ it.live(
         const seen: Array<readonly [string, unknown]> = []
         for (const [index, [kind, tokens]] of spends.entries()) {
           // A copy under new IDs, with the same order, whose last response reports these tokens.
-          const copy = JSON.parse(
-            JSON.stringify(exported).replace(/"((?:ses|msg|prt)_[A-Za-z0-9]+)"/g, `"$1c${index}"`),
-          ) as { info: { id: string }; messages: Array<{ type: string; tokens?: unknown }> }
+          const copy = JSON.parse(renamed(exported, `c${index}`)) as { info: { id: string }; messages: Array<{ type: string; tokens?: unknown }> }
           const last = copy.messages.findLast((message) => message.type === "assistant")
           if (last) last.tokens = tokens
           const imported = await request(server, "POST", "/api/experimental/session/import", {
@@ -969,7 +977,7 @@ it.live(
         expect(llm.requests.filter((item) => item.kind === "suggestion")).toHaveLength(1)
       })
     }),
-  90_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -1001,7 +1009,7 @@ it.live(
         expect(output).toContain("MISSING-MARK")
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 // ---- cancellation ---------------------------------------------------------------------------------------------------
@@ -1033,7 +1041,7 @@ it.live(
         expect(Date.now() - started).toBeLessThan(8_000)
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -1061,7 +1069,7 @@ it.live(
         expect((await first).body?.data).toEqual({ suggestion: null, reason: "cancelled" })
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live(
@@ -1093,5 +1101,5 @@ it.live(
         expect((await pending).body?.data).toEqual({ suggestion: "run the tests" })
       })
     }),
-  60_000,
+  SERVER_STALL_LIMIT,
 )

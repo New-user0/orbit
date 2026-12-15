@@ -739,7 +739,7 @@ describe("Tool", () => {
       expect(available.definitions.map((tool) => tool.name)).toEqual(["Execute"])
       expect(available.codeModeCatalog?.tools).toEqual([])
 
-      const denied = yield* service.snapshot([{ action: "execute", resource: "*", effect: "deny" }])
+      const denied = yield* service.snapshot(Permission.hiddenBy([[{ action: "execute", resource: "*", effect: "deny" }]]))
       expect(denied.definitions).toEqual([])
       expect(denied.codeModeCatalog).toBeUndefined()
     }),
@@ -1727,6 +1727,60 @@ describe("Tool exposure", () => {
         expect(codeModeListings(snapshot.codeModeCatalog!).map((tool) => tool.path)).toEqual([...deferred])
         // Whatever registered, the `execute` that the request advertises is the Code Mode tool.
         expect(snapshot.definitions.at(-1)?.description).toContain("confined Code Mode runtime")
+      }).pipe(Effect.provide(Logger.layer([logger])))
+    })
+  }
+})
+
+// A tool that says when it is available (`Tool.Options.available`) is offered to a session only when its predicate
+// answers exactly `true` for that session, at every door: the direct tool list, the Code Mode catalog and a call. Every
+// other answer, and a tool list built for no session, hides it; a predicate that throws hides it with one log line, and
+// a value that is not a function refuses the tool at registration (class 7). Mutation: in `availableTo` (tool.ts), offer
+// the tool whatever the predicate answers (`return Result.succeed(true)` first): every row that expects it hidden fails.
+describe("a tool offered only to the sessions it is available to", () => {
+  const other = Session.ID.make("ses_registry_other")
+  const throwing = () => {
+    throw new Error("boom")
+  }
+  const rows: ReadonlyArray<
+    readonly [name: string, available: unknown, session: Session.ID | undefined, offered: boolean, logged?: string]
+  > = [
+    ["a tool that leaves it out, in a list built for the session", undefined, sessionID, true],
+    ["a tool that leaves it out, in a list built for no session", undefined, undefined, true],
+    ["an answer of true for the session", (id: string) => id === sessionID, sessionID, true],
+    ["an answer of false for another session", (id: string) => id === sessionID, other, false],
+    ["a list built for no session", () => true, undefined, false],
+    ["an answer of false", () => false, sessionID, false],
+    ["an answer that is not a boolean", () => "yes", sessionID, false],
+    ["a predicate that throws", throwing, sessionID, false, "Hiding a tool whose availability could not be read"],
+    ["a value that is not a function", "yes", sessionID, false, "Skipping invalid tool registration"],
+  ]
+
+  for (const [name, available, session, offered, logged] of rows) {
+    it.effect(`${name}: ${offered ? "offered" : "hidden"} at every door`, () => {
+      const output: Array<[string, unknown]> = []
+      const logger = Logger.map(Logger.formatStructured, (entry) => {
+        output.push(entry.message as [string, unknown])
+      })
+      return Effect.gen(function* () {
+        const service = yield* Tool.Service
+        const options = (codemode: boolean) => ({ codemode, ...(available === undefined ? {} : { available }) })
+        yield* service.transform((editor) => {
+          editor.add({ ...make(), name: "linked", options: options(false) } as unknown as Info)
+          editor.add({ ...make(), name: "deferred", options: options(true) } as unknown as Info)
+        })
+        const snapshot = yield* service.snapshot(undefined, session)
+        const ran = yield* snapshot.execute({ ...call("linked"), sessionID: session ?? sessionID }).pipe(
+          Effect.as("ran"),
+          Effect.catchTag("Tool.Error", (error) => Effect.succeed(toSessionError(error).type)),
+        )
+        expect({
+          direct: snapshot.definitions.some((definition) => definition.name === "linked"),
+          listed: codeModeListings(snapshot.codeModeCatalog!).some((entry) => entry.path === "deferred"),
+          ran,
+        }).toEqual({ direct: offered, listed: offered, ran: offered ? "ran" : "tool.unknown" })
+        // One line for each of the two tools.
+        expect(output.map((entry) => entry[0])).toEqual(logged === undefined ? [] : [logged, logged])
       }).pipe(Effect.provide(Logger.layer([logger])))
     })
   }

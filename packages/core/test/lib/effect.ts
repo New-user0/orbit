@@ -8,7 +8,8 @@ type Body<A, E, R> = Effect.Effect<A, E, R> | (() => Effect.Effect<A, E, R>)
 
 const body = <A, E, R>(value: Body<A, E, R>) => Effect.suspend(() => (typeof value === "function" ? value() : value))
 
-const loopback = new Set(["127.0.0.1", "localhost", "[::1]"])
+// The URL parser writes `[::ffff:127.0.0.1]` as `[::ffff:7f00:1]`, the IPv6 spelling of the same loopback address.
+const loopback = new Set(["127.0.0.1", "localhost", "[::1]", "[::ffff:7f00:1]"])
 
 // Core is env-free, so nothing tells the default node graph to stay offline;
 // a test that boots it would phone home through FetchHttpClient. Every

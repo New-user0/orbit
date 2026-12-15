@@ -70,7 +70,8 @@ const KEY = "core/tool-results"
 const GUIDE = "core/memory-guide"
 const HEADING = "# Clearing of old tool output"
 const ADVICE = "note it in your reply"
-// The built-in sources in the order the baseline lists them, the tool-results section last among them.
+// The built-in sources in the order the baseline lists them: the tool-results section after the scratchpad, and only the
+// session's working directories after it.
 const BUILT_INS = [
   "core/codemode",
   "core/mcp-guidance",
@@ -88,6 +89,7 @@ const BUILT_INS = [
   "core/vcs-snapshot",
   "core/scratchpad",
   KEY,
+  "core/working-directories",
 ]
 const ids = {
   main: SessionSchema.ID.make("ses_layout_main"),

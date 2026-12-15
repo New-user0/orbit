@@ -59,3 +59,24 @@ it.live("Promise plugins can remove sessions and their children", () =>
     expect((yield* sessions.list()).data.map((session) => session.id)).toEqual([unrelated.id])
   }),
 )
+
+// clients-ux-21 part 2, FU-M2-023 (class 9): a plugin chooses the title of a session it creates or renames, and every
+// client and the session list show it, so Session.create and Session.rename store it written out (StoredTitle.of), as
+// the `session.title` hook's title is. Control: a plain title is stored as it is. Mutation: publish the raw title in
+// Session.create or in Session.rename, and that door's first row stores the raw characters.
+for (const [door, title, stored] of [
+  ["create", "Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build", "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build"],
+  ["update", "Fix \x1b]0;owned\x07 \x1b[2K\x9b the ‮build", "Fix \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build"],
+  ["create", "Fix the build", "Fix the build"],
+  ["update", "Fix the build", "Fix the build"],
+] as const)
+  it.live(`a plugin's session ${door} stores ${title === stored ? "a plain title" : "its title"} written out`, () =>
+    Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      const sessions = yield* Session.Service
+      const context = yield* PluginHost.make(plugins)
+      const created = yield* context.session.create(door === "create" ? { title } : { title: "Before" })
+      if (door === "update") yield* context.session.update({ sessionID: created.id, title })
+      expect((yield* sessions.get(created.id)).title).toBe(stored)
+    }),
+  )

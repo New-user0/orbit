@@ -46,7 +46,14 @@ const server = (input: { home: string; database: string; decisions: string[] }) 
   const asked: Form.CreateInput[] = []
   const node = makeLocationNode({
     name: "test/plan-mode-tool-plugin",
-    layer: Layer.effectDiscard(registerToolPlugin(PlanModeTools.Plugin)),
+    layer: Layer.effectDiscard(
+      Effect.gen(function* () {
+        // The agents these sessions plan from: leaving Plan mode goes back only to an agent the Location has.
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) => [build, general, custom].forEach((id) => editor.update(id, () => {})))
+        yield* registerToolPlugin(PlanModeTools.Plugin)
+      }),
+    ),
     deps: [Tool.node, Session.node, Form.node, FSUtil.node, Global.node, Agent.node],
   })
   const layer = AppNodeBuilder.build(LayerNode.group([Tool.node, SessionStore.node, Session.node, Agent.node, node]), [
@@ -100,14 +107,21 @@ const disk = Effect.fn("disk")(function* () {
 })
 
 describe("plan mode tools", () => {
-  it.live("declares that both tools wait for the person and are not read-only", () =>
+  // ExitPlanMode puts the plan to the person; EnterPlanMode only switches the agent and asks nobody, so don't-ask, which
+  // refuses a call that needs a person, lets it run.
+  it.live("declares that only ExitPlanMode waits for the person, and neither is read-only", () =>
     Effect.gen(function* () {
       const paths = yield* disk()
       yield* Effect.gen(function* () {
         const registry = yield* Tool.Service
         yield* expectRegistryAsks(registry, ["EnterPlanMode", "ExitPlanMode"])
-        for (const name of ["EnterPlanMode", "ExitPlanMode"])
-          expect(yield* toolTraits(registry, name)).toMatchObject({ readOnly: false, requiresUserInteraction: true })
+        expect({
+          enter: yield* toolTraits(registry, "EnterPlanMode"),
+          exit: yield* toolTraits(registry, "ExitPlanMode"),
+        }).toMatchObject({
+          enter: { readOnly: false, requiresUserInteraction: false },
+          exit: { readOnly: false, requiresUserInteraction: true },
+        })
       }).pipe(Effect.provide(server({ ...paths, decisions: [] }).layer))
     }),
   )
@@ -133,7 +147,10 @@ describe("plan mode tools", () => {
 
         const approved = yield* callTool("ExitPlanMode", { plan: "# Plan\n1. a\n2. b" })
         expect(approved.output).toEqual({ approved: true })
-        expect(approved.metadata).toEqual({ approved: true, file: path.join(paths.home, ".orbit", "plan", `${sessionID}.md`) })
+        expect(approved.metadata).toEqual({
+          approved: true,
+          file: path.join(paths.home, ".orbit", "plan", `${sessionID}.md`),
+        })
         expect(yield* sessions.get(sessionID)).toMatchObject({ agent: general })
         expect(test.asked[1]?.fields[0]).toMatchObject({ description: "# Plan\n1. a\n2. b" })
         expect(
@@ -186,6 +203,26 @@ describe("plan mode tools", () => {
         yield* callTool("EnterPlanMode", {})
         yield* callTool("ExitPlanMode", { plan: "# Second" })
         expect(yield* sessions.get(sessionID)).toMatchObject({ agent: custom })
+      }).pipe(Effect.provide(test.layer))
+    }),
+  )
+
+  // The agent planned from can be removed while the session plans, so it is looked up again when the plan is approved.
+  // Mutation: keep the planned-from agent unchecked; the session then leaves Plan mode as the agent that is gone.
+  it.live("returns to the default agent when the agent the session planned from is gone", () =>
+    Effect.gen(function* () {
+      const paths = yield* disk()
+      const test = server({ ...paths, decisions: [APPROVE] })
+      yield* Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const agents = yield* Agent.Service
+        yield* sessions.create({ id: sessionID, location, agent: custom })
+        yield* callTool("EnterPlanMode", {})
+        yield* agents.transform((editor) => editor.remove(custom))
+
+        const approved = yield* callTool("ExitPlanMode", { plan: "# Plan" })
+        expect(approved.output).toEqual({ approved: true })
+        expect(yield* sessions.get(sessionID)).toMatchObject({ agent: build })
       }).pipe(Effect.provide(test.layer))
     }),
   )

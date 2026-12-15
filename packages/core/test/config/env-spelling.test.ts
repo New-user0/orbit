@@ -33,7 +33,7 @@ describe("the environment of a terminal", () => {
   const names = (env: Record<string, string>, pattern: RegExp) => Object.keys(env).filter((name) => pattern.test(name))
 
   test("on Windows holds one spelling of PATH, from the settings, and the lookup variable at 1", () => {
-    const env = Pty.environment(inherited, settings, {}, "win32")
+    const env = Pty.environment("cmd.exe", inherited, settings, {}, "win32")
 
     expect(names(env, /^path$/i)).toEqual(["path"])
     expect(env.path).toBe(spellingEnv.path)
@@ -44,7 +44,7 @@ describe("the environment of a terminal", () => {
   })
 
   test("on Windows lets the caller's spelling replace the settings' one, and Orbit's own variables win", () => {
-    const env = Pty.environment(inherited, settings, { PATH: "C:\\caller", term: "dumb", lang: "x" }, "win32")
+    const env = Pty.environment("cmd.exe", inherited, settings, { PATH: "C:\\caller", term: "dumb", lang: "x" }, "win32")
 
     expect(names(env, /^path$/i)).toEqual(["PATH"])
     expect(env.PATH).toBe("C:\\caller")
@@ -55,7 +55,7 @@ describe("the environment of a terminal", () => {
   })
 
   test("elsewhere keeps names exactly as given", () => {
-    const env = Pty.environment({ Path: "a" }, { path: "b" }, {}, "linux")
+    const env = Pty.environment("/bin/sh", { Path: "a" }, { path: "b" }, {}, "linux")
 
     expect(names(env, /^path$/i).toSorted()).toEqual(["Path", "path"])
     expect(env.LANG).toBeUndefined()

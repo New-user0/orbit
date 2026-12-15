@@ -7,6 +7,7 @@ import { startServer } from "../../server/test/fixture/server"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json, type FetchHandler } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Class 3, the terminal UI's cell: the trust dialog grants, and the folder's providers and plugins start again after a
 // grant. The server's grant answers once they have (server/test/trust-grant-models.test.ts), and the dialog closes on
@@ -92,4 +93,4 @@ test("when the trust dialog closes on its grant, the folder's plugin runs and it
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void))
   }
-}, 60_000)
+}, TUI_STALL_LIMIT)
