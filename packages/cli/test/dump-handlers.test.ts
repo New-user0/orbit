@@ -504,3 +504,39 @@ test.each([
   ).toEqual([...row.listed])
   expect(output).not.toContain(path.join(clone, ".orbit", "plugins", "away"))
 })
+
+// The user's own plugins, in the global config folder and in `.orbit` in the home directory, are the user's and not the
+// project's: the terminal UI loads them whatever the project's root, so the listing names them too, the config folder's
+// outside that root and the home directory's inside the project's walk. The root bounds only the project's own plugins.
+test("orb plugin list names the user's own plugins beside the project's, wherever the project's root is", async () => {
+  const layout = path.join(root, "own-plugins")
+  const config = path.join(layout, "config")
+  const project = path.join(layout, "project")
+  const home = path.join(project, "home")
+  const work = path.join(home, "work")
+  await fs.mkdir(path.join(project, ".git"), { recursive: true })
+  await fs.mkdir(work, { recursive: true })
+  await Bun.write(path.join(config, "plugins", "configured", "tui.ts"), "export default {}\n")
+  await Bun.write(path.join(home, ".orbit", "plugins", "mine", "tui.ts"), "export default {}\n")
+  await Bun.write(path.join(project, ".orbit", "plugins", "kept", "tui.ts"), "export default {}\n")
+  decided.set(work, project)
+  const cwd = process.cwd()
+  process.chdir(work)
+  const output = await written(
+    pluginList({ builtin: false }).pipe(
+      Effect.provide(plugins),
+      Effect.provide(Global.layerWith({ ...folders, config, home })),
+    ) as Effect.Effect<unknown, unknown, never>,
+  ).finally(() => process.chdir(cwd))
+  const plugin = {
+    configured: path.join(config, "plugins", "configured"),
+    mine: path.join(home, ".orbit", "plugins", "mine"),
+    kept: path.join(project, ".orbit", "plugins", "kept"),
+  }
+
+  expect(
+    Object.entries(plugin)
+      .filter((entry) => output.includes(entry[1]))
+      .map((entry) => entry[0]),
+  ).toEqual(["configured", "mine", "kept"])
+})
