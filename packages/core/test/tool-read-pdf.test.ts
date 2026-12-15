@@ -1550,6 +1550,37 @@ describe("Read parses a PDF in a child that exits after each read", () => {
     expect(second.node.lookup(PDFName.of("Missing"))).toBeUndefined()
   })
 
+  // Supporting, for the cut's copy, through Read: a page takes an attribute it does not hold from the nearest node above
+  // it that holds one, however far up, and an explicit null in a page's dictionary, or in a dictionary written in it,
+  // stays null. Mutations: look only at the node that lists the page (the root's MediaBox is lost); read a dictionary
+  // entry without keeping its null (the cut is refused as corrupt).
+  it.effect("a cut page inherits from any node above it, and keeps an explicit null", () =>
+    Effect.gen(function* () {
+      const { put, read } = yield* fixture
+      yield* put(
+        "inherits.pdf",
+        rawPdf([
+          "<< /Type /Catalog /Pages 2 0 R >>",
+          "<< /Type /Pages /Kids [3 0 R] /Count 2 /MediaBox [0 0 150 200] /Rotate 90 >>",
+          "<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 /Rotate 180 >>",
+          "<< /Type /Page /Parent 3 0 R /Kept null /Info << /Inner null >> >>",
+          "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 120 200] /Rotate 270 >>",
+        ]),
+      )
+      const content = yield* read("inherits.pdf", range(1, 2))
+      expect(content).toMatchObject({ mime: "application/pdf", pages: { first: 1, last: 2, total: 2 } })
+      const document = yield* Effect.promise(() => PDFDocument.load(decode(content), { updateMetadata: false }))
+      const [first, second] = document.getPages()
+      // The MediaBox comes from the root, past a node that holds none; the Rotate from the nearer node.
+      expect(first.getWidth()).toBe(150)
+      expect(first.getRotation().angle).toBe(180)
+      expect(second.getWidth()).toBe(120)
+      expect(second.getRotation().angle).toBe(270)
+      expect(first.node.get(PDFName.of("Kept"), true)).toBe(PDFNull)
+      expect(first.node.lookup(PDFName.of("Info"), PDFDict).get(PDFName.of("Inner"), true)).toBe(PDFNull)
+    }),
+  )
+
   // Coordinator decision (13 Dec, round 3): a cut holds the pages asked for and nothing of any other page. Every way a
   // copied page can name an object (a private dictionary, an annotation's page, a link, an action, a form XObject's
   // dictionary, an entry inherited from the root, a plain dictionary in between, an untyped node with kids) crossed
