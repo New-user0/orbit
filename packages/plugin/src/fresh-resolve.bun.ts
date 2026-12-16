@@ -44,14 +44,24 @@ export function resolve(specifier: string, importer: string) {
   const from = path.dirname(importer)
   const native = attempt(specifier, from)
   if (native !== undefined) return native
-  const name = packageName(specifier)
-  if (name === undefined) return undefined
-  const manifest = (directory: string) => path.join(directory, "node_modules", name, "package.json")
-  const directory = walk(from).find((item) => existsSync(manifest(item)))
-  if (directory === undefined) return undefined
+  const candidates = packageFolders(specifier, importer)
+  const index = candidates.findIndex((folder) => existsSync(path.join(folder, "package.json")))
+  if (index < 0) return undefined
   // Asked for the package's package.json by its absolute path, Bun adds the package to the listing it kept.
-  attempt(manifest(directory), directory)
+  attempt(path.join(candidates[index]!, "package.json"), from)
+  // Bun can also cache the absence of node_modules itself. Refresh the listings from the
+  // install down to the importer so deeper imports see the new directory.
+  for (const folder of candidates.slice(0, index + 1).reverse()) {
+    attempt(path.dirname(specifier.startsWith("@") ? path.dirname(folder) : folder), from)
+  }
   return attempt(specifier, from)
+}
+
+/** Both resolution and install watches follow these candidates, nearest first, even across package.json files. */
+export function packageFolders(specifier: string, importer: string) {
+  const name = packageName(specifier)
+  if (name === undefined || !rescues(importer)) return []
+  return walk(path.dirname(importer)).map((directory) => path.join(directory, "node_modules", name))
 }
 
 /** Whether the importer's real path is inside a registered plugin folder. */

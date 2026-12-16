@@ -174,13 +174,16 @@ describe("a package in a local plugin's node_modules finds what it imports once 
           const watcher = yield* Watcher.Test
           const first = yield* load(plugins, where.plugin)
           expect(first).toEqual({ id: expect.stringMatching(/^[\da-f-]{36}$/) })
-          for (const generation of [1, 2]) {
+          const edit = Effect.fn(function* (source: string) {
             const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
-            yield* write({ [entry]: `${from("a")}\nexport const generation = ${generation}` })
+            yield* write({ [entry]: `${from("a")}\n${source}` })
             yield* watcher.emit({ type: "update", path: entry })
             yield* Fiber.join(change)
-            expect(yield* load(plugins, where.plugin)).toEqual(first)
-          }
+            return yield* load(plugins, where.plugin)
+          })
+          for (const generation of [1, 2]) expect(yield* edit(`export const generation = ${generation}`)).toEqual(first)
+          expect(yield* edit('throw Error("typo")')).toMatch(/typo/)
+          expect(yield* edit("export const generation = 3")).toEqual(first)
           const nested = place === "nested"
           const folder = nested ? path.join(where.plugin, "node_modules", "a") : where.plugin
           const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))

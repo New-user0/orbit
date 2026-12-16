@@ -5296,10 +5296,14 @@ imports, installed with it, is found too, and the package's entry is the one Bun
 there from the start (`core/test/plugin-fresh-resolve.test.ts`). The folder is the plugin's own, so this also holds for a plugin
 given through a link or, on Windows, in another case, and for one whose entry is in a folder of its own.
 
-When a package catches a missing optional `require` or `import`, it keeps the same module instance across successful
-plugin reloads while the dependency stays missing. Orbit remembers missing names and checks them again on reload.
-Installing the dependency alongside the plugin's other packages or in a new `node_modules` inside the importing
-package triggers a reload. Once the name resolves, Orbit reevaluates the importing package and its dependants
+When a package catches a missing optional `require` or `import`, it keeps the same module instance across plugin
+reloads, including failed reloads, while the dependency stays missing. Orbit remembers missing names and checks
+them again on reload. It watches for installs in each `node_modules` from the importing file up to the plugin
+folder, even when a subfolder such as `dist` has its own `package.json`. See "a failed read keeps every package
+module that loaded" and "a missing name is watched in every node_modules the resolver searches" in
+`plugin/test/source.test.ts`.
+
+Once the name resolves, Orbit reevaluates the importing package and its dependants
 up to the plugin. They get new module instances, so a cached fallback gives way to the installed
 dependency. See the optional import and require cases and "an install in a new nested node_modules replaces a
 fallback cached through a chain of present packages" in `core/test/plugin-fresh-resolve.test.ts` and

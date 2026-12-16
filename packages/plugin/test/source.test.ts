@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { folders, register, resolve, unregister } from "../src/fresh-resolve.bun"
+import { folders, packageFolders, register, resolve, unregister } from "../src/fresh-resolve.bun"
 import { Host } from "../src/host"
 import { createPluginSources } from "../src/source"
 import { type PackageGraph, prepareSource } from "../src/source.bun"
@@ -332,7 +332,7 @@ describe("the scan of a plugin's graph", () => {
     expect(watched).toEqual([fileURLToPath(entry)])
   })
 
-  test("a failed load drops only the chain with a missing name", async () => {
+  test("a failed load keeps every package module", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
     const sources = createPluginSources(async () => {})
@@ -356,9 +356,202 @@ describe("the scan of a plugin's graph", () => {
     await expect(sources.read(entry)).rejects.toThrow("broken")
     await writeFile(fileURLToPath(entry), source)
     const next = await read()
-    expect(next.value).not.toBe(first.value)
-    expect(next.value.inner).not.toBe(first.value.inner)
+    expect(next.value).toBe(first.value)
+    expect(next.value.inner).toBe(first.value.inner)
     expect(next.other).toBe(first.other)
+  })
+
+  describe("a failed read keeps every package module that loaded", () => {
+    const optional =
+      'let c = null; try { c = require("supports-color") } catch {} export default { c, at: Math.random() }'
+    const kinds = [
+      { name: "plain", source: "export default { at: Math.random() }" },
+      { name: "optional require", source: optional },
+      {
+        name: "optional import",
+        source: 'const c = await import("missing-opt").catch(() => null); export default { c, at: Math.random() }',
+      },
+      { name: "dependant", source: 'import inner from "dbg"; export default { inner, at: Math.random() }' },
+    ]
+    const transitions = [
+      { name: "own throw", source: 'throw Error("typo")' },
+      { name: "own link", source: 'import "not-installed"' },
+      { name: "package static", source: 'import "broken-static"' },
+      { name: "package require", source: 'import "broken-require"' },
+    ]
+    for (const kind of kinds)
+      for (const transition of transitions)
+        test(`${kind.name} after ${transition.name}`, async () => {
+          await using where = await plugins("a")
+          const entry = where.entries[0]!
+          const sources = createPluginSources(async () => {})
+          using _sources = { [Symbol.dispose]: sources.dispose }
+          const source = 'export { default } from "lib"'
+          await layout(path.dirname(fileURLToPath(entry)), {
+            "package.json": '{"type":"module"}',
+            "index.ts": source,
+            "node_modules/lib/package.json": manifest,
+            "node_modules/lib/index.js": kind.source,
+            "node_modules/dbg/package.json": manifest,
+            "node_modules/dbg/index.js": optional,
+            "node_modules/broken-static/package.json": manifest,
+            "node_modules/broken-static/index.js": 'import "not-there"',
+            "node_modules/broken-require/package.json": manifest,
+            "node_modules/broken-require/index.js": 'require("not-there")',
+          })
+          const read = async () => ((await sources.read(entry)).module as { default: object }).default
+          const first = await read()
+          expect(first).toMatchObject({ at: expect.any(Number) })
+          await writeFile(fileURLToPath(entry), `${source}\n${transition.source}`)
+          await expect(sources.read(entry)).rejects.toThrow()
+          await writeFile(fileURLToPath(entry), source)
+          expect(await read()).toBe(first)
+        })
+  })
+
+  const optionalRequire = 'let id = "fallback"; try { id = require("opt").default } catch {} export default { id }'
+  const optionalImport = 'const id = await import("opt").then(m => m.default, () => "fallback"); export default { id }'
+
+  test("a failed read leaves a recorded miss to the recheck", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const entry = where.entries[0]!
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    const source = 'export { default } from "lib"'
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "index.ts": source,
+      "node_modules/lib/package.json": manifest,
+      "node_modules/lib/index.js": optionalRequire,
+    })
+    const read = async () => ((await sources.read(entry)).module as { default: object }).default
+    const first = await read()
+    expect(first).toEqual({ id: "fallback" })
+    await writeFile(fileURLToPath(entry), `${source}\nthrow Error("typo")`)
+    await expect(sources.read(entry)).rejects.toThrow("typo")
+    await writeFile(fileURLToPath(entry), source)
+    await layout(folder, {
+      "node_modules/opt/package.json": manifest,
+      "node_modules/opt/index.js": 'export default "installed"',
+    })
+    const next = await read()
+    expect(next).not.toBe(first)
+    expect(next).toEqual({ id: "installed" })
+  })
+
+  describe("a missing name is watched in every node_modules the resolver searches", () => {
+    const stub = '{"type":"module"}'
+    const dist = '{"main":"dist/index.js"}'
+    const layouts = [
+      {
+        name: "I1 package root",
+        pkg: "node_modules/a",
+        files: {
+          "node_modules/a/package.json": manifest,
+          "node_modules/a/index.js": optionalRequire,
+        },
+      },
+      {
+        name: "I2 dist manifest",
+        pkg: "node_modules/a",
+        mid: "node_modules/a/dist",
+        files: {
+          "node_modules/a/package.json": dist,
+          "node_modules/a/dist/package.json": stub,
+          "node_modules/a/dist/index.js": optionalImport,
+        },
+      },
+      {
+        name: "I3 lib without a manifest",
+        pkg: "node_modules/a",
+        mid: "node_modules/a/lib",
+        files: {
+          "node_modules/a/package.json": '{"type":"module","main":"lib/x.js"}',
+          "node_modules/a/lib/x.js": optionalRequire,
+        },
+      },
+      {
+        name: "I4 nested package",
+        pkg: "node_modules/a/node_modules/b",
+        mid: "node_modules/a",
+        files: {
+          "node_modules/a/package.json": manifest,
+          "node_modules/a/index.js": 'export { default } from "b"',
+          "node_modules/a/node_modules/b/package.json": dist,
+          "node_modules/a/node_modules/b/dist/package.json": stub,
+          "node_modules/a/node_modules/b/dist/index.js": optionalImport,
+        },
+      },
+      {
+        name: "I5 scoped package",
+        pkg: "node_modules/@s/a",
+        mid: "node_modules/@s/a/dist",
+        files: {
+          "index.ts": 'export { default } from "@s/a"',
+          "node_modules/@s/a/package.json": dist,
+          "node_modules/@s/a/dist/package.json": stub,
+          "node_modules/@s/a/dist/index.js": optionalRequire,
+        },
+      },
+      {
+        name: "I6 own file",
+        pkg: "src",
+        entry: "src/index.ts",
+        files: { "src/package.json": stub, "src/index.ts": optionalImport },
+      },
+    ] as const
+    for (const row of layouts) {
+      const places = { pkg: row.pkg, ...("mid" in row && { mid: row.mid }), root: "." }
+      for (const [place, directory] of Object.entries(places))
+        test(`${row.name} at L-${place}`, async () => {
+          await using where = await plugins("plugin")
+          const plugin = path.join(where.root, "plugin")
+          const entry = pathToFileURL(path.join(plugin, "entry" in row ? row.entry : "index.ts")).href
+          const watched: string[] = []
+          const sources = createPluginSources(async (file) => {
+            watched.push(file)
+          })
+          using _sources = { [Symbol.dispose]: sources.dispose }
+          await layout(plugin, {
+            "package.json": stub,
+            "index.ts": 'export { default } from "a"',
+            ...row.files,
+          })
+          const read = async () => (await sources.read(entry, plugin)).module
+          expect(await read()).toMatchObject({ default: { id: "fallback" } })
+          await layout(path.join(plugin, directory), {
+            "node_modules/opt/package.json": '{"type":"module","main":"main.js"}',
+            "node_modules/opt/main.js": 'export default "installed"',
+          })
+          expect(await read()).toMatchObject({ default: { id: "installed" } })
+          for (const file of watched) {
+            const relative = path.relative(plugin, file)
+            expect(relative.startsWith("..")).toBe(false)
+            expect(path.isAbsolute(relative)).toBe(false)
+          }
+        })
+    }
+  })
+
+  test("a deep importer finds a scoped install in a new ancestor node_modules", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "index.ts": 'export { default } from "lib"',
+      "node_modules/lib/package.json": '{"type":"module","main":"dist/sub/index.js"}',
+      "node_modules/lib/dist/sub/index.js": fallback("@scope/opt"),
+    })
+    const read = async () => (await sources.read(where.entries[0]!)).module
+    expect(await read()).toMatchObject({ default: "fallback" })
+    await layout(folder, {
+      "node_modules/lib/node_modules/@scope/opt/package.json": manifest,
+      "node_modules/lib/node_modules/@scope/opt/index.js": 'export default "installed"',
+    })
+    expect(await read()).toMatchObject({ default: "installed" })
   })
 
   test("a require miss stays missing when only the import condition resolves", async () => {
@@ -700,6 +893,17 @@ describe("the scan of a plugin's graph", () => {
 
 // `resolve` called on its own, as the loaders' scan calls it. Each row registers its own folder and gives it up.
 describe("the fresh resolver", () => {
+  test("a bad name or an unrescued importer has no package folders", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const real = register(folder)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    const file = path.join(folder, "index.ts")
+    expect(packageFolders("dep", file)).toEqual([path.join(folder, "node_modules", "dep")])
+    expect(packageFolders("dep/../../evil", file)).toEqual([])
+    expect(packageFolders("dep", path.join(folder, "gone.ts"))).toEqual([])
+  })
+
   test("answers as Bun does for a package Bun finds, wherever it is", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")

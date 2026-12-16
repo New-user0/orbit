@@ -2,7 +2,7 @@ import { createRequire } from "node:module"
 import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { rescues, resolve } from "./fresh-resolve.bun.js"
+import { packageFolders, rescues, resolve } from "./fresh-resolve.bun.js"
 import { Host } from "./host.js"
 import { localSource } from "./source.js"
 import { missingPackageTarget, packageName } from "./source.package.js"
@@ -82,6 +82,7 @@ export async function prepareSource(
           continue
         }
         if (!parent) {
+          for (const folder of packageFolders(item.path, file)) track(folder, true)
           const target = missingPackageTarget(item.path, file)
           if (target) track(target, true)
           continue
@@ -127,19 +128,14 @@ export async function prepareSource(
   visit(root)
   for (const [node, misses] of graph.misses) {
     for (const item of misses) {
-      for (const importer of [node.file, root]) {
-        const target = missingPackageTarget(item.path, importer)
-        if (target) track(target, true)
-      }
+      for (const folder of packageFolders(item.path, node.file)) track(folder, true)
+      const target = missingPackageTarget(item.path, root)
+      if (target) track(target, true)
     }
   }
   return {
     version: String(++generation),
-    load: () =>
-      Host.load(entrypoint).catch((error) => {
-        evict(new Set(graph.misses.keys()))
-        throw error
-      }),
+    load: () => Host.load(entrypoint),
   }
 }
 
