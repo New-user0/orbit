@@ -1940,6 +1940,10 @@ the queued-prompt line, the cards of a workflow, the call lines of `execute`, th
 a form. Line breaks, tabs, emoji and other Unicode are unchanged, and so is Markdown formatting. Text that the model
 meant to color with escape sequences shows the written-out form instead.
 
+A zero-width space (U+200B) in a message body is written out too, as `\u{200b}`. That covers model text, tool
+output and recaps in the terminal UI, `orb run` and CLI output, and the VS Code view, and a recap keeps the written-out
+form when it is stored.
+
 A carriage return is handled by where it is drawn. In program output (shell, `execute` and the output of other tools)
 a lone carriage return, which progress meters use to redraw a line, is drawn as a line break, as Mini already did, and
 the color sequences of shell output are removed rather than written out. In a command line, an approval prompt or any
