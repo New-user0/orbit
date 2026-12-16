@@ -133,6 +133,9 @@ export const AssertInput = Schema.Struct({
   // Set by ShellGuard on a deny-only check of fragments from any shell command. A fragment must name a place
   // covered by a Read or Edit deny, even if the command only mentions it. It stays off the public Request.
   named: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard beside a `named` check of real places: the fragment of the command each resource is the real place
+  // of, which a refusal names. It stays off the public Request.
+  spelled: Schema.Array(Schema.String).pipe(Schema.optional),
   // Set by ShellGuard on a deny-only check whose resources are shell words that are still wildcards once read (`s*`),
   // which the shell matches against the disk. A deny meets such a word where it could name a file the deny names: each
   // wildcard part is filled with a name that both the word and the deny's part name (`PermissionWitness`). It stays off
@@ -261,25 +264,34 @@ function trailingParts(word: string) {
   return parts.slice(parts.lastIndexOf("..") + 1).filter((part) => part !== "" && part !== ".")
 }
 
-// The coordinator's decision of 16 Dec after review round 20 treats both separators alike on every host.
-function fragmentTails(fragment: string) {
+// The coordinator's decisions of 16 Dec after review rounds 20 and 21: both separators alike on every host, and only the
+// tails of at most `limit` parts, the longest place a deny names. A rule part lines up only with one of a tail's last
+// parts, and its samples stand for the parts before them, so a longer tail meets no deny a shorter one does not, and the
+// work stays linear in the fragment.
+function fragmentTails(fragment: string, limit: number) {
   const word = fragment.replaceAll("\\", "/")
   const parts = trailingParts(word)
-  const tails = parts.map((_, index) => parts.slice(index))
+  const tails = Array.from({ length: Math.min(limit, parts.length) }, (_, index) => parts.slice(parts.length - index - 1))
   const dashes = /^-+/.exec(word)?.[0].length
   if (!dashes) return tails
   const delimiter = word.search(/[:=]/)
-  if (delimiter >= 0) tails.push(trailingParts(word.slice(delimiter + 1)))
-  // Glued options share every suffix after the first separator.
+  const value = delimiter >= 0 ? trailingParts(word.slice(delimiter + 1)) : []
+  if (value.length <= limit) tails.push(value)
+  // Glued options share every suffix after the first separator. A file name is at most `NAME_MAX` long, so a longer
+  // suffix of the option names no file.
   const first = parts[0]
-  if (!first || first !== word.split("/", 1)[0]) return tails
+  if (!first || first !== word.split("/", 1)[0] || parts.length > limit) return tails
   const rest = parts.slice(1)
+  const from = Math.max(dashes, first.length - NAME_MAX)
   return tails.concat(
-    Array.from({ length: first.length - dashes }, (_, index) => first.slice(dashes + index))
+    Array.from({ length: first.length - from }, (_, index) => first.slice(from + index))
       .filter((name) => name !== "." && name !== "..")
       .map((name) => [name, ...rest]),
   )
 }
+
+// The longest name of one file or folder on the file systems Orbit runs on (255 bytes, or UTF-16 units on NTFS).
+const NAME_MAX = 255
 
 // A shell command that changes how its program is found or loaded (a PATH, LD_*, DYLD_*, BASH_ENV, ENV or IFS assignment,
 // or an `env` option) is lifted by a saved approval only when that approval is its exact text, so a grant saved for the
@@ -489,13 +501,21 @@ const layer = Layer.effect(
     // The places a deny may name for a shell word that is still a wildcard where its folder is known (`AssertInput.glob`
     // without `trailing`): the word with each wildcard part filled with a name that both it and the part of the deny's
     // place it stands against name, the parts read from the start up to the deny's first `**` and from the end after it.
+    // A relative wildcard rule (`plain/**`) is read from the session folder, as the file tools name a place inside it, so
+    // a word inside that folder is read from there for it (the coordinator's note after the gate on 207173b9); every
+    // other deny, and a word outside it, from the root.
     const patterned = (input: Pick<AssertInput, "action" | "resources" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) => [
       ...new Set(
         input.resources.flatMap((word) => {
-          const parts = path.resolve(location.directory, word).replaceAll("\\", "/").split("/")
+          const place = path.resolve(location.directory, word)
+          const inside = path.relative(location.directory, place)
+          const rooted = place.replaceAll("\\", "/").split("/")
+          const relative = inside.startsWith("..") || path.isAbsolute(inside) ? undefined : inside.replaceAll("\\", "/").split("/")
           return [
             filled(word.split("/"), [], true).join("/"),
             ...denials(input, rules).map((denial) => {
+              const written = deniedPlace(denial.rule)
+              const parts = path.isAbsolute(FSUtil.windowsPath(written)) || written.startsWith("~") ? rooted : (relative ?? rooted)
               const deep = denial.place.indexOf("**")
               const against = parts.map((_, at) =>
                 deep === -1 || at < deep ? denial.place[at] : denial.place[denial.place.length - (parts.length - at)],
@@ -549,9 +569,10 @@ const layer = Layer.effect(
       )
       if (places.length === 0) return []
       const facts = factsOf(input)
-      return input.resources.flatMap((fragment) => {
+      const limit = Math.max(...places.map((denial) => denial.place.length))
+      return input.resources.flatMap((fragment, at) => {
         const direct = /^~(?:[\\/]|$)/.test(fragment) || path.isAbsolute(FSUtil.windowsPath(fragment))
-        const tails = fragmentTails(fragment)
+        const tails = fragmentTails(fragment, limit)
         return places.flatMap((denial) => {
           const folder = denial.place.findLastIndex((part) => part !== "**") + 1
           const candidates = new Set([
@@ -572,7 +593,9 @@ const layer = Layer.effect(
               anchors,
               facts,
             )
-            return verdict?.effect === "deny" ? [{ fragment, resource, rule: denial.rule }] : []
+            return verdict?.effect === "deny"
+              ? [{ fragment: input.spelled?.[at] ?? fragment, resource, rule: denial.rule }]
+              : []
           })
         })
       })

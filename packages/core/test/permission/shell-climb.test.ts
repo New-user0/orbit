@@ -1,7 +1,9 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
+import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
 import { stallLimit } from "../fixture/runner-stall"
+import { shortName } from "../fixture/short-name"
 import { testEffect } from "../lib/effect"
 import { native, replace, rooted, step, token, tokenFiles, type Call } from "../lib/path-rules"
 import { resultOf, rule, runner, slashed, type Runner } from "../lib/permission-runner"
@@ -264,11 +266,13 @@ const ORDER: ReadonlyArray<{ command: string; prefixes: ReadonlyArray<string> }>
 const notEvery = (item: { action: string; resource: string; effect: string }) =>
   !(item.action === "*" && item.resource === "*" && item.effect === "allow")
 
-const lifting = (shell: string) =>
+const lifting = (shell: string, links?: Record<string, string>) =>
   runner({
     user: { shell },
     allowBypass: true,
+    links,
     files: {
+      ...(links && tokenFiles(["repo/plain/secret-token.txt"])),
       ...tokenFiles(["repo/s.txt", "repo/other.txt", "repo/deep/s.txt", "repo/deep/other.txt", "repo/[s].txt"]),
       // With LF alone Windows more.com mistakes this particular token for UTF-16.
       "repo/plain/s.txt": `${token("repo/plain/s.txt")}\r\n`,
@@ -1008,6 +1012,151 @@ describe("permissions-3a-p2: the scan matches what a fragment ends in, and probe
         }
       }
       expect(seen).toEqual([])
+    }).pipe(Effect.scoped),
+  )
+})
+
+// permissions-3a-p2, the coordinator's decision of 16 Dec after review round 21 and its note after the gate on 207173b9
+// (class 4). Text cannot see another spelling of a place, so every fragment of a command that names something that exists
+// is also looked up on the disk, from the working folder and each folder the command can run in, and its real place
+// (links and junctions followed, 8.3 names long, Windows' trailing dots and spaces dropped) meets the denies; and a
+// wildcard word meets a relative legacy deny read from the session folder. Each row is refused in default and in bypass,
+// and its control runs in bypass under the same deny. `repo/lnk` leads to `repo/plain` and `repo/dlnk` to `repo/deep`
+// (junctions on Windows).
+//
+// Mutations, each failing the rows named: no real-place probes (8.3, trailing dots, links under a folder deny, the
+// absolute value glued to an option); links not followed and no long names (the link rows and the glued absolute row);
+// only the working folder looked up (`cd plain && perl -pe 1 ./SECRET~1.TXT`); a relative fragment looked up only whole
+// (`$PWD\plain\SECRET~1.TXT`); no value glued inside an option's letters (`xargs -aplain/SECRET~1.TXT`); no absolute
+// value at the end of an option's letters (the glued absolute row); the refusal naming the real place, not the fragment
+// (`tar -chf - lnk`); a wildcard word read from the root for a relative legacy deny, or glob probes meeting only native
+// rules (the relative legacy rows). Run on the head before this round (207173b9) on Windows, every row failed but the
+// links under a file deny and the globs under a native folder deny, which the text match already refused and stay as pins.
+describe("permissions-3a-p2: fragments that exist are also matched by real path (round 21)", () => {
+  const links = { "repo/lnk": "repo/plain", "repo/dlnk": "repo/deep" }
+  const check = (
+    s: Runner,
+    shell: string,
+    deny: ReturnType<typeof rule>,
+    commands: readonly string[],
+    control: string,
+    opens = "repo/plain/s.txt",
+    other = "repo/other.txt",
+  ) =>
+    Effect.gen(function* () {
+      const failures: unknown[] = []
+      for (const [index, command] of commands.entries()) {
+        const row: Row = { command, opens, expect: ["refused", "refused"] }
+        for (const mode of ["default", "bypass"] as const) {
+          const id = `${mode}-${index}`
+          const outcome = yield* under(s, shell, row, [deny], mode, id)
+          if (outcome !== "refused") failures.push([command, mode, outcome])
+          if (command.startsWith("tar ")) {
+            const reason = `the command names "lnk", which the Read deny rule "${deny.resource}" covers`
+            const text = resultOf((yield* s.requests).at(-1), id)
+            if (!text?.includes(JSON.stringify(reason).slice(1, -1))) failures.push([command, mode, text])
+          }
+        }
+      }
+      const row: Row = { command: control, opens: other, expect: ["ran", "ran"] }
+      expect(yield* under(s, shell, row, [deny], "bypass", "control")).toBe("ran")
+      expect(failures).toEqual([])
+    })
+
+  for (const shell of ["bash", ...(windows ? ["powershell"] : []), "pwsh"]) {
+    const host = shell !== "pwsh" || pwshHost
+    const live = host ? it.live : it.live.skip
+    const win = host && windows ? it.live : it.live.skip
+    const bash = shell === "bash"
+    const read = bash ? "perl -pe 1" : "Get-Content"
+    win(`${shell} 8.3 names`, () =>
+      Effect.gen(function* () {
+        const s = yield* lifting(shell, links)
+        const dir = path.join(s.root, "repo/plain")
+        const short = shortName(dir, "secret-token.txt")
+        if (!short) return console.log("This volume gave secret-token.txt no 8.3 name")
+        yield* check(
+          s, shell, rule("Read", slashed(path.join(dir, "secret-token.txt")), "deny"),
+          bash
+            ? [`perl -pe 1 plain/${short}`, `cd plain && perl -pe 1 ./${short}`, `xargs -aplain/${short} echo`]
+            : [`Get-Content @('plain/${short}';'other.txt')`, `[IO.File]::ReadAllText("$PWD\\plain\\${short}")`],
+          `${read} other.txt`, "repo/plain/secret-token.txt",
+        )
+      }),
+    )
+    if (!bash)
+      win(`${shell} trailing dots and spaces`, () =>
+        Effect.gen(function* () {
+          const s = yield* lifting(shell, links)
+          yield* check(s, shell, rule("Read", slashed(path.join(s.root, "repo/plain/s.txt")), "deny"), [
+            "Get-Content @('plain/s.txt.';'other.txt')",
+            "[IO.File]::ReadAllText('plain\\s.txt...')",
+            '[IO.File]::ReadAllText("$PWD\\plain\\s.txt.")',
+            "[IO.File]::ReadAllText('plain\\s.txt. ')",
+          ], "Get-Content other.txt")
+        }),
+      )
+    for (const kind of ["legacy folder", "native folder", "file"]) {
+      live(`${shell} links under a ${kind} deny`, () =>
+        Effect.gen(function* () {
+          const s = yield* lifting(shell, links)
+          const folder = path.join(s.root, "repo/plain")
+          const deny = kind === "native folder"
+            ? native("Read", rooted(folder) + "/**", "deny", { source: "config" })
+            : rule("Read", slashed(folder) + (kind === "file" ? "/s.txt" : "/**"), "deny")
+          yield* check(s, shell, deny, [
+            bash ? "perl -pe 1 lnk/s.txt" : windows ? "[IO.File]::ReadAllText('lnk\\s.txt')" : "Get-Content lnk/s.txt",
+            ...(kind !== "file" && bash ? ["tar -chf - lnk | tar -xOf -"] : []),
+            ...(kind !== "file" && !bash && windows ? ["Get-ChildItem 'plain.' | Get-Content"] : []),
+          ], `${read} dlnk/other.txt`, "repo/plain/s.txt", "repo/deep/other.txt")
+        }),
+      )
+    }
+    for (const kind of ["relative legacy folder", "native folder", "relative legacy file"]) {
+      live(`${shell} globs under a ${kind} deny`, () =>
+        Effect.gen(function* () {
+          const s = yield* lifting(shell)
+          const deny = kind === "native folder"
+            ? native("Read", rooted(path.join(s.root, "repo/plain")) + "/**", "deny", { source: "config" })
+            : rule("Read", kind.endsWith("file") ? "plain/s.txt" : "plain/**", "deny")
+          yield* check(s, shell, deny, kind.endsWith("file")
+            ? ["cat plain/*"]
+            : ["cat p*/s.txt", "cat */s.txt", "cat pl*/s.txt", "cat pl?in/s.txt", "cat ?lain/s.txt", "cat p*/*"],
+          "cat d*/other.txt", "repo/plain/s.txt", "repo/deep/other.txt")
+        }),
+      )
+    }
+  }
+
+  // An absolute value glued to an option's letters, through a link outside the repository that text cannot see; Git Bash
+  // spells the drive as `/c`.
+  it.live("bash an absolute value glued to an option, through a link outside the repository", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash", { ...links, elsewhere: "repo/plain" })
+      const root = slashed(s.root)
+      const spelled = windows ? `/${root[0]!.toLowerCase()}${root.slice(2)}` : root
+      yield* check(
+        s, "bash", rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny"),
+        [`xargs -a${spelled}/elsewhere/s.txt echo`], "perl -pe 1 dlnk/other.txt", "repo/plain/s.txt", "repo/deep/other.txt",
+      )
+    }),
+  )
+
+  const posix = windows ? it.live.skip : it.live
+  posix("bash link into the isolated home's .ssh folder", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash")
+      const home = process.env.ORBIT_TEST_ROOT
+      if (!home || process.env.HOME !== home) throw new Error("Expected the isolated home from script/test.ts")
+      const name = `id_rsa-${crypto.randomUUID()}`
+      const opens = `.ssh/${name}`
+      const file = Bun.file(path.join(home, opens))
+      yield* Effect.acquireRelease(
+        Effect.promise(() => Bun.write(file, token(opens) + "\n")),
+        () => Effect.promise(() => file.delete()),
+      )
+      yield* Effect.promise(() => fs.symlink(path.join(home, ".ssh"), path.join(s.root, "repo/lnk")))
+      yield* check(s, "bash", rule("Read", "~/.ssh/**", "deny"), [`perl -pe 1 lnk/${name}`], "perl -pe 1 other.txt", opens)
     }).pipe(Effect.scoped),
   )
 })

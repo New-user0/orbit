@@ -5203,7 +5203,7 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
   ("permissions-3a test 14", FU-M3-335). FU-M6-022 below describes the limits of placement and fragment matching.
-- **Shell commands that name denied files (class 4, rounds 19 and 20).** `rawFragments` in `ShellGuard` scans every Bash and
+- **Shell commands that name denied files (class 4, rounds 19 to 21).** `rawFragments` in `ShellGuard` scans every Bash and
   PowerShell input, placed or unplaced. It cuts the raw text, unescaped text and words as `ShellWords` reads them.
   Orbit refuses a command in every mode, including bypass, if a fragment names a file under a Read or Edit deny.
   This includes commands that only print the name. The refusal identifies the fragment and the deciding rule.
@@ -5230,6 +5230,29 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     probes only add denials. See "a glob without a file role" and "sed globs" in the same round 20 table.
     `ShellPaths` records each `sed` input file as a read and also as a write for in-place edits. See
     `sed -n p f g` and `sed -i s/a/b/ f` in `packages/core/test/shell-analysis/paths.test.ts`.
+  - Round 21: text cannot see another spelling of a place, so `ShellGuard` also looks up on the disk every fragment
+    that is not a wildcard and checks its real place. Links and junctions are followed through `ProjectTrust.leads`,
+    which names a share without reading it; then the system's real path and long names (`FSUtil` `real` and
+    `resolve`) take an 8.3 short name, and the trailing dots and spaces Windows drops, to the file itself. A fragment
+    is looked up from the working folder, from each folder a command of the input runs in and from every folder
+    unplaced input can reach. A relative one is also looked up by what it ends in after each separator
+    (`$PWD\plain\SECRET~1.TXT`), and an option by every value glued inside its letters and by the absolute path at
+    their end (`xargs -aplain/SECRET~1.TXT`, `xargs -a/c/x/elsewhere/s.txt`). A `\\?\` or `\\.\` prefix before a
+    drive path is looked up as that path. Each real place meets the denies as a `named` fragment, and the refusal
+    names the fragment as written (`lnk`). A fragment on a share, and a place a link leads to on one, is never looked
+    up (class 6). The lookups of one command have a budget of 1,024 checks (`CHECKS`), one for each part of each word
+    walked; past it the command is unplaced, so the order of 14 Oct applies and the text scan still runs. Measured on
+    Windows, a command at the budget (1,023 one-part words) took about 390 ms to place instead of 35 ms, and a
+    typical command about 5 ms more. See the round 21 table in `packages/core/test/permission/shell-climb.test.ts`
+    ("8.3 names", "trailing dots and spaces", "links under a … deny", "an absolute value glued to an option" and, on
+    Linux and macOS, "link into the isolated home's .ssh folder") and "fragments looked up on the disk (round 21)" in
+    `packages/core/test/shell-guard.test.ts`.
+  - `Permission` tries only the suffixes of a fragment that a deny's place can line up with (as many parts as the
+    longest place), and glued option names no longer than a file name (255), so the scan is linear in the length of a
+    fragment ("round 21 checks a 20,000-separator fragment" in `permission/mode-working.test.ts`).
+  - A wildcard word meets every deny, legacy and native, absolute and relative: a relative legacy rule (`plain/**`)
+    is read from the session folder, as the file tools read it ("globs under a relative legacy … deny" in the round 21
+    table).
 - **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
   reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
   Read deny and ask rules.

@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
@@ -23,6 +23,7 @@ import { SessionTable } from "@orbit/core/session/sql"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionStore } from "@orbit/core/session/store"
 import { location } from "../fixture/location"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { until } from "../lib/permission-mode-transform"
@@ -1118,3 +1119,33 @@ describe("permissions-3a-p2: a fragment must name a place the deny covers (round
     }),
   )
 })
+
+// permissions-3a-p2, the coordinator's decision of 16 Dec after review round 21: the fragment scan is linear in a
+// fragment's length, so fragments of 20,000 separators, and a glued option of 20,000 characters, are checked against a
+// folder deny inside the deadline, in a Worker so that a loop cannot block the runner. The check took 310 to 336 ms idle
+// and at most 398 ms beside four busy loops on Windows; the deadline is 5 s, twice that rounded up. Mutations, each of
+// which the deadline fails: every suffix of a fragment taken as a tail; glued option names longer than a file name; a
+// glued option of more parts than the longest deny's place.
+test("round 21 checks a 20,000-separator fragment under a deny inside the Worker deadline", async () => {
+  const worker = new Worker(path.join(import.meta.dir, "../fixture/fragment-deadline.ts"))
+  const next = (limit: number) =>
+    new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`fragment Worker took over ${limit} ms`)), limit)
+      worker.onmessage = (event: MessageEvent<unknown>) => {
+        clearTimeout(timer)
+        resolve(event.data)
+      }
+      worker.onerror = (event) => {
+        clearTimeout(timer)
+        reject(new Error(event.message))
+      }
+    })
+  try {
+    expect(await next(60_000)).toBe("ready")
+    const result = next(5_000)
+    worker.postMessage("go")
+    expect(await result).toMatchObject({ result: [false, false, true, true, true, true] })
+  } finally {
+    worker.terminate()
+  }
+}, CORE_STALL_LIMIT)

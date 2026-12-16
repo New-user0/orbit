@@ -49,7 +49,15 @@ export type Place = {
  * be told, which a deny meets as a trailing path (`Permission.AssertInput.trailing`). A `named` one checks fragments
  * of every command, even when all its words have known placements.
  */
-export type Probe = { action: "Read" | "Edit"; resources: string[]; trailing?: true; named?: true; glob?: true }
+export type Probe = {
+  action: "Read" | "Edit"
+  resources: string[]
+  /** For a `named` probe of real places, the fragment of the command each resource is the real place of. */
+  spelled?: string[]
+  trailing?: true
+  named?: true
+  glob?: true
+}
 
 export type Facts = {
   places: Place[]
@@ -525,6 +533,55 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         : [{ action, resources, named: true, ...(glob ? { glob: true as const } : {}) }]
     }),
   )
+  // The coordinator's decision of 16 Dec after review round 21 (class 4): text cannot see another spelling of a place (a
+  // link or junction, an 8.3 short name, the trailing dots and spaces Windows drops), so a fragment that names something
+  // that exists also meets the denies by its real place, from the working folder and every folder the input can reach.
+  // A share is never asked the disk (class 6): neither a fragment that names one nor a place a link leads to on one is
+  // looked up, and such a word is asked about as before. Past `CHECKS` checks the command is unplaced.
+  const win = input.ctx.platform === "win32"
+  const local = fragments
+    .map((fragment) => ({ word: win ? fragment.replace(DEVICE_DRIVE, "") : native({ ps })(fragment), spelled: fragment }))
+    .filter((item) => !/[*?[]/.test(item.word))
+  // The folders a relative fragment may be opened from: the working folder, each folder a command of a placed input
+  // runs in, and every folder input Orbit cannot place can reach.
+  const reachable = distinct([
+    input.cwd.absolute,
+    ...all.flatMap((level) => level.analysis.paths.scopes.flatMap((scope) => scope?.bases ?? [])),
+    ...(reach ?? []),
+  ])
+  const lookups = budgeted(
+    lookupsOf(local, (word) => (relative(word) ? reachable : [input.cwd.absolute]), relative),
+    CHECKS,
+  )
+  const existing = yield* Effect.forEach(
+    lookups.taken,
+    (spot) =>
+      both(spot.folder, spot.word).pipe(
+        Effect.flatMap((candidates) => Effect.forEach(candidates, (candidate) => trust.leads(candidate))),
+        Effect.flatMap((leads) =>
+          Effect.forEach(distinct(leads).filter((lead) => !(win && LinkShare.isShare(lead))), (lead) =>
+            fs.real(lead).pipe(
+              Effect.orElseSucceed(() => undefined),
+              Effect.flatMap((real) => (real === undefined ? Effect.succeed(undefined) : fs.resolve(real))),
+            ),
+          ),
+        ),
+        Effect.map((places) =>
+          distinct(places.filter((place) => place !== undefined)).map((place) => ({ place, spelled: spot.spelled })),
+        ),
+      ),
+    { concurrency: 8 },
+  )
+  const reals = [...new Map(existing.flat().map((item) => [item.place, item] as const)).values()]
+  const realProbes: Probe[] =
+    reals.length === 0
+      ? []
+      : (["Read", "Edit"] as const).map((action) => ({
+          action,
+          resources: reals.map((item) => item.place),
+          spelled: reals.map((item) => item.spelled),
+          named: true,
+        }))
   const patterns: Probe[] = (["read", "write"] as const).flatMap((role) => {
     const resources = distinct(
       [...patterned, { role: "read" as const, resources: unreadPatterns }]
@@ -579,6 +636,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     probes: [
       // A mention may also be a guessed operand. Report the fragment and rule before a placement gives a generic denial.
       ...swept,
+      ...realProbes,
       ...everything.flatMap((item) => {
         const actions = [...new Set(item.resources.map((entry) => entry.action))]
         return actions.map(
@@ -610,12 +668,61 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         .filter((item) => item.status === "unresolved")
         .map(() => ShellSafety.finding("too-complex", "unresolved-path")),
       ...(probed.dynamic ? [ShellSafety.finding("too-complex", "dynamic-git-dir")] : []),
-      ...(unplacedInput ? [ShellSafety.finding("too-complex", "unplaced")] : []),
+      ...(unplacedInput || lookups.crowded ? [ShellSafety.finding("too-complex", "unplaced")] : []),
     ].filter(unique),
-    unplaced: unplacedInput,
+    unplaced: unplacedInput || lookups.crowded,
     anywhere: unknown.length > 0,
   } satisfies Facts
 })
+
+// Each fragment with each folder it may be opened from, each once (the coordinator's decisions of 16 Dec after review
+// rounds 20 and 21): a relative one also by every part of it after a separator, which is what it ends in, so `$PWD/` or
+// anything else in front does not hide the place, and an option by every value glued to its letters (`-aplain/s.txt`).
+// It is read lazily, so a long fragment costs only what is taken.
+function* lookupsOf(
+  items: readonly { word: string; spelled: string }[],
+  folders: (word: string) => readonly string[],
+  relative: (word: string) => boolean,
+) {
+  const seen = new Set<string>()
+  for (const item of items)
+    for (const word of wordsOf(item.word, relative(item.word)))
+      for (const folder of folders(item.word)) {
+        const key = `${folder}\0${word}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        yield { word, folder, spelled: item.spelled }
+      }
+}
+
+function* wordsOf(word: string, relative: boolean) {
+  yield word
+  if (relative)
+    for (const match of word.matchAll(/[\\/]+/g)) {
+      const tail = word.slice(match.index + match[0].length)
+      if (tail !== "") yield tail
+    }
+  // A value glued to an option's letters (`-aplain/s.txt`, `-Path:plain\s.txt`, `--file:x`) starts after any of them,
+  // or is the absolute path at their end (`-a/tmp/x`). A file name is at most `NAME_MAX` long, so a value glued further
+  // from the end of the letters names no file.
+  const dashes = /^-+/.exec(word)?.[0].length
+  if (!dashes) return
+  const letters = word.search(/[\\/]|$/)
+  for (let at = Math.max(dashes + 1, letters - NAME_MAX); at < letters; at += 1) yield word.slice(at)
+  if (letters < word.length) yield word.slice(letters)
+}
+
+// The lookups that fit in `budget` checks, each part of a word walked counting as one, and whether any did not.
+function budgeted<A extends { word: string }>(items: Iterable<A>, budget: number) {
+  const taken: A[] = []
+  let spent = 0
+  for (const item of items) {
+    spent += (item.word.match(/[\\/]+/g)?.length ?? 0) + 1
+    if (spent > budget) return { taken, crowded: true }
+    taken.push(item)
+  }
+  return { taken, crowded: false }
+}
 
 function unique(finding: ShellSafety.Finding, index: number, list: ShellSafety.Finding[]) {
   return (
@@ -878,6 +985,7 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
         probe: true,
         ...(probe.trailing ? { trailing: true } : {}),
         ...(probe.named ? { named: true } : {}),
+        ...(probe.spelled ? { spelled: probe.spelled } : {}),
         ...(probe.glob ? { glob: true } : {}),
         ...input.base,
       }),
@@ -1789,6 +1897,13 @@ const RAW_CUT = /[\s;&|()<>`$'"‘’‚‛“”„{},=]+/
 
 // The most folders `ShellGuard.facts` places a word of input it cannot place from; past it, the folders count as untold.
 const REACH = 64
+// The most checks `ShellGuard.facts` makes on the disk to look the fragments of one command up, each part of each word
+// it walks counting as one; past it the command is unplaced (the coordinator's decision of 16 Dec after review round 21).
+const CHECKS = 1024
+// The longest name of one file or folder on the file systems Orbit runs on (255 bytes, or UTF-16 units on NTFS).
+const NAME_MAX = 255
+// A Windows device prefix before a drive path (`\\?\C:\`, `\\.\C:\`), which opens that drive path.
+const DEVICE_DRIVE = /^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/
 // A write redirect (`>`, `>>`, `>|`, `2>`, `&>`, PowerShell's `*>`) and its target word as written, quotes and escapes
 // included (`ShellWords` reads it); not `<>` or a copy of a descriptor.
 const WRITTEN = /(?<![<>&\d*])[\d*&]?>{1,2}\|?\s*((?:"[^"]*"|'[^']*'|\\.|[^\s;&|<>()`"'\\])+)/g

@@ -4676,6 +4676,18 @@ Orbit checks wildcard arguments against Read denies even for commands that only 
 `repo/plain/s.txt` deny, both `cd plain && echo *` and `cd plain && sed -n p *` are refused. Orbit also
 counts `sed` input files as reads, including when `sed -i` writes them back.
 
+Orbit also looks up each name in the command that exists on disk and checks where it really leads, so another
+spelling of a denied file or folder is refused too: a link or junction into a denied folder (`perl -pe 1 lnk/s.txt`,
+`tar -chf - lnk`), a Windows 8.3 short name (`plain/SECRET~1.TXT`) and the trailing dots and spaces Windows ignores
+(`plain/s.txt.`). A name is looked up from the working folder and from each folder the command changes to, by what it
+ends in after a separator (`$PWD\plain\SECRET~1.TXT`), and an option's value glued to its letters
+(`xargs -aplain/SECRET~1.TXT`). Names on a network share are never looked up. A command gets at most 1,024 checks on
+disk, one for each part of each name looked up. A longer command is treated as one Orbit cannot place: it asks with no
+"always" option, and bypass or an allow of the whole shell tool lifts that question.
+
+Wildcard arguments also meet a relative deny written in the older wildcard form, read from the session folder as the
+file tools read it: with `Read(plain/**)`, `cat p*/s.txt`, `cat */s.txt` and `cat pl?in/s.txt` are refused.
+
 **How to reword the command**
 
 If the command only mentions a file, omit the name or use a description instead. For a search, list the files

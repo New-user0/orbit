@@ -40,7 +40,7 @@ const slash = (file: string) => file.replaceAll("\\", "/")
 const requests: Permission.AssertInput[] = []
 const sessionID = Session.ID.make("ses_shell_guard")
 
-const provide = (directory: string, trusted: boolean) =>
+const provide = (directory: string, trusted: boolean, recorded?: ReturnType<typeof recordedFileSystem>) =>
   Effect.provide(
     AppNodeBuilder.build(LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node]), [
       Location.node.replace(
@@ -48,6 +48,7 @@ const provide = (directory: string, trusted: boolean) =>
       ),
       Permission.node.replace(permissionLayer({ assert: (input) => Effect.sync(() => void requests.push(input)) })),
       ...(trusted ? [] : untrustedProjectNodes),
+      ...(recorded ? [FSUtil.node.replace(recorded.layer)] : []),
     ]),
   )
 
@@ -96,6 +97,52 @@ const layout = Effect.gen(function* () {
     await fs.mkdir(path.join(home, ".ssh"), { recursive: true })
   })
   return { tmp, project, outside, home }
+})
+
+// permissions-3a-p2, the coordinator's decision of 16 Dec after review round 21 (classes 4 and 6): each fragment of a
+// command is looked up on the disk within a budget of 1,024 checks, each part of a word walked counting as one, and past
+// it the command is unplaced while the text scan still runs; a fragment that names a share is never looked up, and a
+// device prefix before a drive path is looked up as that path. Mutations: no budget (1,025 lookups, placed); a lookup
+// counted as one check whatever its parts (the 600-part word is placed); no device prefix taken off (the drive path is
+// not looked up). A place a link leads to on a share is not looked up either ("leaves a share unresolved without touching
+// it" below).
+describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
+  it.live("at most 1,024 checks, past which the command is unplaced and the text is still scanned", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const recorded = recordedFileSystem()
+      yield* Effect.gen(function* () {
+        for (const count of [1023, 1024, 1025]) {
+          const command = "echo " + Array.from({ length: count - 1 }, (_, i) => `f${i}`).join(" ")
+          recorded.calls.length = 0
+          const found = yield* facts(command, { cwd: site.project })
+          expect(found.unplaced).toBe(count > 1024)
+          expect(found.findings.some((finding) => finding.reason === "unplaced")).toBe(count > 1024)
+          expect(found.probes.find((probe) => probe.named)?.resources).toContain(`f${count - 2}`)
+          expect(recorded.calls.filter((call) => /^real .*[/\\]f\d+$/.test(call))).toHaveLength(Math.min(count, 1024) - 1)
+        }
+        const deep = yield* facts(`echo ${"a/".repeat(600)}b`, { cwd: site.project })
+        expect(deep.unplaced).toBe(true)
+      }).pipe(provide(site.project, true, recorded))
+    }),
+  )
+
+  const windows = win ? it.live : it.live.skip
+  windows("never looks a share up, and looks a device-prefixed drive path up as the path", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const recorded = recordedFileSystem()
+      for (const command of [
+        String.raw`echo '\\host\share\x'`,
+        String.raw`xargs '-a\\host\share\x' echo`,
+        "grep -n //TODO a",
+        `echo '\\\\?\\${site.project}\\sub'`,
+      ])
+        yield* facts(command, { cwd: site.project }).pipe(provide(site.project, true, recorded))
+      expect(sharesTouched(recorded.touched)).toEqual([])
+      expect(recorded.calls).toContain(`real ${path.join(site.project, "sub")}`)
+    }),
+  )
 })
 
 describe("ShellGuard.facts: places", () => {
