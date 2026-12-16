@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { realpathSync } from "node:fs"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { folders } from "../src/fresh-resolve.bun"
+import { folders, register, resolve, unregister } from "../src/fresh-resolve.bun"
 import { createPluginSources } from "../src/source"
 
 // The plugin sources of a loader. They register the folder of each plugin they read with the fresh resolver
@@ -84,4 +84,63 @@ test("a helper loaded with require reloads when it is edited", async () => {
   expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "before" })
   await writeFile(helper, 'module.exports = "after"')
   expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "after" })
+})
+
+// A package added to the node_modules of a plugin whose first read missed it is present on the next read: it is not
+// watched as a missing package.
+test("a package found again is not watched as missing", async () => {
+  await using where = await plugins("a")
+  const folder = path.join(where.root, "a")
+  const watched: string[] = []
+  const sources = createPluginSources(async (file) => {
+    watched.push(file)
+  })
+  using _sources = { [Symbol.dispose]: sources.dispose }
+  await writeFile(path.join(folder, "package.json"), '{"type":"module"}')
+  await mkdir(path.join(folder, "node_modules", "other"), { recursive: true })
+  await writeFile(path.join(folder, "node_modules", "other", "index.js"), "export {}")
+  await writeFile(path.join(folder, "index.ts"), 'export { default } from "dep"')
+  const dependency = path.join(folder, "node_modules", "dep")
+  await expect(sources.read(where.entries[0]!)).rejects.toThrow("dep")
+  expect(watched).toContain(dependency)
+
+  await mkdir(dependency)
+  await writeFile(path.join(dependency, "package.json"), '{"type":"module","main":"main.js"}')
+  await writeFile(path.join(dependency, "main.js"), 'export default "installed"')
+  watched.length = 0
+  expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "installed" })
+  expect(watched).toEqual([path.join(folder, "index.ts")])
+})
+
+// `resolve` called on its own, as the loaders' scan calls it. Each row registers its own folder and gives it up.
+describe("the fresh resolver", () => {
+  test("answers as Bun does for a package Bun finds, wherever it is", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    await mkdir(path.join(where.root, "node_modules", "dep"), { recursive: true })
+    await writeFile(path.join(where.root, "node_modules", "dep", "package.json"), '{"main":"main.js"}')
+    await writeFile(path.join(where.root, "node_modules", "dep", "main.js"), "")
+    const real = register(folder)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    expect(resolve("dep", path.join(folder, "index.ts"))).toBe(path.join(where.root, "node_modules", "dep", "main.js"))
+  })
+
+  // The importer is a file of the plugin's folder that is a link to a file outside it: its real path decides (class 4).
+  test("does not rescue an importer that is a link out of the registered folder", async () => {
+    await using where = await plugins("a", "outside")
+    const folder = path.join(where.root, "a")
+    await mkdir(path.join(folder, "node_modules", "other"), { recursive: true })
+    await writeFile(path.join(folder, "node_modules", "other", "index.js"), "")
+    const link = path.join(folder, "link.ts")
+    await symlink(path.join(where.root, "outside", "index.ts"), link, "file")
+    const real = register(folder)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    expect(() => Bun.resolveSync("dep", folder)).toThrow()
+    await mkdir(path.join(folder, "node_modules", "dep"))
+    await writeFile(path.join(folder, "node_modules", "dep", "package.json"), '{"main":"main.js"}')
+    await writeFile(path.join(folder, "node_modules", "dep", "main.js"), "")
+    expect(resolve("dep", link)).toBeUndefined()
+    // The control: the plugin's own file is rescued.
+    expect(resolve("dep", path.join(folder, "index.ts"))).toBe(path.join(folder, "node_modules", "dep", "main.js"))
+  })
 })

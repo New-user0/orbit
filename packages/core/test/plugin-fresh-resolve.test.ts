@@ -357,4 +357,24 @@ describe("a local plugin finds what is added to the node_modules of its own fold
         expect(yield* load(plugins, target)).toEqual({ id: row.target })
       }).pipe(Effect.scoped),
     )
+
+  // The files of a new package are followed, through a cycle between two of them, to the other new package one imports.
+  it.live("when the new package's files import each other and another new package", () =>
+    Effect.gen(function* () {
+      const where = yield* layout()
+      yield* write({ [path.join(where.plugin, "index.ts")]: 'export { default } from "dep"' })
+      const plugins = yield* PluginModule.make()
+      expect(yield* load(plugins, where.plugin)).toMatch(/Cannot find package 'dep'/)
+      yield* write(
+        modules(where.plugin, {
+          "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+          "dep/main.js": 'export { default } from "./lib/inner.js"\nexport const name = "dep"',
+          "dep/lib/inner.js": 'import { name } from "../main.js"\nexport { default } from "dep2"\nexport const used = () => name',
+          "dep2/package.json": JSON.stringify({ name: "dep2", type: "module", main: "main.js" }),
+          "dep2/main.js": definition("cycle"),
+        }),
+      )
+      expect(yield* load(plugins, where.plugin)).toEqual({ id: "cycle" })
+    }).pipe(Effect.scoped),
+  )
 })
