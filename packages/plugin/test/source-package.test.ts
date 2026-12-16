@@ -16,6 +16,8 @@ describe("the folder a missing package is watched for", () => {
     { specifier: "@scope/dep/sub", expected: ["node_modules", "@scope", "dep"] },
     { specifier: "dep\\..\\..\\..\\evil", expected: undefined },
     { specifier: "@scope/../../../evil", expected: undefined },
+    { specifier: "@scope/.", expected: undefined },
+    { specifier: "dep/./sub", expected: undefined },
     { specifier: "dep/../../evil", expected: undefined },
     { specifier: "..", expected: undefined },
     { specifier: ".hidden", expected: undefined },

@@ -1,10 +1,9 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { realpathSync } from "node:fs"
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-
-setDefaultTimeout(60_000)
+import { STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Bun keeps what it read of a node_modules for the life of the process, so a package added to one it has already looked
 // in is not found by a later import (FU-M5-024). The fallback resolver of a local plugin finds it, and only for an
@@ -49,6 +48,8 @@ type Row = {
   importer: (layout: Layout) => string
   specifier: string
   install: (layout: Layout) => Record<string, string>
+  // Files the layout holds before the child starts, beside those every layout holds.
+  before?: (layout: Layout) => Record<string, string>
   load?: boolean
   // The real path `resolve` returns, or null when the fallback leaves the native error as it was.
   resolved: (layout: Layout) => string | null
@@ -99,6 +100,12 @@ const main = (folder: string) =>
 
 const run = async (row: Row) => {
   await using where = await layout()
+  await Promise.all(
+    Object.entries(row.before?.(where) ?? {}).map(async ([file, text]) => {
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, text)
+    }),
+  )
   const importerFile = row.importer(where)
   await mkdir(path.dirname(importerFile), { recursive: true })
   await writeFile(importerFile, `export { default } from ${JSON.stringify(row.specifier)}`)
@@ -115,8 +122,9 @@ const run = async (row: Row) => {
     cwd: where.root,
     stdout: "pipe",
     stderr: "pipe",
-    // The deadline of the row: a resolver that loops is killed, and the row fails on its exit.
-    timeout: 30_000,
+    // The deadline of the row, 10 s inside the package's stall limit (docs/known-failures.md, stall-limits-packages): a
+    // resolver that loops is killed, and the row fails on its exit.
+    timeout: STALL_LIMIT.plugin - 10_000,
   })
   const [stdout, stderr, exit] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -176,6 +184,28 @@ describe("the fresh resolver of a local plugin", () => {
         load: true,
         resolved: () => null,
         imported: /Cannot find package 'dep'/,
+      },
+      {
+        // The package is added both to the node_modules of the importer's own package, which Bun has looked in, and to
+        // the plugin's: the nearer one is found, as Bun would find it.
+        name: "an importer in the plugin's node_modules finds the nearest copy of a package added to two",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "node_modules", "a", "index.js"),
+        before: (where) => ({
+          [path.join(where.plugin, "node_modules", "a", "package.json")]: JSON.stringify({ name: "a", type: "module" }),
+          [path.join(where.plugin, "node_modules", "a", "node_modules", "other", "index.js")]: "export {}",
+        }),
+        specifier: "dep",
+        install: (where) => ({
+          ...main(where.plugin),
+          ...dep(path.join(where.plugin, "node_modules", "a"), {
+            "dep/package.json": JSON.stringify({ name: "dep", type: "module", main: "main.js" }),
+            "dep/main.js": 'export default "nearest"',
+          }),
+        }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "a", "node_modules", "dep", "main.js"),
+        imported: "nearest",
       },
       {
         name: "a folder registered in another case rescues the importers of its real folder",

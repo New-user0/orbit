@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test"
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { mkdir, rm, symlink } from "node:fs/promises"
 import path from "node:path"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { folders } from "@orbit/plugin/fresh-resolve.bun"
 
 // A project of its own, with a plugin whose setup and cleanup leave a trace the test can read. The trace is kept in the
 // project unless a folder is named for it: a write into a folder the plugin loader watches reconciles the plugins by itself.
@@ -361,6 +363,80 @@ test("a project's tui entry that links out of its folder is not imported", async
     expect(await fixture.marks()).toEqual([])
   })
   await rm(outside)
+}, TUI_STALL_LIMIT)
+
+// FU-M5-024 through the terminal UI's plugin loader: Bun keeps what it read of a node_modules for the life of the
+// process, so a package added to one that already held another is found only by the fresh resolver, inside the folder
+// the loader registered. The loader names the plugin's own folder, where its node_modules is, even when its tui entry is
+// in a folder of its own, and registers nothing else. Once the folder's trust is taken away no generation reads the
+// plugin, so its folder stops being rescued (class 1).
+test("a project's plugin finds a package added to its node_modules, and its folder is given up when the trust is", async () => {
+  await using fixture = await project()
+  await using state = await tmpdir()
+  const plugin = path.join(fixture.path, ".orbit", "plugins", "hello")
+  const marks = path.join(fixture.path, "marks.txt")
+  await rm(path.join(plugin, "tui.ts"))
+  await Bun.write(path.join(plugin, "package.json"), '{"type":"module"}')
+  await Bun.write(path.join(plugin, "node_modules", "other", "index.js"), "export {}")
+  await Bun.write(
+    path.join(plugin, "tui", "index.ts"),
+    [
+      'import { appendFileSync } from "node:fs"',
+      'import value from "example"',
+      "export default {",
+      '  id: "project.hello",',
+      "  setup() {",
+      `    appendFileSync(${JSON.stringify(marks)}, value + "\\n")`,
+      `    return () => appendFileSync(${JSON.stringify(marks)}, "unloaded\\n")`,
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const real = realpathSync.native(plugin)
+  const registered = () => folders().filter((folder) => folder === real || folder.startsWith(real + path.sep))
+  const failed: string[] = []
+  let trusted = true
+  await inside(fixture.path, async () => {
+    await using setup = await createAppFixture({
+      state: state.path,
+      fetch: (url, request) => {
+        if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
+        return json(status(fixture.path, trusted))
+      },
+      log: (_level, message, tags) => {
+        if (message === "plugin operation failed" && tags.stage === "read") failed.push(String(tags.error))
+      },
+    })
+    await setup.ready
+    await setup.waitForFrame((frame) => promptReady(frame))
+    // The first read misses the package, so Bun has looked in the node_modules that holds `other`. A read that fails has
+    // set up its watches before it is logged.
+    await setup.waitFor(() => failed.length > 0, { maxPasses: 200 })
+    expect(failed[0]).toContain("example")
+    expect(registered()).toEqual([real])
+    expect(await fixture.marks()).toEqual([])
+
+    // The whole install is written in one tick, the package.json last, so the watch notice finds it complete.
+    const example = path.join(plugin, "node_modules", "example")
+    mkdirSync(example, { recursive: true })
+    writeFileSync(path.join(example, "index.js"), 'export default "installed"')
+    writeFileSync(path.join(example, "package.json"), '{"type":"module","main":"index.js"}')
+    await setup.waitFor(async () => (await fixture.marks()).length > 0, { maxPasses: 400 })
+    expect(await fixture.marks()).toEqual(["installed"])
+    expect(registered()).toEqual([real])
+
+    trusted = false
+    setup.events.emit({
+      id: "evt_trust_false",
+      created: 1,
+      type: "trust.updated",
+      data: { directory: fixture.path, trusted: false },
+    })
+    await setup.waitFor(async () => (await fixture.marks()).length > 1, { maxPasses: 400 })
+    expect(await fixture.marks()).toEqual(["installed", "unloaded"])
+    expect(registered()).toEqual([])
+  })
 }, TUI_STALL_LIMIT)
 
 // Classes 3, 4, 7 and 12: Bun's resolver passes over a link that loops as if the entry were not there, so the terminal

@@ -45,6 +45,19 @@ describe("the plugin sources register the folders they read", () => {
     expect(where.registered()).toEqual([])
   })
 
+  // A dispose forgets what it gave up, so the next read registers the folder again and the next dispose gives it up.
+  test("again by a read after a dispose", async () => {
+    await using where = await plugins("a")
+    const sources = createPluginSources(async () => {})
+    await sources.read(where.entries[0]!)
+    sources.dispose()
+    expect(where.registered()).toEqual([])
+    await sources.read(where.entries[0]!)
+    expect(where.registered()).toEqual(["a"])
+    sources.dispose()
+    expect(where.registered()).toEqual([])
+  })
+
   test("until a prune finds that no read asked for the folder since the last prune", async () => {
     await using where = await plugins("a", "b")
     const sources = createPluginSources(async () => {})
@@ -71,6 +84,19 @@ describe("the plugin sources register the folders they read", () => {
     sources.dispose()
     expect(where.registered()).toEqual([])
   })
+
+  // The folder can be gone by the time the plugin is read (the plugin was removed after its gates passed): nothing is
+  // registered, and the read goes on to Bun's own answer.
+  test("but not a folder that is not there", async () => {
+    await using where = await plugins("a")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    const before = folders()
+    expect((await sources.read(where.entries[0]!, path.join(where.root, "gone"))).module).toMatchObject({ default: "a" })
+    expect(folders()).toEqual(before)
+    expect(register(path.join(where.root, "gone"))).toBeUndefined()
+    expect(folders()).toEqual(before)
+  })
 })
 
 // The scan follows a require call as it follows an import, so a helper the plugin requires is watched and read again.
@@ -84,6 +110,23 @@ test("a helper loaded with require reloads when it is edited", async () => {
   expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "before" })
   await writeFile(helper, 'module.exports = "after"')
   expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "after" })
+})
+
+// Only script files are scanned for imports: a text file the plugin imports is watched, but what it says is not read as
+// imports, so a line in it that looks like an import of a missing package is not watched for.
+test("a file that is not a script is watched but not scanned", async () => {
+  await using where = await plugins("a")
+  const folder = path.join(where.root, "a")
+  const watched: string[] = []
+  const sources = createPluginSources(async (file) => {
+    watched.push(file)
+  })
+  using _sources = { [Symbol.dispose]: sources.dispose }
+  await writeFile(path.join(folder, "package.json"), '{"type":"module"}')
+  await writeFile(path.join(folder, "note.txt"), 'import "absent"')
+  await writeFile(path.join(folder, "index.ts"), 'export { default } from "./note.txt" with { type: "text" }')
+  expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: 'import "absent"' })
+  expect(watched.sort()).toEqual([path.join(folder, "index.ts"), path.join(folder, "note.txt")].sort())
 })
 
 // A package added to the node_modules of a plugin whose first read missed it is present on the next read: it is not
