@@ -1,6 +1,7 @@
 import { readdir, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { localSource } from "@orbit/plugin/source"
+import { LinkShare } from "@orbit/util/link-share"
 import {
   isMissingPath,
   localProjectDirectory,
@@ -93,9 +94,11 @@ export function pluginRoot(directories: Pick<PluginDirectories, "root" | "start"
 }
 
 /**
- * The plugins in these directories. With `within`, a plugin whose real path lies outside that folder is left out, and
- * so is every plugin of a directory that itself leads out: what a link out of the project points at is not the
- * project's to supply.
+ * `targets` lists the plugins in these directories. With `within`, a plugin or directory whose real path leads out
+ * of that folder is left out. Before any `readdir` or `stat`, discovery asks `LinkShare.ofSync` about shares.
+ * A plugins folder or link entry that leads to a share, loops, dangles or cannot be read costs only itself and is
+ * named in `skipped` with its reason (class 7). On Windows a loop reaches `LinkShare`'s limit first and is reported
+ * as `ELOOP`. A missing plugins folder is silent.
  */
 export async function discoverPluginTargets(directories: string[], within?: string) {
   const bound = within === undefined ? undefined : await realpath(within).catch(() => within)
@@ -106,40 +109,42 @@ export async function discoverPluginTargets(directories: string[], within?: stri
     const relative = path.relative(bound, real)
     return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
   }
-  const found = await discoverAll(directories)
-  const kept = await Promise.all(found.map(async (target) => ((await stays(target)) ? [target] : [])))
-  return kept.flat()
+  const found = (await Promise.all(directories.map(discoverAll))).flat()
+  const targets = found.filter((item) => typeof item === "string")
+  const skipped = found.filter((item) => typeof item === "object")
+  const kept = await Promise.all(targets.map(stays))
+  return { targets: targets.filter((_, index) => kept[index]), skipped }
 }
 
-async function discoverAll(directories: string[]) {
-  return (
-    await Promise.all(
-      directories.map(async (directory) => {
-        const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
-          if (isMissingPath(error)) return []
-          return Promise.reject(error)
-        })
-        return (
-          await Promise.all(
-            entries
-              .filter((entry) => entry.name !== "node_modules" && (entry.isDirectory() || entry.isSymbolicLink()))
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map(async (entry): Promise<string | undefined> => {
-                const plugin = path.join(directory, entry.name)
-                const isDirectory =
-                  entry.isDirectory() ||
-                  (await stat(plugin).then(
-                    (info) => info.isDirectory(),
-                    (error) => (isMissingPath(error) ? false : Promise.reject(error)),
-                  ))
-                if (!isDirectory) return undefined
-                return plugin
-              }),
-          )
-        ).filter((entry): entry is string => entry !== undefined)
+async function discoverAll(directory: string) {
+  const blocked = blockedLink(directory)
+  if (blocked) return [blocked]
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) =>
+    isMissingPath(error) ? [] : { path: directory, reason: error.code ?? "unreadable" },
+  )
+  if (!Array.isArray(entries)) return [entries]
+  return Promise.all(
+    entries
+      .filter((entry) => entry.name !== "node_modules" && (entry.isDirectory() || entry.isSymbolicLink()))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(async (entry) => {
+        const plugin = path.join(directory, entry.name)
+        if (entry.isDirectory()) return plugin
+        const blocked = blockedLink(plugin)
+        if (blocked) return blocked
+        return stat(plugin).then(
+          (info) => (info.isDirectory() ? plugin : undefined),
+          (error: NodeJS.ErrnoException) => ({ path: plugin, reason: error.code ?? "unreadable" }),
+        )
       }),
-    )
-  ).flat()
+  )
+}
+
+function blockedLink(file: string) {
+  const share = LinkShare.ofSync(file)
+  if (share === undefined) return
+  // On Windows a loop reaches the link limit before stat can report ELOOP.
+  return { path: file, reason: LinkShare.isUnresolved(share) ? "ELOOP" : "share" }
 }
 
 export function mergePluginTargets<const Target extends { readonly entry: string | { readonly package: string } }>(

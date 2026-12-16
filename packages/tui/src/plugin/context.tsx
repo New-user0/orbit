@@ -18,6 +18,7 @@ import { realpath, stat } from "fs/promises"
 import { PluginRestriction } from "@orbit/plugin/restriction"
 import { fileURLToPath } from "url"
 import { FSUtil } from "@orbit/util/fs-util"
+import { LinkShare } from "@orbit/util/link-share"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Effect, Logger } from "effect"
 import type { Page } from "@orbit/plugin/tui/context"
@@ -322,6 +323,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
   // Package resolution failures would otherwise retry a full npm install on
   // every watch event; remember them until the configuration changes.
   const npmFailures = new Map<string, string>()
+  // Startup can reconcile several times. Warn once while the same path keeps failing for the same reason.
+  let previousSkips = new Map<string, string>()
   let reconciliationID = 0
   const reconcile = async () => {
     const id = ++reconciliationID
@@ -340,24 +343,34 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     // trusted, so a grant made while the terminal UI runs reads them with no restart.
     const listed = await trustedPluginDirectories(props.directories, startup.trusted, startup.root)
     const directories = [...listed.own, ...listed.project]
-    await trace("watch", { reconciliation: id, directories }, () =>
-      Promise.all(directories.map(watcher.wait)).then(() => undefined),
+    const watched = directories.filter((directory) => LinkShare.ofSync(directory) === undefined)
+    await trace("watch", { reconciliation: id, directories: watched }, () =>
+      Promise.all(watched.map(watcher.wait)).then(() => undefined),
     )
     const discovered = await trace("discover", { reconciliation: id, directories }, () =>
       Promise.all([
         discoverPluginTargets(listed.own),
         discoverPluginTargets(listed.project, pluginRoot(props.directories, startup.root)),
-      ]).then((targets) => targets.flat()),
+      ]),
     )
+    const skipped = new Map<string, string>()
+    for (const item of discovered.flatMap((result) => result.skipped)) {
+      if (previousSkips.get(item.path) !== item.reason && !skipped.has(item.path))
+        log.warn("plugin entry skipped", item)
+      skipped.set(item.path, item.reason)
+    }
+    previousSkips = skipped
     // Discovery admits TUI-only plugins while server inventory carries combined plugins.
     // Their overlap is intentional; explicit configuration remains the final authority.
     const entries = mergePluginTargets(
       [
-        ...discovered.map((entry) => ({
-          entry,
-          install: true,
-          optional: true,
-        })),
+        ...discovered
+          .flatMap((result) => result.targets)
+          .map((entry) => ({
+            entry,
+            install: true,
+            optional: true,
+          })),
         ...serverTuiPlugins().map((plugin) => ({
           entry: plugin.source.type === "package" ? plugin.source.target : path.dirname(plugin.source.path),
           install: false,

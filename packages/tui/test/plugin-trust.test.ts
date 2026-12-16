@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test"
-import { mkdir, rm, symlink } from "node:fs/promises"
+import { mkdir, rm, rmdir, symlink } from "node:fs/promises"
 import path from "node:path"
 import { initRepo } from "../../core/test/fixture/git"
 import { allThemes, setCustomThemes } from "../src/theme"
@@ -740,18 +740,76 @@ describe("an empty .git below a home directory that is a repository does not hid
     }, TUI_STALL_LIMIT)
 })
 
-// Classes 3 and 4 (FU-M4-378): every link shape a project plugin can hold, run through the real loader before and after
+// Classes 1, 3, 4, 6 and 7 (FU-M4-378): plugin links run through the real loader before and after
 // the grant. Before it, nothing of the project is imported, the file outside is never read (each file outside writes
 // `outside` or `helper` as soon as it is evaluated, before any setup) and no log line, a watch among them, names it.
 // After it, a plugin folder or an entry that leads out of its folder is not imported (`discoverPluginTargets` and
 // `EntryLinks.escapes`), and a helper that the plugin's own code imports loads from wherever the runtime resolves it,
 // inside the project or out, as the server's loader does (D2). The rows that stay inside are the controls. A row whose
-// link cannot be made here returns early; Linux CI and Windows with Developer Mode run them all.
+// link cannot be made here returns early. Only Windows runs the share rows.
 describe("links in a project plugin, before and after the grant", () => {
-  type Paths = { project: string; plugin: string; outside: string; marks: string }
+  type Paths = { project: string; global: string; plugin: string; outside: string; marks: string }
+  const plainPlugin = (at: Paths) =>
+    Bun.write(path.join(at.plugin, "tui.ts"), marker(at.marks, "project.hello", "loaded"))
   // `unseen`: the outside folder is never watched or named in a log line, trusted or not (row 10). A helper row is not, as
   // a trusted plugin's helper outside the project is watched where it is (D2, plugin-source.test.ts).
-  const rows: { name: string; make: (at: Paths) => Promise<boolean>; trusted: string[]; unseen?: true }[] = [
+  const rows: {
+    name: string
+    make: (at: Paths) => Promise<boolean>
+    trusted: string[]
+    unseen?: true
+    skipped?: (at: Paths) => { path: string; reason: string }
+  }[] = [
+    {
+      name: "a plugin folder link that loops beside a plain plugin",
+      make: async (at) => {
+        await plainPlugin(at)
+        const loop = path.join(path.dirname(at.plugin), "loop")
+        return link(loop, loop, "dir")
+      },
+      trusted: ["good", "loaded"],
+      skipped: (at) => ({ path: path.join(path.dirname(at.plugin), "loop"), reason: "ELOOP" }),
+    },
+    {
+      name: "a dangling plugin folder link beside a plain plugin",
+      make: async (at) => {
+        await plainPlugin(at)
+        return link(path.join(at.outside, "missing"), path.join(path.dirname(at.plugin), "gone"), "dir")
+      },
+      trusted: ["good", "loaded"],
+      unseen: true,
+      skipped: (at) => ({ path: path.join(path.dirname(at.plugin), "gone"), reason: "ENOENT" }),
+    },
+    {
+      name: "a plugin folder link that loops among the user's own plugins",
+      make: async (at) => {
+        await plainPlugin(at)
+        const loop = path.join(at.global, "plugins", "loop")
+        return link(loop, loop, "dir")
+      },
+      trusted: ["good", "loaded"],
+      skipped: (at) => ({ path: path.join(at.global, "plugins", "loop"), reason: "ELOOP" }),
+    },
+    {
+      name: "a plugin folder link to a share beside a plain plugin",
+      make: async (at) => {
+        if (process.platform !== "win32") return false
+        await plainPlugin(at)
+        return link("\\\\192.0.2.1\\share", path.join(path.dirname(at.plugin), "remote"), "dir")
+      },
+      trusted: ["good", "loaded"],
+      skipped: (at) => ({ path: path.join(path.dirname(at.plugin), "remote"), reason: "share" }),
+    },
+    {
+      name: "a plugins folder linked to a share is never watched",
+      make: async (at) => {
+        if (process.platform !== "win32") return false
+        await rmdir(path.dirname(at.plugin))
+        return link("\\\\192.0.2.1\\share", path.dirname(at.plugin), "dir")
+      },
+      trusted: ["good"],
+      skipped: (at) => ({ path: path.dirname(at.plugin), reason: "share" }),
+    },
     {
       name: "a plugin folder linked out of the project",
       make: async (at) => {
@@ -850,7 +908,7 @@ describe("links in a project plugin, before and after the grant", () => {
     {
       name: "a plugin with no link",
       make: async (at) => {
-        await Bun.write(path.join(at.plugin, "tui.ts"), marker(at.marks, "project.hello", "loaded"))
+        await plainPlugin(at)
         return true
       },
       trusted: ["good", "loaded"],
@@ -866,6 +924,7 @@ describe("links in a project plugin, before and after the grant", () => {
         const global = path.join(root.path, "config")
         const at = {
           project,
+          global,
           plugin: path.join(project, ".orbit", "plugins", "hello"),
           outside: path.join(root.path, "outside"),
           marks: path.join(root.path, "marks.txt"),
@@ -875,6 +934,7 @@ describe("links in a project plugin, before and after the grant", () => {
         await mkdir(path.dirname(at.plugin), { recursive: true })
         await Bun.write(path.join(global, "plugins", "good", "tui.ts"), marker(at.marks, "user.good", "good"))
         if (!(await row.make(at))) return
+        const failures: unknown[] = []
         const read = async () =>
           (await Bun.file(at.marks).exists()) ? (await Bun.file(at.marks).text()).trim().split("\n") : []
         const logged: string[] = []
@@ -889,6 +949,7 @@ describe("links in a project plugin, before and after the grant", () => {
               )
               if (message === "plugin operation started" && tags.stage === "watch")
                 watched.push(...(tags.directories as string[]))
+              if (message === "plugin operation failed" && tags.stage === "discover") failures.push(tags.error)
             },
             fetch: (url, request) => {
               if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
@@ -896,7 +957,8 @@ describe("links in a project plugin, before and after the grant", () => {
             },
           })
           await setup.ready
-          await setup.waitForFrame((frame) => promptReady(frame))
+          await setup.waitForFrame((frame) => failures.length > 0 || promptReady(frame))
+          expect(failures).toEqual([])
           // `good` is set up in the same reconcile as `hello`, after every folder of it is resolved and imported.
           await setup.waitFor(async () => (await read()).includes("good"), { maxPasses: 200 })
           await setup.waitFor(
@@ -909,6 +971,19 @@ describe("links in a project plugin, before and after the grant", () => {
           await setup.flush()
           await Bun.sleep(500)
           expect([...new Set(await read())].filter((mark) => mark !== "unloaded").toSorted()).toEqual(expected)
+          const skipped = row.skipped?.(at)
+          if (skipped) {
+            const lines = logged.filter((line) => line.includes(JSON.stringify(skipped.path)) && line.includes("skipped"))
+            expect(watched).not.toContain(skipped.path)
+            if (trusted || within(global, skipped.path)) {
+              expect(lines).toHaveLength(1)
+              expect(lines[0]).toContain(JSON.stringify(skipped.reason))
+            }
+            if (!trusted) {
+              const folder = JSON.stringify(path.dirname(at.plugin)).slice(1, -1)
+              expect(logged.filter((line) => line.includes(folder))).toEqual([])
+            }
+          }
           if (trusted && !row.unseen) return
           expect(watched.filter((directory) => within(at.outside, directory))).toEqual([])
           const spelled = JSON.stringify(at.outside).slice(1, -1)

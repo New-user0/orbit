@@ -1,7 +1,12 @@
 import { expect, spyOn, test } from "bun:test"
 import { mkdir, symlink } from "node:fs/promises"
 import path from "node:path"
-import { localPluginDirectories, mergePluginTargets, trustedPluginDirectories } from "../src/plugin/discovery"
+import {
+  discoverPluginTargets,
+  localPluginDirectories,
+  mergePluginTargets,
+  trustedPluginDirectories,
+} from "../src/plugin/discovery"
 import { themeDirectories, within } from "../src/util/config-directories"
 import { initRepo } from "../../core/test/fixture/git"
 import { tmpdir } from "./fixture/fixture"
@@ -306,11 +311,70 @@ test("a home directory that is a repository with no .orbit adds none of the user
   expect((await trustedPluginDirectories(found, true, home)).own).toEqual([path.join(root.path, "config", "plugins")])
 })
 
+const windows = process.platform === "win32"
+
+test("plugin discovery keeps a plain plugin beside a looping link and a dangling link", async () => {
+  await using root = await tmpdir()
+  const good = path.join(root.path, "good")
+  const loop = path.join(root.path, "loop")
+  const gone = path.join(root.path, "gone")
+  await mkdir(good)
+  await symlink(loop, loop, "junction")
+  await symlink(path.join(root.path, "missing"), gone, "junction")
+
+  expect(await discoverPluginTargets([root.path])).toEqual({
+    targets: [good],
+    skipped: [
+      { path: gone, reason: "ENOENT" },
+      { path: loop, reason: "ELOOP" },
+    ],
+  })
+})
+
+test("a plugin link past the system's stat limit costs only itself", async () => {
+  await using root = await tmpdir()
+  const folder = path.join(root.path, "plugins")
+  const good = path.join(folder, "good")
+  await mkdir(good, { recursive: true })
+  // Windows follows 63 links in a stat. Stay below LinkShare's limit of 80 so the stat itself fails.
+  const chain = Array.from({ length: 70 }, (_, index) => path.join(root.path, String(index)))
+  for (const index of chain.keys()) await symlink(chain[index - 1] ?? good, chain[index], "junction")
+  const long = path.join(folder, "long")
+  await symlink(chain[chain.length - 1], long, "junction")
+  expect(await discoverPluginTargets([folder])).toEqual({
+    targets: [good],
+    skipped: [{ path: long, reason: "ELOOP" }],
+  })
+})
+
+test("an unreadable plugins folder costs only itself and a missing folder is silent", async () => {
+  await using root = await tmpdir()
+  const long = path.join(root.path, "x".repeat(33_000))
+  const good = path.join(root.path, "good")
+  await mkdir(good)
+  expect(await discoverPluginTargets([long, path.join(root.path, "missing"), root.path])).toEqual({
+    targets: [good],
+    skipped: [{ path: long, reason: "ENAMETOOLONG" }],
+  })
+})
+
+test.skipIf(!windows)("plugin discovery skips a plugins folder linked to a share", async () => {
+  await using root = await tmpdir()
+  const folder = path.join(root.path, "plugins")
+  const made = await symlink("\\\\192.0.2.1\\share", folder, "dir").then(
+    () => true,
+    () => false,
+  )
+  if (!made) return
+  const started = Date.now()
+  const found = await discoverPluginTargets([folder])
+  expect(Date.now() - started).toBeLessThan(10_000)
+  expect(found).toEqual({ targets: [], skipped: [{ path: folder, reason: "share" }] })
+}, 60_000)
+
 // The startup walk runs before any trust answer. A folder can ship `.git`, `.hg` or a `.orbit` as a link to a share, and a
 // stat through it connects to a host the folder chose; a link that loops must cost only itself. Only Windows has links to
 // shares, so those rows run there (they need the right to make a link, and skip without it).
-const windows = process.platform === "win32"
-
 for (const name of [".git", ".hg", ".orbit"])
   test(
     `${name} that is a link to a share is not followed by the startup walk`,

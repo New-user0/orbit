@@ -5258,9 +5258,12 @@ one. The project's plugin folders are also worked out only once the folder is tr
 grant, so before it the terminal UI does not look at them at all. Where that walk passes the home directory, for
 example when the home directory is the repository the server names, the plugins in its `.orbit` load once trusted as
 the user's own, as they do where no empty `.git` is in the way. A server that names no folder, or one that does not
-hold the start folder, still gets the terminal UI's own walk. `orb plugin list` asks the server for the same folder and
-lists the plugins from it, whether or not the folder is trusted, and leaves out a project plugin folder that leads out of
-it, as the terminal UI does; before, it listed from its own walk and named such a folder.
+hold the start folder, still gets the terminal UI's own walk.
+
+`orb plugin list` lists project plugins only once the server confirms trust, and leaves out plugins that lead outside
+the project. An older server without a trust route lists no project plugins. A plugin folder link that loops, dangles,
+cannot be read or leads to a share is marked skipped with its reason. The rest still load and appear in the listing.
+Previously, one looping link could stop all terminal UI plugins from loading and make `orb plugin list` fail.
 
 **Affects:** projects that keep an empty `.git` folder below their repository, terminal UI plugins or themes in the
 `.orbit` above it, and what `orb plugin list` names there.

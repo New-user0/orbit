@@ -19,7 +19,7 @@ import debugConfig from "../src/commands/handlers/debug/config"
 import mcpList from "../src/commands/handlers/mcp/list"
 import models from "../src/commands/handlers/models"
 import pluginCheck from "../src/commands/handlers/plugin/check"
-import pluginList from "../src/commands/handlers/plugin/list"
+import pluginList, { format } from "../src/commands/handlers/plugin/list"
 import pluginUpdate from "../src/commands/handlers/plugin/update"
 import sessionDelete from "../src/commands/handlers/session/delete"
 import sessionExport from "../src/commands/handlers/session/export"
@@ -132,7 +132,7 @@ const answers = new Map<string, unknown>([
     },
   ],
 ])
-const decided = new Map<string, string>()
+const decided = new Map<string, { directory: string; trusted: boolean }>()
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -143,9 +143,9 @@ const server = Bun.serve({
     // workspace trust, which has no such route.
     if (url.pathname === "/api/location/trust") {
       const asked = url.searchParams.get("location[directory]") ?? ""
-      const directory = decided.get(asked)
-      if (directory === undefined) return new Response("not found", { status: 404 })
-      return Response.json({ directory, trusted: false, persistent: false, withheld: [] })
+      const status = decided.get(asked)
+      if (status === undefined) return new Response("not found", { status: 404 })
+      return Response.json({ ...status, persistent: false, withheld: [] })
     }
     // The update of the plain plugin fails with the hostile text as its message; the other one is updated.
     if (url.pathname === "/api/plugin/update")
@@ -447,14 +447,14 @@ test.each(listings)("$command writes what a server or a package named with no co
   expect(row.lines.filter((line) => !text.includes(line))).toEqual([])
 })
 
-// A listing runs nothing, so `orb plugin list` names the plugins in a project's `.orbit` folders whether or not the folder
-// is trusted, from the project's root down to the folder it was run in.
+// Once trusted, the walk includes each .orbit from the project's root down to the start folder.
 test("orb plugin list names the plugins in each .orbit folder of the project", async () => {
   const project = path.join(root, "listed")
   const app = path.join(project, "app")
   await fs.mkdir(path.join(project, ".git"), { recursive: true })
   await Bun.write(path.join(project, ".orbit", "plugins", "outer-plugin", "tui.ts"), "export default {}\n")
   await Bun.write(path.join(app, ".orbit", "plugins", "inner-plugin", "tui.ts"), "export default {}\n")
+  decided.set(app, { directory: project, trusted: true })
   const cwd = process.cwd()
   process.chdir(app)
   const output = await written(
@@ -465,16 +465,14 @@ test("orb plugin list names the plugins in each .orbit folder of the project", a
   expect(output).toContain(path.join(app, ".orbit", "plugins", "inner-plugin"))
 })
 
-// Layout L: `clone` holds the repository and `clone/sub/.git` is an empty folder, which git and the server pass over
-// and the terminal UI's own walk stops at. The terminal UI loads the plugins of `clone/.orbit` once the server names
-// `clone`, so the listing names them too, from the same folder, whether or not it is trusted (class 3). A plugin folder
-// that leads out of that folder is not loaded, so it is not listed (class 4). A server with no trust route leaves both to
-// the walk, which starts at `sub`.
+// In layout L the local walk stops at the empty `clone/sub/.git`. Only a trusted answer for `clone` includes both
+// project folders. A link out of the clone stays outside the listing even after the grant.
 test.each([
-  { name: "a server that names the clone", answers: true, listed: ["outer", "inner"] },
-  { name: "a server with no trust route", answers: false, listed: ["inner"] },
-])("orb plugin list names the plugins of the folder that $name decides", async (row) => {
-  const layout = path.join(root, `layout-l-${row.answers ? "named" : "old"}`)
+  { name: "the server names the clone trusted", trusted: true, listed: ["outer", "inner"] },
+  { name: "the server names the clone untrusted", trusted: false, listed: [] },
+  { name: "the server has no trust route", trusted: undefined, listed: [] },
+])("orb plugin list follows project trust when $name", async (row) => {
+  const layout = path.join(root, `layout-l-${row.trusted}`)
   const clone = path.join(layout, "clone")
   const sub = path.join(clone, "sub")
   const outside = path.join(layout, "outside")
@@ -486,7 +484,7 @@ test.each([
   await Bun.write(path.join(outside, "tui.ts"), "export default {}\n")
   // A junction needs no privilege on Windows; elsewhere the type is ignored.
   await fs.symlink(outside, path.join(clone, ".orbit", "plugins", "away"), "junction")
-  if (row.answers) decided.set(sub, clone)
+  if (row.trusted !== undefined) decided.set(sub, { directory: clone, trusted: row.trusted })
   const cwd = process.cwd()
   process.chdir(sub)
   const output = await written(
@@ -505,9 +503,7 @@ test.each([
   expect(output).not.toContain(path.join(clone, ".orbit", "plugins", "away"))
 })
 
-// The user's own plugins, in the global config folder and in `.orbit` in the home directory, are the user's and not the
-// project's: the terminal UI loads them whatever the project's root, so the listing names them too, the config folder's
-// outside that root and the home directory's inside the project's walk. The root bounds only the project's own plugins.
+// The trusted root bounds only the project's plugins. The user's config lies outside it and home is on the walk.
 test("orb plugin list names the user's own plugins beside the project's, wherever the project's root is", async () => {
   const layout = path.join(root, "own-plugins")
   const config = path.join(layout, "config")
@@ -519,7 +515,7 @@ test("orb plugin list names the user's own plugins beside the project's, whereve
   await Bun.write(path.join(config, "plugins", "configured", "tui.ts"), "export default {}\n")
   await Bun.write(path.join(home, ".orbit", "plugins", "mine", "tui.ts"), "export default {}\n")
   await Bun.write(path.join(project, ".orbit", "plugins", "kept", "tui.ts"), "export default {}\n")
-  decided.set(work, project)
+  decided.set(work, { directory: project, trusted: true })
   const cwd = process.cwd()
   process.chdir(work)
   const output = await written(
@@ -541,13 +537,10 @@ test("orb plugin list names the user's own plugins beside the project's, whereve
   ).toEqual(["configured", "mine", "kept"])
 })
 
-// Layout L with the home directory as the clone (a repository of dotfiles, say): the server names the home directory for
-// a start in `home/proj`, whose `.git` is an empty folder that the terminal UI's own walk stops at. The terminal UI loads
-// the home directory's `.orbit` plugins as the user's own wherever the project's walk from the server's folder passes
-// it, so the listing names them too, with a plugin there that links out of the home directory, as the user's own are not
-// bounded by the project's root (class 3). A server with no trust route leaves the walk at `proj`, which passes no home.
+// In layout L with home as the clone, only the trusted walk reaches home. Its .orbit plugins are the user's own,
+// including the one linked outside. Without a trust route the local walk stops at `proj`.
 test.each([
-  { name: "a server that names the home directory", answers: true, listed: ["mine", "away"] },
+  { name: "a server that trusts the home directory", answers: true, listed: ["mine", "away"] },
   { name: "a server with no trust route", answers: false, listed: [] },
 ])("orb plugin list names the home directory's plugins where $name decides the walk passes it", async (row) => {
   const layout = path.join(root, `home-clone-${row.answers ? "named" : "old"}`)
@@ -561,7 +554,7 @@ test.each([
   await Bun.write(path.join(outside, "tui.ts"), "export default {}\n")
   // A junction needs no privilege on Windows; elsewhere the type is ignored.
   await fs.symlink(outside, path.join(home, ".orbit", "plugins", "away"), "junction")
-  if (row.answers) decided.set(proj, home)
+  if (row.answers) decided.set(proj, { directory: home, trusted: true })
   const cwd = process.cwd()
   process.chdir(proj)
   const output = await written(
@@ -581,3 +574,56 @@ test.each([
       .map((entry) => entry[0]),
   ).toEqual([...row.listed])
 })
+
+test("orb plugin list escapes the path and reason of a skipped plugin", () => {
+  const output = format([], [{ target: hostile, skipped: hostile }])
+  expect(output.split(os.EOL)[1]).toBe(`-   -        ${shown} (skipped: ${shown})`)
+})
+
+for (const trusted of [false, true])
+  test.each([
+    { name: "loops", entry: "loop", reason: "ELOOP", own: false },
+    { name: "dangles", entry: "gone", reason: "ENOENT", own: false },
+    { name: "leads to a share", entry: "remote", reason: "share", own: false },
+    { name: "loops in the user's config", entry: "loop", reason: "ELOOP", own: true },
+  ])(
+    `orb plugin list skips a plugin folder link that $name and lists the rest, ${trusted ? "trusted" : "untrusted"}`,
+    async (row) => {
+      if (row.reason === "share" && process.platform !== "win32") return
+      const layout = path.join(root, `links-${row.entry}-${row.own}-${trusted}`)
+      const config = path.join(layout, "config")
+      const project = path.join(layout, "project")
+      const configured = path.join(config, "plugins", "configured")
+      const kept = path.join(project, ".orbit", "plugins", "kept")
+      await Bun.write(path.join(configured, "tui.ts"), "export default {}\n")
+      await Bun.write(path.join(kept, "tui.ts"), "export default {}\n")
+      const bad = path.join(path.dirname(row.own ? configured : kept), row.entry)
+      const target =
+        row.entry === "loop" ? bad : row.entry === "gone" ? path.join(layout, "missing") : "\\\\192.0.2.1\\share"
+      const made = await fs.symlink(target, bad, "dir").then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "EPERM" || error.code === "UNKNOWN") return false
+          throw error
+        },
+      )
+      if (!made) return
+      decided.set(project, { directory: project, trusted })
+      const cwd = process.cwd()
+      process.chdir(project)
+      const started = Date.now()
+      const output = await written(
+        pluginList({ builtin: false }).pipe(
+          Effect.provide(plugins),
+          Effect.provide(Global.layerWith({ ...folders, config })),
+        ) as Effect.Effect<unknown, unknown, never>,
+      ).finally(() => process.chdir(cwd))
+      if (row.reason === "share") expect(Date.now() - started).toBeLessThan(10_000)
+      expect(output).toContain(configured)
+      if (trusted) expect(output).toContain(kept)
+      if (!trusted) expect(output).not.toContain(project)
+      if (!trusted && !row.own) return
+      expect(output).toContain(`${bad} (skipped: ${row.reason})`)
+      expect(output.split(bad)).toHaveLength(2)
+    },
+  )

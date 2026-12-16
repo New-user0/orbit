@@ -1824,8 +1824,18 @@ export`) go through `json`, and so do `orb debug agents` and `orb auth list --fo
 - Plugins that the terminal UI imports in its own process: `trustedPluginDirectories` with `trust.startup`, which works
   out the project's plugin folders only once the folder is trusted, from `pluginRoot`: the folder the server decided
   trust for whenever it holds the start folder, and the terminal UI's own walk otherwise. Discovery stays inside that
-  root. Proof: `test/plugin-trust.test.ts` ("a plugin in the outer .orbit of the trusted project loads, and none loads
-  before the grant"), `test/plugin-discovery.test.ts`.
+  root. `orb plugin list` also waits for a trusted answer before looking in the project's plugin folders. A server
+  without the trust route gives no such answer. Both check `LinkShare` before listing a plugins folder or calling
+  `stat` on a link in it. The terminal UI leaves shares out of the watch list (classes 1 and 6).
+  A plugins folder or entry that leads to a share, loops, dangles or cannot be read costs only itself. The terminal UI
+  logs the path and reason once and loads the rest. The command marks the skipped path with its reason and lists the
+  rest (class 7). A missing plugins folder is silent.
+  Proof: `packages/tui/test/plugin-trust.test.ts` ("a plugin in the outer .orbit of the trusted project loads, and none
+  loads before the grant" and "links in a project plugin, before and after the grant"),
+  `packages/tui/test/plugin-discovery.test.ts` ("an unreadable plugins folder costs only itself and a missing folder
+  is silent", "a plugin link past the system's stat limit costs only itself" and "plugin discovery skips a plugins
+  folder linked to a share"), and `packages/cli/test/dump-handlers.test.ts` ("orb plugin list follows project trust"
+  and "orb plugin list skips a plugin folder link").
 - The status line command (`status_line.command`, user config): it runs with the terminal UI's own working folder, the
   folder it was started in, and programs such as `bun` or `git` read a `bunfig.toml` preload or a `core.fsmonitor` from
   there. It is also handed the folder of the session in view as `cwd` and `project_dir`, which a status line commonly
@@ -2998,7 +3008,8 @@ one table covers every spelling.
     The VS Code diff review refuses a share or device spelling before it touches the disk and a link that leads to a
     share before it takes a real path (`packages/vscode/test/diff-review.test.ts` "a share or device spelling is refused
     before the disk is touched", whose `link-to-share` row needs the right to make links on Windows).
-    Not covered, and still a gap: the terminal UI's plugin folders, the native watcher. (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
+    The plugin discovery checks above do not cover entry files inside a plugin or the native watcher.
+    (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
     `orb flow run`.)
 
 **Review questions:**
