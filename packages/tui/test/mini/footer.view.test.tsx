@@ -2845,3 +2845,158 @@ test("direct footer draws a hostile command name and description in the slash me
     app.cleanup()
   }
 })
+
+// sweep-m6-a-tui-frames (class 9): Mini footer sinks that draw a session title, an agent name, a form label or a
+// provider name, drawn by the production footer view. Each frame holds a hostile record beside a plain one, the control.
+// The hostile text adds a C1 CSI and a zero-width space to the set-title sequence and the right-to-left override.
+const framed = "a\u001b]0;pwn\u0007b‮c\u009bd​e"
+const framedWritten = ["\\x1b", "\\x07", "\\u{202e}", "\\x9b"]
+const agentHostile = "Gen\u001b[2Kral"
+const agentWritten = "Gen\\x1b[2Kral"
+
+function expectWrittenOut(frame: string, shown: string[]) {
+  // No control or format character reaches a cell; only the line breaks between rows remain.
+  expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+  for (const text of shown) expect(frame).toContain(text)
+}
+
+test("subagent picker and footer write out a hostile session title", async () => {
+  const app = await renderFooter({
+    width: 100,
+    height: 20,
+    subagents: {
+      tabs: [
+        // A title with the agent's name beside it.
+        subagent({ sessionID: "s-hostile", label: agentHostile, description: framed }),
+        // No title: the agent's name is the title, drawn once.
+        subagent({ sessionID: "s-named", label: agentHostile + "2", description: "" }),
+        subagent({ sessionID: "s-plain", label: "Explore", description: "plainchild" }),
+      ],
+      details: {},
+      permissions: [],
+      forms: [],
+    },
+  })
+  try {
+    await app.renderOnce()
+    app.mockInput.pressArrow("down")
+    const picker = await app.waitForFrame((frame) => frame.includes("Select subagent"))
+    expectWrittenOut(picker, [...framedWritten, agentWritten, "plainchild"])
+
+    app.mockInput.pressEnter()
+    // The inspector's header counts the tabs.
+    const titled = await app.waitForFrame((frame) => frame.includes("1 of 3"))
+    expectWrittenOut(titled, [...framedWritten, agentWritten])
+
+    app.mockInput.pressKey("TAB")
+    const named = await app.waitForFrame((frame) => frame.includes("2 of 3"))
+    expectWrittenOut(named, [`${agentWritten}2`])
+    // The name is the title, so it is not drawn again as the subtitle.
+    expect(named.split(`${agentWritten}2`)).toHaveLength(2)
+
+    app.mockInput.pressKey("TAB")
+    const plain = await app.waitForFrame((frame) => frame.includes("3 of 3"))
+    expectWrittenOut(plain, ["plainchild  Explore"])
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("form row width counts the written-out label", async () => {
+  // The footer is 100 columns, so a choice's label and description share a line while they fit in 100 - 5 - 1 - the
+  // form's border. The hostile label is 31 columns written out and 11 raw; its description makes the written-out row
+  // one column too wide, while the raw one would fit. The plain control fills its line exactly.
+  const limit = await formLimit()
+  const description = "d".repeat(limit - 2 - 2 - 31 + 1)
+  const control = "plainlabel"
+  const request: FormInfo = {
+    id: "frm_width",
+    sessionID: "ses_child",
+    title: "Deploy",
+    fields: [
+      {
+        key: "target",
+        type: "string",
+        title: "Target",
+        options: [
+          { value: "x", label: framed, description },
+          { value: "y", label: control, description: "e".repeat(limit - 2 - 2 - control.length) },
+        ],
+      },
+    ],
+  }
+  const app = await renderFooter({ height: 16, view: { type: "form", request } })
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    const lines = frame.split("\n")
+    expectWrittenOut(frame, framedWritten)
+    // The written-out label does not fit beside its description, so the description takes the next line whole.
+    const label = lines.findIndex((line) => line.includes("\\x9b"))
+    expect(lines[label]).not.toContain("d".repeat(8))
+    expect(lines[label + 1]).toContain(description)
+    // The control fits on one line, label and description together.
+    expect(lines.some((line) => line.includes(`${control} ${"e".repeat(limit - 2 - 2 - control.length)}`))).toBe(true)
+  } finally {
+    app.cleanup()
+  }
+})
+
+// The widest label and description that share a line in a 100-column form: found by drawing plain choices, so the
+// row above sits one column past the limit whatever the form's borders take.
+async function formLimit() {
+  for (let limit = 100; limit > 60; limit--) {
+    const description = "q".repeat(limit - 2 - 2 - 1)
+    const app = await renderFooter({
+      height: 16,
+      view: {
+        type: "form",
+        request: {
+          id: "frm_probe",
+          sessionID: "ses_child",
+          title: "Probe",
+          fields: [{ key: "k", type: "string", title: "K", options: [{ value: "z", label: "L", description }] }],
+        },
+      },
+    })
+    try {
+      await app.renderOnce()
+      if (app.captureCharFrame().includes(`L ${description}`)) return limit
+    } finally {
+      app.cleanup()
+    }
+  }
+  throw new Error("no choice fits on one line")
+}
+
+test("model picker draws a hostile provider name in its header and footer without control characters", async () => {
+  const app = await renderFooter({
+    width: 100,
+    height: 24,
+    providers: [
+      { id: "hostile", name: framed, models: { m1: model({ id: "m1", name: "Hostile Model" }) } },
+      { id: "acme", name: "plainprovider", models: { m2: model({ id: "m2", name: "Plain Model" }) } },
+    ],
+    currentModel: { providerID: "acme", modelID: "m2" },
+  })
+  try {
+    await app.renderOnce()
+    app.mockInput.pressKey("p", { ctrl: true })
+    await app.waitForFrame((frame) => frame.includes("Switch model"))
+    await app.mockInput.typeText("Switch model")
+    await app.waitForFrame((frame) => frame.includes("Switch model"))
+    app.mockInput.pressEnter()
+    // The provider names head their models' rows.
+    const headers = await app.waitForFrame((frame) => frame.includes("Select model") && frame.includes("plainprovider"))
+    expectWrittenOut(headers, [...framedWritten, "plainprovider", "Plain Model"])
+
+    // A search lists the models together, each with its provider's name at the end of the row.
+    await app.mockInput.typeText("Model")
+    const footers = await app.waitForFrame((frame) =>
+      frame.split("\n").some((line) => line.includes("Plain Model") && line.includes("plainprovider")),
+    )
+    expectWrittenOut(footers, [...framedWritten, "plainprovider"])
+  } finally {
+    app.cleanup()
+  }
+})

@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { createTestRendererTimed } from "./fixture/render"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@orbit/util/global"
-import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
+import { createEventStream, createFetch, directory, json, type FetchHandler } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { normalizePath } from "../src/util/path"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
@@ -20,6 +20,10 @@ const agentHostile = "gen\u001b[2Kral"
 // which is what a hostile program can still put on the screen.
 const leftover = "a\u0007b\u0008c\u001b\u202ed"
 const leftoverWritten = "a\\x07b\\x08c\\x1b\\u{202e}d"
+
+// A key of a tool's input is chosen by the model as freely as its values (FU-M2-117).
+const keyHostile = "k\u001b[2Kx"
+const keyWritten = "k\\x1b[2Kx"
 
 const session = {
   id: "ses_sinks",
@@ -171,9 +175,23 @@ const rows: {
     sink: "execute call summary",
     messages: [
       user,
-      tool("execute", { input: { code: "x" }, metadata: { toolCalls: [{ tool: "t" + hostile, status: "completed" }] } }),
+      tool("execute", {
+        input: { code: "x" },
+        metadata: {
+          toolCalls: [
+            { tool: "t" + hostile, status: "completed" },
+            { tool: "tcall", status: "completed", input: { [keyHostile]: 1 } },
+          ],
+        },
+      }),
     ],
-    show: [written],
+    // An expanded call draws each key of its input.
+    act: async (app) => {
+      await click(app, "tcall")
+      await app.waitForFrame((frame) => /x: ?1/.test(frame))
+      await app.waitForVisualIdle()
+    },
+    show: [written, `${keyWritten}: 1`],
   },
   {
     sink: "queued prompt dock",
@@ -262,14 +280,17 @@ const rows: {
     sink: "generic tool summary and expanded output",
     messages: [
       user,
-      tool("mcp_x", { input: { q: "query" }, content: [{ type: "text", text: `out ${leftover}` }] }),
+      tool("mcp_x", {
+        input: { q: "query", [keyHostile]: 1 },
+        content: [{ type: "text", text: `out ${leftover}` }],
+      }),
       tool("mcp_y" + hostile, { input: { q: hostile } }),
     ],
     act: async (app, text) => {
       await click(app, "mcp_x")
       await app.waitForVisualIdle()
     },
-    show: [`out ${leftoverWritten}`, `mcp_y${written}`],
+    show: [`out ${leftoverWritten}`, `mcp_y${written}`, `${keyWritten}: 1`],
   },
   // A completed Write is drawn from the diff it recorded (what ran), not from the model's `content`: a new file shows its
   // whole text, a file that was there shows the diff.
@@ -402,17 +423,37 @@ const rows: {
   },
 ]
 
-async function screen(messages: unknown[], inbox: unknown[] = [], act?: (app: App, text: string) => Promise<void>, text = hostile, until?: string) {
+type Setup = {
+  /** The session the screen opens, and the other sessions the server lists. */
+  session?: typeof session
+  others?: unknown[]
+  config?: Record<string, unknown>
+  fetch?: FetchHandler
+}
+
+async function screen(
+  messages: unknown[],
+  inbox: unknown[] = [],
+  act?: (app: App, text: string) => Promise<void>,
+  text = hostile,
+  until?: string,
+  options: Setup = {},
+) {
+  const opened = options.session ?? session
   await using state = await tmpdir()
   const setup = await createTestRendererTimed({ width: 110, height: 40, useThread: false, kittyKeyboard: true })
   setup.renderer.start()
   const events = createEventStream()
-  const calls = createFetch((url) => {
-    if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
-    if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+  const calls = createFetch(async (url, request) => {
+    const answer = await options.fetch?.(url, request)
+    if (answer) return answer
+    if (url.pathname === "/api/session") return json({ data: [opened, ...(options.others ?? [])], cursor: {} })
+    if (url.pathname === `/api/session/${session.id}`) return json({ data: opened })
     if (url.pathname === `/api/session/${session.id}/message`) return json({ data: messages.toReversed(), cursor: {} })
     if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: inbox })
     if (url.pathname === `/api/session/${session.id}/permission`) return json({ data: [] })
+    // The other sessions have no history of their own.
+    if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname)) return json({ data: [], cursor: {} })
     return undefined
   }, events)
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
@@ -422,7 +463,7 @@ async function screen(messages: unknown[], inbox: unknown[] = [], act?: (app: Ap
       app: { name: "test", version: "test", channel: "test" },
       server: { endpoint: { url: server.url.toString() } },
       config: {
-        get: async () => ({ animations: false, tabs: { mode: "off" }, session: { grouping: "none" } }),
+        get: async () => ({ animations: false, tabs: { mode: "off" }, session: { grouping: "none" }, ...options.config }),
         update: async () => ({}),
       },
       packages: { prepare: async () => ({ directory: "" }) },
@@ -457,7 +498,7 @@ test.each(rows)("draws the control characters of $sink written out", async (row)
 // pass only because the screen holds a written-out sequence for another reason.
 const benign = "abenignc"
 test.each(rows)("draws ordinary text of $sink unchanged", async (row) => {
-  const swap = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(JSON.stringify(hostile).slice(1, -1), benign).replaceAll(JSON.stringify(leftover).slice(1, -1), benign).replaceAll(JSON.stringify(agentHostile).slice(1, -1), "gen"))
+  const swap = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(JSON.stringify(hostile).slice(1, -1), benign).replaceAll(JSON.stringify(leftover).slice(1, -1), benign).replaceAll(JSON.stringify(agentHostile).slice(1, -1), "gen").replaceAll(JSON.stringify(keyHostile).slice(1, -1), "kx"))
   const frame = await screen(swap(row.messages), swap(row.inbox ?? []), row.act, benign, benign)
   expect(frame).toContain(benign)
   expect(frame).not.toContain("\\x1b")
@@ -483,4 +524,234 @@ test("draws a lone carriage return in program output as a line break", async () 
 test("still writes a carriage return out of a command", async () => {
   const frame = await screen([user, tool("shell", { input: { command: "echo a\rb" } })])
   expect(frame).toContain("echo a\\x0db")
+})
+
+// sweep-m6-a-tui-frames (class 9, FU-M2-002): the sinks that escape their text but had no drawn frame. Each row draws a
+// hostile record beside a plain one, the control, from the place the product draws it. The hostile text adds a C1 CSI,
+// which starts an escape sequence on a terminal that takes 8-bit controls, and a zero-width space to the set above.
+const framed = "a\u001b]0;pwn\u0007b‮c\u009bd​e"
+const framedWritten = ["\\x1b", "\\x07", "\\u{202e}", "\\x9b"]
+// `plain` writes the zero-width space out too, where `bodyText` keeps it and the renderer draws nothing for it.
+const zeroWidthWritten = "\\u{200b}"
+
+function expectWrittenOut(frame: string, shown: string[]) {
+  // No control or format character reaches a cell; only the line breaks between rows remain.
+  expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+  for (const text of [...framedWritten, ...shown]) expect(frame).toContain(text)
+}
+
+const child = (id: string, title: string, agent: string) => ({ ...session, id, title, agent, parentID: session.id })
+
+const frames: {
+  sink: string
+  messages: unknown[]
+  options?: Setup
+  act?: (app: App) => Promise<void>
+  /** What must be on the screen besides the written-out controls: the control row's text, unchanged. */
+  show: string[]
+  skip?: boolean
+}[] = [
+  {
+    sink: "token usage view writes out a hostile tool name and summary",
+    messages: [
+      user,
+      assistant(
+        [
+          {
+            type: "tool",
+            id: "call-hostile",
+            name: "tool" + framed,
+            state: { status: "completed", input: { command: framed }, content: [], metadata: {} },
+            time: { created: 1, completed: 2 },
+          },
+          {
+            type: "tool",
+            id: "call-plain",
+            name: "plaintool",
+            state: { status: "completed", input: { command: "plainsummary" }, content: [], metadata: {} },
+            time: { created: 1, completed: 2 },
+          },
+        ],
+        { finish: "tool-calls", tokens: { input: 10, output: 5, reasoning: 0, cache: { read: 0, write: 0 } } },
+      ),
+      // The step that ends the turn, where its token view is drawn.
+      assistant([{ type: "text", text: "done" }], {
+        id: "assistant-1",
+        finish: "stop",
+        tokens: { input: 20, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: 3, completed: 4 },
+      }),
+    ],
+    options: { config: { debug: { turn_tokens: "verbose" } } },
+    act: async (app) => {
+      await click(app, "Tokens")
+      await app.waitForFrame((frame) => frame.includes("Step"))
+    },
+    show: ["plaintool", "plainsummary"],
+  },
+  {
+    sink: "/btw answer writes out hostile model text",
+    messages: [user],
+    options: {
+      fetch: (url, request) => {
+        if (request.method === "POST" && url.pathname === `/api/session/${session.id}/generate`)
+          return json({ data: { text: `${framed}\n\nplainanswer` } })
+      },
+    },
+    act: async (app) => {
+      await app.mockInput.typeText("/btw why")
+      await Bun.sleep(50)
+      app.mockInput.pressEnter()
+      await app.waitForFrame((frame) => frame.includes("plainanswer"))
+    },
+    show: ["plainanswer"],
+  },
+  {
+    sink: "attachment names of a user message are written out",
+    messages: [
+      {
+        ...user,
+        files: [
+          { data: "aGk=", mime: "text/plain", name: framed, source: { type: "uri", uri: "file:///a.txt" } },
+          { data: "aGk=", mime: "text/plain", name: "plainfile.txt", source: { type: "uri", uri: "file:///b.txt" } },
+        ],
+      },
+    ],
+    show: ["plainfile.txt"],
+  },
+  {
+    sink: "composer subagent rows write out a hostile title and agent",
+    messages: [user],
+    options: { others: [child("ses_hostile", framed, "gen\u001b[2Kral"), child("ses_plain", "plainchild", "explore")] },
+    act: async (app) => {
+      app.mockInput.pressArrow("down")
+      await app.waitForFrame((frame) => frame.includes("Subagents"))
+      // The tab lists running subagents first; these two are idle.
+      app.mockInput.pressKey("a", { ctrl: true })
+      await app.waitForFrame((frame) => frame.includes("plainchild"))
+    },
+    show: ["Explore: plainchild", "Gen\\x1b[2Kral"],
+  },
+  {
+    // Terminal panes need a daemon that has no Windows build, so the composer has no Terminals tab there.
+    sink: "composer terminal rows write out a hostile title",
+    skip: process.platform === "win32",
+    messages: [user],
+    options: {
+      fetch: (url) => {
+        if (url.pathname !== `/api/experimental/session/${session.id}/terminal`) return
+        const terminal = (id: string, title: string) => ({
+          id,
+          sessionID: session.id,
+          title,
+          command: "/bin/sh",
+          args: [],
+          cwd: directory,
+          status: "running",
+          pid: 1,
+          foregroundProcess: null,
+          size: { cols: 80, rows: 24 },
+          output: { head: 0, tail: 0 },
+        })
+        return json({ data: [terminal("pty_hostile", framed), terminal("pty_plain", "plainterm")] })
+      },
+    },
+    act: async (app) => {
+      app.mockInput.pressArrow("down")
+      await app.waitForFrame((frame) => frame.includes("Terminals"))
+      // The tabs are Subagents, Shell and Terminals.
+      app.mockInput.pressArrow("right")
+      await app.waitForVisualIdle()
+      app.mockInput.pressArrow("right")
+      await app.waitForFrame((frame) => frame.includes("plainterm"))
+    },
+    show: ["plainterm"],
+  },
+]
+
+test.each(frames.filter((row) => !row.skip))("$sink", async (row) => {
+  const frame = await screen(row.messages, [], row.act, framed, row.show[0], row.options)
+  expectWrittenOut(frame, row.show)
+})
+
+// A toast holds one message, so its control is the same toast raised with plain text, drawn on its own.
+const plainTitle = "plaintitle"
+const toastPlugin = async (folder: string, title: string) => {
+  await Bun.write(
+    `${folder}/tui.ts`,
+    [
+      "export default {",
+      '  id: "test.toasts",',
+      "  setup(context) {",
+      "    context.ui.slot({",
+      '      append: "app",',
+      "      render() {",
+      "        context.keymap.layer(() => ({",
+      "          commands: [",
+      // A toast about a session outside the open one's family takes that session's title as its title.
+      `            { bind: "f6", title: "Session toast", run: () => context.ui.toast.show({ sessionID: "ses_other", message: "plainmessage" }) },`,
+      `            { bind: "f7", title: "Titled toast", run: () => context.ui.toast.show({ title: ${JSON.stringify(title)}, message: "plainmessage" }) },`,
+      "          ],",
+      "        }))",
+      "        return null",
+      "      },",
+      "    })",
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+}
+
+async function toast(raise: "deleted" | "f6" | "f7", title: string) {
+  await using folder = await tmpdir()
+  const plugin = `${folder.path.replaceAll("\\", "/")}/toasts`
+  await toastPlugin(plugin, title)
+  return await screen(
+    [user],
+    [],
+    async (app) => {
+      if (raise === "deleted") {
+        app.events.emit({
+          id: "evt_deleted",
+          created: 2,
+          type: "session.deleted",
+          durable: { aggregateID: session.id, seq: 1, version: 2 },
+          data: { sessionID: session.id },
+        })
+        await app.waitForFrame((frame) => frame.includes("was deleted"))
+        return
+      }
+      // The plugin loads after the session is drawn, so its key is pressed until the toast shows.
+      const deadline = Date.now() + TUI_STALL_LIMIT / 2
+      while (!app.captureCharFrame().includes("plainmessage") && Date.now() < deadline) {
+        app.mockInput.pressKey(raise === "f6" ? "F6" : "F7")
+        await Bun.sleep(100)
+      }
+      await app.waitForFrame((frame) => frame.includes("plainmessage"))
+    },
+    title,
+    undefined,
+    {
+      session: { ...session, title: raise === "deleted" ? title : session.title },
+      others: [{ ...session, id: "ses_other", title }],
+      config: { plugins: [plugin] },
+    },
+  )
+}
+
+test("session-deleted, plugin and titled toasts write out hostile text", async () => {
+  // The session-deleted toast and a plugin's toast about another session name it through `plain`, which writes out
+  // the zero-width space; a plugin's own title is drawn through `bodyText` in the toast.
+  const deleted = await toast("deleted", framed)
+  expectWrittenOut(deleted, ["was deleted", zeroWidthWritten])
+  const other = await toast("f6", framed)
+  expectWrittenOut(other, ["plainmessage", zeroWidthWritten])
+  const titled = await toast("f7", framed)
+  expectWrittenOut(titled, ["plainmessage"])
+
+  // The control: the same toasts with a plain title show it unchanged.
+  expect(await toast("deleted", plainTitle)).toContain(`Session "${plainTitle}" was deleted`)
+  expect(await toast("f6", plainTitle)).toContain(plainTitle)
+  expect(await toast("f7", plainTitle)).toContain(plainTitle)
 })
