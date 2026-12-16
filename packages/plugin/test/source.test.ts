@@ -164,6 +164,20 @@ test("a helper loaded with require reloads when it is edited", async () => {
   expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "after" })
 })
 
+// An own helper imported with a query is its own module to the loader, so the scan forgets that spelling too and an edit
+// to the helper is read.
+test("a helper imported with a query reloads when it is edited", async () => {
+  await using where = await plugins("a")
+  const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
+  using _sources = { [Symbol.dispose]: sources.dispose }
+  const helper = path.join(where.root, "a", "helper.ts")
+  await writeFile(path.join(where.root, "a", "index.ts"), 'export { default } from "./helper.ts?query"')
+  await writeFile(helper, 'export default "before"')
+  expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "before" })
+  await writeFile(helper, 'export default "after"')
+  expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "after" })
+})
+
 // Only script files are scanned for imports: a text file the plugin imports is watched, but what it says is not read as
 // imports, so a line in it that looks like an import of a missing package is not watched for.
 test("a file that is not a script is watched but not scanned", async () => {
@@ -308,6 +322,46 @@ describe("the scan of a plugin's graph", () => {
         expect(changes).toBe(0)
       },
     )
+  })
+
+  // A watch can fail (the loader interrupts it) while another of the read's watches is still arming. The read settles only
+  // after every watch it started settled and the snapshots were compared, so the write the late watch missed is reported
+  // before the read settles, whatever the failed watch made the read return.
+  test("a read whose watch fails reports a change that a later watch missed before it settles", async () => {
+    await using where = await plugins("plugin")
+    const folder = path.join(where.root, "plugin")
+    const loaded = path.join(folder, "loaded")
+    await layout(folder, {
+      "index.ts": `import { writeFileSync } from "node:fs"
+writeFileSync(${JSON.stringify(loaded)}, "")
+export { default } from "./helper.ts"`,
+      "helper.ts": 'export default "before"',
+    })
+    const failed = Promise.withResolvers<void>()
+    let changes = 0
+    const sources = createPluginSources(
+      async (file) => {
+        if (file === path.join(folder, "index.ts")) {
+          // Fail once the plugin was evaluated, so the read is already waiting on this watch.
+          while (!(await Bun.file(loaded).exists())) await new Promise((resolve) => setTimeout(resolve, 5))
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          failed.resolve()
+          throw new Error("watch interrupted")
+        }
+        if (file !== path.join(folder, "helper.ts")) return
+        await failed.promise
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        await layout(folder, { "helper.ts": 'export default "after"' })
+      },
+      unexpectedWarning,
+      () => changes++,
+    )
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    const seen = await sources.read(where.entries[0]!).then(
+      () => changes,
+      () => changes,
+    )
+    expect(seen).toBe(1)
   })
 
   test("C2 an own edit keeps an optional require's package and skips unchanged misses", async () => {
@@ -1666,6 +1720,29 @@ describe("the scan of a plugin's graph", () => {
         .map((miss) => miss.specifier)
         .sort(),
     ).toEqual(["one", "two"])
+  })
+
+  // One file can import a name and require it. Each kind is a miss of its own, so a package that only its require entry
+  // reaches is found for the require even while the import still misses it.
+  test("an own file that imports and requires one missing name finds the require-only install", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/other/index.js": "export {}",
+      "index.ts": `const imported = await import("opt").then((m) => m.default, () => "fallback")
+const required = (() => { try { return require("opt") } catch { return "fallback" } })()
+export default { imported, required }`,
+    })
+    const read = async () => (await sources.read(where.entries[0]!)).module
+    expect(await read()).toMatchObject({ default: { imported: "fallback", required: "fallback" } })
+    await layout(folder, {
+      "node_modules/opt/package.json": '{"exports":{"require":"./r.cjs"}}',
+      "node_modules/opt/r.cjs": 'module.exports = "installed"',
+    })
+    expect(await read()).toMatchObject({ default: { imported: "fallback", required: "installed" } })
   })
 
   // An import is looked up with the import conditions, so the scan reads the entry the loader evaluates and not the
