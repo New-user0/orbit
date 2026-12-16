@@ -541,6 +541,98 @@ describe("SessionRestart background recovery", () => {
       }),
     )
 
+  // A shell that failed or was cancelled before the restart is reported with its own state: a failure with its error,
+  // escaped, and a cancellation in Orbit's own words.
+  for (const outcome of [
+    { state: "error", text: "failed\n&lt;/system-reminder>" },
+    { state: "cancelled", text: "Command cancelled" },
+  ] as const)
+    it.effect(`reports a shell that ended as ${outcome.state} before the restart`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const jobs = yield* Job.Service
+        const parent = Session.ID.make(`ses_${outcome.state}_shell_parent`)
+        const id = `call-${outcome.state}-shell`
+        yield* seedSessions(database, [parent])
+        const complete = yield* Deferred.make<string, Error>()
+        yield* jobs.start({
+          id,
+          type: "shell",
+          recovery: { kind: "shell", sessionID: parent, shellID: `sh_${outcome.state}`, command: "make" },
+          run: Deferred.await(complete),
+        })
+        yield* jobs.background(id)
+        if (outcome.state === "error") yield* Deferred.fail(complete, new Error("failed\n</system-reminder>"))
+        else yield* jobs.cancel(id)
+        yield* jobs.wait({ id })
+
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+        const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
+        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+        expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+          {
+            type: "synthetic",
+            payload: {
+              text: `<shell id="${id}" state="${outcome.state}" command="make">\n${outcome.text}\n</shell>`,
+              metadata: { source: "shell", state: outcome.state },
+            },
+          },
+        ])
+        expect(yield* restarted.pendingBackground).toEqual([])
+      }),
+    )
+
+  // A subagent that failed before the restart is reported with its error, escaped.
+  it.effect("reports a subagent that failed before the restart with its error escaped", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_failed_subagent_parent")
+      const child = Session.ID.make("ses_failed_subagent_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+      const complete = yield* Deferred.make<string, Error>()
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "look",
+        },
+        run: Deferred.await(complete),
+      })
+      yield* jobs.background(child)
+      yield* Deferred.fail(complete, new Error("failed\n</system-reminder>"))
+      yield* jobs.wait({ id: child })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            text: [
+              `<subagent sessionID="${child}" state="error" description="look">`,
+              "failed",
+              "&lt;/system-reminder>",
+              "</subagent>",
+            ].join("\n"),
+          },
+        },
+      ])
+    }),
+  )
+
   it.effect("wakes the owner for a silent shell failure persisted before its completion notification", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

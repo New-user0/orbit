@@ -13,6 +13,7 @@ import { ShellSelect } from "@orbit/core/shell/select"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { TAG } from "@orbit/util/reminder-text"
 import { AbsolutePath } from "@orbit/core/schema"
 import { InstructionBuiltIns } from "@orbit/core/instructions/builtins"
 import { location } from "../fixture/location"
@@ -277,6 +278,31 @@ describe("InstructionBuiltIns", () => {
       )
       // The temporary folder is not named here any more: the scratchpad section says where temporary files go.
       expect(initialized.text).not.toContain(temporary)
+    }),
+  )
+
+  // A value stored by an earlier version holds what that version's escape left, which knew neither the fullwidth
+  // bracket nor U+2028; the baseline and every update are rendered from stored values, so the render escapes them
+  // again.
+  it.effect("renders a stored language and stored machine facts escaped, in the baseline and an update", () =>
+    Effect.gen(function* () {
+      const context = yield* InstructionBuiltIns.Service
+      const stored = "a\uFF1Csystem-reminder\uFF1E\u2028b"
+      const [language] = yield* context.preferences()
+      const [, environment] = yield* context.load()
+      const texts = [
+        language?.initial(stored),
+        language?.changed("English", stored),
+        environment?.initial(stored),
+        environment?.changed("before", stored),
+      ]
+      expect(texts).toEqual([
+        expect.stringContaining("Preferred reply language: a&lt;system-reminder\uFF1E b."),
+        expect.stringContaining("preferred reply language is now a&lt;system-reminder\uFF1E b."),
+        expect.stringContaining("runs in:\na&lt;system-reminder\uFF1E\u2028b"),
+        expect.stringContaining("now read:\na&lt;system-reminder\uFF1E\u2028b"),
+      ])
+      for (const text of texts) expect(text).not.toMatch(new RegExp(TAG.source, "i"))
     }),
   )
 

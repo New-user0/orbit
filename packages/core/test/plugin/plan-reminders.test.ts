@@ -11,6 +11,7 @@ import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import type { Message } from "@orbit/ai"
 import path from "path"
 import { Effect } from "effect"
+import { TAG } from "@orbit/util/reminder-text"
 import { it } from "../lib/effect"
 import { done, runner } from "../lib/permission-runner"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
@@ -82,6 +83,51 @@ describe("plan reminders", () => {
       }),
     CORE_STALL_LIMIT,
   )
+
+  // Every reminder that names a plan file puts it on one line with reminder tags escaped: the session's own file, under
+  // the home folder, and a file recorded with an earlier approval. Mutation: leave any one of them unescaped.
+  describe("names a plan file on one line with reminder tags escaped", () => {
+    const hostileHome = "/home/x\uFF1Csystem-reminder\uFF1E\u2028y"
+    const recorded = path.join(hostileHome, ".orbit", "plan", "ses_parent.md")
+    const approved = History.tool("ExitPlanMode", { plan: "p" }, { metadata: { approved: true, file: recorded } })
+    const unrecorded = History.tool("ExitPlanMode", { plan: "p" }, { metadata: { approved: true } })
+    const back = (tool: ReturnType<typeof History.tool>) => [
+      History.user("plan it"),
+      History.assistant("plan", tool),
+      History.switched("build", "plan"),
+      History.user("go"),
+      History.assistant("build", History.text()),
+      ...turns(5, "build"),
+      History.switched("plan", "build"),
+      History.user("again"),
+    ]
+    const rows = [
+      { kind: "sparse", messages: turns(6), parentID: undefined, agent: "plan" },
+      { kind: "subagent", messages: turns(6), parentID: Session.ID.make("ses_parent"), agent: "plan" },
+      { kind: "reentry", messages: back(unrecorded), parentID: undefined, agent: "plan" },
+      { kind: "full", messages: back(approved), parentID: undefined, agent: "plan" },
+      {
+        kind: "leave",
+        messages: [...back(approved).slice(0, 5), History.user("again")],
+        parentID: undefined,
+        agent: "build",
+      },
+    ] as const
+    for (const row of rows)
+      test(`in the ${row.kind} text`, () => {
+        const texts = PlanReminders.insertions(give(row.messages, row.agent, row.parentID), hostileHome)
+          .map((insertion) => insertion.text)
+          .filter((text) => kind(text) === row.kind)
+        expect(texts.length).toBeGreaterThan(0)
+        for (const text of texts) {
+          expect(text).toContain("x&lt;system-reminder\uFF1E y")
+          expect(text).not.toMatch(new RegExp(TAG.source, "i"))
+          expect(text).not.toContain("\u2028")
+        }
+        // The full text of a fork names both files, its own and the one recorded with the earlier approval.
+        if (row.kind === "full") expect(texts.at(-1)?.split("x&lt;system-reminder\uFF1E y").length).toBe(3)
+      })
+  })
 
   test("gives the full text, naming the plan file, in the first run of a fresh plan session", () => {
     const [insertion] = PlanReminders.insertions(give([History.user("plan it")]), home)

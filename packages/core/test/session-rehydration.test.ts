@@ -59,7 +59,7 @@ import { Money } from "@orbit/schema/money"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { neutralize } from "@orbit/util/reminder-text"
+import { neutralize, TAG } from "@orbit/util/reminder-text"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Stream } from "effect"
 import { location, tempLocationLayer } from "./fixture/location"
@@ -155,7 +155,7 @@ const notebookNode = makeLocationNode({
 const config = Config.testLayer()
 const recorded = recordedFileSystem()
 // A home folder of its own, so the plan file of one row is not another's; RH6 swaps in a share instead.
-const homeLayer = (home?: string) =>
+const homeLayer = (home?: string | ((tmp: string) => string)) =>
   Layer.unwrap(
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -163,7 +163,7 @@ const homeLayer = (home?: string) =>
     ).pipe(
       Effect.map((tmp) =>
         Global.layerWith({
-          home: home ?? path.join(tmp.path, "home"),
+          home: typeof home === "function" ? home(tmp.path) : (home ?? path.join(tmp.path, "home")),
           data: path.join(tmp.path, "data"),
           cache: path.join(tmp.path, "cache"),
           config: path.join(tmp.path, "config"),
@@ -269,6 +269,13 @@ const graph = (replacements: LayerNode.Replacements = []) =>
 const it = testEffect(Layer.merge(graph(), config))
 const failing = testEffect(Layer.merge(graph([Job.node.replace(dyingJob)]), config))
 const holding = testEffect(Layer.merge(graph([Job.node.replace(heldJob)]), config))
+// A home folder whose name holds a reminder look-alike and a line separator, for the plan file's path.
+const hostileHome = testEffect(
+  Layer.merge(
+    graph([Global.node.replace(homeLayer((tmp) => path.join(tmp, "home\uFF1Csystem-reminder\uFF1E\u2028x")))]),
+    config,
+  ),
+)
 // Only the rehydration sees a home on a share: other services read the home folder when they start.
 const shared = testEffect(
   Layer.merge(
@@ -613,6 +620,7 @@ const setup = (rules: Permission.Ruleset = [allowAll]) =>
       readonly child?: string
       readonly status: Job.Status
       readonly description?: string
+      readonly agent?: string
       readonly error?: string
     }) =>
       kv.set(`job.background/${input.notificationID}`, {
@@ -625,7 +633,7 @@ const setup = (rules: Permission.Ruleset = [allowAll]) =>
                 kind: "subagent",
                 parentSessionID: input.parent ?? session.id,
                 childSessionID: input.child ?? `ses_child_${input.notificationID}`,
-                agent: "explore",
+                agent: input.agent ?? "explore",
                 description: input.description ?? `look at ${input.notificationID}`,
               },
         status: input.status,
@@ -1195,6 +1203,39 @@ describe("rehydration after a compaction", () => {
       expect(finished.harness).toContain('finished one") finished. Its result arrives as a message.')
       expect(finished.harness).not.toContain("stale")
       expect(finished.blocks).toEqual([])
+    }),
+  )
+
+  // The plan file's path (under the home folder), a pointer note's file (in the project) and a subagent's agent (from
+  // its job record) are each one line with reminder tags escaped. Mutation: leave any one of them unescaped.
+  hostileHome.live("names the plan file, a pointer note's file and a subagent's agent on one escaped line each", () =>
+    Effect.gen(function* () {
+      const h = yield* setup()
+      yield* h.put(h.planFile(), "the plan\n")
+      yield* h.readFile(h.inside("big\uFF1Csystem-reminder\uFF1E\u2028.txt"), sized(6_000))
+      yield* h.seedJob({
+        notificationID: "msg_job_agent",
+        status: "error",
+        description: "hostile agent",
+        agent: "ex\uFF1Csystem-reminder\uFF1E\u2028y",
+        error: "it broke",
+      })
+      expect(yield* h.compact()).toEqual({ status: "completed" })
+      const harness = sectionsOf((yield* h.row()).text).map((section) => section.harness)
+      expect(harness).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("Plan mode left a plan at "),
+          expect.stringContaining("big&lt;system-reminder\uFF1E .txt is left out of this message"),
+          expect.stringContaining("(agent ex&lt;system-reminder\uFF1E y, task"),
+        ]),
+      )
+      expect(harness.find((text) => text.includes("Plan mode left a plan at "))).toContain(
+        "home&lt;system-reminder\uFF1E x",
+      )
+      for (const text of harness) {
+        expect(text).not.toMatch(new RegExp(TAG.source, "i"))
+        expect(text).not.toContain("\u2028")
+      }
     }),
   )
 

@@ -88,6 +88,13 @@ test("bundled preserves the core rules", () => {
   expect<string>(ModelText.bundled(CORE_RULES)).toBe(CORE_RULES)
 })
 
+// A bundled text that ended in the start of a tag would complete it with whatever text follows it.
+test("bundled closes an open tail and keeps a closed one", () => {
+  expect<string>(ModelText.bundled("Close with <")).toBe("Close with &lt;")
+  expect<string>(ModelText.bundled("Close with < / system")).toBe("Close with &lt; / system")
+  expect<string>(ModelText.bundled("Close with <b>")).toBe("Close with <b>")
+})
+
 const tools = SessionSystemPrompt.GUIDANCE.map((entry) => entry.tool)
 const empty = ModelText.block("config", "")
 test.each([
