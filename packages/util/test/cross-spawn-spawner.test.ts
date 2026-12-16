@@ -1,10 +1,27 @@
 import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import { Effect, Logger, References, type LogLevel } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { UTIL_STALL_LIMIT } from "../../core/test/fixture/runner-stall.js"
 
 const live = LayerNode.compile(CrossSpawnSpawner.node)
+
+test.skipIf(process.platform !== "win32")(
+  "killing a process after it has exited succeeds without signalling it",
+  async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const cmd = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe")
+        const handle = yield* ChildProcess.make(cmd, ["/d", "/c", "exit 0"])
+        expect(Number(yield* handle.exitCode)).toBe(0)
+        yield* handle.kill()
+      }).pipe(Effect.scoped, Effect.provide(live)),
+    )
+  },
+  UTIL_STALL_LIMIT,
+)
 
 // Class 8: the arguments of a started program can be the text of a command that was declined or never ran (the
 // PowerShell parse script carries the whole command), and what is logged reaches the local log and a configured OTLP

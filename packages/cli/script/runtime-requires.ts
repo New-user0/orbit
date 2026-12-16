@@ -138,13 +138,13 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ],
   ),
   ...held(
-    "imports bun:ffi for the status line's Windows process handle, held below",
-    ["packages/tui/src/util/status-line.ts", `import { dlopen } from "bun:ffi"`],
+    "imports bun:ffi for the Windows handle used to stop a status-line command or a spawned process, held below",
+    ["packages/util/src/runtime/process-handle.bun.ts", `import { dlopen } from "bun:ffi"`],
   ),
   ...held(
-    "the status line opens kernel32.dll only on Windows, where the loader maps this known DLL from System32 without searching the folder. The handle keeps a stopped command's PID from going to another process until taskkill exits",
+    "stopping a status-line command or a spawned process opens kernel32.dll only on Windows, where the loader maps this known DLL from System32 without searching the folder. The handle prevents PID reuse until taskkill exits",
     [
-      "packages/tui/src/util/status-line.ts",
+      "packages/util/src/runtime/process-handle.bun.ts",
       `dlopen("kernel32.dll", { OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" }, CloseHandle: { args: ["ptr"], ret`,
     ],
   ),

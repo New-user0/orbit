@@ -4157,8 +4157,9 @@ kind in turn.
   SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
   `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `Bun.Transpiler` that scans the source of a
   plugin Orbit loads on purpose just before it imports it, the `getBuiltinModule` of drizzle and of
-  provider-utils, the uses of `bun:ffi` by Orbit's pty and the terminal UI's status line to open `kernel32.dll` on
-  Windows, the uses by OpenTUI, fff and bun-pty for the libraries that the binary embeds, the inspector `Session` of
+  provider-utils, the uses of `bun:ffi` by Orbit's pty and `packages/util/src/runtime/process-handle.bun.ts` to open
+  `kernel32.dll` on Windows (the status line and the spawner use the latter through `ProcessTree.stopWindows`),
+  the uses by OpenTUI, fff and bun-pty for the libraries that the binary embeds, the inspector `Session` of
   Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
   web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
   embedded wasm), the modules that a replacement takes the place of, the Babel and browserslist lookups (among them the

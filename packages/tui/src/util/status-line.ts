@@ -1,6 +1,6 @@
-import { dlopen } from "bun:ffi"
 import { createMemo, createSignal, onCleanup } from "solid-js"
 import path from "node:path"
+import { ProcessTree } from "@orbit/util/process-tree"
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { ansiSpans, ansiText, type AnsiSpan } from "./ansi-spans"
 
@@ -142,15 +142,7 @@ async function spawn(command: string, stdin: string, cwd: string | undefined, si
   return code === 0 ? output : undefined
 }
 
-const openKernel32 = () =>
-  dlopen("kernel32.dll", {
-    OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
-    CloseHandle: { args: ["ptr"], returns: "i32" },
-  })
-const libraries: { kernel32?: ReturnType<typeof openKernel32> } = {}
-const SYNCHRONIZE = 0x00100000
-
-export async function killTree(child: Child, launch: (pid: number) => Promise<unknown> = taskkill) {
+export async function killTree(child: Child, launch?: (pid: number) => Promise<unknown>) {
   if (process.platform !== "win32") {
     // Negative pid: the whole group. Already gone throws, which leaves nothing to kill.
     try {
@@ -161,28 +153,7 @@ export async function killTree(child: Child, launch: (pid: number) => Promise<un
   // taskkill finds the tree through the parent that is still running. Once cmd.exe has exited there is nothing to find,
   // and its PID may belong to another process by now, so an exited shell leaves what it started alone. taskkill ends
   // the tree from its leaves up, so on a busy machine cmd.exe can start the next step of its line in between.
-  if (child.exitCode !== null) return
-  // taskkill does its work in its own process, after this line, and a stall of C: has held a program's start for
-  // minutes. cmd.exe can end in between: once Bun has seen it end, Bun closes its handle and Windows may give the PID to
-  // another process, which taskkill would then end with its tree. Bun's handle is still open here, so a handle of our
-  // own keeps the PID this cmd.exe's until taskkill has ended.
-  const kernel32 = (libraries.kernel32 ??= openKernel32()).symbols
-  const handle = kernel32.OpenProcess(SYNCHRONIZE, 0, child.pid)
-  // Without a handle of our own, taskkill could name another process; Bun's handle stops cmd.exe alone.
-  if (!handle) return child.kill()
-  try {
-    await launch(child.pid)
-  } finally {
-    kernel32.CloseHandle(handle)
-  }
-}
-
-function taskkill(pid: number) {
-  return Bun.spawn([path.join(system32(), "taskkill.exe"), "/T", "/F", "/PID", String(pid)], {
-    stdout: "ignore",
-    stderr: "ignore",
-    env: ProgramLookup.environment(undefined),
-  }).exited
+  await ProcessTree.stopWindows(child, launch)
 }
 
 const MAX_LINES = 10

@@ -1,0 +1,26 @@
+import { dlopen } from "bun:ffi"
+
+const openKernel32 = () =>
+  dlopen("kernel32.dll", {
+    OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
+    CloseHandle: { args: ["ptr"], returns: "i32" },
+  })
+const libraries: { kernel32?: ReturnType<typeof openKernel32> } = {}
+const SYNCHRONIZE = 0x00100000
+
+export function openProcessHandle(pid: number) {
+  if (process.platform !== "win32") return
+  try {
+    const kernel32 = (libraries.kernel32 ??= openKernel32()).symbols
+    const handle = kernel32.OpenProcess(SYNCHRONIZE, 0, pid)
+    if (!handle) return
+    const state = { open: true }
+    return () => {
+      if (!state.open) return
+      state.open = false
+      kernel32.CloseHandle(handle)
+    }
+  } catch {
+    return undefined
+  }
+}

@@ -2682,10 +2682,14 @@ The interval leaves a running command alone while it is still the configured one
 been edited or removed. Closing the terminal UI stops it as before. Until it ends or is stopped, a slow command keeps
 the last good line. On Windows the stop ends the processes from the last one started back to `cmd.exe`, so on a busy
 machine a command line with several steps (`a & b`) can still start its next step while it is being stopped.
-Orbit now holds a handle to `cmd.exe` until `taskkill` exits so Windows cannot give its process ID to an unrelated
-process if the command finishes while `taskkill` is starting.
 
-**Affects:** people with a `status_line` command, in particular one that can take longer than 2 s.
+On Windows, stopping a status line command or a process Orbit starts through its spawner (including shell commands,
+tools and language servers) now does nothing if the process has already ended. Otherwise Orbit holds a handle to the
+process until `taskkill` exits so Windows cannot give its ID to another process while `taskkill` is starting. If Orbit
+cannot open that handle, it stops only the process it started.
+
+**Affects:** people with a `status_line` command, in particular one that can take longer than 2 s, and anyone stopping
+processes through Orbit on Windows.
 
 **What to do:** Nothing. A script that relied on being stopped after 2 s should end on its own; one that runs for more
 than ten minutes is stopped.
