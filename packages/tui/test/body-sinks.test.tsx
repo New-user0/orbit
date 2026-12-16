@@ -549,6 +549,8 @@ const frames: {
   act?: (app: App) => Promise<void>
   /** What must be on the screen besides the written-out controls: the control row's text, unchanged. */
   show: string[]
+  /** Texts that must sit on one row of the frame, in this order, separated only by spaces. */
+  oneRow?: string[]
   skip?: boolean
 }[] = [
   {
@@ -588,6 +590,8 @@ const frames: {
       await app.waitForFrame((frame) => frame.includes("Step"))
     },
     show: ["plaintool", "plainsummary"],
+    // The name column is as wide as the written-out name, so the name is not wrapped inside it.
+    oneRow: ["toola\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd\\u{200b}e", "a\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd\\u{200b}e"],
   },
   {
     sink: "/btw answer writes out hostile model text",
@@ -672,6 +676,10 @@ const frames: {
 test.each(frames.filter((row) => !row.skip))("$sink", async (row) => {
   const frame = await screen(row.messages, [], row.act, framed, row.show[0], row.options)
   expectWrittenOut(frame, row.show)
+  if (row.oneRow) {
+    const pattern = new RegExp(row.oneRow.map((text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(" +"))
+    expect(frame.split("\n").some((line) => pattern.test(line))).toBe(true)
+  }
 })
 
 // A toast holds one message, so its control is the same toast raised with plain text, drawn on its own.

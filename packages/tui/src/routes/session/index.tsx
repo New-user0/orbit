@@ -1909,7 +1909,7 @@ function TurnTokenUsage(props: {
 
 function TurnTokenToolCalls(props: { tools: SessionMessageAssistantTool[] }) {
   const theme = useTheme()
-  const nameWidth = () => Math.max(0, ...props.tools.map((tool) => tool.name.length)) + 2
+  const nameWidth = () => Math.max(0, ...props.tools.map((tool) => stringWidth(bodyText(tool.name)))) + 2
   return (
     <Show when={props.tools.length > 0}>
       <box paddingLeft={2} flexDirection="column">
