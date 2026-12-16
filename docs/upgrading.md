@@ -5259,13 +5259,17 @@ imports, installed with it, is found too, and the package's entry is the one Bun
 there from the start (`core/test/plugin-fresh-resolve.test.ts`). The folder is the plugin's own, so this also holds for a plugin
 given through a link or, on Windows, in another case, and for one whose entry is in a folder of its own.
 
+If a package already in the plugin's `node_modules` imports a dependency that is still missing, installing that
+dependency triggers a reload too. It can be installed alongside the plugin's other packages or in the importing
+package's own `node_modules`. This also works through a chain of installed packages. See "a package in a local
+plugin's node_modules finds what it imports once it is installed" in `core/test/plugin-fresh-resolve.test.ts` and
+"a missing dependency of a present package reloads when it is installed" in `tui/test/plugin-source.test.ts`.
+
 It covers only the local plugins that Orbit loads, after the trust and restriction checks, and only files whose real
 path is inside the plugin's folder: a package added above that folder, or imported from a file that a link inside the
 plugin leads out to, still needs a restart. The server stops looking in the folder of a plugin the config no longer
 names (`core/test/plugin/fresh-resolve-trust.test.ts`, `core/test/plugin/fresh-resolve-remove.test.ts`), and the
-terminal UI stops once the project's folder is no longer trusted (`tui/test/plugin-trust.test.ts`). A package
-that a package in `node_modules` imports, and that a load made while it was still being installed looked for and missed,
-still needs a restart (FU-M6-022).
+terminal UI stops once the project's folder is no longer trusted (`tui/test/plugin-trust.test.ts`).
 
 A file of a plugin that another loads with `require` is now watched as an imported one is, so editing it reloads the
 plugin (`plugin/test/source.test.ts`).
