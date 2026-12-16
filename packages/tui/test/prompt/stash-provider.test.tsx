@@ -107,11 +107,36 @@ test("a push past the limit rewrites the file without the oldest entry", async (
     first.stash.push(entry("newest"))
     await settled(first.stash)
     expect(saved(tmp.path)).toEqual([...prefilled.slice(1), "newest"])
+    // The reader keeps only the newest entries, so the file's own line count shows whether it was rewritten.
+    expect(fileLines(tmp.path)).toBe(MAX_STASH_ENTRIES)
   } finally {
     first.app.renderer.destroy()
   }
   expect(await restarted(tmp.path)).toEqual([...prefilled.slice(1), "newest"])
 })
+
+// An early push joins the saved entries at the start, and together they are cut to the limit and written back.
+// Mutation: drop the cut after the merge, and the stash and the file hold one entry more than the limit.
+test("a push before the start's read finishes is cut to the limit with the saved entries", async () => {
+  await using tmp = await tmpdir()
+  const prefilled = Array.from({ length: MAX_STASH_ENTRIES }, (_, index) => `kept ${index}`)
+  const expected = [...prefilled.slice(1), "early"]
+  const first = await renderStash(tmp.path, prefilled)
+  try {
+    first.stash.push(entry("early"))
+    await loaded(first.stash, expected)
+    await settled(first.stash)
+    expect(first.stash.list()).toHaveLength(MAX_STASH_ENTRIES)
+    expect(saved(tmp.path)).toEqual(expected)
+    expect(fileLines(tmp.path)).toBe(MAX_STASH_ENTRIES)
+  } finally {
+    first.app.renderer.destroy()
+  }
+})
+
+function fileLines(root: string) {
+  return readFileSync(path.join(root, "state", "prompt-stash.jsonl"), "utf8").split("\n").filter(Boolean).length
+}
 
 function entry(text: string) {
   return { prompt: { text, files: [], agents: [], pasted: [] } }

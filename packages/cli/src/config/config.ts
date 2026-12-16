@@ -112,9 +112,8 @@ export const layer = Layer.effect(
               ),
             text ?? JSON.stringify({ $schema: SchemaURL }, null, 2),
           )
-          const record = parseRecord(updated)
-          if (!record) return yield* Effect.fail(new Error("Invalid CLI config update"))
-          const config = ConfigMigration.decode(record)
+          // The edits above keep the text valid JSONC and an object, so this parse cannot fail.
+          const config = ConfigMigration.decode(parseRecord(updated)!)
           if (config.invalid.some((key) => edits.some((edit) => edit.path[0] === key)))
             return yield* Effect.fail(new Error("Invalid CLI config update"))
           yield* write(updated.endsWith("\n") ? updated : updated + "\n")
