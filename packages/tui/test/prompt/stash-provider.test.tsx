@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
 import { TuiPathsProvider } from "../../src/context/runtime"
-import { parsePromptStash, PromptStashProvider, usePromptStash } from "../../src/prompt/stash"
+import { MAX_STASH_ENTRIES, parsePromptStash, PromptStashProvider, usePromptStash } from "../../src/prompt/stash"
 import { tmpdir } from "../fixture/fixture"
 
 // FU-M3-246, class 7. A push appended to the stash file while a pop, a remove and the start's own rewrite replaced it,
@@ -72,6 +72,24 @@ test("a popped entry stays popped after a restart: push and remove during the st
     first.app.renderer.destroy()
   }
   expect(await restarted(tmp.path)).toEqual([...prefilled.slice(1), "pushed"])
+})
+
+// A push past MAX_STASH_ENTRIES drops the oldest entry, and the file is rewritten whole instead of appended to.
+// Mutation: skip that rewrite, and the file keeps the dropped entry and lacks the new one.
+test("a push past the limit rewrites the file without the oldest entry", async () => {
+  await using tmp = await tmpdir()
+  const prefilled = Array.from({ length: MAX_STASH_ENTRIES }, (_, index) => `kept ${index}`)
+  const first = await renderStash(tmp.path, prefilled)
+  try {
+    await loaded(first.stash, prefilled)
+    await settled(first.stash)
+    first.stash.push(entry("newest"))
+    await settled(first.stash)
+    expect(saved(tmp.path)).toEqual([...prefilled.slice(1), "newest"])
+  } finally {
+    first.app.renderer.destroy()
+  }
+  expect(await restarted(tmp.path)).toEqual([...prefilled.slice(1), "newest"])
 })
 
 function entry(text: string) {

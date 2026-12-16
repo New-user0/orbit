@@ -743,6 +743,31 @@ test("an update succeeds beside a bad key it does not touch, and fails on a bad 
   expect(await Bun.file(writesFile).json()).toEqual({ animations: true })
 })
 
+// An update never writes into a cli.json that does not parse: an empty file or half-written one is refused and kept as it
+// is, since an edit of it would read as the whole file and drop what it held. Mutation: skip the check, and the update
+// writes a new file over the unreadable one.
+test("an update of a cli.json that does not parse is refused and leaves the file as it is", async () => {
+  for (const content of ["", '{ "animations": ']) {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "cli.json")
+    await Bun.write(file, content)
+    const failed = await run(
+      tmp.path,
+      Effect.flip(
+        Effect.gen(function* () {
+          const service = yield* Config.Service
+          return yield* service.update((draft) => {
+            draft.animations = false
+          })
+        }),
+      ),
+    )
+    expect(failed.message).toBe("Failed to update CLI config")
+    expect(failed.cause).toEqual(new Error("Invalid CLI config update"))
+    expect(await Bun.file(file).text()).toBe(content)
+  }
+})
+
 // Runs the effect as `run` does and keeps the text of each warning it logged, building the layer included.
 async function runLogged<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
   const warnings: string[] = []

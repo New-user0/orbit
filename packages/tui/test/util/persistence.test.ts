@@ -125,3 +125,21 @@ test("a write queue runs writes one after another, in order, and a failure costs
   await queue.settled()
   expect(ran).toEqual(["first", "second", "third", "fourth", "fifth"])
 })
+
+// Shutdown can already be waiting when a load queues a repair behind the write it waits for (history's exit hook). The
+// repair is slow here, so a settled() that stopped at the write it first saw would return before the repair landed.
+test("settled waits for a write queued while it is already waiting", async () => {
+  const persistence: object = await import("../../src/util/persistence")
+  const queue = (persistence as { createWriteQueue: () => WriteQueue }).createWriteQueue()
+  const first = Promise.withResolvers<void>()
+  const ran: string[] = []
+  queue.enqueue(() => first.promise)
+  const waiting = queue.settled()
+  queue.enqueue(async () => {
+    await Bun.sleep(30)
+    ran.push("repair")
+  })
+  first.resolve()
+  await waiting
+  expect(ran).toEqual(["repair"])
+})

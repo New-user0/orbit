@@ -362,6 +362,20 @@ test("editing the keybindings opens a file that does not parse as it is", async 
   expect(opened).toEqual([file])
 })
 
+// The notice that the file opened is information, not a warning: the warning variant is for the file that could not open.
+test("editing the keybindings shows the opened and created notices as information", async () => {
+  await using config = await tmpdir()
+  const file = path.join(config.path, "keybindings.json")
+  const toasts = recordedToasts()
+  const open = async () => undefined as never
+
+  await editKeybindings({ file, renderer: {} as never, toast: toasts.toast, open })
+  await editKeybindings({ file, renderer: {} as never, toast: toasts.toast, open })
+
+  expect(toasts.shown.map((toast) => toast.variant)).toEqual(["info", "info"])
+  expect(toasts.shown.map((toast) => toast.message)).toEqual([`Created ${file} with the template`, `Opened ${file}`])
+})
+
 test("editing the keybindings says where the file is when nothing can open it", async () => {
   await using config = await tmpdir()
   const file = path.join(config.path, "keybindings.json")
