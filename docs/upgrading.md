@@ -4800,7 +4800,7 @@ fragments and then asks, and bypass or an allow of the whole shell lifts that qu
 from every folder such a command can reach and scans raw fragments in **every** command. Both checks are best-effort.
 They read only the forms listed above, and a shell reads more. A spelling they miss runs when bypass, an
 allow of the whole shell or an allow of the command's whole text lifts the question, as it does in the reference. This
-is a known gap, carried to `shell-safety-12` (FU-M6-022 in [follow-ups.md](follow-ups.md)). A deny written for the
+is a known gap, carried to `shell-safety-12` (FU-M6-025 in [follow-ups.md](follow-ups.md)). A deny written for the
 whole text or for one of its fragments refuses the command in every mode, and a prefix allow still leaves it asking.
 
 A folder outside the project that such a command can change to is asked about as the folder it is; where the folders
@@ -5541,6 +5541,68 @@ turn", "an earlier turn's figure ends at the next turn for subagents and unrecor
 terminal event includes the last step" and "turn usage refuses an unknown session and an unknown message").
 
 **Affects:** SDK and HTTP callers that want a run's figures.
+
+**What to do:** Nothing.
+
+### A package added to a local plugin's `node_modules` loads without restarting Orbit
+
+The server and terminal UI now pick up a package added to a local plugin's existing `node_modules` on the next
+reload. Previously, Bun could keep the old directory listing until Orbit restarted. This also works when a newly
+installed package imports another new package, when the plugin entry is in a subfolder and when the plugin path
+goes through a link. On Windows, the path can also differ in letter case. See `packages/core/test/watch-again.test.ts`,
+`packages/core/test/plugin-fresh-resolve.test.ts` and `packages/tui/test/plugin-source.test.ts`.
+
+Orbit starts a fresh, short-lived Bun process to check whether a missing package now resolves. Bun uses the
+original importer's location and import kind. It distinguishes `require` from `import` and applies its own rules for
+the `node` condition, export patterns, arrays of targets and entries in subfolders.
+
+If the installer writes `package.json` before the entry file, the package stays missing. A plugin that handles the
+missing dependency keeps its fallback. Orbit watches the candidate package folders and their subdirectories,
+excluding `.git` and nested `node_modules`. It detects an entry even if it lands in an existing directory such as
+`lib` or `dist/a/b`. See "a read between package.json and the entry lets the next read load the package" in
+`packages/plugin/test/source.test.ts`.
+
+Orbit records the directory listings before starting the child. Once the watches are in place, the same read
+checks every file and listing it recorded against the file system. If any changed, Orbit reloads the plugin
+without waiting for another edit. This includes an entry written while the child ran, even if the first import
+failed. See X1-X6 for both importers in `packages/core/test/plugin-fresh-resolve.test.ts` (S) and
+`packages/tui/test/plugin-source.test.ts` (T), P1 in `packages/tui/test/plugin-trust.test.ts`, and V0-V6 and
+B7 ("an entry installed on child exit loads on the next read") in `packages/plugin/test/source.test.ts`.
+
+The shared `install later` tests cover Bun's choices (A1-A10) and the order in which files appear (B1-B6).
+Each runs with both a plugin file and a package as the importer in `packages/plugin/test/source.test.ts`,
+`packages/core/test/plugin-fresh-resolve.test.ts` and `packages/tui/test/plugin-source.test.ts`.
+
+A reload with no missing packages starts no child process. Editing the plugin alone starts no child if the same
+packages are missing and their watched listings are unchanged. All packages that need a recheck share one child
+per pass. If it times out after 460 seconds, fails to start, exits nonzero or returns invalid output,
+the packages in that pass stay missing. Orbit logs one warning and checks again when a watched listing changes.
+See C1-C7 in `packages/plugin/test/source.test.ts` and the two C5 cases in
+`packages/core/test/plugin-fresh-resolve.test.ts`.
+
+A package that catches a missing optional `require` or `import` keeps its module instance across successful and failed
+reloads while the dependency stays missing. Orbit watches for installs in each `node_modules` from the importing
+file up to the plugin folder, even when a subfolder such as `dist` has its own `package.json`. See "a failed read
+keeps every package module that loaded" and "a missing name is watched in every node_modules the resolver searches"
+in `packages/plugin/test/source.test.ts`.
+
+Once the name resolves, Orbit reevaluates the importing package and its dependants up to the plugin. The installed
+dependency replaces the cached fallback. See the optional import and require cases and "an install in a new nested
+node_modules replaces a fallback cached through a chain of present packages" in
+`packages/core/test/plugin-fresh-resolve.test.ts` and `packages/tui/test/plugin-source.test.ts`.
+
+This also works for a workspace package linked into `node_modules` from inside the plugin folder, whether the
+plugin or another package imports it. Editing a local helper loaded with `require` also reloads the plugin. See
+the workspace package cases and "a helper loaded with require reloads when it is edited" in
+`packages/plugin/test/source.test.ts`.
+
+Orbit checks only local plugins that pass the trust and target restriction checks. It cannot refresh a package
+installed above the plugin folder or an import from a file whose real path leads outside it. The server stops
+checking a plugin removed from the configuration. The terminal UI stops checking a project's plugins when the
+project loses trust. See `packages/core/test/plugin/fresh-resolve-trust.test.ts`,
+`packages/core/test/plugin/fresh-resolve-remove.test.ts` and `packages/tui/test/plugin-trust.test.ts`.
+
+**Affects:** people who develop a local plugin and add packages or `require`d helpers to it while Orbit runs.
 
 **What to do:** Nothing.
 
@@ -9090,12 +9152,13 @@ folder (before, it watched the whole folder, which could be a `node_modules` of 
 A configured plugin folder is watched without what its `node_modules` holds, on every platform: an install that makes
 `node_modules` is a change of the plugin, and the thousands of files it writes into it are not read or reported.
 
-A package added to a `node_modules` that already held other packages when the plugin was first loaded is heard, but Bun
-keeps what it read of that folder for the life of the process, so the plugin loads only after Orbit restarts.
+A package added to a `node_modules` that already held other packages when the plugin was first loaded is heard too, and
+the plugin loads without a restart (see "A package added to a local plugin's `node_modules` loads without restarting
+Orbit").
 
 **Affects:** people who develop a local plugin and install its packages while Orbit runs.
 
-**What to do:** After installing a package into a plugin's existing `node_modules`, restart Orbit.
+**What to do:** Nothing.
 
 ### Control characters in `orb run` output, CLI JSON dumps, prompts, error lines and log lines are written out
 

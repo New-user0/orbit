@@ -727,6 +727,56 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
+- The fresh resolver of a local plugin (FU-M5-024 and FU-M6-022).
+  - **Registration (class 1).** The server and terminal UI register a local plugin's folder only after the trust
+    and target restriction checks pass. They drop registrations when they stop reading a plugin or dispose of its
+    sources. See `packages/core/test/plugin/fresh-resolve-trust.test.ts` (untrusted folder and trusted control),
+    `packages/core/test/plugin/fresh-resolve-remove.test.ts` (removal from config) and
+    `packages/tui/test/plugin-trust.test.ts` (withdrawal of trust). The restriction tests are "never loads a blocked
+    or unlisted local target, and loads the allowed one" in `packages/core/test/plugin/supervisor.test.ts` and
+    "a blocked project plugin directory is never imported" in `packages/tui/test/plugin-restriction.test.ts`.
+  - **Reads (classes 4, 5 and 10).** `packages/plugin/src/source.bun.ts` scans the plugin's own files and reads
+    package scripts only if their real paths lie inside registered folders. It reuses the scan of an unchanged
+    package file and records failed lookups by importer, specifier and import kind. The importer's real path must
+    still be inside a registered folder at recheck time.
+    Only names that pass `packageName` reach the child or a path join. It rejects names with a backslash, a colon
+    or an empty, `.` or `..` part. See D1-D3, "an entry edit reuses the scan of an unchanged package file" and
+    "a recorded miss stops watching when its importer leaves the registered folder" in
+    `packages/plugin/test/source.test.ts`, "a package outside the plugin folder is neither
+    scanned nor watched for" in `packages/tui/test/plugin-source.test.ts` and the name cases in
+    `packages/plugin/test/source-package.test.ts`.
+  - **Directory listings.** For each miss, the loader watches each candidate `node_modules/<name>` from the importer
+    up to the registered folder. It also watches the install target beside the nearest `package.json`, starting
+    from the importer for the plugin's own files and from the plugin entry for package files. This extra watch can
+    reach above a plugin without a manifest. Before the child runs, the loader snapshots the listings of these
+    folders and every directory under them except `.git` and nested `node_modules`. Once its watches are armed,
+    the same read checks every file and directory snapshot against the file system. If any differ, it reports
+    one change through the loader before the read succeeds or fails. The watches report later writes.
+    See "an own miss watches only the package subtree until the import disappears", "an own importer with its
+    own manifest skips the install target above the plugin", "a missing name is also watched beside the
+    package.json above a plugin folder that has none", B7 ("an entry installed on child exit loads on the next
+    read") and V0-V6 in `packages/plugin/test/source.test.ts`. X1-X6 cover both importers in
+    `packages/core/test/plugin-fresh-resolve.test.ts` (S) and `packages/tui/test/plugin-source.test.ts` (T).
+    P1 in `packages/tui/test/plugin-trust.test.ts` covers the provider after a failed static import.
+    W4 in `packages/tui/test/plugin-source.test.ts` checks that disposal stops notifications.
+  - **Child process (class 10).** `packages/plugin/src/fresh-resolve.bun.ts` starts one Bun child per pass for all
+    new misses and those whose watched listings changed. It runs `process.execPath` through `AppProcess` and
+    `CrossSpawnSpawner` with `BUN_BE_BUN=1` in the first importer's directory. It sends the requests as JSON on
+    stdin. The child uses `createRequire(importer).resolve` for `require` and `require.resolve`, and
+    `Bun.resolveSync` for imports. See the `install later` A1-A10 cases in `packages/plugin/test/source.test.ts`.
+    `--config=<os.devNull>` prevents a local `bunfig.toml` preload and `--no-env-file` disables local `.env`
+    loading. `--no-install` prevents registry requests for missing packages, as the network rule in `AGENTS.md`
+    requires. See C1-C3, D4 (local registry) and D5 (preload marker and `.env`) in `packages/plugin/test/source.test.ts`.
+  - **Answers (classes 4 and 7).** The parent accepts only an absolute path to a file inside a candidate package
+    folder, comparing both real paths. It refreshes Bun's cached listings and retries the original name and kind.
+    A miss clears only when that retry succeeds. See "nested package candidates run nearest first and stop at
+    the registered folder" in `packages/plugin/test/fresh-resolve.test.ts`, C6 in `packages/plugin/test/source.test.ts` and
+    "a local plugin finds what is added to its node_modules, and nothing outside it" in
+    `packages/core/test/plugin-fresh-resolve.test.ts` (link out, install above the folder, invalid names and malformed
+    packages, with marker files and controls).
+    If the child exceeds `RECHECK_LIMIT` (460 seconds), fails to start, exits nonzero or returns invalid output,
+    every name in that pass stays missing. The loader logs one warning with the count and reason. See C4, C5 and C7
+    in `packages/plugin/test/source.test.ts` and both C5 cases in `packages/core/test/plugin-fresh-resolve.test.ts`.
 - Shell snippets in commands: `ConfigCommandPlugin` refuses them with `UntrustedError`. Proof:
   `test/config/command-shell.test.ts`.
 - Agent, command, skill, compat skill and output style files: `ProjectTrust.supplies` for the path, `ConfigMarkdown` for
@@ -4720,8 +4770,8 @@ decision that is still open. Do not claim otherwise in docs or in a PR, and do n
 is carried by it, and one that names none has no task yet: give it one. An entry reads `Accepted by the owner until
 <task>` once the owner has said so in writing. The owner's rules of 2026-10-14 ("What ever reference is doing") and
 2026-10-18 ("same as free-code-main repo does", "reference decides") count as that writing for the gaps the reference
-decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080, FU-M1-088 and FU-M6-022. FU-M1-013, FU-M1-026 and
-FU-M6-022 have an entry below that says so; the other three have no entry, and their register rows record the
+decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080, FU-M1-088 and FU-M6-025. FU-M1-013, FU-M1-026 and
+FU-M6-025 have an entry below that says so; the other three have no entry, and their register rows record the
 acceptance. Any other entry is not accepted, so a
 change that touches that surface fixes it or asks.
 
@@ -5202,7 +5252,7 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
-  ("permissions-3a test 14", FU-M3-335). FU-M6-022 below describes the limits of placement and fragment matching.
+  ("permissions-3a test 14", FU-M3-335). FU-M6-025 below describes the limits of placement and fragment matching.
 - **Shell commands that name denied files (class 4, rounds 19 to 21).** `rawFragments` in `ShellGuard` scans every Bash and
   PowerShell input, placed or unplaced. It cuts the raw text, unescaped text and words as `ShellWords` reads them.
   Orbit refuses a command in every mode, including bypass, if a fragment names a file under a Read or Edit deny.
@@ -5298,7 +5348,7 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     Round 19 includes pipelines, wrappers, `perl -pe 1 plain/s.txt`, Windows `certutil -dump plain\s.txt` and
     `[IO.File]::ReadAllText('plain/s.txt')`. A program can still open a denied file whose name it builds at runtime
     when the text does not name it and bypass or a tool-wide shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
-- **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-022).** For such a
+- **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-025).** For such a
   command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
   and an allow of the shell with no specifier lift that ask. Orbit also checks each word from every folder the input
   can reach and scans raw fragments of every command, including placed commands. Both checks are best-effort.

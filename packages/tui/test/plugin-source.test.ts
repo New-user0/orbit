@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { mkdir, rename, symlink } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Host } from "@orbit/plugin/host"
@@ -8,6 +9,7 @@ import { createPluginSources } from "../src/plugin/source"
 import { createSourceWatcher } from "../src/plugin/watch"
 import { createSignal } from "solid-js"
 import { Plugin } from "@orbit/plugin/tui"
+import { installLater, installOnExit, withPreload } from "../../plugin/test/fixture/install-later"
 import { tmpdir } from "./fixture/fixture"
 
 test("a fresh local plugin generation observes edited helper exports", async () => {
@@ -89,13 +91,56 @@ test("renamed exports, failed loads, and new dependencies recover without cached
   expect((await sources.read(entry.href)).module).toMatchObject({ default: 3 })
 })
 
+test.each(installOnExit)("T $name", async (row) => {
+  let notices = 0
+  const watcher = createSourceWatcher(() => notices++)
+  using _watcher = { [Symbol.dispose]: watcher.dispose }
+  await using sources = await fixture(watcher.wait, watcher.changed)
+  const setup = await row.setup(fileURLToPath(sources.url))
+  const read = async () => (await sources.read(pathToFileURL(setup.entry).href)).module
+  await withPreload(setup.preload, async () => {
+    if (row.first === "fallback") return expect(await read()).toMatchObject({ default: { id: row.first } })
+    await expect(read()).rejects.toThrow(row.first)
+  })
+  expect(notices).toBeGreaterThan(0)
+  expect(await Bun.file(setup.file).exists()).toBe(true)
+  expect(await read()).toMatchObject({ default: { id: row.expected } })
+})
+
+test("W4 a source watcher reports changes only until disposal", () => {
+  let notices = 0
+  const watcher = createSourceWatcher(() => notices++)
+  watcher.changed()
+  expect(notices).toBe(1)
+  watcher.dispose()
+  watcher.changed()
+  expect(notices).toBe(1)
+})
+
+test.each(installLater)("$name", async (row) => {
+  const notices = { next: Promise.withResolvers<void>() }
+  const watcher = createSourceWatcher(() => notices.next.resolve())
+  using _watcher = { [Symbol.dispose]: watcher.dispose }
+  await using sources = await fixture(watcher.wait, watcher.changed)
+  const folder = fileURLToPath(sources.url)
+  const entry = pathToFileURL(await row.setup(folder)).href
+  const read = async () => (await sources.read(entry)).module
+  expect(await read()).toMatchObject({ default: { id: "fallback" } })
+  for (const step of row.steps) {
+    notices.next = Promise.withResolvers<void>()
+    await step.write(folder)
+    await notices.next.promise
+    expect(await read()).toMatchObject({ default: { id: step.expected } })
+  }
+})
+
 test("a missing package dependency reloads when it is installed", async () => {
   let changes = 0
   const watcher = createSourceWatcher(() => {
     changes++
   })
   using _watcher = { [Symbol.dispose]: watcher.dispose }
-  await using sources = await fixture(watcher.wait)
+  await using sources = await fixture(watcher.wait, watcher.changed)
   const entry = new URL("tui.ts", sources.url)
   await Bun.write(entry, 'export { default } from "example"')
   await expect(sources.read(entry.href)).rejects.toThrow("example")
@@ -111,6 +156,131 @@ test("a missing package dependency reloads when it is installed", async () => {
 
   expect(changes).toBeGreaterThan(count)
   expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed" })
+})
+
+// Bun keeps its listing of node_modules. The fallback finds a later install whether the plugin imports the missing
+// package itself (FU-M5-024) or a package already in node_modules imports it (FU-M6-022). Each row writes the install
+// in full immediately after the failed read, so the watch notice finds it complete.
+for (const row of [
+  {
+    name: "a missing package dependency reloads when it is installed into a node_modules that held another package",
+    present: "other",
+    source: "export {}",
+    missing: "example",
+  },
+  {
+    name: "a missing dependency of a present package reloads when it is installed",
+    present: "example",
+    source: 'export { default } from "example-peer"',
+    missing: "example-peer",
+  },
+]) {
+  test(row.name, async () => {
+    let changes = 0
+    const watcher = createSourceWatcher(() => {
+      changes++
+    })
+    using _watcher = { [Symbol.dispose]: watcher.dispose }
+    await using sources = await fixture(watcher.wait, watcher.changed)
+    const entry = new URL("tui.ts", sources.url)
+    const manifest = '{"type":"module","main":"index.js"}'
+    await Bun.write(new URL(`node_modules/${row.present}/package.json`, sources.url), manifest)
+    await Bun.write(new URL(`node_modules/${row.present}/index.js`, sources.url), row.source)
+    await Bun.write(entry, 'export { default } from "example"')
+    await expect(sources.read(entry.href)).rejects.toThrow(row.missing)
+
+    const count = changes
+    const target = fileURLToPath(new URL(`node_modules/${row.missing}`, sources.url))
+    mkdirSync(target, { recursive: true })
+    writeFileSync(path.join(target, "package.json"), manifest)
+    writeFileSync(path.join(target, "index.js"), 'export default "installed"')
+    const deadline = Date.now() + 3000
+    while (changes === count && Date.now() < deadline) await Bun.sleep(10)
+    expect(changes).toBeGreaterThan(count)
+    expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed" })
+  })
+}
+
+for (const kind of ["require", "import"])
+  for (const place of ["hoisted", "nested"])
+    test(`optional ${kind} keeps its module until a ${place} install`, async () => {
+      await using sources = await fixture()
+      const entry = new URL("tui.ts", sources.url)
+      const folder = new URL("node_modules/a/", sources.url)
+      const manifest = '{"type":"module","main":"main.js"}'
+      const source =
+        kind === "require"
+          ? 'let id = "fallback"; try { id = require("opt").default } catch {}'
+          : 'const id = await import("opt").then(m => m.default).catch(() => "fallback")'
+      await Bun.write(new URL("package.json", sources.url), '{"type":"module"}')
+      await Bun.write(new URL("package.json", folder), manifest)
+      await Bun.write(new URL("main.js", folder), `${source}\nexport default { id }`)
+      const read = async (generation: number) => {
+        await Bun.write(entry, `export { default } from "a"; export const generation = ${generation}`)
+        const loaded = (await sources.read(entry.href)).module as { default: { id: string }; generation: number }
+        expect(loaded.generation).toBe(generation)
+        return loaded.default
+      }
+      const first = await read(0)
+      expect(first.id).toBe("fallback")
+      expect(await read(1)).toBe(first)
+      expect(await read(2)).toBe(first)
+      await Bun.write(entry, 'export { default } from "a"; throw Error("typo")')
+      await expect(sources.read(entry.href)).rejects.toThrow("typo")
+      expect(await read(3)).toBe(first)
+      const target = new URL("node_modules/opt/", place === "nested" ? folder : sources.url)
+      await Bun.write(new URL("package.json", target), manifest)
+      await Bun.write(new URL("main.js", target), 'export default "installed"')
+      const next = await read(4)
+      expect(next).not.toBe(first)
+      expect(next.id).toBe("installed")
+      expect(await read(5)).toBe(next)
+    })
+
+test("an install in a new nested node_modules replaces a fallback cached through a chain of present packages", async () => {
+  await using sources = await fixture()
+  const entry = new URL("tui.ts", sources.url)
+  const install = async (name: string, source: string) => {
+    const folder = new URL(`node_modules/${name}/`, sources.url)
+    await Bun.write(new URL("package.json", folder), '{"type":"module","main":"main.js"}')
+    await Bun.write(new URL("main.js", folder), source)
+  }
+  await install("a", 'export default await import("b").then(m => m.default, () => "fallback")')
+  await install("b", 'export { default } from "c"')
+  await Bun.write(entry, 'export { default } from "a"')
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "fallback" })
+  await install("b/node_modules/c", 'export default "installed"')
+  await Bun.write(entry, 'export { default } from "a"; export const edited = true')
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed", edited: true })
+})
+
+test("a package outside the plugin folder is neither scanned nor watched for", async () => {
+  const watched: string[] = []
+  await using sources = await fixture(async (file) => {
+    watched.push(file)
+  })
+  const entry = new URL("plugin/tui.ts", sources.url)
+  await Bun.write(new URL("node_modules/example/package.json", sources.url), '{"type":"module","main":"index.js"}')
+  await Bun.write(new URL("node_modules/example/index.js", sources.url), 'export { default } from "example-peer"')
+  await Bun.write(entry, 'export { default } from "example"')
+  await expect(sources.read(entry.href)).rejects.toThrow("example-peer")
+  expect(watched).toEqual([fileURLToPath(entry)])
+})
+
+// The loader names the plugin's folder, so an entry in a folder of its own (tui/index.ts) finds what is added to the
+// node_modules beside that folder.
+test("a missing package dependency of an entry in a folder of its own reloads when it is installed", async () => {
+  await using sources = await fixture()
+  const entry = new URL("tui/index.ts", sources.url)
+  const folder = fileURLToPath(sources.url)
+  await Bun.write(new URL("package.json", sources.url), '{"type":"module"}')
+  await Bun.write(new URL("node_modules/other/index.js", sources.url), "export {}")
+  await Bun.write(entry, 'export { default } from "example"')
+  await expect(sources.read(entry.href, folder)).rejects.toThrow("example")
+
+  await Bun.write(new URL("node_modules/example/package.json", sources.url), '{"type":"module","main":"index.js"}')
+  await Bun.write(new URL("node_modules/example/index.js", sources.url), 'export default "installed"')
+  expect((await sources.read(entry.href, folder)).module).toMatchObject({ default: "installed" })
 })
 
 test("shared runtime and ordinary package identities survive plugin generations", async () => {
@@ -187,7 +357,7 @@ test("real watchers observe atomic saves to nested, outside-root, and symlinked 
     changes++
   })
   using _watcher = { [Symbol.dispose]: watcher.dispose }
-  await using sources = await fixture(watcher.wait)
+  await using sources = await fixture(watcher.wait, watcher.changed)
   const entry = new URL("plugin/tui.ts", sources.url)
   const helper = new URL("shared/nested/helper.ts", sources.url)
   await Bun.write(helper, "export const value = 1")
@@ -222,7 +392,7 @@ test.each(["", "?mode=plugin", "?mode=plugin#section"])(
     const helper = new URL("./helper.mjs", import.meta.url)
     const suffix = ${JSON.stringify(suffix)}
     const watched = []
-    const sources = createPluginSources(async file => { watched.push(file) })
+    const sources = createPluginSources(async file => { watched.push(file) }, () => {}, () => {})
     try {
       const library = new URL("./shared/index.mjs", import.meta.url)
       await mkdir(new URL("./shared", import.meta.url), { recursive: true })
@@ -757,9 +927,9 @@ test.each(["ts", "tsx"])("%s wildcard package barrels retain live exports", asyn
   expect(loaded).toMatchObject({ count: 1 })
 })
 
-async function fixture(watch: (file: string) => Promise<void> = async () => {}) {
+async function fixture(watch: (file: string) => Promise<void> = async () => {}, changed = () => {}) {
   const dir = await tmpdir()
-  const sources = createPluginSources(watch)
+  const sources = createPluginSources(watch, () => {}, changed)
   return {
     ...sources,
     url: pathToFileURL(dir.path + path.sep),
