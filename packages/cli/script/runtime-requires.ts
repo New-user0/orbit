@@ -138,6 +138,17 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ],
   ),
   ...held(
+    "imports bun:ffi for the status line's Windows process handle, held below",
+    ["packages/tui/src/util/status-line.ts", `import { dlopen } from "bun:ffi"`],
+  ),
+  ...held(
+    "the status line opens kernel32.dll only on Windows, where the loader maps this known DLL from System32 without searching the folder. The handle keeps a stopped command's PID from going to another process until taskkill exits",
+    [
+      "packages/tui/src/util/status-line.ts",
+      `dlopen("kernel32.dll", { OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" }, CloseHandle: { args: ["ptr"], ret`,
+    ],
+  ),
+  ...held(
     "Orbit's SQLite client offers loadExtension because @effect/sql's clients do; no code of Orbit calls it",
     ["packages/core/src/database/sqlite.bun.ts", "native.loadExtension(path)"],
     ["packages/core/src/database/sqlite.bun.ts", "_.loadExtension(path)"],

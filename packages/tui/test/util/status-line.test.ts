@@ -1,11 +1,13 @@
+import { dlopen } from "bun:ffi"
 import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { createRoot, createSignal } from "solid-js"
+import { ProgramLookup } from "@orbit/util/program-lookup"
 import { currentDirectoryOnPath, plant } from "../../../core/test/fixture/decoy"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-import { createStatusLine, firstLine } from "../../src/util/status-line"
+import { createStatusLine, firstLine, killTree } from "../../src/util/status-line"
 import { statusLinePayload } from "../../src/util/status-line-payload"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -518,6 +520,41 @@ test(
       disposers.forEach((dispose) => dispose())
       await rm(dir, { recursive: true, force: true })
     }
+  },
+  TUI_STALL_LIMIT,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "a stopped command's process ID stays its own until taskkill has run, even when the command ends first",
+  async () => {
+    const child = Bun.spawn(
+      [path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), "/d", "/c", "ping -n 2 127.0.0.1 >nul"],
+      { stdout: "ignore", stderr: "ignore", env: ProgramLookup.environment(undefined) },
+    )
+    const result = { pinned: false }
+    await killTree(child, async (pid) => {
+      // A taskkill whose start a stall holds until cmd.exe has ended by itself and Bun, having seen it end, has closed
+      // its handle (about 200 ms later). It looks at what the PID names instead of ending it, so a stop that lost the
+      // PID ends nothing here. With the stop's handle the PID still names the ended cmd.exe, however long the wait;
+      // without it OpenProcess finds nothing, or a live process that took the PID.
+      await child.exited
+      await wait(EXIT_WINDOW)
+      const kernel32 = dlopen("kernel32.dll", {
+        OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
+        GetExitCodeProcess: { args: ["ptr", "ptr"], returns: "i32" },
+        CloseHandle: { args: ["ptr"], returns: "i32" },
+      })
+      const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+      const handle = kernel32.symbols.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+      if (handle) {
+        const code = new Uint32Array(1)
+        result.pinned = kernel32.symbols.GetExitCodeProcess(handle, code) !== 0 && code[0] === child.exitCode
+        kernel32.symbols.CloseHandle(handle)
+      }
+      kernel32.close()
+    })
+    expect(child.exitCode).toBe(0)
+    expect(result).toEqual({ pinned: true })
   },
   TUI_STALL_LIMIT,
 )
