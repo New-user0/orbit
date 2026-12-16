@@ -655,6 +655,25 @@ describe("the scan of a plugin's graph", () => {
     ])
   })
 
+  // An import is looked up with the import conditions, so the scan reads the entry the loader evaluates and not the
+  // package's require entry.
+  test("a package with an import and a require entry reads the install its import entry missed", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "index.ts": 'export { default } from "dual"',
+      "node_modules/dual/package.json": '{"exports":{"import":"./import.js","require":"./require.cjs"}}',
+      "node_modules/dual/import.js": fallback("dep"),
+      "node_modules/dual/require.cjs": 'module.exports = "require"',
+    })
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "fallback" })
+    await layout(folder, install)
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "installed" })
+  })
+
   // The plugin names a file of its own by its package name before it imports the file by path: the file is still the
   // plugin's own, so it is watched and an edit to it is read.
   test("an own file the plugin also names by its package name reloads when it is edited", async () => {
