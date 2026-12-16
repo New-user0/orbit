@@ -90,8 +90,8 @@ async function readFileBounded(file: string, maxBytes: number) {
   return content
 }
 
-// Turning a URL host into a share would start an SMB connection just to check the file. A UNC path pasted
-// directly is an explicit choice of share and follows the same rules as other absolute paths.
+// A file URL can name a share in its authority or at the start of its path. Checking it could open an SMB
+// connection. A UNC path pasted directly follows the same rules as other absolute paths.
 function decodeFileURL(value: string, platform: string): string | undefined {
   if (!value.startsWith("file://")) return undefined
   try {
@@ -99,6 +99,7 @@ function decodeFileURL(value: string, platform: string): string | undefined {
     if (url.hostname && url.hostname !== "localhost") return undefined
     if (/%2f|%5c/i.test(url.pathname)) return undefined
     const pathname = decodeURIComponent(url.pathname)
+    if (/^[\\/]{2}/.test(pathname)) return undefined
     if (platform !== "win32") return pathname
     return pathname.replace(/^\/([A-Za-z]:)/, "$1").replaceAll("/", "\\")
   } catch {

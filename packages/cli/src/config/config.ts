@@ -22,23 +22,9 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/cli/c
 
 const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
 
-function decode(record: Record<string, unknown>) {
-  const invalid: string[] = []
-  const info: Info = Object.fromEntries(
-    Object.entries(Info.fields).flatMap(([key, field]) => {
-      if (!Object.hasOwn(record, key)) return []
-      const result = Schema.decodeUnknownOption(field)(record[key])
-      if (Option.isSome(result)) return [[key, result.value]]
-      invalid.push(key)
-      return []
-    }),
-  )
-  return { info, invalid }
-}
-
 const readConfig = Effect.fnUntraced(function* (record: Record<string, unknown> | undefined) {
-  const config = decode(record ?? {})
-  for (const key of config.invalid) yield* Effect.logWarning("Ignoring invalid CLI setting", { key })
+  const config = ConfigMigration.decode(record ?? {})
+  yield* ConfigMigration.warnInvalid(config.invalid)
   return config.info
 })
 
@@ -103,10 +89,20 @@ export const layer = Layer.effect(
           const text = yield* read
           const before = text === undefined ? {} : parseRecord(text)
           if (!before) return yield* Effect.fail(new Error("Invalid CLI config update"))
-          const base = migration?.info ?? (yield* readConfig(before))
-          const current = yield* merge(base, content)
-          const next = produce(current, update)
-          const edits = changes(current, next)
+          const base = ConfigMigration.decode(before)
+          if (!migration) yield* ConfigMigration.warnInvalid(base.invalid)
+          const current = yield* merge(migration?.info ?? base.info, content)
+          const previous: Record<string, unknown> = { ...current }
+          const next: Record<string, unknown> = { ...produce(current, update) }
+          // Restore dropped settings on both sides of the diff so JSONC edits touch only changed leaves.
+          for (const key of base.invalid) {
+            if (!Object.hasOwn(next, key) || Object.is(previous[key], next[key])) continue
+            const raw = before[key]
+            const value = next[key]
+            previous[key] = raw
+            if (isRecord(raw) && isRecord(value)) next[key] = mergeRecords(raw, value)
+          }
+          const edits = changes(previous, next)
           if (!edits.length) return current
           const updated = edits.reduce(
             (text, edit) =>
@@ -118,7 +114,7 @@ export const layer = Layer.effect(
           )
           const record = parseRecord(updated)
           if (!record) return yield* Effect.fail(new Error("Invalid CLI config update"))
-          const config = decode(record)
+          const config = ConfigMigration.decode(record)
           if (config.invalid.some((key) => edits.some((edit) => edit.path[0] === key)))
             return yield* Effect.fail(new Error("Invalid CLI config update"))
           yield* write(updated.endsWith("\n") ? updated : updated + "\n")

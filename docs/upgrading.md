@@ -3221,12 +3221,13 @@ history as before.
 
 **What to do:** Nothing. Restart older terminal UIs to have every one of them take the lock.
 
-### Pasted file URLs with a remote host stay text on Windows
+### Pasted file URLs that name a share stay text on every platform
 
-Pasting `file://host/share/image.png` used to make Orbit check the image on the network share. Orbit now leaves the
-URL in the prompt. Local file URLs, including those with `localhost`, still work.
+Orbit leaves a pasted file URL in the prompt without checking the share, whether the host appears in the URL's
+authority (`file://host/share/x.png`) or in its path (`file:////host/share/x.png` or `file://localhost//host/share/x.png`).
+Local file URLs, including those with `localhost` and a local path, still work.
 
-**Affects:** Windows users who paste image paths into the terminal UI or Mini.
+**Affects:** Anyone who pastes image paths into the terminal UI or Mini.
 
 **What to do:** To attach an image from a share you trust, paste its UNC path directly.
 
@@ -3244,6 +3245,14 @@ file from the template or opened an existing file.
 An invalid value used to disable every setting in the file. Orbit now skips only the affected top-level setting and
 logs its name. For example, an out-of-range `attention.volume` skips `attention` and keeps your theme. You can still
 change other settings without overwriting the invalid value.
+
+Orbit also checks each top-level setting separately during migration. An invalid `attention.volume` no longer blocks
+the migration of `terminal.copy_on_select` or legacy keybindings. If a setting being migrated is invalid, Orbit
+leaves the file unchanged.
+
+When you edit a setting that Orbit skipped, it merges your change with the values on disk. If `attention.volume`
+is still out of range, changing `attention.sound` fails and leaves the file untouched. Correcting the volume keeps
+your notification and sound pack settings.
 
 **Affects:** Terminal UI and Mini users who configure `cli.json` or `ORBIT_CLI_CONFIG_CONTENT`.
 

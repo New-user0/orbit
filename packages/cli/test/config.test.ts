@@ -705,9 +705,47 @@ test("one bad value drops only its own setting: a valid file decodes whole, and 
   expect(await run(broken.path, get)).toEqual({})
 })
 
-// FU-M3-069: an update used to fail on the re-decode of the whole file, so no setting could be changed from the
-// interface until the person repaired the file by hand. It fails now only on a bad value it writes itself, and a bad key
-// it does not touch stays in the file as the person wrote it.
+for (const row of [
+  { key: "terminal", legacy: { copy_on_select: false }, migrated: { copy: "manual" } },
+  { key: "keybinds", legacy: { session_list: "ctrl+l" }, migrated: { "session.list": "ctrl+l" } },
+]) {
+  test(`migrates ${row.key} beside an invalid attention setting`, async () => {
+    await using directory = await tmpdir()
+    const file = path.join(directory.path, "cli.json")
+    const attention = { volume: 2 }
+    await Bun.write(file, JSON.stringify({ [row.key]: row.legacy, attention }))
+    const read = await runLogged(
+      directory.path,
+      Effect.gen(function* () {
+        const service = yield* Config.Service
+        return yield* service.get()
+      }),
+    )
+
+    expect(read.value).toEqual({ [row.key]: row.migrated })
+    expect(await Bun.file(file).json()).toEqual({ [row.key]: row.migrated, attention })
+    expect(read.warnings).toHaveLength(1)
+    expect(read.warnings[0]).toContain("attention")
+  })
+}
+
+test("leaves the file unchanged when the migrated terminal setting is invalid", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  const text = JSON.stringify({ terminal: { copy_on_select: false, title: "x" } })
+  await Bun.write(file, text)
+  const config = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.get()
+    }),
+  )
+
+  expect(config).toEqual({})
+  expect(await Bun.file(file).text()).toBe(text)
+})
+
 test("an update succeeds beside a bad key it does not touch, and fails on a bad value it writes", async () => {
   await using beside = await tmpdir()
   const besideFile = path.join(beside.path, "cli.json")
@@ -741,6 +779,58 @@ test("an update succeeds beside a bad key it does not touch, and fails on a bad 
   expect(failed.message).toBe("Failed to update CLI config")
   expect(failed.cause).toEqual(new Error("Invalid CLI config update"))
   expect(await Bun.file(writesFile).json()).toEqual({ animations: true })
+})
+
+const invalidAttention = `{
+  "attention": {
+    "volume": 2,
+    // Keep my notification settings
+    "notifications": true,
+    "sound_pack": "mine"
+  }
+}
+`
+
+test("an update inside invalid attention fails without overwriting its siblings", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  await Bun.write(file, invalidAttention)
+  const failed = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* Effect.flip(
+        service.update((draft) => {
+          draft.attention ??= {}
+          draft.attention.sound = true
+        }),
+      )
+    }),
+  )
+
+  expect(failed.cause).toEqual(new Error("Invalid CLI config update"))
+  expect(await Bun.file(file).text()).toBe(invalidAttention)
+})
+
+test("an update repairing attention.volume preserves its siblings", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  await Bun.write(file, invalidAttention)
+  const updated = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        draft.attention ??= {}
+        draft.attention.volume = 1
+      })
+    }),
+  )
+
+  expect(updated).toEqual({ attention: { volume: 1, notifications: true, sound_pack: "mine" } })
+  const text = await Bun.file(file).text()
+  expect(parse(text)).toEqual(updated)
+  expect(text).toContain("// Keep my notification settings")
 })
 
 // An update never writes into a cli.json that does not parse: an empty file or half-written one is refused and kept as it

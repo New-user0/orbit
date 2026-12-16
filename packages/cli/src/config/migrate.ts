@@ -11,9 +11,26 @@ import path from "path"
 import { Info, SchemaURL } from "./schema"
 
 const decodeV1 = Schema.decodeUnknownOption(TuiConfigV1.Info)
-const decodeInfo = Schema.decodeUnknownOption(Info)
 const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Any))
 const LegacyKeybindTargets = new Set<string>(Object.values(TuiKeybind.CommandMap))
+
+export function decode(record: Record<string, unknown>) {
+  const invalid: string[] = []
+  const info: Info = Object.fromEntries(
+    Object.entries(Info.fields).flatMap(([key, field]) => {
+      if (!Object.hasOwn(record, key)) return []
+      const result = Schema.decodeUnknownOption(field)(record[key])
+      if (Option.isSome(result)) return [[key, result.value]]
+      invalid.push(key)
+      return []
+    }),
+  )
+  return { info, invalid }
+}
+
+export const warnInvalid = Effect.fnUntraced(function* (invalid: string[]) {
+  for (const key of invalid) yield* Effect.logWarning("Ignoring invalid CLI setting", { key })
+})
 
 export const run = Effect.fn("cli.config.migrate")(function* (input: {
   readonly file: string
@@ -38,7 +55,7 @@ export const run = Effect.fn("cli.config.migrate")(function* (input: {
   if (yield* fs.exists(input.file).pipe(Effect.orElseSucceed(() => false))) {
     const text = yield* fs.readFileString(input.file)
     const errors: ParseError[] = []
-    const value: any = parse(text, errors, { allowTrailingComma: true })
+    const value: unknown = parse(text, errors, { allowTrailingComma: true })
     if (errors.length) return
     const config = Option.getOrUndefined(decodeRecord(value))
     if (config === undefined) return
@@ -93,9 +110,12 @@ export const run = Effect.fn("cli.config.migrate")(function* (input: {
           )
     if (updated === text) return
     const updatedErrors: ParseError[] = []
-    const info = Option.getOrUndefined(decodeInfo(parse(updated, updatedErrors, { allowTrailingComma: true })))
-    if (updatedErrors.length || info === undefined) return
-    return yield* persist(updated, info)
+    const record = Option.getOrUndefined(decodeRecord(parse(updated, updatedErrors, { allowTrailingComma: true })))
+    if (updatedErrors.length || record === undefined) return
+    const decoded = decode(record)
+    if (decoded.invalid.some((key) => JSON.stringify(config[key]) !== JSON.stringify(record[key]))) return
+    yield* warnInvalid(decoded.invalid)
+    return yield* persist(updated, decoded.info)
   }
 
   const legacyValue = yield* readJson(path.join(input.config, "tui.json"))
