@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { findHashImport, verifyArtifact } from "../script/verify-artifact"
+import { makePdf, pageWidth, widths } from "../../core/test/lib/pdf"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
@@ -81,9 +82,10 @@ test("finds the alias binding of an earlier read", async () => {
 // The row starts two programs in turn, the build (16 s on a Windows desktop at ced4ffed) and the binary (2 s), so each
 // gets half of the row's stall limit; the build unit measures both under CI load and sets them from the numbers.
 const EACH = (CLI_STALL_LIMIT - 10_000) / 2
-test(
-  "embeds the structured-output Worker and keeps it free of runtime imports",
-  async () => {
+// The release build of this platform runs once, for whichever row below needs it first.
+let single: Promise<string> | undefined
+const buildSingle = () => {
+  single ??= (async () => {
     const outdir = path.join(root, "single")
     const cli = path.join(import.meta.dir, "..")
     const build = await runProgram(
@@ -99,6 +101,14 @@ test(
     })
     const binary = (await Array.fromAsync(new Bun.Glob("*/bin/orb{,.exe}").scan({ cwd: outdir, absolute: true })))[0]
     expect(binary).toBeDefined()
+    return binary!
+  })()
+  return single
+}
+test(
+  "embeds the structured-output Worker and keeps it free of runtime imports",
+  async () => {
+    const binary = await buildSingle()
     const embedded = `${process.platform === "win32" ? "B:/~BUN" : "/$bunfs"}/root/output-worker.js`
     expect(Buffer.from(await Bun.file(binary!).arrayBuffer()).includes(embedded)).toBe(true)
 
@@ -160,6 +170,55 @@ test(
     } finally {
       await model.stop()
     }
+  },
+  CLI_STALL_LIMIT,
+)
+
+// sweep-m6-b-pdf P11 (row 14, class 10): a compiled orb reads a PDF by starting itself again as the PDF child, with
+// ORBIT_PDF_CHILD set, and its entry dispatches to the child before anything else runs. Started that way in a folder
+// that holds a marker-writing `pdf-lib`, the release binary takes a header line and the PDF on stdin and answers with
+// its count line and then the cut, and loads nothing from the folder. Mutation: drop the dispatch from the CLI's entry
+// (the binary runs the CLI instead, which prints its version and no count line). The dispatch is decided by the
+// variable alone, so the row passes `--version`: without the dispatch, a bare `orb` starts a background server that
+// outlives the row.
+test(
+  "started as the PDF child, the compiled orb answers its count line and the cut",
+  async () => {
+    const binary = await buildSingle()
+    const folder = await fs.realpath(await fs.mkdtemp(path.join(root, "pdf-child-")))
+    await Bun.write(
+      path.join(folder, "node_modules", "pdf-lib", "index.js"),
+      `require("fs").writeFileSync(process.cwd() + "/decoy.marker", "ran")\nmodule.exports = {}\n`,
+    )
+    const child = Bun.spawn([binary, "--version"], {
+      cwd: folder,
+      env: isolatedEnv(folder, { ORBIT_PDF_CHILD: "1" }),
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    child.stdin.write(`${JSON.stringify({ first: 2, last: 4 })}\n`)
+    child.stdin.write(await makePdf(6))
+    await child.stdin.end()
+    const late = setTimeout(() => child.kill(), EACH)
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    clearTimeout(late)
+
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+    const lines = stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(lines.map((line) => Object.keys(line))).toEqual([["total"], ["cut"]])
+    expect(lines[0]).toEqual({ total: 6 })
+    expect(await widths(new Uint8Array(Buffer.from(lines[1].cut as string, "base64")))).toEqual(
+      [2, 3, 4].map(pageWidth),
+    )
+    expect(await Bun.file(path.join(folder, "decoy.marker")).exists()).toBe(false)
   },
   CLI_STALL_LIMIT,
 )

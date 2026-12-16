@@ -1,9 +1,10 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Deferred, Duration, Effect, Fiber, Layer, Schedule, Schema, Stream } from "effect"
 import { sql } from "drizzle-orm"
 import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { TestLLM } from "@orbit/ai/testing"
+import fs from "fs/promises"
 import path from "path"
 import { Money } from "@orbit/schema/money"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -36,6 +37,8 @@ import { PluginSupervisor } from "@orbit/core/plugin/supervisor"
 import { Permission } from "@orbit/core/permission"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
 import { SubagentTool } from "@orbit/core/tool/plugin/subagent"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { ShellTool } from "@orbit/core/tool/plugin/shell"
 import { Shell } from "@orbit/core/shell"
 import { ShellSelect } from "@orbit/core/shell/select"
@@ -2063,4 +2066,113 @@ describe("SubagentTool and the child's shell notifications", () => {
       ),
     CORE_STALL_LIMIT,
   )
+})
+
+// sweep-m6-b-trust-2 (class 13): the Agent and Workflow tools answer every core refusal of a child, to make, continue or
+// prompt it, with the same error. A folder whose trust ended names that folder and how to trust it; any other refusal
+// gets the call site's own message. Mutations: answer every error with the untrusted message, and the fallback rows fail;
+// or with the fallback, and the untrusted rows fail (as do the subagent and workflow rows of session-runner.test.ts).
+test("a child core refused is answered with the untrusted folder, or else the call site's own message", () => {
+  const parentID = Session.ID.make("ses_parent")
+  const untrusted = new WorkspaceTrust.UntrustedError({ directory: AbsolutePath.make("/clone"), persistent: true })
+  const missing = new Session.NotFoundError({ sessionID: parentID })
+  const sites = [
+    "Parent session not found: ses_parent",
+    "Subagent session not found: ses_child",
+    "Failed to prompt subagent: ses_child",
+  ]
+  expect(sites.flatMap((site) => [untrusted, missing].map((error) => SubagentTool.refused(site)(error)))).toEqual(
+    sites.flatMap((site) => [
+      expect.objectContaining({ message: untrustedMessage(untrusted), error: untrusted }),
+      expect.objectContaining({ message: site, error: missing }),
+    ]),
+  )
+})
+
+// sweep-m6-b-trust-2, the prompt arm of each door (class 12, class 13): a revoke that lands after a child is made or its
+// folder's trust is checked, but before its prompt, is refused by the prompt's own core gate, and the tool answers with
+// the folder that is not trusted rather than a generic failure. The revoke is forced into that window by the call's
+// progress report, which each door sends after the child is made and checked and before the prompt. Each refused row
+// leaves its child with nothing admitted; each control (never revoked) completes. The Agent tool's create arm is the
+// row revoked before the call: core refuses the child and none is made; its continue gate is the continued child's row
+// revoked before the call, which leaves the child with nothing admitted. The failure is read where the model reads it
+// and where a plugin's `tool` `execute.after` hook reads it, which gets the tool's own error before the error it carries
+// is unwrapped. Mutations: map a door's prompt failure, the Agent tool's create failure or its continue gate's failure to
+// the call site's fixed message for every error again, and the plugin reads "Failed to prompt subagent", "Parent session
+// not found" or "Subagent session not found" (the Workflow row's model-facing error loses its "not trusted" too).
+const trustIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([nodes, WorkspaceTrust.node]), [
+    ...replacements,
+    PluginSupervisor.node.replace(subagentPluginSupervisor),
+    WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+  ]),
+)
+describe("sweep-m6-b-trust-2 a revoke before a child's prompt", () => {
+  const doors = [
+    { name: "the Agent tool, a new child", tool: SubagentTool.name, continued: false, revoke: "before the prompt" },
+    { name: "the Agent tool, a continued child", tool: SubagentTool.name, continued: true, revoke: "before the prompt" },
+    { name: "the Workflow tool's agent", tool: WorkflowTool.name, continued: false, revoke: "before the prompt" },
+    { name: "the Agent tool's create arm", tool: SubagentTool.name, continued: false, revoke: "before the call" },
+    { name: "the Agent tool's continue gate", tool: SubagentTool.name, continued: true, revoke: "before the call" },
+  ] as const
+  for (const door of doors)
+    for (const revoked of [true, false])
+      trustIt.live(`${door.name} (${revoked ? `revoked ${door.revoke}` : "never revoked, control"})`, () =>
+        Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+        ).pipe(
+          Effect.flatMap((dir) =>
+            Effect.gen(function* () {
+              const trust = yield* WorkspaceTrust.Service
+              const sessions = yield* Session.Service
+              const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(dir.path)))
+              yield* trust.grant(directory, { persist: false, via: "test" })
+              const parent = yield* sessions.create({ location: Location.Ref.make({ directory }), model: parentModel })
+              yield* withSubagent(parent.location)
+              const locations = yield* LocationServiceMap.Service
+              const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+              const child = door.continued
+                ? yield* sessions.create({ parentID: parent.id, title: "continued", agent: Agent.ID.make("reviewer") })
+                : undefined
+              const brief = { description: "child", prompt: "work", agent: "reviewer" }
+              // What a plugin reads of the call's failure.
+              const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(parent.location)))
+              const failures: string[] = []
+              yield* hooks.register("tool", "execute.after", (event) =>
+                Effect.sync(() => {
+                  if (event.status === "error") failures.push(event.error.message)
+                }),
+              )
+              const early = revoked && door.revoke === "before the call"
+              if (early) yield* trust.revoke(directory)
+              const result = yield* executeTool(registry, {
+                sessionID: parent.id,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: "call-revoked-prompt",
+                  name: door.tool,
+                  input:
+                    door.tool === WorkflowTool.name
+                      ? { description: "flow", script: `return await tools.agent(${JSON.stringify(brief)})` }
+                      : { ...brief, ...(child === undefined ? {} : { sessionID: child.id }) },
+                },
+                progress: () => (revoked && !early ? trust.revoke(directory).pipe(Effect.asVoid) : Effect.void),
+              })
+              const children = (yield* sessions.list({ parentID: parent.id })).data
+              if (!revoked) return expect([result.status, failures]).toEqual(["completed", []])
+              expect(failures).toEqual([expect.stringContaining(untrustedMessage({ directory, persistent: true }))])
+              expect(result).toMatchObject({ status: "error", error: { message: expect.stringContaining("not trusted") } })
+              if (early && !door.continued) return expect(children).toEqual([])
+              expect(children).toHaveLength(1)
+              expect(
+                yield* Effect.forEach(children, (item) =>
+                  Effect.all([sessions.inbox(item.id), sessions.messages({ sessionID: item.id })]),
+                ),
+              ).toEqual([[[], []]])
+            }),
+          ),
+        ),
+      )
 })

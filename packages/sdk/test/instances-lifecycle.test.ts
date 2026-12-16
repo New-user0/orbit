@@ -22,6 +22,8 @@ it.live("a cancelled borrower cannot strand a later failed instance construction
         config: { directory: directory.path, project: false, content: "{}" },
         models: { fetch: false },
         fs: { filewatcher: false },
+        // Core `Session` starts a session only in a trusted folder.
+        trust: { implicit: true },
         instances: {
           key: () => "shared",
           configure: () =>

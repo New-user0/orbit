@@ -1,7 +1,4 @@
 import { describe, expect } from "bun:test"
-import { LLMClient, LLMEvent, LanguageModel, type LLMRequest } from "@orbit/ai"
-import { OpenAIChat } from "@orbit/ai/protocols"
-import { Config } from "@orbit/core/config"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -12,12 +9,10 @@ import type { LocationServices } from "@orbit/core/location-services"
 import { Project } from "@orbit/core/project"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
-import { SessionCompaction } from "@orbit/core/session/compaction"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionExecution } from "@orbit/core/session/execution"
-import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionStore } from "@orbit/core/session/store"
 import { Effect, Layer, LayerMap, Stream } from "effect"
 import { testEffect } from "./lib/effect"
@@ -25,43 +20,14 @@ import { globalProjectNode } from "./lib/project"
 import { trustedProject } from "./fixture/project-trust"
 
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
-const model = LanguageModel.make({
-  id: "summary-model",
-  provider: "test",
-  route: OpenAIChat.route,
-})
-let requests: LLMRequest[] = []
-const client = Layer.mock(LLMClient.Service)({
-  stream: (request: LLMRequest) => {
-    requests.push(request)
-    return Stream.make(LLMEvent.textDelta({ id: "summary", text: "manual session summary" }))
-  },
-  generate: () => Effect.die("unused"),
-})
-const config = Layer.mock(Config.Service)({ entries: () => Effect.succeed([]) })
-const models = Layer.mock(SessionRunnerModel.Service)({
-  resolve: () =>
-    Effect.succeed(
-      SessionRunnerModel.resolved(model, {
-        capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-        cost: [],
-        limit: { context: 10_000, output: 1_000 },
-      }),
-    ),
-})
 const locations = Layer.effect(
   LocationServiceMap.Service,
   LayerMap.make(
     () =>
-      // The test only needs the compaction location service used by Session.compact.
+      // Admission alone, as no drain runs here: the Location only answers that the folder is trusted, which core
+      // `Session` asks before it admits a compaction.
       // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-      SessionCompaction.layer.pipe(
-        Layer.provide(client),
-        Layer.provide(config),
-        Layer.provide(models),
-        // A drain starts only in a trusted folder (trust-first).
-        Layer.merge(trustedProject),
-      ) as unknown as Layer.Layer<LocationServices>,
+      trustedProject as unknown as Layer.Layer<LocationServices>,
   ),
 )
 const it = testEffect(
@@ -78,7 +44,6 @@ const it = testEffect(
 describe("Session.compact", () => {
   it.effect("durably coalesces manual compaction", () =>
     Effect.gen(function* () {
-      requests = []
       const session = yield* Session.Service
       const bus = yield* Bus.Service
       const created = yield* session.create({ location })
@@ -106,7 +71,6 @@ describe("Session.compact", () => {
       const second = yield* session.compact({ sessionID: created.id })
 
       expect(second.id).toBe(first.id)
-      expect(requests).toHaveLength(0)
       expect(yield* session.inbox(created.id)).toEqual([
         expect.objectContaining({ id: first.id, type: "compaction", delivery: "steer" }),
       ])

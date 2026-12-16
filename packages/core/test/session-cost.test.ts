@@ -22,14 +22,21 @@ import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionMessageTable, SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { seedStep } from "./lib/context-history"
 import { testEffect } from "./lib/effect"
+import { promptLocationNode } from "./fixture/prompt-location"
 
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, SessionStore.node, Session.node]),
-    [Bus.node.replace(Bus.configured({ persist: true })), SessionExecution.node.replace(SessionExecution.noopLayer)],
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+      // The sessions are in a folder that is not on disk; a fork asks only that its folder is trusted.
+      LocationServiceMap.node.replace(promptLocationNode),
+    ],
   ),
 )
 

@@ -164,17 +164,13 @@ export const Plugin = define({
                   yield* subagents.background(recovery)
                   return
                 }
-                if (agent !== undefined) {
-                  const session = yield* ctx.session.get({ sessionID: input.sessionID })
-                  if (session.agent !== agent) yield* ctx.session.switchAgent({ sessionID: input.sessionID, agent })
-                }
-                if (model !== undefined) yield* ctx.session.switchModel({ sessionID: input.sessionID, model })
-                yield* ctx.session.prompt({
-                  ...input.prompt,
-                  sessionID: input.sessionID,
-                  text,
-                  delivery: input.delivery,
-                })
+                const prompt = { ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery }
+                // The agent and model the command names move with its prompt, under the prompt's own trust read in core
+                // `Session.prompt`: the template's shell asks can be open for as long as a person takes, and a folder whose
+                // trust ended meanwhile keeps the session's agent and model (trust-first, class 12).
+                yield* agent === undefined && model === undefined
+                  ? ctx.session.prompt(prompt)
+                  : sessions.prompt({ ...prompt, switchTo: { agent, model } })
               }).pipe(Effect.asVoid),
           })
         }

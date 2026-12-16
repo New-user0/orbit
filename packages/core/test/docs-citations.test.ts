@@ -8,8 +8,106 @@ import path from "path"
 // while the docs still cite it, or a row a test adds that the docs do not list, fails here rather than in a review.
 const root = path.join(import.meta.dir, "../../..")
 
-// The table tests whose rows a span lists: the rows are the `name` strings between `from` and the test's title.
-const tables = [
+// The table tests whose rows a span lists: the names `row` matches between `from` and `to` (the test's title when there
+// is no `to`), by default the `name` strings of a table of objects. A row a span cites is a name of its file, as a test
+// is, whatever spelling the table gives it: an array of strings, the first string of each tuple, or an object's keys.
+type Table = {
+  readonly file: string
+  readonly from: string
+  readonly to?: string
+  readonly title: string
+  readonly row?: RegExp
+}
+// The tables of sweep-m6-b-trust-2's note: its door-by-moment matrix, the tool doors revoked before a child's prompt,
+// the core operations, the create order over HTTP, and the session routes with the two orders of the held read.
+const MATRIX = "sweep-m6-b-trust-2 the refusal of a folder whose trust ended, at every door and moment"
+const ROUTES = "every session route answers the core gate's refusal as the folder's 403"
+const CREATE_ORDER =
+  "a session is created in one order: the Location, the folder's trust, the mode, then the directories"
+const OPERATIONS =
+  "every core session operation that starts work, reads the folder or asks a model refuses an untrusted folder"
+const PARTITION = "every session route that checks the folder or maps core's refusal is in one list"
+const QUOTED = /"([^"]+)"/g
+const TUPLE = /\[\s*"([^"]+)",/g
+const sessionTrustTables: readonly Table[] = [
+  {
+    file: "packages/core/test/session-trust-matrix.test.ts",
+    from: "const entries = [",
+    to: "] as const",
+    title: MATRIX,
+    row: QUOTED,
+  },
+  {
+    file: "packages/core/test/session-trust-matrix.test.ts",
+    from: "const moments = [",
+    to: "] as const",
+    title: MATRIX,
+    row: QUOTED,
+  },
+  {
+    file: "packages/core/test/tool-subagent.test.ts",
+    from: 'describe("sweep-m6-b-trust-2 a revoke before a child\'s prompt"',
+    to: "] as const",
+    title: "sweep-m6-b-trust-2 a revoke before a child's prompt",
+  },
+  {
+    file: "packages/core/test/session-trust.test.ts",
+    from: "const rows = {",
+    to: "const outcomes",
+    title: OPERATIONS,
+    row: /^ {10}(?:"([^"]+)"|(\w+)): /gm,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const cells = [",
+    to: "] as const",
+    title: CREATE_ORDER,
+    row: TUPLE,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const taken = [",
+    to: "] as const",
+    title: CREATE_ORDER,
+    row: TUPLE,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const rows: readonly",
+    to: "// Every session the server holds",
+    title: ROUTES,
+    row: /\[\s*"([^"]+)",\s*\d,/g,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const orders = [",
+    to: "] as const",
+    title: ROUTES,
+    row: QUOTED,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const heldRoutes = {",
+    to: "} as const",
+    title: PARTITION,
+    row: /^ {2}(?:"([^"]+)"|(\w+)): /gm,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const routeOnly = [",
+    to: "] as const",
+    title: PARTITION,
+    row: TUPLE,
+  },
+  {
+    file: "packages/server/test/trust-first.test.ts",
+    from: "const coreOnly = [",
+    to: "] as const",
+    title: PARTITION,
+    row: TUPLE,
+  },
+]
+const tables: readonly Table[] = [
   {
     file: "packages/core/test/session-transfer.test.ts",
     from: 'describe("SessionTransfer.import: the session ID"',
@@ -25,6 +123,7 @@ const tables = [
     from: "const places",
     title: "an import names its own folder, never",
   },
+  ...sessionTrustTables,
 ]
 
 // The notes of sweep-m6-b-trust-1 (FU-M4-371 and FU-M4-376): each upgrade note and each untrusted-repositories bullet
@@ -55,22 +154,45 @@ const trustNotes = [
   },
 ]
 
+// The notes of sweep-m6-b-trust-2 (FU-M4-373): the upgrade note and the untrusted-repositories bullets of the core gate,
+// of the routes that map it, and of the refusal's words.
+const sessionTrustNote = {
+  doc: "docs/upgrading.md",
+  start: "### Core session operations refuse a folder that is not trusted themselves",
+}
+const sessionTrustNotes = [
+  sessionTrustNote,
+  { doc: "docs/untrusted-repositories.md", start: "- Core `Session` holds the gate for sessions itself" },
+  { doc: "docs/untrusted-repositories.md", start: "- Each session route of the held-read table below checks" },
+  { doc: "docs/untrusted-repositories.md", start: "- The refusal has one set of words, made in one place" },
+]
+
 // A register row moved to Fixed names every test that the notes of its fix cite, so a commit that adds a visible change
 // and its note, and leaves the row as it was, fails here rather than in a review (class 15).
 const covers = [
   { row: { doc: "docs/follow-ups.md", start: "| FU-M4-376 |" }, notes: locationNotes },
   { row: { doc: "docs/follow-ups.md", start: "| FU-M4-371 |" }, notes: trustNotes },
+  { row: { doc: "docs/follow-ups.md", start: "| FU-M4-373 |" }, notes: sessionTrustNotes },
 ]
 
 // A note that says what a door answers names every HTTP status that the test it cites takes as an answer, so a status
 // the test accepts and the note leaves out fails here rather than in a review (class 15).
-const answered = [
+// A test that answers with numbers (`status: 403`, `ran(200)`) names its statuses by `status`.
+const NUMBERED = /\b(?:status: |ran\()([1-5]\d\d)\b/g
+const answered: readonly {
+  readonly note: { readonly doc: string; readonly start: string }
+  readonly file: string
+  readonly title: string
+  readonly status?: RegExp
+}[] = [
   {
     note: { doc: "docs/upgrading.md", start: "### A Location must name an absolute folder" },
     file: "packages/server/test/location-directory.test.ts",
     title:
       "refuses a Location that is not an absolute folder at every door, and never reads one from the server's own folder",
   },
+  { note: sessionTrustNote, file: "packages/server/test/trust-first.test.ts", title: CREATE_ORDER, status: NUMBERED },
+  { note: sessionTrustNote, file: "packages/server/test/trust-first.test.ts", title: ROUTES, status: NUMBERED },
 ]
 
 // The spans: a register row's pinning-test cell, a bullet of a docs list with the lines that continue it, or a section
@@ -80,7 +202,9 @@ const spans = [
   { doc: "docs/follow-ups.md", start: "| FU-M1-082 |" },
   { doc: "docs/follow-ups.md", start: "| FU-M4-43 |" },
   { doc: "docs/follow-ups.md", start: "| FU-M4-113 |" },
+  { doc: "docs/follow-ups.md", start: "| FU-M6-023 |" },
   { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
+  { doc: "docs/untrusted-repositories.md", start: "- The top-level `permission_mode`, the mode a new top-level" },
   ...covers.flatMap((cover) => [cover.row, ...cover.notes]),
 ]
 
@@ -92,6 +216,7 @@ const wrapped = [
   { doc: "docs/untrusted-repositories.md", start: "- A session file brought in by `SessionTransfer.import`" },
   ...locationNotes,
   ...trustNotes,
+  ...sessionTrustNotes,
 ]
 
 const source = async (file: string) => {
@@ -129,21 +254,22 @@ const citations = (text: string) =>
   ).found
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-// A test, describe or row of that name: the whole string, or the words a table's title starts with before its row
-// (`title: ${row}` or `title ${row}`), so a cut that ends in the colon or mid-word names nothing. A test is called as
-// `it`, `test` or `describe`, with modifiers (`it.live.skip`), with a condition or table first (`test.skipIf(...)(`,
-// `test.each(rows)(`), or by a name the file binds to one of them on its own line (`const posix = ... it.live`).
-const names = (code: string, name: string) => {
+// The call a test's title follows. A test is called as `it`, `test` or `describe`, with modifiers (`it.live.skip`), with
+// a condition or table first (`test.skipIf(...)(`, `test.each(rows)(`), by a name the file binds to one of them on its
+// own line (`const posix = ... it.live`), or as an Effect test layer's method (`testEffect(layer).live(`).
+const called = (code: string) => {
   const callers = [
     "it",
     "test",
     "describe",
     ...[...code.matchAll(/\bconst (\w+) = [^\n]*\b(?:it|test|describe)(?:\.\w+)*\r?$/gm)].map((match) => match[1]),
   ].join("|")
-  return new RegExp(
-    `(?:\\b(?:${callers})(?:\\.\\w+)*(?:\\((?:[^()]|\\([^()]*\\))*\\))?\\(\\s*|\\bname: )(["'\`])${escape(name)}(?:\\1|(?<=\\w):? \\$\\{)`,
-  ).test(code)
+  return `(?:\\b(?:${callers})(?:\\.\\w+)*(?:\\((?:[^()]|\\([^()]*\\))*\\))?|\\.(?:live|effect|instance))\\(\\s*`
 }
+// A test, describe or row of that name: the whole string, or the words a table's title starts with before its row
+// (`title: ${row}`, `title ${row}` or `title (${row})`), so a cut that ends in the colon or mid-word names nothing.
+const names = (code: string, name: string) =>
+  new RegExp(`(?:${called(code)}|\\bname: )(["'\`])${escape(name)}(?:\\1|(?<=\\w)(?::? | \\()\\$\\{)`).test(code)
 
 // The citations of the notes that the row does not cite, one line each.
 const uncovered = (row: string, notes: ReadonlyArray<string>) => {
@@ -153,38 +279,51 @@ const uncovered = (row: string, notes: ReadonlyArray<string>) => {
     .map((citation) => `${citation} is cited by a note and not by the row`)
 }
 
-// The statuses a test takes as an answer, each a quoted string in its body that starts with a status and a space
-// (`"400 InvalidRequestError"`, `startsWith("431 ")`), that the note does not name, one line each.
-const unnamed = (note: string, code: string, title: string) => {
-  const from = code.indexOf(title)
+// The statuses a test takes as an answer, by default each a quoted string in its body that starts with a status and a
+// space (`"400 InvalidRequestError"`, `startsWith("431 ")`), that the note does not name, one line each. The body runs
+// from the call of the test with that title (a comment that quotes the title is not it) to the next test or loop. A test
+// in which `status` finds no status is spelt in a way this check does not read, so it says so rather than pass.
+const unnamed = (note: string, code: string, title: string, status = /["'`]([1-5]\d\d) /g) => {
+  const from = code.search(new RegExp(`${called(code)}["'\`]${escape(title)}`))
   if (from === -1) return [`"${title}" is not found`]
-  const next = code.slice(from).search(/\n(?:it|test|describe)\b/)
+  const next = code.slice(from).search(/\n(?:it|test|describe|for)\b/)
   const body = code.slice(from, next === -1 ? undefined : from + next)
-  return [...new Set([...body.matchAll(/["'`]([1-5]\d\d) /g)].map((match) => match[1]))]
+  const statuses = [...new Set([...body.matchAll(status)].map((match) => match[1]))]
+  if (statuses.length === 0) return [`"${title}" answers with no status this check reads`]
+  return statuses
     .filter((status) => !new RegExp(`\\b${status}\\b`).test(note))
     .map((status) => `the note does not name the ${status} answer of "${title}"`)
 }
 
-const rowsOf = (code: string, table: { readonly from: string; readonly title: string }) => {
+const rowsOf = (code: string, table: Table) => {
   const from = code.indexOf(table.from)
-  const to = code.indexOf(table.title, from)
+  const to = code.indexOf(table.to ?? table.title, from)
   if (from === -1 || to === -1) return []
-  return [...code.slice(from, to).matchAll(/\bname: "([^"]+)"/g)].map((match) => match[1])
+  return [...code.slice(from, to).matchAll(table.row ?? /\bname: "([^"]+)"/g)].flatMap((match) =>
+    match.slice(1).filter((group) => group !== undefined),
+  )
 }
 
-// What is wrong with a span of a doc, one line each: a span not found once, a span that cites nothing, a quoted name its
-// file does not have, and a row of a cited table that the span does not list.
+// What is wrong with a span of a doc, one line each: a span not found once, a name in single quotes, a span that cites
+// nothing, a quoted name its file does not have, and a row of a cited table that the span does not list. A name in single
+// quotes is a citation this check cannot read, so a test renamed under it would stay cited: a span quotes in double
+// quotes only (an apostrophe within a word, or a quote in a code span, is not a quote).
 const problems = async (doc: string, start: string, read: (file: string) => Promise<string>, known = tables) => {
   const text = spanText(doc, start)
   if (text === undefined) return [`${start} is not found once`]
+  const single = [...text.replace(/`[^`]*`/g, "code").matchAll(/(?:^|[\s(])'(\w[^']*)'/g)].map(
+    (match) => `'${match[1]}' is in single quotes`,
+  )
   const cited = citations(text)
-  if (cited.length === 0) return [`${start} cites no test`]
+  if (cited.length === 0) return [...single, `${start} cites no test`]
   const missing = await Promise.all(
-    cited.map(async (citation) =>
-      citation.file && names(await read(citation.file), citation.name)
+    cited.map(async (citation) => {
+      const code = citation.file ? await read(citation.file) : ""
+      const rows = known.filter((table) => table.file === citation.file).flatMap((table) => rowsOf(code, table))
+      return citation.file && (names(code, citation.name) || rows.includes(citation.name))
         ? []
-        : [`${citation.file ?? "no file"} has no test or row "${citation.name}"`],
-    ),
+        : [`${citation.file ?? "no file"} has no test or row "${citation.name}"`]
+    }),
   )
   const unlisted = await Promise.all(
     known
@@ -196,7 +335,7 @@ const problems = async (doc: string, start: string, read: (file: string) => Prom
         return rows.filter((row) => !quoted.has(row)).map((row) => `"${table.title}" has row "${row}", not listed`)
       }),
   )
-  return [...missing.flat(), ...unlisted.flat()]
+  return [...single, ...missing.flat(), ...unlisted.flat()]
 }
 
 // The lines of a section or bullet that are too long or end early. A code span counts as one word, as it is never cut.
@@ -211,8 +350,8 @@ const unwrapped = (doc: string, start: string) => {
   return span.flatMap((line, index) => {
     const next = (span[index + 1] ?? "").trim().match(/^(`[^`]*`\S*|\S+)/)?.[0]
     if (line.length > 120) return [`line ${at + index + 1} is ${line.length} columns`]
-    // A heading or a blank line ends its block, so the line after it starts a new one.
-    if (next && line.trim() !== "" && !line.startsWith("#") && line.length + 1 + next.length <= 120)
+    // A heading or a blank line ends its block, and a bullet starts one, so the line before a bullet may end early.
+    if (next && next !== "-" && line.trim() !== "" && !line.startsWith("#") && line.length + 1 + next.length <= 120)
       return [`line ${at + index + 1} ends before "${next}"`]
     return []
   })
@@ -237,9 +376,9 @@ describe("docs that name the tests pinning them", () => {
     })
 
   for (const item of answered)
-    test(`${item.note.doc}: ${item.note.start} names every status its test takes as an answer`, async () => {
+    test(`${item.note.doc}: ${item.note.start} names every status "${item.title}" takes as an answer`, async () => {
       const note = spanText(await source(item.note.doc), item.note.start) ?? ""
-      expect(unnamed(note, await source(item.file), item.title)).toEqual([])
+      expect(unnamed(note, await source(item.file), item.title, item.status)).toEqual([])
     })
 
   test("the checks find what they are meant to find (control)", async () => {
@@ -329,9 +468,90 @@ describe("docs that name the tests pinning them", () => {
     ])
     expect(await check('- one "a test" `core/test/a.test.ts`')).toEqual(['no file has no test or row "a test"'])
     expect(await check("- one `core/test/a.test.ts` and no name")).toEqual(["- one cites no test"])
+    // A name in single quotes is refused, whether or not the span also cites in double quotes; an apostrophe within a
+    // word, or single quotes in a code span, are not quotes.
+    expect(await check("- one `core/test/a.test.ts` 'a test'")).toEqual([
+      "'a test' is in single quotes",
+      "- one cites no test",
+    ])
+    expect(await check("- one `core/test/a.test.ts` \"a test\" and ('a gone test')")).toEqual([
+      "'a gone test' is in single quotes",
+    ])
+    expect(await check("- one `core/test/a.test.ts` \"a test\", the session's own, `'in code'`")).toEqual([])
     expect(await check("- one\n- one")).toEqual(["- one is not found once"])
     expect(await check('- one `core/test/a.test.ts` "a table"', [{ ...table, from: "gone" }])).toEqual([
       '"a table" has no rows',
     ])
+    // The spellings of sweep-m6-b-trust-2's tests: a title before ` (${...})`, a test called as an Effect test layer's
+    // method, and rows spelt as an array of strings, the first strings of tuples, or an object's keys, each between its
+    // own `from` and `to`.
+    const spelt = [
+      "it.live(`a pair (${revoked})`, () => {})",
+      'testEffect(layer).live(\n  "a layer test",\n  () => {},\n)',
+      'const doors = ["one door", "two door"] as const',
+      'const routes = [\n  ["a route", 1, () => ["POST", "/api"]],\n  [\n    "another route",\n    0,\n  ],\n] as const',
+      'const ops = {\n  "an op": run(),\n  plain: run(),\n  nested: { inner: run() },\n}',
+      "describe(`a matrix`, () => {})",
+    ].join("\n")
+    expect(["a pair", "a layer test"].filter((name) => !names(spelt, name))).toEqual([])
+    expect(["a pai", "a pair (", "a layer"].filter((name) => names(spelt, name))).toEqual([])
+    const spellings: readonly Table[] = [
+      { file: "packages/core/test/s.test.ts", from: "const doors", to: "] as const", title: "a matrix", row: QUOTED },
+      {
+        file: "packages/core/test/s.test.ts",
+        from: "const routes",
+        to: "] as const",
+        title: "a matrix",
+        row: /\[\s*"([^"]+)",\s*\d,/g,
+      },
+      {
+        file: "packages/core/test/s.test.ts",
+        from: "const ops",
+        to: "\n}",
+        title: "a matrix",
+        row: /^ {2}(?:"([^"]+)"|(\w+)): /gm,
+      },
+    ]
+    expect(spellings.map((item) => rowsOf(spelt, item))).toEqual([
+      ["one door", "two door"],
+      ["a route", "another route"],
+      ["an op", "plain", "nested"],
+    ])
+    const readSpelt = async (file: string) => (file === "packages/core/test/s.test.ts" ? spelt : "")
+    const all = '"one door", "two door", "a route", "another route", "an op", "plain" and "nested"'
+    expect(await problems(`- one \`core/test/s.test.ts\` "a matrix", ${all}`, "- one", readSpelt, spellings)).toEqual(
+      [],
+    )
+    expect(await problems('- one `core/test/s.test.ts` "a matrix", "one door"', "- one", readSpelt, spellings)).toEqual(
+      [
+        '"a matrix" has row "two door", not listed',
+        '"a matrix" has row "a route", not listed',
+        '"a matrix" has row "another route", not listed',
+        '"a matrix" has row "an op", not listed',
+        '"a matrix" has row "plain", not listed',
+        '"a matrix" has row "nested", not listed',
+      ],
+    )
+    expect(await problems('- one `core/test/s.test.ts` "a pair", "inner"', "- one", readSpelt, spellings)).toEqual([
+      'packages/core/test/s.test.ts has no test or row "inner"',
+    ])
+    // Bullets in a section start their own blocks, so the line before one may end early.
+    expect(unwrapped("# a\n\nThe rows:\n- one\n- two\n# b", "# a")).toEqual([])
+    expect(unwrapped("# a\n\n- one\n  two", "# a")).toEqual(['line 3 ends before "two"'])
+    // Statuses a test answers with numbers, read from the test's own call, not a comment that quotes its title, up to the
+    // next test or loop.
+    const numbered = [
+      "// as 'a door' shows",
+      'it.live("a door", () => {',
+      "  expect(answer).toEqual({ status: 409 })",
+      "  expect(answers).toEqual({ create: ran(204) })",
+      "})",
+      "for (const order of orders) it.live(`another door: ${order}`, () => ran(500))",
+    ].join("\n")
+    expect(unnamed("a 409 or a 204", numbered, "a door", NUMBERED)).toEqual([])
+    expect(unnamed("a 409", numbered, "a door", NUMBERED)).toEqual([
+      'the note does not name the 204 answer of "a door"',
+    ])
+    expect(unnamed("a 409 or a 204", numbered, "a door")).toEqual(['"a door" answers with no status this check reads'])
   })
 })

@@ -232,21 +232,39 @@ test.each(["bufferutil", "supports-color"])("fails %s until runtime-requires rep
   expect(() => verifyExternals(meta)).toThrow(name)
 })
 
+// The CLI's graph is bundled once, by whichever of the rows below runs first, and both read the one answer.
+let cliGraph: Promise<{ error?: string; inputs?: string[] }> | undefined
+const buildCliGraph = () => {
+  cliGraph ??= (async () => {
+    const outdir = await fs.mkdtemp(path.join(root, "cli-"))
+    // The Worker takes the folder as its last argument and posts its answer when it is done, so nothing is sent to it.
+    const worker = new Worker(path.join(import.meta.dir, "fixture/cli-build-graph.ts"), { argv: [outdir] })
+    const deadline = Promise.withResolvers<never>()
+    const timer = setTimeout(() => deadline.reject(new Error("the cli build graph did not finish within 120 s")), 120_000)
+    const answer = new Promise<{ error?: string; inputs?: string[] }>((resolve, reject) => {
+      worker.onmessage = (event) => resolve(event.data)
+      worker.onerror = (event) => reject(new Error(event.message))
+    })
+    return Promise.race([answer, deadline.promise]).finally(() => {
+      clearTimeout(timer)
+      worker.terminate()
+    })
+  })()
+  return cliGraph
+}
+
 test("the cli build graph has no external outside the table", async () => {
-  const outdir = await fs.mkdtemp(path.join(root, "cli-"))
-  // The Worker takes the folder as its last argument and posts its answer when it is done, so nothing is sent to it.
-  const worker = new Worker(path.join(import.meta.dir, "fixture/cli-build-graph.ts"), { argv: [outdir] })
-  const deadline = Promise.withResolvers<never>()
-  const timer = setTimeout(() => deadline.reject(new Error("the cli build graph did not finish within 120 s")), 120_000)
-  const answer = new Promise<{ error?: string }>((resolve, reject) => {
-    worker.onmessage = (event) => resolve(event.data)
-    worker.onerror = (event) => reject(new Error(event.message))
-  })
-  const result = await Promise.race([answer, deadline.promise]).finally(() => {
-    clearTimeout(timer)
-    worker.terminate()
-  })
-  expect(result.error).toBeUndefined()
+  expect((await buildCliGraph()).error).toBeUndefined()
+}, CLI_STALL_LIMIT)
+
+// sweep-m6-b-pdf, build row (row 19, class 10): the PDF child is core's packages/core/src/tool/pdf-child.ts, which a
+// compiled binary reaches by starting itself again with ORBIT_PDF_CHILD set. The CLI's entry dispatches to it, so the
+// child is an input of the CLI's bundle, and the build lookup guard above passes with it. Mutation: build the child as
+// an external (the input is gone and the guard fails on the name), or drop the dispatch (the input is gone).
+test("the cli build graph bundles the PDF child, and the guard passes with it", async () => {
+  const graph = await buildCliGraph()
+  expect(graph.error).toBeUndefined()
+  expect((graph.inputs ?? []).filter((input) => input.replaceAll("\\", "/").endsWith("core/src/tool/pdf-child.ts"))).toHaveLength(1)
 }, CLI_STALL_LIMIT)
 
 // The Worker above bundles the graph of this platform only, and a Worker's lines are not in the coverage report, so this

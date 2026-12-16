@@ -162,7 +162,7 @@ export const layer = (options?: Options) =>
                 : "Command cancelled"
 
         yield* sessions
-          .synthetic({
+          .notice({
             id: background.notificationID,
             sessionID: recovery.sessionID,
             description: recovery.command,
