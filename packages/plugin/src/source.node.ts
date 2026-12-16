@@ -7,11 +7,7 @@ import { Host } from "./host.js"
 
 let generation = Date.now()
 
-export async function prepareSource(
-  entrypoint: string,
-  track: (file: string, directory?: boolean) => void,
-  _graph?: unknown,
-) {
+export async function prepareSource(entrypoint: string, track: (file: string, directory?: boolean) => void) {
   const version = String(++generation)
   const fresh = (specifier: string) => {
     const url = new URL(specifier)

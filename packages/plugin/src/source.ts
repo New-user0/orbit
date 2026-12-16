@@ -38,13 +38,18 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
         void pending.catch(() => {})
       }
       track(fileURLToPath(entrypoint))
-      const { prepareSource } = await import("#plugin-source")
+      // The Node side keeps no graph, so it takes the Bun side's third argument and leaves it unread.
+      const {
+        prepareSource,
+      }: {
+        prepareSource: (
+          entrypoint: string,
+          track: (file: string, directory?: boolean) => void,
+          graph: PackageGraph,
+        ) => Promise<{ version: string; load: () => Promise<unknown>; dispose?: () => void }>
+      } = await import("#plugin-source")
       const graph = previous?.graph ?? { files: new Map(), misses: new Map() }
-      const prepared: { version: string; load: () => Promise<unknown>; dispose?: () => void } = await prepareSource(
-        entrypoint,
-        track,
-        graph,
-      )
+      const prepared = await prepareSource(entrypoint, track, graph)
       if (prepared.dispose) cleanups.push(prepared.dispose)
       // Cache the attempt before evaluating it: unchanged failing modules must
       // not repeat import-time effects on every filesystem notification.
