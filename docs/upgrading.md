@@ -2688,7 +2688,8 @@ tools and language servers) now does nothing if the process has already ended. O
 process until `taskkill` exits so Windows cannot give its ID to another process while `taskkill` is starting. If Orbit
 cannot open that handle, it stops only the process it started. For this stop, Orbit uses `kernel32.dll` and
 `taskkill.exe` from the `System32` folder under `SystemRoot`. If `SystemRoot` is missing or does not start with a
-drive letter, a colon and a slash or backslash, Orbit uses `C:\Windows\System32`.
+drive letter, a colon and a slash or backslash, Orbit uses `C:\Windows\System32`. The terminal (pty) uses the same
+`kernel32.dll` from that folder to enable Ctrl+C handling in the Windows console.
 
 **Affects:** people with a `status_line` command, in particular one that can take longer than 2 s, and anyone stopping
 processes through Orbit on Windows.

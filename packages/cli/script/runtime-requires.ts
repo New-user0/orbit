@@ -131,10 +131,10 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     `import { dlopen } from "bun:ffi"`,
   ]),
   ...held(
-    "Orbit opens kernel32.dll only on Windows, where it is one of the known DLLs that the loader maps from System32 and never looks up in a folder; elsewhere Bun would open a bare name from the folder",
+    "Orbit's pty opens kernel32.dll only on Windows by its absolute path in the System32 folder under a validated SystemRoot, so nothing is looked up in the working folder",
     [
       "packages/core/src/pty/pty.bun.ts",
-      `dlopen("kernel32.dll", { SetConsoleCtrlHandler: { args: ["ptr", "i32"], returns: "i32" }, GetLastError: { args: [], retu`,
+      String.raw`dlopen(ProgramLookup.systemFolder() + "\\kernel32.dll", { SetConsoleCtrlHandler: { args: ["ptr", "i32"], returns: "i32" `,
     ],
   ),
   ...held(
