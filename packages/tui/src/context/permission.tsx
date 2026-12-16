@@ -29,7 +29,7 @@ export function createModeState(input: {
   let launch = args.mode
   const home = createMemo(on(input.home, (active) => {
     if (!active) return
-    return createHomeMode(launch, () =>
+    return createHomeMode(resolveLaunch, () =>
       input.client.api.config.effective(
         { location: { directory: input.directory } },
         { signal: AbortSignal.timeout(10_000) },
@@ -38,6 +38,20 @@ export function createModeState(input: {
   }))
   const creating = new Map<string, Promise<unknown>>()
   const [promptBlocked, setPromptBlocked] = createSignal<string>()
+
+  function resolveLaunch(bypass: boolean, reason?: string) {
+    if (bypass || launch?.candidates[0] !== "bypass") return launch
+    // The home read answers for this launch as its create would: the start is told once, before any prompt, and the
+    // launch goes on without the refused candidate, so a refresh, the first create and the first open neither ask for it
+    // again nor repeat the notice.
+    notify(
+      reason === "managed"
+        ? "Bypass permissions mode is turned off here by this server's settings or its organization's policy."
+        : `Bypass permissions mode cannot be used here${reason === undefined ? "" : ` (${plain(reason)})`}.`,
+    )
+    launch = { ...launch, candidates: launch.candidates.slice(1) }
+    return launch
+  }
 
   createEffect(on(input.session, (id) => {
     if (!id) return void controller.open()
@@ -107,7 +121,10 @@ export function createModeState(input: {
   }
 }
 
-function createHomeMode(launch: LaunchMode | undefined, read: () => Promise<ConfigEffective>) {
+function createHomeMode(
+  resolveLaunch: (bypass: boolean, reason?: string) => LaunchMode | undefined,
+  read: () => Promise<ConfigEffective>,
+) {
   const [mode, show] = createSignal<Permission.Mode | "unknown">("unknown")
   let available: Permission.Mode[] = []
   let chosen: Permission.Mode | undefined
@@ -126,6 +143,7 @@ function createHomeMode(launch: LaunchMode | undefined, read: () => Promise<Conf
         chosen = undefined
         return
       }
+      const launch = resolveLaunch(permissions.bypass, permissions.bypass_reason)
       const allow = permissions.bypass && launch?.allowBypass
       const start =
         launch?.candidates.find((candidate) => candidate !== "auto" && (candidate !== "bypass" || allow)) ?? configured

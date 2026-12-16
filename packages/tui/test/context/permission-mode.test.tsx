@@ -1169,25 +1169,118 @@ for (const status of [403, 400] as const)
     expect(creates[2]).not.toHaveProperty("allow_bypass")
   })
 
-test("home skips a blocked launch candidate and applies the launch when opening an existing session", async () => {
+const managedNotice = "Bypass permissions mode is turned off"
+
+// The server refuses bypass before the first prompt. Mutations: omit the notice, repeat it on refresh, or keep
+// bypass for the create and show marker-managed after the prompt.
+test("a bypass launch refused by managed policy shows one notice at home, before any prompt, and none after it", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  const effective = { bypass: false, bypass_reason: "managed", mode: "default" as Mode }
+  await using app = await open({
+    server,
+    creates,
+    prompts,
+    args: { mode: { candidates: ["bypass"], allowBypass: true, auto: true } },
+    effective,
+    refuseCreate: (body) => body.permission_mode === "bypass" ? {
+      status: 403,
+      tag: "PermissionModeForbiddenError",
+      reason: "managed",
+      message: "marker-managed",
+    } : undefined,
+  })
+  const home = await app.until((frame) => frame.includes(managedNotice), "the managed notice at home")
+  expect(creates).toEqual([])
+  expect(server.requests).toEqual([])
+  expect(indicated(home)).toBe(false)
+  await app.until((frame) => !frame.includes(managedNotice), "the toast to go", 20_000)
+  effective.mode = "accept-edits"
+  app.setup.events.emit({ id: "evt_config", created: 4, type: "config.updated", data: {} } as never)
+  const refreshed = await app.until((frame) => frame.includes(full("accept-edits")), "the refreshed home mode")
+  expect(refreshed).not.toContain(managedNotice)
+
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until(() => prompts.length === 1 && server.gets() > 0, "the first prompt and session read")
+  await Bun.sleep(500)
+  await app.setup.renderOnce()
+  const frame = app.setup.captureCharFrame()
+  expect(frame).not.toContain(managedNotice)
+  expect(frame).not.toContain("marker-managed")
+  expect(creates.map((body) => [body.permission_mode, body.allow_bypass])).toEqual([[undefined, true]])
+}, TUI_STALL_LIMIT)
+
+// Other refusals leave plan for the create. Always using the managed wording loses the reason. Omitting plain
+// leaves a line break because the toast itself escapes terminal controls but preserves newlines.
+test("a blocked bypass launch writes out the reason at home and creates in plan without a second notice", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  await using app = await open({
+    server,
+    creates,
+    prompts,
+    args: { mode: { candidates: ["bypass", "plan"], allowBypass: true, auto: true } },
+    effective: { bypass: false, bypass_reason: "marker-reason\n\x1b]0;x\x07" },
+  })
+  const home = await app.until(
+    (frame) => frame.includes(full("plan")) && frame.includes("Bypass permissions mode"),
+    "plan and the home notice",
+  )
+  expect(home).toContain("Bypass permissions mode cannot be used here (")
+  expect(home).not.toContain("\x1b")
+  expect(home).toContain("marker-reason\\n\\x1b]0;x\\x07).")
+  await app.until((frame) => !frame.includes("Bypass permissions mode"), "the toast to go", 20_000)
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  const frame = await app.until(
+    (frame) => prompts.length === 1 && server.gets() > 0 && frame.includes(full("plan")),
+    "plan in the new session",
+  )
+  expect(frame).not.toContain("Bypass permissions mode")
+  expect(creates.map((body) => [body.permission_mode, body.allow_bypass])).toEqual([["plan", true]])
+}, TUI_STALL_LIMIT)
+
+// A permitted launch needs no refusal notice. Mutation: warn for every leading bypass candidate.
+test("an allowed bypass launch shows bypass at home without a notice", async () => {
+  await using app = await open({
+    server: modeServer({ sessions: [] }),
+    args: { mode: { candidates: ["bypass"], allowBypass: true, auto: true } },
+    effective: { bypass: true },
+  })
+  await app.until((frame) => frame.includes(full("bypass")), "bypass at home")
+  await Bun.sleep(300)
+  await app.setup.renderOnce()
+  expect(app.setup.captureCharFrame()).not.toContain("Bypass permissions mode")
+})
+
+// The home notice stands for the refused candidate, so opening an existing session sends only the rest of the launch,
+// and no second notice. Mutation: send the refused bypass candidate again on open.
+test("home shows a notice for a blocked candidate and opening an existing session applies the rest of the launch", async () => {
   const server = modeServer()
-  server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" })
   await using app = await open({
     server,
     args: { mode: { candidates: ["bypass", "plan"], allowBypass: true, auto: true } },
     effective: { bypass: false, bypass_reason: "managed" },
     config: { keybinds: { "session.list": "f7" } },
   })
-  await app.until((frame) => frame.includes(full("plan")), "the first available launch candidate")
+  await app.until(
+    (frame) => frame.includes(full("plan")) && frame.includes(managedNotice),
+    "plan and the managed notice at home",
+  )
+  await app.until((frame) => !frame.includes(managedNotice), "the toast to go", 20_000)
   await app.press()
   await app.until((frame) => !indicated(frame), "default at home")
   expect(server.requests).toEqual([])
   app.setup.mockInput.pressKey("F7")
   await app.until((frame) => frame.includes("Session ses_root"), "the session list")
   app.setup.mockInput.pressEnter()
-  await app.until((frame) => frame.includes(full("plan")) && frame.includes("marker-managed"), "the launch on open")
-  expect(server.sets()).toEqual([{ mode: "bypass", allow_bypass: true }, { mode: "plan", allow_bypass: true }])
-})
+  const frame = await app.until((frame) => frame.includes(full("plan")), "the launch on open")
+  expect(frame).not.toContain(managedNotice)
+  expect(server.sets()).toEqual([{ mode: "plan", allow_bypass: true }])
+}, TUI_STALL_LIMIT)
 
 // Mutation: forward a home press to the session controller, which replays it on the first session read.
 test("a press at home leaves an existing session opened next unchanged", async () => {
