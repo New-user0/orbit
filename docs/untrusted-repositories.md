@@ -749,11 +749,16 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     up to the registered folder. It also watches the install target beside the nearest `package.json`, starting
     from the importer for the plugin's own files and from the plugin entry for package files. This extra watch can
     reach above a plugin without a manifest. Before the child runs, the loader snapshots the listings of these
-    folders and every directory under them except `.git` and nested `node_modules`. The next read compares against
-    that snapshot. See "an own miss watches only the package subtree until the import disappears", "an own importer
-    with its own manifest skips the install target above the plugin", "a missing name is also watched beside the
-    package.json above a plugin folder that has none" and "an entry installed on child exit loads on the next read"
-    in `packages/plugin/test/source.test.ts`.
+    folders and every directory under them except `.git` and nested `node_modules`. Once its watches are armed,
+    the same read checks every file and directory snapshot against the file system. If any differ, it reports
+    one change through the loader before the read succeeds or fails. The watches report later writes.
+    See "an own miss watches only the package subtree until the import disappears", "an own importer with its
+    own manifest skips the install target above the plugin", "a missing name is also watched beside the
+    package.json above a plugin folder that has none", B7 ("an entry installed on child exit loads on the next
+    read") and V0-V6 in `packages/plugin/test/source.test.ts`. X1-X6 cover both importers in
+    `packages/core/test/plugin-fresh-resolve.test.ts` (S) and `packages/tui/test/plugin-source.test.ts` (T).
+    P1 in `packages/tui/test/plugin-trust.test.ts` covers the provider after a failed static import.
+    W4 in `packages/tui/test/plugin-source.test.ts` checks that disposal stops notifications.
   - **Child process (class 10).** `packages/plugin/src/fresh-resolve.bun.ts` starts one Bun child per pass for all
     new misses and those whose watched listings changed. It runs `process.execPath` through `AppProcess` and
     `CrossSpawnSpawner` with `BUN_BE_BUN=1` in the first importer's directory. It sends the requests as JSON on

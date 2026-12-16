@@ -7,7 +7,7 @@ import { Watcher } from "@orbit/core/filesystem/watcher"
 import { PluginModule } from "@orbit/core/plugin/module"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
-import { installLater } from "../../plugin/test/fixture/install-later"
+import { installLater, installOnExit } from "../../plugin/test/fixture/install-later"
 import { withEnv } from "./fixture/env"
 import { tempGlobalLayer } from "./fixture/global"
 import { processNativeLayer } from "./fixture/native-watcher"
@@ -173,6 +173,21 @@ describe("a package in a local plugin's node_modules finds what it imports once 
         yield* write(modules(folder, { "opt/index.js": 'export default "installed"' }))
         expect(yield* load(plugins, folder)).toEqual({ id: "installed" })
         expect(warnings).toHaveLength(1)
+      }),
+    )
+
+  for (const row of installOnExit)
+    listening.live(`S ${row.name}`, () =>
+      Effect.gen(function* () {
+        const folder = (yield* tmpdirScoped()).path
+        const setup = yield* Effect.promise(() => row.setup(folder))
+        const plugins = yield* PluginModule.make()
+        const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+        const first = yield* withEnv({ BUN_OPTIONS: setup.preload }, () => load(plugins, folder))
+        expect(first).toEqual(row.first === "fallback" ? { id: row.first } : expect.stringContaining(row.first))
+        expect(yield* Effect.promise(() => Bun.file(setup.file).exists())).toBe(true)
+        yield* Fiber.join(change)
+        expect(yield* load(plugins, folder)).toEqual({ id: row.expected })
       }),
     )
 

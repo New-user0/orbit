@@ -54,7 +54,7 @@ async function plugins(...names: string[]) {
 test.each(installLater)("$name", async (row) => {
   await using where = await plugins("plugin")
   const folder = path.join(where.root, "plugin")
-  const sources = createPluginSources(async () => {}, unexpectedWarning)
+  const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
   using _sources = { [Symbol.dispose]: sources.dispose }
   const entry = pathToFileURL(await row.setup(folder)).href
   const read = async () => (await sources.read(entry)).module
@@ -68,8 +68,8 @@ test.each(installLater)("$name", async (row) => {
 describe("the plugin sources register the folders they read", () => {
   test("until the last of two sources that read a folder is disposed", async () => {
     await using where = await plugins("a")
-    const first = createPluginSources(async () => {}, unexpectedWarning)
-    const second = createPluginSources(async () => {}, unexpectedWarning)
+    const first = createPluginSources(async () => {}, unexpectedWarning, () => {})
+    const second = createPluginSources(async () => {}, unexpectedWarning, () => {})
     await first.read(where.entries[0]!)
     await second.read(where.entries[0]!)
     expect(where.registered()).toEqual(["a"])
@@ -82,7 +82,7 @@ describe("the plugin sources register the folders they read", () => {
   // A dispose forgets what it gave up, so the next read registers the folder again and the next dispose gives it up.
   test("again by a read after a dispose", async () => {
     await using where = await plugins("a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     await sources.read(where.entries[0]!)
     sources.dispose()
     expect(where.registered()).toEqual([])
@@ -94,7 +94,7 @@ describe("the plugin sources register the folders they read", () => {
 
   test("until a prune finds that no read asked for the folder since the last prune", async () => {
     await using where = await plugins("a", "b")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     await sources.read(where.entries[0]!)
     await sources.read(where.entries[1]!)
     sources.prune()
@@ -111,7 +111,7 @@ describe("the plugin sources register the folders they read", () => {
 
   test("by the folder the loader names, or the entry's folder when it names none", async () => {
     await using where = await plugins("a", "b")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     await sources.read(where.entries[0]!)
     await sources.read(where.entries[1]!, where.root)
     expect(where.registered().sort()).toEqual(["a", path.basename(where.root)].sort())
@@ -124,7 +124,7 @@ describe("the plugin sources register the folders they read", () => {
   // folder is there again registers it.
   test("but not a folder that is not there, until a read finds it there", async () => {
     await using where = await plugins("a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const gone = path.join(where.root, "gone")
     const before = folders()
@@ -142,7 +142,7 @@ describe("the plugin sources register the folders they read", () => {
 // file is still watched, and the read once it is fixed loads it.
 test("a script with a syntax error fails with the loader's error, and loads once it is fixed", async () => {
   await using where = await plugins("a")
-  const sources = createPluginSources(async () => {}, unexpectedWarning)
+  const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
   using _sources = { [Symbol.dispose]: sources.dispose }
   const entry = path.join(where.root, "a", "index.ts")
   await writeFile(entry, "export default {")
@@ -154,7 +154,7 @@ test("a script with a syntax error fails with the loader's error, and loads once
 // The scan follows a require call as it follows an import, so a helper the plugin requires is watched and read again.
 test("a helper loaded with require reloads when it is edited", async () => {
   await using where = await plugins("a")
-  const sources = createPluginSources(async () => {}, unexpectedWarning)
+  const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
   using _sources = { [Symbol.dispose]: sources.dispose }
   const helper = path.join(where.root, "a", "helper.cjs")
   await writeFile(path.join(where.root, "a", "index.ts"), 'export default require("./helper.cjs")')
@@ -175,6 +175,7 @@ test("a file that is not a script is watched but not scanned", async () => {
       watched.push(file)
     },
     () => {},
+    () => {},
   )
   using _sources = { [Symbol.dispose]: sources.dispose }
   await writeFile(path.join(folder, "package.json"), '{"type":"module"}')
@@ -194,6 +195,7 @@ test("a package found again is not watched as missing", async () => {
     async (file) => {
       watched.push(file)
     },
+    () => {},
     () => {},
   )
   using _sources = { [Symbol.dispose]: sources.dispose }
@@ -242,17 +244,76 @@ describe("the scan of a plugin's graph", () => {
   test("C1 a read without misses and an empty batch start nothing", async () => {
     await using where = await plugins("a")
     const before = starts()
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "a" })
     expect(await recheck([], { warn: () => {} })).toEqual([])
     expect(starts()).toBe(before)
   })
 
+  describe("a read compares its snapshots once its watches settle", () => {
+    const before = 'export default "before"'
+    const after = 'export default "after"'
+    const opt = { "node_modules/opt/package.json": '{"type":"module","main":"main.js"}' }
+    const main = { "node_modules/opt/main.js": after }
+    const rows = [
+      { name: "V1 entry", target: "index.ts", files: { "index.ts": before }, write: { "index.ts": after } },
+      {
+        name: "V2 helper",
+        target: "helper.ts",
+        files: { "index.ts": 'export { default } from "./helper.ts"', "helper.ts": before },
+        write: { "helper.ts": after },
+      },
+      {
+        name: "V3 unresolved relative import",
+        target: "missing",
+        files: { "index.ts": fallback("./missing/x.ts"), "missing/other.ts": before },
+        write: { "missing/x.ts": after },
+      },
+      {
+        name: "V4 existing candidate",
+        target: "node_modules/opt",
+        files: { "index.ts": fallback("opt"), ...opt },
+        write: main,
+      },
+      {
+        name: "V5 absent candidate",
+        target: "node_modules/opt",
+        files: { "index.ts": fallback("opt") },
+        write: { ...opt, ...main },
+      },
+    ]
+    test.each(rows.flatMap((row) => [row, { ...row, name: `V0 quiet ${row.name}`, write: undefined }]))(
+      "$name",
+      async (row) => {
+        await using where = await plugins("plugin")
+        const folder = path.join(where.root, "plugin")
+        await layout(folder, { "package.json": manifest, "node_modules/other/index.js": "export {}", ...row.files })
+        let changes = 0
+        const sources = createPluginSources(
+          async (file) => {
+            if (changes || file !== path.join(folder, row.target) || !row.write) return
+            await new Promise<void>((resolve) => setImmediate(resolve))
+            await layout(folder, row.write)
+          },
+          unexpectedWarning,
+          () => changes++,
+        )
+        using _sources = { [Symbol.dispose]: sources.dispose }
+        const first = await sources.read(where.entries[0]!)
+        expect(changes).toBe(row.write ? 1 : 0)
+        const next = await sources.read(where.entries[0]!)
+        if (row.write) return expect(next.module).toMatchObject({ default: "after" })
+        expect(next).toBe(first)
+        expect(changes).toBe(0)
+      },
+    )
+  })
+
   test("C2 an own edit keeps an optional require's package and skips unchanged misses", async () => {
     await using where = await plugins("a")
     const entry = where.entries[0]!
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(path.dirname(fileURLToPath(entry)), {
       "node_modules/lib/package.json": manifest,
@@ -276,7 +337,8 @@ describe("the scan of a plugin's graph", () => {
     await using where = await plugins("plugin")
     const folder = path.join(where.root, "plugin")
     const installed = path.join(folder, "node_modules/opt/main.js")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    let changes = 0
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => changes++)
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": manifest,
@@ -292,6 +354,7 @@ describe("the scan of a plugin's graph", () => {
     const first = await Effect.runPromise(withEnv({ BUN_OPTIONS: "--preload=./finish.ts" }, () => Effect.promise(read)))
     expect(first).toBe("fallback")
     expect(await Bun.file(installed).exists()).toBe(true)
+    expect(changes).toBe(1)
     expect(await read()).toBe("installed")
   })
 
@@ -300,7 +363,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(where.root, {
       "package.json": manifest,
@@ -327,7 +390,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": manifest,
@@ -359,7 +422,7 @@ describe("the scan of a plugin's graph", () => {
   test("an install that introduces a new miss starts another batch in the same read", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, { "index.ts": fallback("lib"), "node_modules/other/index.js": "" })
     const read = async () => (await sources.read(where.entries[0]!)).module
@@ -378,7 +441,7 @@ describe("the scan of a plugin's graph", () => {
   test("C3 three changed misses share one child", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const names = ["one", "two", "three"]
     await layout(folder, {
@@ -405,7 +468,7 @@ describe("the scan of a plugin's graph", () => {
     const folder = path.dirname(importer)
     const warnings: unknown[] = []
     const warn = (message: string, fields: Record<string, unknown>) => warnings.push({ message, fields })
-    const sources = createPluginSources(async () => {}, warn)
+    const sources = createPluginSources(async () => {}, warn, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, { "index.ts": fallback("dep"), "node_modules/other/index.js": "export {}" })
     expect((await sources.read(entry)).module).toMatchObject({ default: "fallback" })
@@ -473,7 +536,7 @@ describe("the scan of a plugin's graph", () => {
     await link(path.join(where.root, "outside"), path.join(plugin, "escape"))
     const entry = path.join(plugin, "index.ts")
     const marker = path.join(where.root, "marker")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(where.root, {
       "plugin/node_modules/other/index.js": "export {}",
@@ -521,6 +584,7 @@ describe("the scan of a plugin's graph", () => {
     const sources = createPluginSources(
       async () => {},
       (message) => warnings.push(message),
+      () => {},
     )
     using _sources = { [Symbol.dispose]: sources.dispose }
     const entry = where.entries[0]!
@@ -546,7 +610,7 @@ describe("the scan of a plugin's graph", () => {
       "probe.ts": `import { writeFileSync } from "node:fs"
         writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ env: process.env.PLUGIN_TEST ?? null, bun: process.env.BUN_BE_BUN ?? null }))`,
     })
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const before = starts()
     const read = () => Effect.promise(() => sources.read(where.entries[0]!))
@@ -666,12 +730,12 @@ describe("the scan of a plugin's graph", () => {
       "node_modules/kept/package.json": manifest,
       "node_modules/kept/index.js": 'export default "kept"',
     })
-    const first = createPluginSources(async () => {}, unexpectedWarning)
+    const first = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _first = { [Symbol.dispose]: first.dispose }
     expect((await first.read(where.entries[0]!)).module).toMatchObject({ default: "kept" })
     await rm(path.join(folder, "node_modules/kept/index.js"))
     expect(Bun.resolveSync("kept", folder)).toBe(path.join(folder, "node_modules/kept/index.js"))
-    const second = createPluginSources(async () => {}, unexpectedWarning)
+    const second = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _second = { [Symbol.dispose]: second.dispose }
     expect((await second.read(where.entries[0]!)).module).toMatchObject({ default: "kept" })
   })
@@ -691,7 +755,7 @@ describe("the scan of a plugin's graph", () => {
       "node_modules/lib/touch.ts": `import { writeFileSync } from "node:fs"
         process.on("exit", () => writeFileSync(${JSON.stringify(lib)}, ${JSON.stringify(`${source}\n// changed`)}))`,
     })
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: { one: "fallback", two: "fallback" } })
     await layout(folder, {
@@ -716,7 +780,7 @@ describe("the scan of a plugin's graph", () => {
       "index.ts": 'if (false) await import("never-there")\nexport default "a"',
       "node_modules/other/index.js": "export {}",
     })
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const before = starts()
     expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "a" })
@@ -732,7 +796,7 @@ describe("the scan of a plugin's graph", () => {
       "index.ts": 'export default (() => { try { return \\u0072equire("dep").default } catch { return "fallback" } })()',
       "node_modules/other/index.js": "export {}",
     })
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "fallback" })
     await layout(folder, install)
@@ -742,7 +806,7 @@ describe("the scan of a plugin's graph", () => {
   // Two misses can take their snapshots of one folder before and after a child ran: an own require of `b` recorded on an
   // earlier read, and an import of `b` by a package the child found. The forced moment: a preload writes `b` at the exit
   // of the first child of the read. The next read looks again, so the own require finds `b` (only `require` reaches it).
-  test("a folder two misses saw differently in one read is read again", async () => {
+  test("V6 a folder two misses saw differently in one read is read again", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
     const b = path.join(folder, "node_modules/b")
@@ -762,7 +826,8 @@ describe("the scan of a plugin's graph", () => {
           writeFileSync(${JSON.stringify(path.join(b, "r.cjs"))}, 'module.exports = "installed"')
         })`,
     })
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    let changes = 0
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => changes++)
     using _sources = { [Symbol.dispose]: sources.dispose }
     const read = async () => (await sources.read(where.entries[0]!)).module
     expect(await read()).toMatchObject({ default: { a: "fallback", b: "fallback" } })
@@ -774,24 +839,26 @@ describe("the scan of a plugin's graph", () => {
     expect(await Effect.runPromise(withEnv({ BUN_OPTIONS: preload }, () => Effect.promise(read)))).toMatchObject({
       default: { a: "fallback", b: "fallback" },
     })
+    expect(changes).toBe(1)
     expect(await read()).toMatchObject({ default: { a: "fallback", b: "installed" } })
   })
 
   // The same, when the miss recorded first takes the newer snapshot. The forced moment: the loader's watch of the
   // plugin's helper, which the read sets up while it scans, writes `x` after the read decided which misses to ask about.
-  test("a folder two misses saw differently is read again whichever miss saw it first", async () => {
+  test("V6 a folder two misses saw differently is read again whichever miss saw it first", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
     const helper = path.join(folder, "sub/helper.ts")
     const x = path.join(folder, "node_modules/x")
     let armed = false
+    let changes = 0
     const sources = createPluginSources(async (file) => {
       if (!armed || file !== helper) return
       armed = false
       mkdirSync(x, { recursive: true })
       writeFileSync(path.join(x, "package.json"), '{"exports":{"require":"./r.cjs"}}')
       writeFileSync(path.join(x, "r.cjs"), 'module.exports = "installed"')
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => changes++)
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -808,6 +875,7 @@ describe("the scan of a plugin's graph", () => {
     armed = true
     expect(await read()).toMatchObject({ default: { a: "fallback", b: "fallback" } })
     expect(armed).toBe(false)
+    expect(changes).toBe(1)
     expect(await read()).toMatchObject({ default: { a: "fallback", b: "installed" } })
   })
 
@@ -822,7 +890,7 @@ describe("the scan of a plugin's graph", () => {
       "index.ts": `const b = (() => { try { return require("b") } catch { return "fallback" } })()
         export default [b, await import("b").then((m) => m.default, () => "fallback")]`,
     })
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const first = await sources.read(where.entries[0]!)
     expect(first.module).toMatchObject({ default: ["fallback", "fallback"] })
@@ -899,7 +967,7 @@ describe("the scan of a plugin's graph", () => {
   test("an entry edit takes less than a quarter of the first read of a large package", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const files = Array.from({ length: 320 }, (_, index) => `part${index}.js`)
     const body = Array.from(
@@ -928,7 +996,7 @@ describe("the scan of a plugin's graph", () => {
   test("a package whose files import each other keeps its module", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -947,7 +1015,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -970,7 +1038,7 @@ describe("the scan of a plugin's graph", () => {
   test("a failed load keeps every package module", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const source = 'import value from "lib"; import other from "lib/other.js"; export default { value, other }'
     await layout(folder, {
@@ -1019,7 +1087,7 @@ describe("the scan of a plugin's graph", () => {
         test(`${kind.name} after ${transition.name}`, async () => {
           await using where = await plugins("a")
           const entry = where.entries[0]!
-          const sources = createPluginSources(async () => {}, unexpectedWarning)
+          const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
           using _sources = { [Symbol.dispose]: sources.dispose }
           const source = 'export { default } from "lib"'
           await layout(path.dirname(fileURLToPath(entry)), {
@@ -1056,7 +1124,7 @@ describe("the scan of a plugin's graph", () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
     const entry = where.entries[0]!
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1118,7 +1186,7 @@ describe("the scan of a plugin's graph", () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
     const entry = where.entries[0]!
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1142,7 +1210,7 @@ describe("the scan of a plugin's graph", () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
     const entry = where.entries[0]!
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const source = 'export { default } from "lib"'
     await layout(folder, {
@@ -1237,7 +1305,7 @@ describe("the scan of a plugin's graph", () => {
           const watched: string[] = []
           const sources = createPluginSources(async (file) => {
             watched.push(file)
-          }, unexpectedWarning)
+          }, unexpectedWarning, () => {})
           using _sources = { [Symbol.dispose]: sources.dispose }
           await layout(plugin, {
             "package.json": stub,
@@ -1269,7 +1337,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(where.root, {
       "package.json": '{"type":"module"}',
@@ -1287,7 +1355,7 @@ describe("the scan of a plugin's graph", () => {
   test("a deep importer finds a scoped install in a new ancestor node_modules", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1307,7 +1375,7 @@ describe("the scan of a plugin's graph", () => {
   test("a require miss stays missing when only the import condition resolves", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1329,7 +1397,7 @@ describe("the scan of a plugin's graph", () => {
   test("a newly installed require target can miss another package through two query spellings", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1361,7 +1429,7 @@ describe("the scan of a plugin's graph", () => {
       const watched: string[] = []
       const sources = createPluginSources(async (file) => {
         watched.push(file)
-      }, unexpectedWarning)
+      }, unexpectedWarning, () => {})
       using _sources = { [Symbol.dispose]: sources.dispose }
       const before = `import "./child.js"; import("old").catch(() => {}); ${fallback("dep")}`
       await layout(folder, {
@@ -1400,7 +1468,7 @@ describe("the scan of a plugin's graph", () => {
   test("a package that reaches a missed name through a package already scanned reads the install", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1421,7 +1489,7 @@ describe("the scan of a plugin's graph", () => {
   test("a package whose own file misses a name reads the install", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1442,7 +1510,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1462,7 +1530,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1488,7 +1556,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1509,7 +1577,7 @@ describe("the scan of a plugin's graph", () => {
   ])("a workspace package that %s imports by name reads the install of what it missed", async (_, source) => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1531,7 +1599,7 @@ describe("the scan of a plugin's graph", () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
     const file = path.join(folder, "node_modules/lib/index.js")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1605,7 +1673,7 @@ describe("the scan of a plugin's graph", () => {
   test("a package with an import and a require entry reads the install its import entry missed", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     await layout(folder, {
       "package.json": '{"type":"module"}',
@@ -1627,7 +1695,7 @@ describe("the scan of a plugin's graph", () => {
     const watched: string[] = []
     const sources = createPluginSources(async (file) => {
       watched.push(file)
-    }, unexpectedWarning)
+    }, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     const helper = path.join(folder, "helper.ts")
     await layout(folder, {
@@ -1662,7 +1730,7 @@ describe("the fresh resolver", () => {
     await writeFile(path.join(where.root, "node_modules", "dep", "package.json"), '{"main":"main.js"}')
     await writeFile(path.join(folder, "index.ts"), 'export { default } from "dep"')
     await writeFile(path.join(where.root, "node_modules", "dep", "main.js"), 'export default "above"')
-    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    const sources = createPluginSources(async () => {}, unexpectedWarning, () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
     expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "above" })
   })

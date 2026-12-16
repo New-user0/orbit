@@ -8,7 +8,7 @@ import type { PackageGraph } from "./source.bun.js"
 
 // Keep source fingerprints and import attempts together. Filesystem events
 // should reload changed local graphs, not repeat unchanged evaluations.
-export function createPluginSources(watch: (file: string) => Promise<void>, warn: Warn) {
+export function createPluginSources(watch: (file: string) => Promise<void>, warn: Warn, changed: () => void) {
   const sources = new Map<string, Source>()
   const cleanups: Array<() => void> = []
   const watching = new Set<Promise<void>>()
@@ -26,10 +26,10 @@ export function createPluginSources(watch: (file: string) => Promise<void>, warn
       }
       await Promise.all(watching)
       const previous = sources.get(entrypoint)
-      if (previous && [...previous.files].every(([file, item]) => item.digest === digest(file, item.directory)))
-        return previous.loaded
+      if (previous && current(previous.files)) return previous.loaded
 
       const files: Source["files"] = new Map()
+      const watches: Promise<void>[] = []
       const track = (file: string, directory = false, seen?: string) => {
         const tracked = files.get(file)
         if (tracked) {
@@ -40,6 +40,7 @@ export function createPluginSources(watch: (file: string) => Promise<void>, warn
         }
         files.set(file, { digest: seen ?? digest(file, directory), directory })
         const pending = watch(file).finally(() => watching.delete(pending))
+        watches.push(pending)
         watching.add(pending)
         // Watch setup can be interrupted while module evaluation is still pending.
         void pending.catch(() => {})
@@ -63,7 +64,11 @@ export function createPluginSources(watch: (file: string) => Promise<void>, warn
       // not repeat import-time effects on every filesystem notification.
       const loaded = prepared.load().then((module) => ({ version: prepared.version, module }))
       sources.set(entrypoint, { loaded, files, graph })
-      return loaded.finally(() => Promise.all(watching))
+      // Neither watcher reports writes made before it was armed. Compare the snapshots once this read's watches settle.
+      const checked = Promise.allSettled(watches).then(() => {
+        if (!current(files)) changed()
+      })
+      return loaded.finally(() => Promise.all(watching)).finally(() => checked)
     },
     // Unregisters the folders no read asked for since the last prune: the plugins the config no longer names.
     prune: () => {
@@ -87,6 +92,10 @@ type Source = {
   graph: PackageGraph
   loaded: Promise<{ version: string; module: unknown }>
   files: Map<string, { digest: string; directory: boolean }>
+}
+
+function current(files: Source["files"]) {
+  return [...files].every(([file, item]) => item.digest === digest(file, item.directory))
 }
 
 export function digest(file: string, directory: boolean) {

@@ -5300,9 +5300,15 @@ the `node` condition, export patterns, arrays of targets and entries in subfolde
 If the installer writes `package.json` before the entry file, the package stays missing. A plugin that handles the
 missing dependency keeps its fallback. Orbit watches the candidate package folders and their subdirectories,
 excluding `.git` and nested `node_modules`. It detects an entry even if it lands in an existing directory such as
-`lib` or `dist/a/b`. Orbit takes the snapshot before starting the child, so the next read sees an entry written
-while the child exits. See "a read between package.json and the entry lets the next read load the package" and
-"an entry installed on child exit loads on the next read" in `packages/plugin/test/source.test.ts`.
+`lib` or `dist/a/b`. See "a read between package.json and the entry lets the next read load the package" in
+`packages/plugin/test/source.test.ts`.
+
+Orbit records the directory listings before starting the child. Once the watches are in place, the same read
+checks every file and listing it recorded against the file system. If any changed, Orbit reloads the plugin
+without waiting for another edit. This includes an entry written while the child ran, even if the first import
+failed. See X1-X6 for both importers in `packages/core/test/plugin-fresh-resolve.test.ts` (S) and
+`packages/tui/test/plugin-source.test.ts` (T), P1 in `packages/tui/test/plugin-trust.test.ts`, and V0-V6 and
+B7 ("an entry installed on child exit loads on the next read") in `packages/plugin/test/source.test.ts`.
 
 The shared `install later` tests cover Bun's choices (A1-A10) and the order in which files appear (B1-B6).
 Each runs with both a plugin file and a package as the importer in `packages/plugin/test/source.test.ts`,

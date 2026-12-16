@@ -82,16 +82,7 @@ export default { id, async setup() {} }`
     const target = path.join(row.nested || row.empty ? folder : "", "node_modules", row.scoped ? "@s/opt" : "opt")
     return {
       name: `install later ${row.name} from ${kind}`,
-      async setup(root: string) {
-        await Bun.write(path.join(root, "package.json"), manifest({}))
-        if (!row.empty) await Bun.write(path.join(root, "node_modules/other/index.js"), "export {}")
-        if (kind === "package") await Bun.write(path.join(root, folder, "package.json"), manifest({ main: "index.js" }))
-        if (folder) await Bun.write(path.join(root, folder, "index.js"), source)
-        const file = path.join(root, "index.ts")
-        const from = kind === "package" ? "lib" : "./src/index.js"
-        await Bun.write(file, folder ? `export { default } from "${from}"` : source)
-        return file
-      },
+      setup: (root: string) => plugin(root, kind, folder, source, row.empty),
       steps: row.steps.map((step) => ({
         expected: step.expected,
         async write(root: string) {
@@ -108,3 +99,69 @@ export default { id, async setup() {} }`
     }
   }),
 )
+
+async function plugin(root: string, kind: string, folder: string, source: string, empty = false) {
+  await Bun.write(path.join(root, "package.json"), manifest({}))
+  if (!empty) await Bun.write(path.join(root, "node_modules/other/index.js"), "export {}")
+  if (kind === "package") await Bun.write(path.join(root, folder, "package.json"), manifest({ main: "index.js" }))
+  if (folder) await Bun.write(path.join(root, folder, "index.js"), source)
+  const file = path.join(root, "index.ts")
+  const from = kind === "package" ? "lib" : "./src/index.js"
+  await Bun.write(file, folder ? `export { default } from "${from}"` : source)
+  return file
+}
+
+const exits = [
+  { name: "X1 entry" },
+  { name: "X2 whole package", whole: true },
+  { name: "X3 existing lib", subfolder: true, util: true },
+  { name: "X4 new lib", subfolder: true },
+  { name: "X5 static entry", static: true },
+  { name: "X6 static whole package", static: true, whole: true },
+]
+
+export const installOnExit = exits.flatMap((row) =>
+  ["own", "package"].map((kind) => ({
+    name: `${row.name} from ${kind} on child exit`,
+    first: row.static ? "Cannot find" : "fallback",
+    expected: "installed",
+    async setup(root: string) {
+      const source = `${row.static ? 'import id from "opt"' : dynamic("opt")}
+export default { id, async setup() {} }`
+      const entry = await plugin(root, kind, kind === "package" ? "node_modules/lib" : "", source)
+      return { entry, ...(await finishOnExit(root, row)) }
+    },
+  })),
+)
+
+export async function finishOnExit(root: string, row: { subfolder?: boolean; whole?: boolean; util?: boolean } = {}) {
+  const folder = path.join(root, "node_modules/opt")
+  const main = row.subfolder ? "lib/main.js" : "main.js"
+  const file = path.join(folder, main)
+  const pkg = path.join(folder, "package.json")
+  if (!row.whole) await Bun.write(pkg, manifest({ main }))
+  if (row.util) await Bun.write(path.join(folder, "lib/util.js"), decoy)
+  const preload = path.join(root, "finish.ts")
+  await Bun.write(
+    preload,
+    `import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+     process.on("exit", () => {
+       if (existsSync(${JSON.stringify(file)})) return
+       mkdirSync(${JSON.stringify(path.dirname(file))}, { recursive: true })
+       ${row.whole ? `writeFileSync(${JSON.stringify(pkg)}, ${JSON.stringify(manifest({ main }))})` : ""}
+       writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(installed)})
+     })`,
+  )
+  return { file, preload: `--preload=${preload.replaceAll("\\", "/")}` }
+}
+
+export async function withPreload(preload: string, run: () => Promise<void>) {
+  const previous = process.env.BUN_OPTIONS
+  process.env.BUN_OPTIONS = preload
+  try {
+    await run()
+  } finally {
+    if (previous === undefined) delete process.env.BUN_OPTIONS
+    if (previous !== undefined) process.env.BUN_OPTIONS = previous
+  }
+}

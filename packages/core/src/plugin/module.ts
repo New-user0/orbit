@@ -55,6 +55,7 @@ export const make = Effect.fn("PluginModule.make")(function* () {
       createPluginSources(
         (file) => runPromise(watch(file)),
         (message, fields) => void runPromise(Effect.logWarning(message, fields)),
+        () => void PubSub.publishUnsafe(changes, undefined),
       ),
     ),
     (sources) => Effect.sync(() => sources.dispose()),

@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { mkdir, rm, rmdir, symlink } from "node:fs/promises"
 import path from "node:path"
+import { finishOnExit, withPreload } from "../../plugin/test/fixture/install-later"
 import { initRepo } from "../../core/test/fixture/git"
 import { allThemes, setCustomThemes } from "../src/theme"
 import { within } from "../src/util/config-directories"
@@ -446,6 +447,59 @@ test("a project's plugin finds a package added to its node_modules, and its fold
   })
   expect(ended.flat().filter((folder) => folder !== real)).toEqual([])
   expect(ended.some((items) => items.length > 0)).toBe(true)
+}, TUI_STALL_LIMIT)
+
+test("P1 PluginProvider retries a static import installed on child exit", async () => {
+  await using traces = await tmpdir()
+  await using fixture = await project(traces.path)
+  await using state = await tmpdir()
+  const plugin = path.join(fixture.path, ".orbit/plugins/hello")
+  await Bun.write(path.join(plugin, "package.json"), '{"type":"module"}')
+  await Bun.write(path.join(plugin, "node_modules/other/index.js"), "export {}")
+  await Bun.write(
+    path.join(plugin, "tui.ts"),
+    `import { appendFileSync } from "node:fs"
+     import id from "opt"
+     export default {
+       id,
+       setup() { appendFileSync(${JSON.stringify(path.join(traces.path, "marks.txt"))}, id + "\\n") }
+     }`,
+  )
+  const install = await finishOnExit(plugin)
+  // Startup can queue another reconcile on its own. Observe the real watcher's notification before the failed read ends.
+  const watch = await import("../src/plugin/watch")
+  const create = watch.createSourceWatcher
+  let changes = 0
+  using _watch = spyOn(watch, "createSourceWatcher").mockImplementation((notify) => {
+    const watcher = create(notify)
+    return {
+      ...watcher,
+      changed() {
+        changes++
+        watcher.changed()
+      },
+    }
+  })
+  const failures: number[] = []
+  await inside(fixture.path, async () => {
+    await withPreload(install.preload, async () => {
+      await using setup = await createAppFixture({
+        state: state.path,
+        log: (_level, message, tags) => {
+          if (message === "plugin operation failed" && tags.stage === "read" && tags.target === plugin)
+            failures.push(changes)
+        },
+        fetch: (url, request) => {
+          if (url.pathname !== "/api/location/trust" || request.method !== "GET") return undefined
+          return json(status(fixture.path, true))
+        },
+      })
+      await setup.ready
+      await setup.waitFor(async () => (await fixture.marks()).length > 0, { maxPasses: 200 })
+      expect(failures[0]).toBe(1)
+      expect(await fixture.marks()).toEqual(["installed"])
+    })
+  })
 }, TUI_STALL_LIMIT)
 
 // The terminal UI's loader gives a recheck that fails to its plugin log as one warning, and the miss stays watched, so

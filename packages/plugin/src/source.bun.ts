@@ -137,7 +137,7 @@ export async function prepareSource(
   while (pending.size) {
     const batch = [...pending]
     pending.clear()
-    // Both caches must notice an install that finishes after the child looked but before it exits.
+    // Take the snapshot before the child runs. The read compares it again once the watches are armed.
     for (const [, miss] of batch) miss.watched = watchFolders(miss, root)
     const answers = await recheck(
       batch.map(([, miss]) => miss),

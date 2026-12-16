@@ -9,7 +9,7 @@ import { createPluginSources } from "../src/plugin/source"
 import { createSourceWatcher } from "../src/plugin/watch"
 import { createSignal } from "solid-js"
 import { Plugin } from "@orbit/plugin/tui"
-import { installLater } from "../../plugin/test/fixture/install-later"
+import { installLater, installOnExit, withPreload } from "../../plugin/test/fixture/install-later"
 import { tmpdir } from "./fixture/fixture"
 
 test("a fresh local plugin generation observes edited helper exports", async () => {
@@ -91,11 +91,37 @@ test("renamed exports, failed loads, and new dependencies recover without cached
   expect((await sources.read(entry.href)).module).toMatchObject({ default: 3 })
 })
 
+test.each(installOnExit)("T $name", async (row) => {
+  let notices = 0
+  const watcher = createSourceWatcher(() => notices++)
+  using _watcher = { [Symbol.dispose]: watcher.dispose }
+  await using sources = await fixture(watcher.wait, watcher.changed)
+  const setup = await row.setup(fileURLToPath(sources.url))
+  const read = async () => (await sources.read(pathToFileURL(setup.entry).href)).module
+  await withPreload(setup.preload, async () => {
+    if (row.first === "fallback") return expect(await read()).toMatchObject({ default: { id: row.first } })
+    await expect(read()).rejects.toThrow(row.first)
+  })
+  expect(notices).toBeGreaterThan(0)
+  expect(await Bun.file(setup.file).exists()).toBe(true)
+  expect(await read()).toMatchObject({ default: { id: row.expected } })
+})
+
+test("W4 a source watcher reports changes only until disposal", () => {
+  let notices = 0
+  const watcher = createSourceWatcher(() => notices++)
+  watcher.changed()
+  expect(notices).toBe(1)
+  watcher.dispose()
+  watcher.changed()
+  expect(notices).toBe(1)
+})
+
 test.each(installLater)("$name", async (row) => {
   const notices = { next: Promise.withResolvers<void>() }
   const watcher = createSourceWatcher(() => notices.next.resolve())
   using _watcher = { [Symbol.dispose]: watcher.dispose }
-  await using sources = await fixture(watcher.wait)
+  await using sources = await fixture(watcher.wait, watcher.changed)
   const folder = fileURLToPath(sources.url)
   const entry = pathToFileURL(await row.setup(folder)).href
   const read = async () => (await sources.read(entry)).module
@@ -114,7 +140,7 @@ test("a missing package dependency reloads when it is installed", async () => {
     changes++
   })
   using _watcher = { [Symbol.dispose]: watcher.dispose }
-  await using sources = await fixture(watcher.wait)
+  await using sources = await fixture(watcher.wait, watcher.changed)
   const entry = new URL("tui.ts", sources.url)
   await Bun.write(entry, 'export { default } from "example"')
   await expect(sources.read(entry.href)).rejects.toThrow("example")
@@ -155,7 +181,7 @@ for (const row of [
       changes++
     })
     using _watcher = { [Symbol.dispose]: watcher.dispose }
-    await using sources = await fixture(watcher.wait)
+    await using sources = await fixture(watcher.wait, watcher.changed)
     const entry = new URL("tui.ts", sources.url)
     const manifest = '{"type":"module","main":"index.js"}'
     await Bun.write(new URL(`node_modules/${row.present}/package.json`, sources.url), manifest)
@@ -331,7 +357,7 @@ test("real watchers observe atomic saves to nested, outside-root, and symlinked 
     changes++
   })
   using _watcher = { [Symbol.dispose]: watcher.dispose }
-  await using sources = await fixture(watcher.wait)
+  await using sources = await fixture(watcher.wait, watcher.changed)
   const entry = new URL("plugin/tui.ts", sources.url)
   const helper = new URL("shared/nested/helper.ts", sources.url)
   await Bun.write(helper, "export const value = 1")
@@ -366,7 +392,7 @@ test.each(["", "?mode=plugin", "?mode=plugin#section"])(
     const helper = new URL("./helper.mjs", import.meta.url)
     const suffix = ${JSON.stringify(suffix)}
     const watched = []
-    const sources = createPluginSources(async file => { watched.push(file) }, () => {})
+    const sources = createPluginSources(async file => { watched.push(file) }, () => {}, () => {})
     try {
       const library = new URL("./shared/index.mjs", import.meta.url)
       await mkdir(new URL("./shared", import.meta.url), { recursive: true })
@@ -901,9 +927,9 @@ test.each(["ts", "tsx"])("%s wildcard package barrels retain live exports", asyn
   expect(loaded).toMatchObject({ count: 1 })
 })
 
-async function fixture(watch: (file: string) => Promise<void> = async () => {}) {
+async function fixture(watch: (file: string) => Promise<void> = async () => {}, changed = () => {}) {
   const dir = await tmpdir()
-  const sources = createPluginSources(watch, () => {})
+  const sources = createPluginSources(watch, () => {}, changed)
   return {
     ...sources,
     url: pathToFileURL(dir.path + path.sep),
