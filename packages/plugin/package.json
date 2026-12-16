@@ -21,6 +21,11 @@
       "bun": "./src/source.bun.ts",
       "node": "./src/source.node.ts",
       "default": "./src/source.node.ts"
+    },
+    "#fresh-resolve": {
+      "bun": "./src/fresh-resolve.bun.ts",
+      "node": "./src/fresh-resolve.node.ts",
+      "default": "./src/fresh-resolve.node.ts"
     }
   },
   "files": [
