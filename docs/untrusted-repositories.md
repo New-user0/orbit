@@ -728,9 +728,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
 - The fresh resolver of a local plugin (`packages/plugin/src/fresh-resolve.bun.ts`, FU-M5-024 and FU-M6-022). Bun keeps
-  its listing of a `node_modules` folder, so before loading a local plugin the scan in `packages/plugin/src/source.bun.ts`
-  looks again for each bare name Bun cannot find in the plugin's graph. It reads package files only when their real
-  paths are inside a registered folder. A package outside those folders adds no watches for missing dependencies.
+  its listing of a `node_modules` folder. On a changed read, `packages/plugin/src/source.bun.ts` scans the plugin's
+  own files and rechecks the bare names its packages missed. It reads package scripts on first discovery and
+  checks modification time and size when revisiting files affected by an install. It checks the real path against
+  registered folders before reading a package file or retrying its misses. A package outside those folders adds
+  no watches for missing dependencies.
   The server and terminal UI register a folder only when they read its plugin after the trust and restriction
   checks for `Host.load`. The server gives up the folder of a plugin the config no longer names, and the sources
   give up their folders when disposed. The resolver checks the importer's real path and walks the `node_modules`
@@ -744,6 +746,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `core/test/plugin-fresh-resolve.test.ts` (an importer through a link out, a package above the folder, a name with a
   backslash or `..`, and three malformed packages, each with a marker and a rescued control),
   `tui/test/plugin-source.test.ts` ("a package outside the plugin folder is neither scanned nor watched for"),
+  `plugin/test/source.test.ts` ("a recorded miss stops watching when its importer leaves the registered folder"),
   `plugin/test/fresh-resolve.test.ts` (an importer outside every registered folder) and
   `plugin/test/source-package.test.ts`.
 - Shell snippets in commands: `ConfigCommandPlugin` refuses them with `UntrustedError`. Proof:
