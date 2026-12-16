@@ -7,7 +7,7 @@ import type { TuiInput } from "../../src/app"
 import { createAppFixture } from "../fixture/app"
 import { tmpdir } from "../fixture/fixture"
 import { json } from "../fixture/tui-client"
-import { type Mode, modeServer, type ModeServer, sessionRoutes } from "../fixture/permission-mode"
+import { location, type Mode, modeServer, type ModeServer, sessionRoutes } from "../fixture/permission-mode"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 type Shown = Exclude<Mode, "default">
@@ -41,7 +41,7 @@ async function open(input: {
   replies?: string[]
   creates?: Array<Record<string, unknown>>
   prompts?: string[]
-  effective?: { bypass: boolean; mode?: Mode; bypass_reason?: string } | "failed"
+  effective?: { bypass?: boolean; mode?: Mode; bypass_reason?: string } | "failed"
   refuseCreate?: Parameters<typeof sessionRoutes>[0]["refuseCreate"]
   /** The sessions the server lists; the session in view by default. */
   sessions?: string[]
@@ -769,8 +769,10 @@ for (const submit of [false, true])
     expect(server.requests).toEqual([])
   })
 
-for (const effective of [undefined, "failed", { bypass: true, mode: "future-mode" as Mode }] as const)
-  test(`home drops presses when permissions are ${effective === undefined ? "missing" : effective === "failed" ? "unreadable" : "unknown"}`, async () => {
+// The last row is a server whose permissions name a mode but say nothing about bypass. Mutation: accept any permissions
+// object as an answer, and the ring starts at its mode, so the press reaches the create.
+for (const effective of [undefined, "failed", { bypass: true, mode: "future-mode" as Mode }, { mode: "plan" as Mode }] as const)
+  test(`home drops presses when permissions are ${effective === undefined ? "missing" : effective === "failed" ? "unreadable" : "bypass" in effective ? "unknown" : "silent on bypass"}`, async () => {
     const server = modeServer()
     const creates: Array<Record<string, unknown>> = []
     await using app = await open({ server, creates, args: {}, effective })
@@ -785,6 +787,299 @@ for (const effective of [undefined, "failed", { bypass: true, mode: "future-mode
     expect(creates[0]).not.toHaveProperty("permission_mode")
     expect(server.sets()).toEqual([])
   })
+
+// Navigation can start while the read a home press waits for is pending; when that read ends without an answer, the
+// press is dropped and the create names no mode, so the server starts the session in its configured mode. Mutation:
+// create it in default instead.
+test("a press held for a read that ends without an answer creates the session in the configured mode", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  const held = Promise.withResolvers<void>()
+  const effective = { bypass: false, mode: "plan" as Mode }
+  await using app = await open({
+    server,
+    creates,
+    prompts,
+    args: {},
+    effective,
+    gate: (url) => url.pathname === "/api/config/effective" && (effective.mode as string) === "future-mode" ? held.promise : undefined,
+  })
+  await app.until((frame) => frame.includes(full("plan")), "plan before the settings change")
+  effective.mode = "future-mode" as Mode
+  app.setup.events.emit({ id: "evt_config", created: 4, type: "config.updated", data: {} } as never)
+  await app.until((frame) => !indicated(frame), "a neutral indicator during the read")
+  await app.press()
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until((frame) => !frame.includes("Welcome back."), "navigation before the create")
+  expect(creates).toEqual([])
+  held.resolve()
+  await app.until(() => prompts.length === 1, "the prompt in the new session")
+  expect(creates).toHaveLength(1)
+  expect(creates[0]).not.toHaveProperty("permission_mode")
+})
+
+// A configured mode the ring cannot offer at home (bypass the server refuses, or auto) starts the ring at default.
+// Mutation: start the ring at the configured mode, and the press goes from it to default.
+for (const mode of ["bypass", "auto"] as const)
+  test(`home starts the ring at default for a configured ${mode} it cannot offer`, async () => {
+    const server = modeServer()
+    await using app = await open({ server, args: {}, effective: { bypass: false, mode } })
+    await app.press()
+    await app.until((frame) => frame.includes(full("accept-edits")), "accept edits after default")
+    expect(server.requests).toEqual([])
+  })
+
+// `--permission-mode auto` is not a slot of the ring at home, so the indicator shows the configured mode. Mutation: take
+// the auto candidate as the start, and the indicator falls back to default.
+test("home skips an auto launch candidate and shows the configured mode", async () => {
+  const server = modeServer()
+  await using app = await open({
+    server,
+    args: { mode: { candidates: ["auto"], allowBypass: false, auto: false } },
+    effective: { bypass: false, mode: "plan" },
+  })
+  await app.until((frame) => frame.includes(full("plan")), "the configured plan")
+  expect(server.requests).toEqual([])
+})
+
+// A settings refresh at home keeps the person's choice while the server still offers it, and drops it once the server
+// no longer does. Mutation: show the configured start after a refresh; keep a choice the server no longer offers.
+test("a home choice survives a settings refresh until the server stops offering it", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  const effective = { bypass: true, mode: "default" as Mode }
+  let hold: PromiseWithResolvers<void> | undefined
+  await using app = await open({
+    server,
+    creates,
+    prompts,
+    args: { mode: ALLOW },
+    effective,
+    gate: (url) => (url.pathname === "/api/config/effective" ? hold?.promise : undefined),
+  })
+  const refresh = async (created: number) => {
+    const held = Promise.withResolvers<void>()
+    hold = held
+    app.setup.events.emit({ id: `evt_config_${created}`, created, type: "config.updated", data: {} } as never)
+    await app.until((frame) => !indicated(frame), "a neutral indicator during the refresh")
+    hold = undefined
+    held.resolve()
+  }
+  await app.press()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
+  await refresh(4)
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits after the refresh")
+  await app.press()
+  await app.press()
+  await app.until((frame) => frame.includes(full("bypass")), "bypass at home")
+  effective.bypass = false
+  await refresh(5)
+  await app.press()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits after the dropped bypass")
+  expect(server.requests).toEqual([])
+  expect(creates).toEqual([])
+})
+
+// The ring at home offers don't ask, so a configured don't ask is the start. Mutation: leave it out of the ring, and the
+// indicator falls back to default.
+test("home shows a configured don't ask", async () => {
+  const server = modeServer()
+  await using app = await open({ server, args: {}, effective: { bypass: false, mode: "dont-ask" } })
+  await app.until((frame) => frame.includes(full("dont-ask")), "the configured don't ask")
+  expect(server.requests).toEqual([])
+})
+
+// The home read asks about the folder the terminal UI runs in, so that folder's own `permission_mode` is the start.
+// Mutation: read the server's settings without a location.
+test("home reads the permission settings of the folder it runs in", async () => {
+  const server = modeServer()
+  const reads: URL[] = []
+  await using app = await open({
+    server,
+    args: {},
+    effective: { bypass: false, mode: "plan" },
+    gate: (url) => {
+      if (url.pathname === "/api/config/effective") reads.push(url)
+      return undefined
+    },
+  })
+  await app.until((frame) => frame.includes(full("plan")), "the configured plan")
+  expect(reads.length).toBeGreaterThan(0)
+  expect(reads.filter((url) => !decodeURIComponent(url.search).includes(location.directory))).toEqual([])
+})
+
+// An answer that comes after a newer read was asked for is dropped: the newer read decides. Mutation: apply every
+// answer as it arrives, and the older answer replaces the newer one.
+test("a stale home read does not replace a newer one", async () => {
+  const server = modeServer()
+  const effective = { bypass: false, mode: "accept-edits" as Mode }
+  let hold: PromiseWithResolvers<void> | undefined
+  let reads = 0
+  await using app = await open({
+    server,
+    args: {},
+    effective,
+    gate: (url) => {
+      if (url.pathname !== "/api/config/effective") return undefined
+      reads++
+      return hold?.promise
+    },
+  })
+  await app.until((frame) => frame.includes(full("accept-edits")), "the configured accept edits")
+  const first = Promise.withResolvers<void>()
+  hold = first
+  const before = reads
+  app.setup.events.emit({ id: "evt_config_4", created: 4, type: "config.updated", data: {} } as never)
+  await app.until(() => reads > before, "the first refresh's read")
+  hold = undefined
+  effective.mode = "plan"
+  app.setup.events.emit({ id: "evt_config_5", created: 5, type: "config.updated", data: {} } as never)
+  await app.until((frame) => frame.includes(full("plan")), "the newer read's plan")
+  effective.mode = "accept-edits"
+  first.resolve()
+  await Bun.sleep(300)
+  await app.setup.renderOnce()
+  expect(app.setup.captureCharFrame()).toContain(full("plan"))
+})
+
+// A read that ends without an answer drops the choice made before it and the presses waiting for it: the next create
+// names no mode, and a later answer does not replay the presses. Mutation: keep the choice; keep the presses.
+test("a read that ends without an answer drops the home choice", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  const effective = { bypass: false, mode: "default" as Mode }
+  await using app = await open({ server, creates, prompts, args: {}, effective })
+  await app.press()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
+  effective.mode = "future-mode" as Mode
+  app.setup.events.emit({ id: "evt_config", created: 4, type: "config.updated", data: {} } as never)
+  await app.until((frame) => !indicated(frame), "the read without an answer")
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until(() => prompts.length === 1, "the prompt in the new session")
+  expect(creates).toHaveLength(1)
+  expect(creates[0]).not.toHaveProperty("permission_mode")
+})
+
+test("presses held for a read that ends without an answer are not replayed on the next read", async () => {
+  const server = modeServer()
+  const held = Promise.withResolvers<void>()
+  const effective = { bypass: false, mode: "accept-edits" as Mode }
+  let unanswered = 0
+  await using app = await open({
+    server,
+    args: {},
+    effective,
+    gate: async (url) => {
+      if (url.pathname !== "/api/config/effective" || (effective.mode as string) !== "future-mode") return
+      await held.promise
+      unanswered++
+    },
+  })
+  await app.until((frame) => frame.includes(full("accept-edits")), "the configured accept edits")
+  effective.mode = "future-mode" as Mode
+  app.setup.events.emit({ id: "evt_config_4", created: 4, type: "config.updated", data: {} } as never)
+  await app.until((frame) => !indicated(frame), "a neutral indicator during the read")
+  await app.press()
+  held.resolve()
+  await app.until(() => unanswered > 0, "the read without an answer")
+  // The terminal UI handles the answer in the same few ticks the fixture's server sends it in.
+  await Bun.sleep(500)
+  effective.mode = "plan"
+  app.setup.events.emit({ id: "evt_config_5", created: 5, type: "config.updated", data: {} } as never)
+  await app.until((frame) => frame.includes(full("plan")), "the next read's plan")
+})
+
+// With no press at home, a pending read does not hold the first prompt's create back: the create reaches the server
+// while the read is still open (the read's own time limit would end it). Mutation: wait for the read whenever one is
+// pending.
+test("the first prompt without a press does not wait for the home read", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const held = Promise.withResolvers<void>()
+  const effective = { bypass: false, mode: "plan" as Mode }
+  let ended = false
+  await using app = await open({
+    server,
+    creates,
+    args: {},
+    effective,
+    gate: (url, request) => {
+      if (url.pathname !== "/api/config/effective" || effective.mode !== "default") return
+      request.signal.addEventListener("abort", () => {
+        ended = true
+      })
+      return held.promise
+    },
+  })
+  await app.until((frame) => frame.includes(full("plan")), "plan before the settings change")
+  effective.mode = "default"
+  app.setup.events.emit({ id: "evt_config", created: 4, type: "config.updated", data: {} } as never)
+  await app.until((frame) => !indicated(frame), "a neutral indicator during the read")
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until(() => creates.length === 1, "the create while the read is pending")
+  expect(ended).toBe(false)
+  expect(creates[0]).not.toHaveProperty("permission_mode")
+  held.resolve()
+})
+
+// The home read has a time limit: a server that never answers it leaves the indicator neutral, and the first prompt
+// after a press still creates its session, in the configured mode, once the limit passes. Mutation: read without a
+// limit, and the create waits forever.
+test("a home read that never answers gives up at its limit", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  const never = Promise.withResolvers<void>()
+  const effective = { bypass: false, mode: "plan" as Mode }
+  await using app = await open({
+    server,
+    creates,
+    prompts,
+    args: {},
+    effective,
+    gate: (url) => url.pathname === "/api/config/effective" && effective.mode === "default" ? never.promise : undefined,
+  })
+  await app.until((frame) => frame.includes(full("plan")), "plan before the settings change")
+  effective.mode = "default"
+  app.setup.events.emit({ id: "evt_config", created: 4, type: "config.updated", data: {} } as never)
+  await app.until((frame) => !indicated(frame), "a neutral indicator during the read")
+  await app.press()
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until(() => prompts.length === 1, "the create after the read's limit", TUI_STALL_LIMIT - 10_000)
+  expect(creates).toHaveLength(1)
+  expect(creates[0]).not.toHaveProperty("permission_mode")
+  never.resolve()
+}, TUI_STALL_LIMIT)
+
+// A create that fails for a reason other than the mode is not retried in default: the person sees the failure. Mutation:
+// retry every failed create in default.
+test("a create that fails for another reason is not retried in default", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  await using app = await open({
+    server,
+    creates,
+    prompts,
+    args: {},
+    effective: { bypass: false },
+    refuseCreate: () => ({ status: 400, tag: "InvalidRequestError", reason: "invalid", message: "marker-invalid" }),
+  })
+  await app.press()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until((frame) => frame.includes("marker-invalid"), "the failed create")
+  expect(creates.map((body) => body.permission_mode)).toEqual(["accept-edits"])
+  expect(prompts).toEqual([])
+})
 
 test("home refreshes on reconnect and when returning from a session", async () => {
   const server = modeServer()
