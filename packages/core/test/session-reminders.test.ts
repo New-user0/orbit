@@ -1755,9 +1755,15 @@ describe("neutralization at the sinks, through the production entry points", () 
       }),
   }
   for (const item of envNames)
-    for (const [label, place] of Object.entries(places))
-      (item.all || posix ? sinks.live : sinks.live.skip)(
-        `environment block: ${label.trim()} named with ${item.name} stays one line with the tag escaped`,
+    for (const [label, place] of Object.entries(places)) {
+      // A worktree's `.git` pointer to a main checkout whose path holds a line feed names no worktree: Orbit takes the
+      // stricter answer (`git/layout.ts`), so that checkout is never named. The row pins that no line is forged and no
+      // checkout line appears; the line separator row pins the escape of the checkout line.
+      const named = !(label === "  Main checkout (off limits): " && item.folder.includes("\n"))
+      ;(item.all || posix ? sinks.live : sinks.live.skip)(
+        named
+          ? `environment block: ${label.trim()} named with ${item.name} stays one line with the tag escaped`
+          : `environment block: a main checkout named with ${item.name} is not named and forges no line`,
         () =>
           Effect.gen(function* () {
             const s = yield* runner()
@@ -1771,10 +1777,13 @@ describe("neutralization at the sinks, through the production entry points", () 
             yield* s.sessions.wait(session.id).pipe(Effect.timeout("60 seconds"))
             const lines = envLines((yield* s.requests).at(-1))
             expect(lines.filter((line) => !ENV_LABELS.some((known) => line.startsWith(known)))).toEqual([])
-            expect(lines.find((line) => line.startsWith(label))).toContain("&lt;system-reminder")
+            const line = lines.find((line) => line.startsWith(label))
+            if (named) expect(line).toContain("&lt;system-reminder")
+            else expect(line).toBeUndefined()
           }),
         CORE_STALL_LIMIT,
       )
+    }
 
   // Carried from sweep-m6-b-instructions (review round 5), class 9: the heading of a rule that a read brought in names
   // the rule's file. A line break in that name must not end the heading and start a line of the rule's own choosing.
