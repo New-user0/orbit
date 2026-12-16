@@ -3,7 +3,6 @@ import { IdentityPlugin } from "@orbit/core/plugin/identity"
 import { OutputStylePlugin } from "@orbit/core/plugin/output-style"
 import { ModelText } from "@orbit/core/session/model-text"
 import { SessionSystemPrompt } from "@orbit/core/session/system-prompt"
-import type { Model } from "@orbit/schema/model"
 import { TAG } from "@orbit/util/reminder-text"
 import CORE_RULES from "../src/plugin/system-prompt/core-rules.txt"
 
@@ -81,7 +80,6 @@ test.each([
 })
 
 // C5. Each unused expectation is a typecheck failure if a sink starts accepting raw strings.
-declare const ref: Model.Ref
 if (false) {
   const event = {}
   const body = ModelText.block("output_style", "body")
@@ -94,7 +92,11 @@ if (false) {
   // @ts-expect-error the heading takes a style block
   OutputStylePlugin.styleSection("raw", body)
   // @ts-expect-error the model name must be a config block
-  IdentityPlugin.identity({ name: "raw", ref })
+  IdentityPlugin.identity({ name: "raw", providerID: empty, id: empty })
+  // @ts-expect-error the provider ID must be a config block
+  IdentityPlugin.identity({ name: empty, providerID: "raw", id: empty })
+  // @ts-expect-error the model ID must be a config block
+  IdentityPlugin.identity({ name: empty, providerID: empty, id: "raw" })
   // @ts-expect-error concatenation cannot create a block
   const joined: ModelText.Block = `${body}${empty}`
   void joined

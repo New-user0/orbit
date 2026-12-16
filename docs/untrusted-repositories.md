@@ -5166,8 +5166,10 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
 
   The first `${ORBIT_TOOL_GUIDANCE}` slot separates two authored blocks in an agent prompt, `system_prompt` or
   `system_prompt_file`. An agent's prompt is also escaped for use as stored in title requests and if the hook fails.
-  The append, style name and body, model name and each git attribution are separate blocks. Attribution is escaped
-  before indentation. Each prompt skill, activated skill, command fragment and shell-span result gets its own block.
+  The append, style name and body, and each git attribution are separate blocks. Attribution is escaped before
+  indentation. The identity part uses a separate line block for each of the model name, provider ID and model ID.
+  The meta overlay fills the model name last, after tool guidance, with its own line block. A replacer function
+  keeps `$&` literal. Each prompt skill, activated skill, command fragment and shell-span result gets its own block.
   Typed prompts and arguments stay as written. An MCP prompt becomes one block after its messages are joined.
 
   Other sinks include agent, skill, reference and Code Mode listings, MCP instructions, direct tool descriptions
@@ -5190,7 +5192,9 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   pieces, guidance fills, attribution, styles and identity, and reject a joined string as a block.
   In `session-reminders.test.ts`, 'joins of outside text, on the recorded request' covers agent prompts with
   an append and a style, empty guidance on root and child sessions and both replacement keys, the style heading
-  and body, attribution, the configured model name, skills, arguments and span output. The other sink rows,
+  and body, attribution, the configured model name (J13), the muse overlay name and guidance placement (J13b),
+  a model ID with a tag and a line break (J13c), skills, arguments and span output. `plugin/identity.test.ts`
+  checks tags and line breaks in all three identity fields through the context hook. The other sink rows,
   `session-reminder-files.test.ts`, `session-reminder-joins.test.ts`, `instruction-discovery.test.ts` and
   `packages/util/src/reminder-text.test.ts` cover individual sources, files, adapter joins, paths and spellings.
 

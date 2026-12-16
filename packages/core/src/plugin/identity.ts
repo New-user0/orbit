@@ -28,14 +28,15 @@ const cutoff = (knowledge: Model.Knowledge) => `${MONTHS[Number(knowledge.slice(
 
 export function identity(model: {
   readonly name: ModelText.Block<"config">
-  readonly ref: Model.Ref
+  readonly providerID: ModelText.Block<"config">
+  readonly id: ModelText.Block<"config">
   readonly knowledge?: Model.Knowledge
 }) {
   return [
     "# Your Model",
     `- Name: ${model.name}`,
-    `- Provider ID: ${model.ref.providerID}`,
-    `- Model ID: ${model.ref.id}`,
+    `- Provider ID: ${model.providerID}`,
+    `- Model ID: ${model.id}`,
     ...(model.knowledge ? [`- Knowledge cutoff: ${cutoff(model.knowledge)}`] : []),
   ].join("\n")
 }
@@ -54,7 +55,12 @@ export const Plugin = define({
           1,
           0,
           SystemPart.make(
-            identity({ name: ModelText.block("config", model.name, "line"), ref: event.model, knowledge: listed?.knowledge }),
+            identity({
+              name: ModelText.block("config", model.name, "line"),
+              providerID: ModelText.block("config", event.model.providerID, "line"),
+              id: ModelText.block("config", event.model.id, "line"),
+              knowledge: listed?.knowledge,
+            }),
           ),
         )
       }).pipe(Effect.catch(() => Effect.void))

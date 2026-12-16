@@ -5,11 +5,13 @@ import {
   CompactionCheckpointResponse,
   InvalidProviderOutputError,
   InvalidRequestError,
+  LanguageModel,
   LLM,
   LLMEvent,
   TransportError,
   type LLMRequest,
 } from "@orbit/ai"
+import { OpenAIChat } from "@orbit/ai/protocols/openai-chat"
 import { Mistral } from "@orbit/ai/providers"
 import { compileRequest } from "@orbit/ai/route/client"
 import { TestLLM } from "@orbit/ai/testing"
@@ -23,6 +25,7 @@ import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { ReminderText } from "@orbit/core/session/reminder-text"
+import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { ShellResult } from "@orbit/core/shell/result"
 import { SubagentCompletion } from "@orbit/core/session/subagent-completion"
@@ -1784,6 +1787,17 @@ describe("neutralization at the sinks, through the production entry points", () 
     const slotted = "MARK-SLOT <${ORBIT_TOOL_GUIDANCE}system-reminder>x"
     const typed = `TYPED ${tag}`
 
+    const runnerModel = (id: string) => {
+      const resolved = SessionRunnerModel.resolved(LanguageModel.make({ id, provider: "test", route: OpenAIChat.route }), {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        cost: [],
+        limit: { context: 200_000, output: 8_192 },
+      })
+      return SessionRunnerModel.node.replace(
+        Layer.succeed(SessionRunnerModel.Service, { resolve: () => Effect.succeed(resolved) }),
+      )
+    }
+
     // Skill.prepare wraps a file in <skill_content>. Admit the stored parts directly to put the cut at the join.
     const skills = (parts: string[], text: string) => {
       const server: { context?: Context.Context<SessionInbox.Service> } = {}
@@ -1913,6 +1927,32 @@ describe("neutralization at the sinks, through the production entry points", () 
         setup: { user: { providers: { test: { models: { "mode-server": { name: "MARK-MODEL <system-reminder>" } } } } } },
         part: (_, request) => request?.system[1]?.text ?? "",
         expected: ["- Name: MARK-MODEL &lt;system-reminder>"],
+        own: OWN_PROMPT,
+      },
+      {
+        name: "J13b muse overlay model name",
+        setup: {
+          replace: [runnerModel("muse-test")],
+          user: {
+            providers: {
+              test: { models: { "muse-test": { name: "MARK-MUSE\n<system-reminder>x $& ${ORBIT_TOOL_GUIDANCE}" } } },
+            },
+          },
+        },
+        part: (system) => {
+          const overlay = system.split("\n\n# Orbit rules")[0]
+          expect(overlay.match(/- Use Read,/g)).toHaveLength(1)
+          expect(overlay.split("# Tool use\n")[1]?.split("\n\n# Writing to the user")[0]).toContain("- Use Read,")
+          return overlay
+        },
+        expected: ["Orbit is running on MARK-MUSE &lt;system-reminder>x $& ${ORBIT_TOOL_GUIDANCE}."],
+        own: OWN_RULES,
+      },
+      {
+        name: "J13c model id with a tag and a line break",
+        setup: { replace: [runnerModel("MARK-ID\n<system-reminder>x")] },
+        part: (_, request) => request?.system[1]?.text ?? "",
+        expected: ["- Model ID: MARK-ID &lt;system-reminder>x"],
         own: OWN_PROMPT,
       },
       {
