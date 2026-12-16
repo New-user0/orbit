@@ -18,7 +18,7 @@ export function text(message: SessionMessage.Info | undefined) {
 }
 
 export const deliver = Effect.fnUntraced(function* (
-  sessions: Pick<Session.Interface, "synthetic">,
+  sessions: Pick<Session.Interface, "notice">,
   jobs: Pick<Job.Interface, "completeBackground">,
   input: Pick<Job.Info, "status" | "output" | "error" | "notificationID"> & {
     recovery: Extract<Job.Recovery, { kind: "subagent" }>
@@ -33,7 +33,7 @@ export const deliver = Effect.fnUntraced(function* (
       : input.status === "error"
         ? (input.error ?? "Subagent failed")
         : "Subagent cancelled"
-  yield* sessions.synthetic({
+  yield* sessions.notice({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
     ...(input.resume === false ? { resume: false } : {}),

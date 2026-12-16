@@ -30,6 +30,7 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { Agent } from "@orbit/core/agent"
 import { Job } from "@orbit/core/job"
 import { Session } from "@orbit/core/session"
+import { createSession } from "./fixture/untrusted-session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionExecution } from "@orbit/core/session/execution"
 import { SessionMessage } from "@orbit/core/session/message"
@@ -198,9 +199,8 @@ const inFolder = <A, E, R>(
     (tmp) =>
       Effect.gen(function* () {
         if (config) yield* Effect.promise(() => Bun.write(path.join(tmp.path, "orbit.json"), JSON.stringify(config)))
-        const sessions = yield* Session.Service
         const location = Location.Ref.make({ directory: AbsolutePath.make(tmp.path) })
-        yield* sessions.create({ id: sessionID, title: "shell output cap", location, model: sessionModel })
+        yield* createSession({ id: sessionID, title: "shell output cap", location, model: sessionModel })
         const locations = yield* LocationServiceMap.Service
         return yield* Effect.gen(function* () {
           const plugins = yield* Plugin.Service

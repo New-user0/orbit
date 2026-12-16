@@ -332,7 +332,7 @@ describe("Session.move", () => {
           const context = yield* Layer.build(AppNodeBuilder.build(Session.node, replacements))
           const session = Context.get(context, Session.Service)
           const created = yield* session.create({ id: selectedID, location: source })
-          const pending = yield* session.synthetic({
+          const pending = yield* session.notice({
             sessionID: created.id,
             text: "Keep pending",
             delivery: "queue",
@@ -356,7 +356,7 @@ describe("Session.move", () => {
       Effect.gen(function* () {
         const fixture = yield* sourceProbe()
         const created = yield* fixture.session.create({ location: Location.Ref.make({ directory: fixture.source }) })
-        const pending = yield* fixture.session.synthetic({ sessionID: created.id, text: "Keep pending", resume: false })
+        const pending = yield* fixture.session.notice({ sessionID: created.id, text: "Keep pending", resume: false })
         const moving = yield* fixture.session
           .move({ sessionID: created.id, directory: fixture.destination })
           .pipe(Effect.forkScoped)
@@ -423,7 +423,7 @@ describe("Session.move", () => {
       Effect.gen(function* () {
         const fixture = yield* sourceProbe()
         const created = yield* fixture.session.create({ location: Location.Ref.make({ directory: fixture.source }) })
-        const pending = yield* fixture.session.synthetic({
+        const pending = yield* fixture.session.notice({
           sessionID: created.id,
           text: "Cancel pending",
           resume: false,

@@ -65,6 +65,11 @@ function invalidDirectory(error: WorkingDirectories.InvalidError) {
   return Effect.fail(new InvalidRequestError({ field: "directories", message: error.message }))
 }
 
+/** A folder that is not trusted, which core `Session` refuses for every operation that starts work there (class 12). */
+function refusedFolder(error: WorkspaceTrust.UntrustedError) {
+  return Effect.fail(untrustedFolder(error))
+}
+
 /** Bypass with bypass taken away, which a set and a create both refuse in core. */
 function bypassInUse(error: PermissionMode.BypassInUseError) {
   return Effect.fail(new InvalidRequestError({ kind: "bypass_in_use", message: error.message }))
@@ -214,6 +219,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
                 Effect.catchTag("PermissionMode.UnavailableError", refusedMode),
                 Effect.catchTag("PermissionMode.BypassInUseError", bypassInUse),
                 Effect.catchTag("WorkingDirectories.InvalidError", invalidDirectory),
@@ -299,6 +305,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
                 Effect.catchTag(
                   "SessionTransfer.InvalidError",
                   (error) => new InvalidRequestError({ message: error.message, field: "info.id" }),
@@ -386,6 +393,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               // Only exact forks can fail this way, and the payload cannot ask for one.
               Effect.catchTag("Session.ForkBoundaryError", Effect.die),
               Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
               Effect.catchTag("Session.MessageNotFoundError", missingMessage),
               Effect.catchTag(
                 "Session.ForkEmptyError",
@@ -476,6 +484,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
                 Effect.catchTag("Session.PromptConflictError", (error) =>
                   Effect.fail(
                     new ConflictError({
@@ -513,6 +522,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             })
             .pipe(
               Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
               Effect.catchTag("Command.NotFoundError", (error) =>
                 Effect.fail(
                   new CommandNotFoundError({
@@ -545,6 +555,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             })
             .pipe(
               Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
               Effect.catchTag("Session.SkillNotFoundError", (error) =>
                 Effect.fail(new SkillNotFoundError({ skill: error.skill, message: `Skill not found: ${error.skill}` })),
               ),
@@ -568,6 +579,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             })
             .pipe(
               Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
               Effect.catchTag("Session.SyntheticConflictError", (error) =>
                 Effect.fail(
                   new ConflictError({
@@ -586,7 +598,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           yield* requireTrusted()
           yield* session
             .shell({ sessionID: ctx.params.sessionID, id: ctx.payload.id, command: ctx.payload.command })
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
+            )
           return HttpApiSchema.NoContent.make()
         }),
       )
@@ -604,6 +619,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
                 Effect.catchTag("Session.CompactionConflictError", (error) =>
                   Effect.fail(
                     new ConflictError({
@@ -721,6 +737,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const usage = yield* session.contextUsage(ctx.params.sessionID).pipe(
             Effect.mapError((error) => {
               if (error._tag === "Session.NotFoundError") return missingSession(error)
+              // Core refuses a folder whose trust ended after the check above (class 12).
+              if (error._tag === "WorkspaceTrust.UntrustedError") return untrustedFolder(error)
               if (error._tag === "Session.MainSessionOnlyError")
                 return new MainSessionOnlyError({
                   sessionID: error.sessionID,
@@ -817,11 +835,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const preview = yield* session
             .instructions(ctx.params.sessionID)
             .pipe(
-              Effect.mapError((error) =>
-                error._tag === "Session.NotFoundError"
-                  ? missingSession(error)
-                  : new ServiceUnavailableError({ message: error.message, service: "instruction preview" }),
-              ),
+              Effect.mapError((error) => {
+                if (error._tag === "Session.NotFoundError") return missingSession(error)
+                // Core refuses a folder whose trust ended after the check above (class 12).
+                if (error._tag === "WorkspaceTrust.UntrustedError") return untrustedFolder(error)
+                return new ServiceUnavailableError({ message: error.message, service: "instruction preview" })
+              }),
             )
           return { data: preview }
         }),
@@ -856,11 +875,12 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           const text = yield* session
             .generate({ sessionID: ctx.params.sessionID, prompt: ctx.payload.prompt })
             .pipe(
-              Effect.mapError((error) =>
-                error._tag === "Session.NotFoundError"
-                  ? missingSession(error)
-                  : new ServiceUnavailableError({ message: error.message, service: "session generation" }),
-              ),
+              Effect.mapError((error) => {
+                if (error._tag === "Session.NotFoundError") return missingSession(error)
+                // Core refuses a folder whose trust ended after the check above (class 12).
+                if (error._tag === "WorkspaceTrust.UntrustedError") return untrustedFolder(error)
+                return new ServiceUnavailableError({ message: error.message, service: "session generation" })
+              }),
             )
           return { data: { text } }
         }),
@@ -873,7 +893,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           yield* requireTrusted()
           const label = yield* assist
             .label({ sessionID: ctx.params.sessionID, ...ctx.payload })
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
+            )
           return { data: label }
         }),
       )
@@ -883,7 +906,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           yield* requireTrusted()
           const suggestion = yield* assist
             .suggestion(ctx.params.sessionID)
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
+            )
           return { data: suggestion }
         }),
       )
@@ -895,7 +921,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           // A client drops the request when the person comes back, which interrupts this and records nothing.
           const recorded = yield* recap
             .generate(ctx.params.sessionID)
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("WorkspaceTrust.UntrustedError", refusedFolder),
+            )
           return { recorded: recorded !== undefined }
         }),
       )

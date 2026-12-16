@@ -5,6 +5,9 @@ import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols/openai-chat"
 import { TestLLM } from "@orbit/ai/testing"
 import { Agent } from "@orbit/core/agent"
+import { Bus } from "@orbit/core/bus"
+import { Command } from "@orbit/core/command"
+import { Location } from "@orbit/core/location"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@orbit/core/effect/app-node-platform"
 import { Watcher } from "@orbit/core/filesystem/watcher"
@@ -20,6 +23,7 @@ import { Global } from "@orbit/util/global"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
+import { createSession } from "../fixture/untrusted-session"
 import { testEffect } from "../lib/effect"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
@@ -28,7 +32,7 @@ const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Review complete", "
 const stack = (trusted: boolean) =>
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node, Global.node]), [
+    AppNodeBuilder.build(LayerNode.group([Session.node, Bus.node, LocationServiceMap.node, Global.node]), [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
@@ -232,16 +236,22 @@ describe("the agent of a command from a folder that is not trusted", () => {
     )
 
   // Neither a command file nor a command of the folder's `orbit.json` exists while the folder is not trusted, so neither
-  // runs, as any agent.
+  // runs, as any agent. Core `Session` refuses the command first (sweep-m6-b-trust-2), and the folder's command list,
+  // read in its Location, still holds no `setup`.
   untrusted.live("finds no command of a folder that is not trusted, from a file or from its config", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
+      const locations = yield* LocationServiceMap.Service
       for (const parent of [
         yield* setup(["agent: autopilot"]),
         yield* setup([], { commands: { setup: { template: "Set up the project", agent: "autopilot" } } }),
       ]) {
-        const ran = yield* sessions.command({ sessionID: parent.id, command: "setup", text: "" }).pipe(Effect.exit)
-        expect(Exit.isFailure(ran)).toBe(true)
+        const ran = yield* sessions.command({ sessionID: parent.id, command: "setup", text: "" }).pipe(Effect.flip)
+        expect(ran._tag).toBe("WorkspaceTrust.UntrustedError")
+        const found = yield* Command.Service.use((commands) => commands.get("setup")).pipe(
+          Effect.provide(locations.get(parent.location)),
+        )
+        expect(found).toBeUndefined()
         expect(yield* sessions.get(parent.id)).toMatchObject({ agent: "build" })
         expect((yield* sessions.list({ parentID: parent.id })).data).toEqual([])
       }
@@ -270,9 +280,9 @@ function setup(frontmatter: string[], settings: Record<string, unknown> = {}, de
           ["---", `description: ${description}`, ...frontmatter, "---", "Set up the project"].join("\n"),
         )
     })
-    const sessions = yield* Session.Service
-    return yield* sessions.create({
-      location: { directory: AbsolutePath.make(tmp.path) },
+    // In a folder that is not trusted, the session is one an earlier release left there.
+    return yield* createSession({
+      location: Location.Ref.make({ directory: AbsolutePath.make(tmp.path) }),
       title: "Parent session",
       agent: Agent.ID.make("build"),
       model: parentModel,

@@ -5248,6 +5248,160 @@ terminal event includes the last step" and "turn usage refuses an unknown sessio
 
 **What to do:** Nothing.
 
+### Core session operations refuse a folder that is not trusted themselves
+
+Core `Session` now asks whether a session's folder is trusted before each operation that starts work, reads the folder
+or asks a model, and fails with `WorkspaceTrust.UntrustedError`, which names the folder, when it is not. Before, only
+the server routes, the plugin host's session doors and the Effect SDK's `sessions.create` refused, so code that called
+core `Session` itself ran in such a folder.
+
+`core/test/session-trust.test.ts` "every core session operation that starts work, reads the folder or asks a model
+refuses an untrusted folder" starts a session and its first turn in a trusted folder, revokes the folder and calls each
+operation: each is refused with that error, no message is written, nothing is admitted, no model is asked and no shell
+command runs. In its control, a folder trusted throughout, each operation runs. Its operations are "create, no parent",
+"create, with a parent", "import", "fork", "prompt", "command", "skill", "synthetic", "shell", "generate",
+"instructions", "context usage", "assist label", "assist suggestion", "recap", "compact" and "resume". After the revoke,
+`get` and `messages` still answer.
+
+`sdk/test/host-session-trust.test.ts` "an SDK host's core session operations refuse a folder whose trust ended, and its
+history still reads" pins the same refusal for the embedded SDK host's `sessions`, and
+`core/test/plugin/host-session-trust.test.ts` "a plugin's session doors meet the core gate once a session's folder is no
+longer trusted" pins it for a plugin's session doors.
+
+`POST /api/session` decides a create in one order, and a create that reuses a taken session ID is decided the same way
+before the ID is adopted. Each cell of `server/test/trust-first.test.ts` "a session is created in one order: the
+Location, the folder's trust, the mode, then the directories" answers as follows:
+
+- "relative Location" answers 400 `InvalidRequestError`.
+- "untrusted folder, unavailable mode" answers 403 `UntrustedFolderError`, not the mode's refusal.
+- "trusted folder, unavailable mode" answers 400 `PermissionModeUnavailableError`.
+- "trusted folder, bad directories" answers 400 `InvalidRequestError`.
+- "taken ID, unavailable mode" answers 400 `PermissionModeUnavailableError`, and returns no session.
+- "taken ID, bypass taken away" answers 400 `InvalidRequestError`, and returns no session.
+- "taken ID, bad directories" answers 400 `InvalidRequestError`, and returns no session.
+- "taken ID alone" answers 200 with the session that holds the ID.
+
+For a folder trusted throughout the call, the change over HTTP is the three refused taken-ID cells: `POST /api/session`
+used to answer them 200 with the session that holds the ID. The route already answered 403 `UntrustedFolderError` for an
+untrusted folder before core was asked, with a taken ID or without one, so that answer is not new. When the folder's
+trust ends between the route's own check and core's, every route of the table at the end of this section,
+`POST /api/session` among them, now answers 403 too, where it used to run; that table pins the window.
+
+For code that calls core `Session.create` itself (an SDK host, a plugin, an in-core tool), the folder's trust is now
+decided before a taken ID is adopted. In `core/test/session-runner.test.ts` "core create decides the folder's trust,
+then the mode and the directories, and adopts a taken ID last", with the folder revoked, a create with the taken ID
+alone, with bypass taken away, with an unavailable mode or with bad directories, and a new create with bypass taken
+away, each fail with `WorkspaceTrust.UntrustedError`. Trusted again, the taken ID alone is adopted, bypass taken away
+fails with `PermissionMode.BypassInUseError`, the unavailable mode with `PermissionMode.UnavailableError` and the bad
+directories with `WorkingDirectories.InvalidError`, and the folder holds one session.
+
+`WorkspaceTrust.UntrustedError` now has a message of its own: the folder, written out, and how to trust it. Its
+`message` used to be empty. Every refused cell of the table below reads that message where the refusal reaches the model
+or a person, and `core/test/tool-subagent.test.ts` "a child core refused is answered with the untrusted folder, or else
+the call site's own message" pins it for the Agent and Workflow tools.
+
+`core/test/session-trust-matrix.test.ts` "sweep-m6-b-trust-2 the refusal of a folder whose trust ended, at every door
+and moment" runs each door at each moment: "before" (revoked before the call), "inside" (revoked while the call's own
+permission question is open: the Agent tool's question before it admits a child, or the question about a command
+template's shell span), "admitted" (revoked after the prompt's trust check, so the prompt is admitted) and "never
+revoked" (the control). Its doors and what each moment observes:
+
+- "Agent spawn". Before: the call ends as a tool error with the refusal, no child is made and no model is asked. Inside:
+  the same. Admitted: one child is made and holds its prompt in its inbox, the call's error carries the refusal, and no
+  model is asked. Never revoked: the child is made and asked once.
+- "Agent continue", which continues a child as another agent. Before: the call ends as a tool error with the refusal,
+  and the child keeps its agent and model, is admitted nothing and is asked nothing. Inside: the same. Admitted: the
+  child is switched to the other agent and holds the prompt in its inbox, the call's error carries the refusal, and no
+  model is asked. Never revoked: the child is switched and asked once.
+- "Workflow", the Workflow tool's agent. Before: the call ends as a tool error with the refusal, no child is made and no
+  model is asked. Inside: the same. Admitted: one child is made and holds its prompt in its inbox, the call's error
+  carries the refusal, and no model is asked. Never revoked: the child is made and asked once.
+- "Agent background". Before: the call ends as a tool error with the refusal, no child is made and no model is asked.
+  Inside: the same. Admitted: one child is made and holds its prompt in its inbox, the refusal reaches the parent as the
+  child's notice, and no model is asked. Never revoked: the child is made and asked once, and its notice reaches the
+  parent.
+- "command inner prompt", a command that switches the session's agent and model and prompts in the thread. Before:
+  `Session.command` fails with `WorkspaceTrust.UntrustedError` before the template is expanded, so no question about its
+  shell span is asked, and the session keeps its agent and model. Inside: it fails with `WorkspaceTrust.UntrustedError`
+  after that one question, and the session keeps its agent and model. Admitted: the command completes, the session is
+  switched, the prompt waits in its inbox and no model is asked. Never revoked: the session is switched and the prompt
+  is asked once.
+- "command subagent create", a command that starts a subagent. Before: `Session.command` fails with
+  `WorkspaceTrust.UntrustedError` before its shell span question, and no child is made. Inside: it fails with
+  `WorkspaceTrust.UntrustedError` after that one question, and no child is made. Admitted: the command completes and
+  makes one child, which holds its prompt in its inbox, and the refusal reaches the session as the child's notice, which
+  waits in the session's inbox; no model is asked. Never revoked: the child is made and asked once, and its inbox is
+  empty.
+
+A command and a continued child switch with their prompt through `Session.prompt`'s `switchTo` (`agent`, `model`), so a
+refused prompt switches nothing; `core/test/session-trust-matrix.test.ts` "sweep-m6-b-trust-2 a switch that moves with a
+prompt" pins that a switch is recorded only for what differs from the session.
+
+A revoke that lands after the Agent or Workflow tool has made or checked a child, and before the child's prompt, is
+refused by the prompt's own check. `core/test/tool-subagent.test.ts` "sweep-m6-b-trust-2 a revoke before a child's
+prompt" forces that moment through the call's progress report. In each revoked row the call ends as a tool error that
+says the folder is not trusted, a plugin's `tool` `execute.after` hook reads the refusal, and in each control the call
+completes:
+
+- "the Agent tool, a new child": one child is left, empty, with nothing in its inbox and no messages.
+- "the Agent tool, a continued child": the continued child is left with nothing in its inbox and no messages.
+- "the Workflow tool's agent": one child is left, empty, with nothing in its inbox and no messages.
+- "the Agent tool's create arm", revoked before the call: no child is made.
+- "the Agent tool's continue gate", revoked before the call: the continued child is left with nothing in its inbox and
+  no messages.
+
+`core/test/session-runner.test.ts` pins the same refusal through the real runner, with the parent's turn going on: "a
+subagent started after a revoke gets a typed tool error", "a workflow agent started after a revoke gets a typed tool
+error" and "a subagent continued after a revoke gets a typed tool error and keeps its agent". Work that already ran is
+still reported once the trust ends: in "a background command's notice is kept when the folder's trust ends" and "moving
+work to the background after a revoke records its notice and asks no model" the notice waits in the inbox and no model
+is asked.
+
+Each route of the table below checks the folder for its own Location before core is asked, so core's refusal reaches it
+only when the trust ends between the two. `server/test/trust-first.test.ts` "every session route answers the core gate's
+refusal as the folder's 403" holds core's trust read and, in "revoke while the gate's read is held", revokes the folder
+while the read is held; in "release before the revoke (control)" it releases the read first. With the read held across
+the revoke, every route below answers 403 `UntrustedFolderError` naming the folder, stores no session, admits nothing to
+the inbox and asks no model. In the control:
+
+- "create" answers 200 and stores one session.
+- "create a child" answers 200 and stores one session.
+- "import" answers 409 `ConflictError`, as the exported session is already stored.
+- "fork" answers 400 `InvalidRequestError`, as a fresh session has nothing to fork.
+- "prompt" answers 200, and the prompt waits in the inbox.
+- "command" answers 204.
+- "skill" answers 204.
+- "synthetic" answers 200, and the item waits in the inbox.
+- "shell" answers 204.
+- "compact" answers 200.
+- "generate" answers 200.
+- "recap" answers 200.
+- "assist label" answers 200.
+- "assist suggestion" answers 200.
+- "instructions" answers 200.
+- "context usage" answers 200.
+- "command's prompt", the prompt a command hands on in the thread, held after the command's own check, answers 204.
+- "command's subtask", the child a subtask command starts, held after the command's own check, answers 204.
+
+`server/test/trust-first.test.ts` "every session route that checks the folder or maps core's refusal is in one list"
+reads the session handlers and pins which routes those are. Each route of the table above checks the folder and maps
+core's refusal. "directories" (`session.directories.set`) and "title" (`session.update`, whose empty title asks a model
+for one) check the folder only at the route and map no refusal of core's, so the table does not cover them (FU-M6-023).
+"move" and "revert files" check nothing at the route and map core's refusal.
+
+The same test file's "a prompt is decided by the folder's trust when the gate reads it" holds the read of a prompt:
+revoked while held, the prompt answers 403 `UntrustedFolderError` and nothing waits in the inbox; released first, it
+answers 200 and the prompt waits. `server/test/trust-first-drain.test.ts` "work admitted before a revoke runs once the
+folder is trusted again, with the history it has when never revoked" pins that a prompt admitted before a revoke runs
+once the folder is trusted again, with the history it has in a folder never revoked.
+
+**Affects:** code that embeds Orbit through the SDK host's `sessions` or drives core `Session` itself in a folder that
+is not trusted, clients that create a session with an ID that may be taken, and clients that handle a command's failure.
+
+**What to do:** trust the folder first, with `orb trust`, `POST /api/location/trust` or `trust: { implicit: true }` on
+the host you embed, and handle `WorkspaceTrust.UntrustedError` where you call these operations, `command` included (over
+HTTP, `UntrustedFolderError`).
+
 ## Agent loop
 
 Changes to how a turn runs: what a response may call, and how its failures are told apart.

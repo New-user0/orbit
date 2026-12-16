@@ -96,18 +96,20 @@ const rows = [
 
 describe("a clone's permission_mode never sets the mode", () => {
   for (const row of rows) {
-    it.live(`${row.file} asking for ${row.mode}: the session starts in default`, () =>
+    // Core `Session` starts no session in a folder that is not trusted (sweep-m6-b-trust-2), and decides that before it
+    // reads the folder's config for a mode, so the clone's mode never applies: the create is refused for the clone's
+    // folder and nothing is stored.
+    it.live(`${row.file} asking for ${row.mode}: no session starts in the clone`, () =>
       Effect.gen(function* () {
         const marker = yield* clone(row.file, { permission_mode: row.mode })
         yield* Effect.gen(function* () {
           const sessions = yield* Session.Service
-          const instances = yield* Instance.Service
-          const created = yield* sessions.create({ location: marker.location })
-          // The folder really is untrusted, so the row does not pass for want of an attack.
-          const status = yield* instances.provide(created)(ProjectTrust.Service.use((trust) => trust.status()))
-          expect(status.trusted).toBe(false)
-          expect([created.permissionMode, created.allowBypass]).toEqual(["default", false])
-          expect((yield* sessions.get(created.id)).permissionMode).toBe("default")
+          const refused = yield* sessions.create({ location: marker.location }).pipe(Effect.flip)
+          expect(refused._tag).toBe("WorkspaceTrust.UntrustedError")
+          expect(refused._tag === "WorkspaceTrust.UntrustedError" ? refused.directory : undefined).toBe(
+            AbsolutePath.make(yield* Effect.promise(() => fs.realpath(marker.location.directory))),
+          )
+          expect((yield* sessions.list()).data).toEqual([])
         }).pipe(Effect.provide(server(marker.root, false)))
       }),
     )

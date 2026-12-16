@@ -16,8 +16,20 @@ import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import type { Tool } from "../../tool.js"
+import { WorkspaceTrust } from "../../workspace-trust.js"
 
 export const name = "Agent"
+
+/**
+ * The tool error for a child session that core refused to make, continue or prompt. Core refuses each of them once the
+ * folder's trust has ended, as a revoke mid-turn leaves it, and that error names the folder and how to trust it; any
+ * other refusal gets `fallback`, the call site's own message. The Agent and Workflow tools both answer this way.
+ */
+export const refused = (fallback: string) => (error: unknown) =>
+  new ToolFailure({
+    message: error instanceof WorkspaceTrust.UntrustedError ? error.message : fallback,
+    error,
+  })
 
 const backgroundResult = (sessionID: SessionSchema.ID) => ({
   sessionID,
@@ -251,6 +263,12 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
+              // A child's folder is trusted before anything is asked or reported for it, so a continuation after a revoke
+              // asks no question and reports no progress (trust-first, class 12). Its switch moves with its prompt below.
+              if (existing !== undefined)
+                yield* sessions
+                  .trusted(existing.id)
+                  .pipe(Effect.mapError(refused(`Subagent session not found: ${existing.id}`)))
               // A child still running, by its job or its execution, takes the prompt into the turn it is in, on its own
               // agent and model. Admission checks the agent the call names, so a call that names another agent is
               // refused before anything is checked, asked or queued: the prompt reaches only an agent admission checked.
@@ -276,24 +294,22 @@ export const Plugin = {
               // child would: it runs on the model the parent's turn is on now, so a fallback it was started on lasts
               // only for the turn that switched. A child that moves to such an agent keeps the model its previous agent
               // gave it. A running child keeps its model whatever the call names: the prompt only joins its turn.
-              if (existing !== undefined && !running) {
-                const switched = existing.agent !== agent.id
-                const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
-                const model =
-                  override ??
-                  (switched ? agent.model : undefined) ??
-                  (agent.model === undefined && given === undefined
-                    ? yield* spawn.inheritedBy(parent, existing, yield* inherited)
-                    : undefined)
-                yield* Effect.all([
-                  switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
-                  model === undefined ? Effect.void : sessions.switchModel({ sessionID: existing.id, model }),
-                ]).pipe(
-                  Effect.mapError(
-                    (error) => new ToolFailure({ message: `Failed to switch subagent session: ${existing.id}`, error }),
-                  ),
-                )
-              }
+              // The switch moves with the prompt below, under the prompt's own trust read, so the admission ask above
+              // (open for as long as a person takes) cannot leave a child switched to an agent its refused prompt never ran.
+              const switchTo =
+                existing === undefined || running
+                  ? undefined
+                  : yield* Effect.gen(function* () {
+                      const switched = existing.agent !== agent.id
+                      const given = switched ? (yield* agents.resolve(existing.agent))?.model : undefined
+                      const model =
+                        override ??
+                        (switched ? agent.model : undefined) ??
+                        (agent.model === undefined && given === undefined
+                          ? yield* spawn.inheritedBy(parent, existing, yield* inherited)
+                          : undefined)
+                      return { agent: agent.id, model }
+                    })
 
               const child =
                 existing ??
@@ -304,11 +320,7 @@ export const Plugin = {
                     agent: Agent.ID.make(input.agent),
                     model: override ?? agent.model ?? (yield* inherited),
                   })
-                  .pipe(
-                    Effect.mapError(
-                      (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
-                    ),
-                  ))
+                  .pipe(Effect.mapError(refused(`Parent session not found: ${context.sessionID}`))))
 
               // With background tasks off a background request runs in the foreground, and nothing moves it later.
               const tasks = Config.latest(yield* config.entries(), "background_tasks") !== false
@@ -323,12 +335,9 @@ export const Plugin = {
                   text: input.prompt,
                   metadata: { origin: "agent" },
                   ...(background && existing === undefined ? { resume: false } : {}),
+                  switchTo,
                 })
-                .pipe(
-                  Effect.mapError(
-                    (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
-                  ),
-                )
+                .pipe(Effect.mapError(refused(`Failed to prompt subagent: ${child.id}`)))
 
               const recovery = {
                 kind: "subagent" as const,
