@@ -1206,12 +1206,29 @@ configured mode applies (`packages/tui/test/context/permission-mode.test.tsx`, t
 is pending at home" and "home drops presses when permissions are …" rows, and "a press held for a read that ends
 without an answer creates the session in the configured mode").
 
+If you press Shift+Tab while that read is open and then send your first prompt, the UI creates the session once the
+read answers. Your presses count from the mode the launch requested, as if the read had answered first. If that read
+is the first to refuse a requested bypass, its notice appears once, at that moment. If you send the first prompt
+without pressing, or open an existing session, while the read is open, that create or open applies the launch
+request itself. The read's later answer then adds no notice of its own (`packages/tui/test/context/permission-mode.test.tsx`,
+the "a home read held across a create or an open decides from the launch the home opened with" rows).
+
 If policy forbids the mode you chose at home (403) or the mode is unavailable (400), the terminal UI shows the
 server’s reason once, with control characters written out. It creates the session in `default` and sends your prompt
 to it. If creation fails for another reason, the UI shows the failure and neither retries nor sends the prompt
-(`packages/tui/test/context/permission-mode.test.tsx`, "a refused create starts the session in default: 403",
-"a refused create starts the session in default: 400" and "a create that fails for another reason is not retried in
-default").
+(`packages/tui/test/context/permission-mode.test.tsx`, the "a refused create starts the session in default" and
+"a create that fails for another reason is not retried in default" rows).
+
+A newer server might send a refusal whose message is not text. The terminal UI then shows "The server refused this
+permission mode." for a mode you chose at home, a Shift+Tab selection in a session and a launch request applied when
+a session opens. Mini shows the same line for a Shift+Tab selection. A failed create whose message is not text names
+the error instead.
+A home notice whose bypass reason is not text gives no reason, and the ring still works
+(`packages/tui/test/context/permission-mode.test.tsx`, the rows of "a refused create starts the session in default",
+"two fast presses end two slots on, and a refusal is shown", "a managed refusal of the launch's bypass on open sends
+the next candidate", "a create that fails for another reason is not retried in default" and "a bypass launch refused
+without a readable reason names none at home"; `packages/tui/test/mini/runtime.test.ts`, the rows of "shows a refused
+selection as one status line").
 
 If the server runs as root outside a sandbox, interactive `orb` stops before the interface opens whenever a flag makes
 bypass available. This includes `--allow-dangerously-skip-permissions`, `--auto`, `--yolo`,
@@ -1222,12 +1239,12 @@ or with a request that leaves bypass off, such as `--permission-mode plan`
 outside a sandbox" and "orb … opens the interface as root with a permitted request" rows).
 
 If `orb` cannot read the effective settings to check bypass, it exits with status 1 before the interface opens.
-It prints the server’s message on one line with control characters written out. If an older server returns settings
-without permissions, `orb` leaves the decision to the interface. When managed policy blocks bypass, the terminal UI
-now shows the notice that `orb` used to print at launch (`packages/cli/test/permission-mode-in-process.test.ts`,
-"orb stops before opening the interface when the bypass check fails", "orb leaves the bypass decision to an older
-server without permission settings" and "orb hands the interface its request and leaves the managed bypass notice
-to it").
+It prints the server’s message on one line with control characters written out, or names the error when that
+message is not text. If an older server returns settings without permissions, `orb` leaves the decision to the
+interface. When managed policy blocks bypass, the terminal UI now shows the notice that `orb` used to print at launch
+(`packages/cli/test/permission-mode-in-process.test.ts`, the "orb stops before opening the interface when the bypass
+check fails" rows, "orb leaves the bypass decision to an older server without permission settings" and "orb hands the
+interface its request and leaves the managed bypass notice to it").
 
 Remove `session.permissions` from `cli.json`. Orbit ignores it and warns once at startup.
 `autoaccept` does not carry over to bypass. To set your global `permission_mode`, open `/config` and choose
