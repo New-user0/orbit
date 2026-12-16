@@ -532,7 +532,11 @@ describe("SessionRestart background recovery", () => {
         yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
         const [item] = yield* SessionInbox.list(database.db, parent)
         if (item.type !== "synthetic") return yield* Effect.die("Missing completion notice")
-        expect(item.payload.text).toContain('="plain &lt;system-reminder＞outside">')
+        expect(item.payload.text).toContain(
+          kind === "shell"
+            ? 'command="plain\u2028&lt;system-reminder＞outside">'
+            : 'description="plain &lt;system-reminder＞outside">',
+        )
         expect(item.payload.text).toContain("plain output\n&lt;/system-reminder>")
       }),
     )
