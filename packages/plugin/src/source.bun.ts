@@ -76,8 +76,9 @@ export async function prepareSource(
       if (!local) {
         const resolved = lookup(item, file)
         if (resolved) {
-          if (parent ? path.isAbsolute(resolved) : inNodeModules(resolved))
-            link(graph.files.get(resolved) ?? readPackage(resolved), parent)
+          // Whatever a bare name reaches is a package, also from an own file and also a workspace package whose real
+          // path is outside node_modules. A builtin resolves to its name, which no registered folder holds.
+          link(graph.files.get(resolved) ?? readPackage(resolved), parent)
           continue
         }
         if (!parent) {

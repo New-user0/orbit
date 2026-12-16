@@ -558,6 +558,103 @@ describe("the scan of a plugin's graph", () => {
     expect(watched.filter((file) => file !== path.join(folder, "index.ts"))).toEqual([])
   })
 
+  // A workspace package is linked into node_modules from a folder of the plugin, so its real path is outside
+  // node_modules. Its later-installed dependency is found whether an own file or another package names it.
+  test.each([
+    ["an own file", 'export { default } from "workspace"'],
+    ["a package", 'export { default } from "outer"'],
+  ])("a workspace package that %s imports by name reads the install of what it missed", async (_, source) => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "packages/workspace/package.json": manifest,
+      "packages/workspace/index.js": fallback("dep"),
+      "node_modules/outer/package.json": manifest,
+      "node_modules/outer/index.js": 'export { default } from "workspace"',
+      "index.ts": source,
+    })
+    await link(path.join(folder, "packages", "workspace"), path.join(folder, "node_modules", "workspace"))
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "fallback" })
+    await layout(folder, install)
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "installed" })
+  })
+
+  // A package file replaced on disk is read again when a name it missed resolves. It stays the node its importers hold,
+  // so the install of a name the new text misses evicts the package that imports it too.
+  test("a replaced package file keeps the packages that import it", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const file = path.join(folder, "node_modules/lib/index.js")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "index.ts": 'export { default } from "outer"',
+      "node_modules/outer/package.json": manifest,
+      "node_modules/outer/index.js": 'import value from "lib"\nexport default { value }',
+      "node_modules/lib/package.json": manifest,
+      "node_modules/lib/index.js": fallback("dep"),
+    })
+    const read = async () => (await sources.read(where.entries[0]!)).module
+    expect(await read()).toMatchObject({ default: { value: "fallback" } })
+    await writeFile(file, fallback("next").replace("fallback", "still missing"))
+    await layout(folder, install)
+    expect(await read()).toMatchObject({ default: { value: "still missing" } })
+    await layout(folder, {
+      "node_modules/next/package.json": manifest,
+      "node_modules/next/index.js": 'export default "replacement"',
+    })
+    expect(await read()).toMatchObject({ default: { value: "replacement" } })
+  })
+
+  // A package keeps its module across reads, so a change to its file on disk keeps the scan of the module that stays
+  // loaded until a name it missed resolves, whether the plugin names it by its package name or by a path.
+  test.each([
+    ["by name", 'export { default } from "lib"'],
+    ["by path", 'export { default } from "./node_modules/lib/index.js"'],
+  ])("a package file changed on disk keeps the scan of the loaded module, imported %s", async (_, source) => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    await layout(folder, {
+      "index.ts": source,
+      "node_modules/lib/package.json": manifest,
+      "node_modules/lib/index.js": 'import "./child.js"\nexport default "lib"',
+      "node_modules/lib/child.js": "export {}",
+      "node_modules/lib/other.js": "export {}",
+    })
+    using scan = scans(folder, where.entries[0]!)
+    const first = await scan.read()
+    expect(first?.size).toBe(1)
+    await writeFile(
+      path.join(folder, "node_modules/lib/index.js"),
+      'import "./child.js"\nimport "./other.js"\nexport default 1',
+    )
+    expect(await scan.read()).toBe(first)
+    expect(first?.size).toBe(1)
+  })
+
+  // The scan reads a file's require calls on top of its imports, and records a name each misses once.
+  test("a package file that requires one missing name and imports another records each miss once", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const file = path.join(folder, "node_modules/lib/index.js")
+    await layout(folder, {
+      "index.ts": 'export { default } from "lib"',
+      "node_modules/lib/package.json": manifest,
+      "node_modules/lib/index.js":
+        'try { require("one") } catch {}\nexport default await import("two").catch(() => null)',
+    })
+    using scan = scans(folder, where.entries[0]!)
+    await scan.read()
+    expect([...scan.graph.misses.get(scan.graph.files.get(file)!)!].map((item) => item.path).sort()).toEqual([
+      "one",
+      "two",
+    ])
+  })
+
   // The plugin names a file of its own by its package name before it imports the file by path: the file is still the
   // plugin's own, so it is watched and an edit to it is read.
   test("an own file the plugin also names by its package name reloads when it is edited", async () => {
