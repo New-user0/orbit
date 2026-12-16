@@ -12,7 +12,14 @@ import { Npm } from "@orbit/util/npm"
 import { plain } from "@orbit/flow/plain"
 import { Host } from "@orbit/plugin/host"
 import { fileURLToPath } from "node:url"
-import { discoverPluginTargets, localPluginDirectories, localSource } from "@orbit/tui/plugin/discovery"
+import {
+  discoverPluginTargets,
+  localPluginDirectories,
+  localSource,
+  pluginRoot,
+  trustedPluginDirectories,
+} from "@orbit/tui/plugin/discovery"
+import { call, unsupported } from "../../../util/trust"
 
 export default Runtime.handler(
   Commands.commands.plugin.commands.list,
@@ -23,14 +30,22 @@ export default Runtime.handler(
     const config = yield* Config.Service
     const global = yield* Global.Service
     const info = yield* config.get()
-    // A listing runs nothing, so the plugins a project keeps are listed whether or not its folder is trusted.
+    // Like the terminal UI, list project folders only after the server confirms trust. Older servers cannot confirm it.
+    const status = yield* call((signal) =>
+      client.location.trust.get({ location: { directory: process.cwd() } }, { signal }),
+    ).pipe(Effect.catchIf(unsupported, () => Effect.succeed({ trusted: false, directory: undefined })))
+    const local = yield* Effect.promise(() => localPluginDirectories(process.cwd(), global))
+    const listed = yield* Effect.promise(() => trustedPluginDirectories(local, status.trusted, status.directory))
+    // A project's plugin that leads out of its root is not loaded, so it is not listed either (class 4).
     const discovered = yield* Effect.promise(() =>
-      localPluginDirectories(process.cwd(), global).then((directories) =>
-        discoverPluginTargets([...directories.global, ...directories.project]),
-      ),
+      Promise.all([
+        discoverPluginTargets(listed.own),
+        discoverPluginTargets(listed.project, pluginRoot(local, status.directory)),
+      ]),
     )
     const npm = yield* Npm.Service
-    const configured = yield* Effect.forEach([...(info.plugins ?? []), ...discovered], (entry) =>
+    const targets = discovered.flatMap((result) => result.targets)
+    const configured = yield* Effect.forEach([...(info.plugins ?? []), ...targets], (entry) =>
       Effect.gen(function* () {
         const target = typeof entry === "string" ? entry : entry.package
         if (target.startsWith("-") || target === "*" || target.endsWith(".*") || target.startsWith("orbit."))
@@ -47,7 +62,10 @@ export default Runtime.handler(
         return [{ target, version: installed.version }]
       }),
     )
-    const output = format(response.data, configured.flat(), input.builtin)
+    const skipped = discovered.flatMap((result) =>
+      result.skipped.map((item) => ({ target: item.path, skipped: item.reason })),
+    )
+    const output = format(response.data, [...configured.flat(), ...skipped], input.builtin)
     if (!output) {
       process.stdout.write("No plugins found" + EOL)
       return
@@ -58,7 +76,7 @@ export default Runtime.handler(
 
 export function format(
   plugins: readonly PluginInfo[],
-  tui: ReadonlyArray<{ readonly target: string; readonly version?: string }>,
+  tui: ReadonlyArray<{ readonly target: string; readonly version?: string; readonly skipped?: string }>,
   builtin = false,
 ) {
   const server = plugins
@@ -79,6 +97,7 @@ export function format(
             : plugin.source.type,
     }))
   const targets = tui
+    .filter((item) => item.skipped === undefined)
     .filter(
       (item) =>
         !plugins.some((plugin) =>
@@ -91,7 +110,10 @@ export function format(
     )
     .filter((plugin, index, all) => all.findIndex((candidate) => candidate.target === plugin.target) === index)
     .map((plugin) => ({ id: "-", version: plugin.version ?? "-", target: plugin.target }))
-  const rows = [...server, ...targets]
+  const skipped = tui
+    .filter((item) => item.skipped !== undefined)
+    .map((item) => ({ id: "-", version: "-", target: `${item.target} (skipped: ${item.skipped})` }))
+  const rows = [...server, ...targets, ...skipped]
     .toSorted((a, b) => a.id.localeCompare(b.id) || a.target.localeCompare(b.target))
     // An ID, a version and a source are what a plugin's package or a project's plugin folder chose (class 9).
     .map((item) => [

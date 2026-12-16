@@ -1,6 +1,6 @@
 // m5-link-warning: a path in an approval holds nothing blank that could pad it out into a line of Orbit's own (class 9).
 import { expect, test } from "bun:test"
-import { plainPath } from "../src/plain.js"
+import { body, plainPath } from "../src/plain.js"
 
 const rows: Array<[string, string, string]> = [
   ["an ordinary path", "/work/My Files/ä/中/a.txt", "/work/My Files/ä/中/a.txt"],
@@ -37,4 +37,14 @@ test("plainPath writes out every space there is but one between two words", () =
     if (code === 0x20 || !/\s/.test(space)) continue
     expect([code, /\s/.test(plainPath(`a${space}b`))]).toEqual([code, false])
   }
+})
+
+// Every bidirectional control in a message body is written out, so text cannot reorder what a person reads (class 9).
+test.each(["\u061c", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069"])("body writes out %j", (control) => {
+  const code = control.codePointAt(0)!.toString(16)
+  expect(body(`a${control}b`)).toBe(`a\\u{${code}}b`)
+})
+
+test("body keeps line breaks and tabs and writes out other controls", () => {
+  expect(body("a\r\nb\tc\u0007")).toBe("a\nb\tc\\x07")
 })

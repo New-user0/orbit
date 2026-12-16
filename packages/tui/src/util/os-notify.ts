@@ -58,15 +58,15 @@ export function systemCommand(input: {
   platform: NodeJS.Platform
   title: string
   message: string
+  dry?: boolean
   find: (name: string) => string | null
   home: string
 }): SystemCommand | undefined {
   if (input.platform === "linux") {
     const file = input.find("notify-send")
     if (!file) return
-    // Daemons read a small markup language in the body; the summary is plain text.
-    const body = input.message.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    return { file, args: ["--app-name=Orbit", "--", input.title, body], cwd: input.home }
+    const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    return { file, args: ["--app-name=Orbit", "--", escape(input.title), escape(input.message)], cwd: input.home }
   }
   if (input.platform === "darwin") {
     const file = input.find("osascript")
@@ -90,7 +90,11 @@ export function systemCommand(input: {
         "-EncodedCommand",
         Buffer.from(WINDOWS_SCRIPT, "utf16le").toString("base64"),
       ],
-      env: { ORBIT_NOTIFY_TITLE: input.title, ORBIT_NOTIFY_MESSAGE: input.message },
+      env: {
+        ORBIT_NOTIFY_TITLE: input.title,
+        ORBIT_NOTIFY_MESSAGE: input.message,
+        ORBIT_NOTIFY_DRY: input.dry ? "1" : "",
+      },
       cwd: input.home,
     }
   }

@@ -237,6 +237,7 @@ describe("MCP OAuth", () => {
 
   test("shares concurrent refreshes for the same token", async () => {
     let requests = 0
+    const arrived = Promise.withResolvers<void>()
     const pending = Promise.withResolvers<void>()
     const server = Bun.serve({
       port: 0,
@@ -244,11 +245,18 @@ describe("MCP OAuth", () => {
         const body = new URLSearchParams(await request.text())
         if (body.get("grant_type") !== "refresh_token") return new Response(null, { status: 404 })
         requests++
+        arrived.resolve()
         await pending.promise
         return Response.json({ access_token: "access", token_type: "Bearer", refresh_token: "next" })
       },
     })
-    const fetchFn = await Effect.runPromise(McpOAuth.loggedFetch({ server: "test" }))
+    const logged = await Effect.runPromise(McpOAuth.loggedFetch({ server: "test" }))
+    const called = Promise.withResolvers<void>()
+    let calls = 0
+    const fetchFn: typeof logged = (url, init) => {
+      if (++calls === 2) called.resolve()
+      return logged(url, init)
+    }
     const options = {
       metadata: {
         issuer: server.url.origin,
@@ -263,12 +271,13 @@ describe("MCP OAuth", () => {
 
     const first = refreshAuthorization(new URL(server.url.origin), options)
     const second = refreshAuthorization(new URL(server.url.origin), options)
-    // Both refreshes must reach the token endpoint before the shared response is released.
-    await new Promise((resolve) => setTimeout(resolve, 50))
-
-    expect(requests).toBe(1)
+    // Both refreshes must reach the token endpoint before the shared response is released, so the response waits until
+    // both have called it and a request has arrived, however long a loaded machine takes, not for a fixed time.
+    await Promise.all([called.promise, arrived.promise])
     pending.resolve()
     const results = await Promise.all([first, second]).finally(() => server.stop(true))
+    // A second request would have been counted before its response could come back.
+    expect(requests).toBe(1)
     expect(results).toEqual([
       { access_token: "access", token_type: "Bearer", refresh_token: "next" },
       { access_token: "access", token_type: "Bearer", refresh_token: "next" },

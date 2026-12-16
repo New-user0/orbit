@@ -3221,6 +3221,43 @@ history as before.
 
 **What to do:** Nothing. Restart older terminal UIs to have every one of them take the lock.
 
+### Pasted file URLs that name a share stay text on every platform
+
+Orbit leaves a pasted file URL in the prompt without checking the share, whether the host appears in the URL's
+authority (`file://host/share/x.png`) or in its path (`file:////host/share/x.png` or `file://localhost//host/share/x.png`).
+Local file URLs, including those with `localhost` and a local path, still work.
+
+**Affects:** Anyone who pastes image paths into the terminal UI or Mini.
+
+**What to do:** To attach an image from a share you trust, paste its UNC path directly.
+
+### Edit keybindings shows which file opened
+
+The terminal UI used to open the editor without a message. It now shows the path and says whether it created the
+file from the template or opened an existing file.
+
+**Affects:** Anyone who runs Edit keybindings.
+
+**What to do:** Nothing.
+
+### One bad value in `cli.json` drops only that setting
+
+An invalid value used to disable every setting in the file. Orbit now skips only the affected top-level setting and
+logs its name. For example, an out-of-range `attention.volume` skips `attention` and keeps your theme. You can still
+change other settings without overwriting the invalid value.
+
+Orbit also checks each top-level setting separately during migration. An invalid `attention.volume` no longer blocks
+the migration of `terminal.copy_on_select` or legacy keybindings. If a setting being migrated is invalid, Orbit
+leaves the file unchanged.
+
+When you edit a setting that Orbit skipped, it merges your change with the values on disk. If `attention.volume`
+is still out of range, changing `attention.sound` fails and leaves the file untouched. Correcting the volume keeps
+your notification and sound pack settings.
+
+**Affects:** Terminal UI and Mini users who configure `cli.json` or `ORBIT_CLI_CONFIG_CONTENT`.
+
+**What to do:** Correct the setting named in the warning to use it again.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -5268,6 +5305,11 @@ dependency. See the optional import and require cases and "an install in a new n
 fallback cached through a chain of present packages" in `core/test/plugin-fresh-resolve.test.ts` and
 `tui/test/plugin-source.test.ts`.
 
+A workspace package that a link in `node_modules` leads to from a folder of the plugin counts as a package too, so a
+dependency it misses is found once installed, whether a file of the plugin or another package imports it
+(`plugin/test/source.test.ts` "a workspace package that an own file imports by name reads the install of what it
+missed").
+
 It covers only the local plugins that Orbit loads, after the trust and restriction checks, and only files whose real
 path is inside the plugin's folder: a package added above that folder, or imported from a file that a link inside the
 plugin leads out to, still needs a restart. The server stops looking in the folder of a plugin the config no longer
@@ -5280,6 +5322,28 @@ plugin (`plugin/test/source.test.ts`).
 **Affects:** people who develop a local plugin and add packages or `require`d helpers to it while Orbit runs.
 
 **What to do:** Nothing.
+
+### A project's terminal UI plugins and themes load from the folder the server trusts
+
+The terminal UI and Mini read a project's `.orbit/plugins` and `.orbit/themes` from the folder the server decided trust
+for, down to the folder they started in, whenever that folder holds the start folder. Before, they used the narrower of
+that folder and their own walk, which stops at the nearest `.git` or `.hg`: a `.git` folder that holds no repository,
+below the real one, hid the outer `.orbit`, although the server trusts the outer folder and git passes over the empty
+one. The project's plugin folders are also worked out only once the folder is trusted, at the first reload after a
+grant, so before it the terminal UI does not look at them at all. Where that walk passes the home directory, for
+example when the home directory is the repository the server names, the plugins in its `.orbit` load once trusted as
+the user's own, as they do where no empty `.git` is in the way. A server that names no folder, or one that does not
+hold the start folder, still gets the terminal UI's own walk.
+
+`orb plugin list` lists project plugins only once the server confirms trust, and leaves out plugins that lead outside
+the project. An older server without a trust route lists no project plugins. A plugin folder link that loops, dangles,
+cannot be read or leads to a share is marked skipped with its reason. The rest still load and appear in the listing.
+Previously, one looping link could stop all terminal UI plugins from loading and make `orb plugin list` fail.
+
+**Affects:** projects that keep an empty `.git` folder below their repository, terminal UI plugins or themes in the
+`.orbit` above it, and what `orb plugin list` names there.
+
+**What to do:** Nothing. Plugins and themes in the outer `.orbit` now load once the folder is trusted.
 
 ### Core session operations refuse a folder that is not trusted themselves
 

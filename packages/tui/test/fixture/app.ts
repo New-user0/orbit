@@ -14,6 +14,8 @@ export async function createAppFixture(
     state?: string
     /** The global config directory, whose `plugins` folder holds the user's own plugins; the default is the test home's. */
     global?: string
+    /** The home directory, whose `.orbit` holds the user's own plugins and themes; the default is the test home. */
+    home?: string
     config?: Config.Info
     /** What `config.update` does; the default changes nothing. A test passes its own to see the draft it is given. */
     update?: (update: (draft: any) => void) => Promise<Config.Info>
@@ -67,6 +69,7 @@ export async function createAppFixture(
         Global.layerWith({
           state: input.state ?? state?.path,
           ...(input.global === undefined ? {} : { config: input.global }),
+          ...(input.home === undefined ? {} : { home: input.home }),
         }),
       ),
       Effect.provide(FileSystem.layerNoop({})),
