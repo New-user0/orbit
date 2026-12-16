@@ -141,7 +141,7 @@ function PromptFooterStatus(props: PromptFooterProps & { warning?: { text: strin
               </Show>
             </box>
           </Match>
-          <Match when={props.showDetails && layout().shortcuts}>
+          <Match when={props.showDetails && layout().shortcuts && shortcut("agent.cycle")}>
             <text fg={props.context.theme.text.base} flexShrink={0}>
               {shortcut("agent.cycle")} <span style={{ fg: props.context.theme.text.muted }}>agents</span>
             </text>

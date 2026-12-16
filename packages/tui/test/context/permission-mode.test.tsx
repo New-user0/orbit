@@ -286,7 +286,7 @@ test("an older server turns the ring off and answers nothing", async () => {
     permissions: () => pending,
     bypassOpen: true,
     config: { session: { permissions: "autoaccept" } },
-    args: { sessionID: "ses_root", auto: true },
+    args: { sessionID: "ses_root", auto: true } as TuiInput["args"],
   })
   await app.until((frame) => /cannot change permission modes/i.test(frame), "the toast for an older server")
   const before = server.requests.length
@@ -361,3 +361,39 @@ test("a start-mode notice is shown once", async () => {
   await Bun.sleep(500)
   expect(await app.until(() => true, "a frame")).not.toContain("marker-notice")
 }, TUI_STALL_LIMIT)
+
+test("a press before the first mode read waits for the answer", async () => {
+  const server = modeServer()
+  const held = server.holdNextGet()
+  await using app = await open({ server })
+  await reach(held.reached, "started the first read")
+  await app.press()
+  expect(server.sets()).toEqual([])
+  held.release()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits after the read")
+  expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+})
+
+test("Shift+Tab belongs to a pending permission question until it is answered", async () => {
+  const server = modeServer()
+  const question = { id: "per_wait", sessionID: "ses_root", action: "Bash", resources: ["echo hi"], save: ["echo *"] }
+  const pending: object[] = []
+  await using app = await open({ server, permissions: () => pending })
+  pending.push(question)
+  app.setup.events.emit({ id: "evt_question", created: 3, type: "permission.asked", data: question })
+  await app.until((frame) => frame.includes("Allow once"), "the permission question")
+  await app.press()
+  await app.setup.flush()
+  expect(server.sets()).toEqual([])
+  pending.pop()
+  app.setup.events.emit({
+    id: "evt_reply",
+    created: 4,
+    type: "permission.replied",
+    data: { sessionID: question.sessionID, requestID: question.id, reply: "once" },
+  })
+  await app.until((frame) => !frame.includes("Allow once") && frame.includes("›"), "the prompt to return")
+  await app.press()
+  await app.until((frame) => frame.includes(full("accept-edits")), "the next ring slot")
+  expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+})

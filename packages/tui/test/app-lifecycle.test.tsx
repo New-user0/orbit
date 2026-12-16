@@ -1716,8 +1716,8 @@ test.skipIf(process.platform === "win32").each(["manual", "select"] as const)(
       )
 
       await ready.promise
-      // The banner names the commands key before the prompt is ready; its footer appears with the prompt.
-      await setup.waitForFrame((frame) => frame.includes("agents  ctrl+p commands"))
+      // The banner names the commands key before the prompt footer appears.
+      await setup.waitForFrame(promptReady)
       await setup.mockInput.typeText("selection audit draft")
       setup.mockInput.pressKey("a", { ctrl: true, shift: true })
       expect(setup.renderer.getSelection()?.getSelectedText()).toBe("selection audit draft")
@@ -2109,3 +2109,132 @@ for (const first of ["created", "opened"] as const)
     // Nothing was selected for the later session.
     expect(server.sets()).toHaveLength(first === "opened" ? 1 : 0)
   })
+
+for (const outcome of ["held", "refused", "create refused"]) {
+  test(`the startup prompt waits for the launch mode: ${outcome}`, async () => {
+    await using state = await tmpdir()
+    const server = modeServer()
+    const prompts: string[] = []
+    const routes = sessionRoutes({ server, prompts })
+    const held = outcome === "held" ? server.holdNextSet() : undefined
+    const refusal = {
+      status: 403 as const,
+      tag: "PermissionModeForbiddenError",
+      reason: "not_allowed",
+      message: "marker-refused",
+    }
+    if (outcome === "refused") server.refuseNextSet(refusal)
+    const creating = outcome === "create refused"
+    const creates: unknown[] = []
+    await using setup = await createAppFixture({
+      state: state.path,
+      width: 120,
+      height: 30,
+      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+      args: {
+        sessionID: creating ? undefined : "ses_root",
+        prompt: "hi",
+        mode: { candidates: ["plan"], allowBypass: false, auto: false },
+      },
+      fetch: async (url, request) => {
+        if (creating && url.pathname === "/api/session" && request.method === "POST") {
+          creates.push(await request.json())
+          return json(
+            { _tag: refusal.tag, reason: refusal.reason, message: refusal.message, mode: "plan" },
+            { status: refusal.status },
+          )
+        }
+        return routes(url, request)
+      },
+    })
+    server.attach((event) => setup.events.emit(event))
+    await setup.ready
+    if (held) {
+      await setup.waitForFrame((frame) => server.sets().length === 1 && frame.includes("Model") && frame.includes("›"), { timeout: 15_000 })
+      await setup.flush()
+      expect(prompts).toEqual([])
+      held.release()
+      await setup.waitForFrame((frame) => prompts.length > 0 && frame.includes("plan mode on"), { timeout: 15_000 })
+      expect(prompts).toEqual(["ses_root"])
+      return
+    }
+    await setup.waitForFrame((frame) => frame.includes("marker-refused") && frame.includes("Model"), { timeout: 15_000 })
+    await setup.flush()
+    expect(prompts).toEqual([])
+    expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hi")
+    if (creating) expect(creates).toEqual([expect.objectContaining({ permission_mode: "plan" })])
+    if (!creating) expect(server.sets()).toEqual([{ mode: "plan" }])
+  })
+}
+
+for (const first of ["created", "opened"]) {
+  for (const reason of ["managed", "not_allowed"]) {
+    test(`a bypass-only launch handles a ${reason} refusal when the first session is ${first}`, async () => {
+      const creating = first === "created"
+      const server = modeServer({ mode: "accept-edits" })
+      const creates: Array<Record<string, unknown>> = []
+      const prompts: string[] = []
+      const routes = sessionRoutes({ server, creates, prompts })
+      const refusal = {
+        status: 403 as const,
+        tag: "PermissionModeForbiddenError",
+        reason,
+        message: "marker-bypass\n\x1b]0;x\x07",
+      }
+      if (!creating) server.refuseNextSet(refusal)
+      await using setup = await createAppFixture({
+        width: 120,
+        height: 30,
+        config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+        args: {
+          sessionID: creating ? undefined : "ses_root",
+          prompt: "hi",
+          mode: { candidates: ["bypass"], allowBypass: true, auto: false },
+        },
+        fetch: async (url, request) => {
+          if (creating && url.pathname === "/api/session" && request.method === "POST" && !creates.length) {
+            creates.push(await request.json())
+            return json(
+              { _tag: refusal.tag, mode: "bypass", reason, message: refusal.message },
+              { status: refusal.status },
+            )
+          }
+          return routes(url, request)
+        },
+      })
+      server.attach((event) => setup.events.emit(event))
+      await setup.ready
+      const managed = reason === "managed"
+      const frame = await setup.waitForFrame(
+        (frame) =>
+          frame.includes("marker-bypass") &&
+          (prompts.length > 0 || (!managed && setup.renderer.currentFocusedEditor?.plainText === "hi")),
+        { timeout: 15_000 },
+      )
+      expect(frame).toContain("marker-bypass\\n\\x1b]0;x\\x07")
+      expect(frame.split("marker-bypass")).toHaveLength(2)
+      expect(frame).not.toContain("bypass permissions on")
+      await setup.flush()
+      if (!managed) expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hi")
+      if (creating) {
+        expect(prompts).toHaveLength(managed ? 1 : 0)
+        expect(creates).toHaveLength(managed ? 2 : 1)
+        expect(creates[0]).toMatchObject({ permission_mode: "bypass", allow_bypass: true })
+        if (managed) {
+          expect(creates[0].id).toBe(prompts[0])
+          expect(creates[1]).toMatchObject({ id: prompts[0], allow_bypass: true })
+          expect(creates[1]).not.toHaveProperty("permission_mode")
+          expect(server.mode(prompts[0])).toBe("default")
+        }
+        expect(server.sets()).toEqual([])
+        return
+      }
+      expect(prompts).toEqual(managed ? ["ses_root"] : [])
+      expect(server.sets()).toEqual([
+        { mode: "bypass", allow_bypass: true },
+        ...(managed ? [{ mode: "accept-edits", allow_bypass: true }] : []),
+      ])
+      expect(server.mode()).toBe("accept-edits")
+    })
+  }
+}

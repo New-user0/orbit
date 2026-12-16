@@ -14,6 +14,8 @@ import { CommandMap, Definitions } from "../src/config/v1/keybind"
 import { EditorContextProvider, useEditorContext } from "../src/context/editor"
 import { Keymap } from "../src/context/keymap"
 import { ThemeProvider } from "../src/context/theme"
+import { ClientProvider } from "../src/context/client"
+import { createApi, createFetch } from "./fixture/tui-client"
 import { DialogProvider, useDialog } from "../src/ui/dialog"
 import { ToastProvider } from "../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "./fixture/fixture"
@@ -70,11 +72,13 @@ test("the /config dialog lists Diff tool only while linked to an editor", async 
             <Keymap.Provider>
               <ThemeProvider mode="dark" source={emptyThemeSource}>
                 <ToastProvider>
-                  <DialogProvider>
-                    <EditorContextProvider compat={() => false}>
-                      <Settings />
-                    </EditorContextProvider>
-                  </DialogProvider>
+                  <ClientProvider api={createApi(createFetch().fetch)}>
+                    <DialogProvider>
+                      <EditorContextProvider compat={() => false}>
+                        <Settings />
+                      </EditorContextProvider>
+                    </DialogProvider>
+                  </ClientProvider>
                 </ToastProvider>
               </ThemeProvider>
             </Keymap.Provider>
@@ -119,9 +123,11 @@ test("the /config dialog opened without a link state does not list Diff tool", a
           <Keymap.Provider>
             <ThemeProvider mode="dark" source={emptyThemeSource}>
               <ToastProvider>
-                <DialogProvider>
-                  <Fixture />
-                </DialogProvider>
+                <ClientProvider api={createApi(createFetch().fetch)}>
+                  <DialogProvider>
+                    <Fixture />
+                  </DialogProvider>
+                </ClientProvider>
               </ToastProvider>
             </ThemeProvider>
           </Keymap.Provider>
@@ -715,9 +721,11 @@ test("prompt.suggestions is a boolean, off by default, with an Input row in sett
           <Keymap.Provider>
             <ThemeProvider mode="dark" source={emptyThemeSource}>
               <ToastProvider>
-                <DialogProvider>
-                  <Fixture />
-                </DialogProvider>
+                <ClientProvider api={createApi(createFetch().fetch)}>
+                  <DialogProvider>
+                    <Fixture />
+                  </DialogProvider>
+                </ClientProvider>
               </ToastProvider>
             </ThemeProvider>
           </Keymap.Provider>

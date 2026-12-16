@@ -1163,6 +1163,29 @@ next request uses it (`packages/server/test/git-trust-change.test.ts`, `packages
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
 
+### Shift+Tab cycles the session’s permission mode
+
+In the terminal UI and Mini, Shift+Tab steps from `default` to `accept-edits`, then `plan`, then `bypass` and
+`auto` when the server lists them as available, and back to `default`. From `dont-ask` it returns to `default`.
+Cycling never enables bypass. While a permission question is open, Shift+Tab leaves the mode alone.
+
+The terminal UI shows the confirmed mode beside the prompt unless it is `default` or unknown. On a narrow screen
+the shortcut hint disappears first, then the label shortens. Mini keeps the full label in its status line. When
+a request names a non-default mode, the approval shows which mode it was asked in.
+
+With interactive `orb`, `--permission-mode` and `--allow-dangerously-skip-permissions` apply to the first session
+you open or create. The allow flag alone keeps an existing session’s mode. `--auto`, `--yolo` and
+`--dangerously-skip-permissions` now ask the server to put that first session in bypass. The terminal UI no longer
+approves requests automatically. If policy blocks bypass, Orbit shows a notice and tries the next requested mode.
+With no other mode requested, a new session uses the server’s default and an open session keeps its current mode.
+Other refusals leave your startup prompt in the input and show the reason.
+
+Remove `session.permissions` from `cli.json`. Orbit ignores it and warns once at startup.
+`autoaccept` does not carry over to bypass. To set your global `permission_mode`, open `/config` and choose
+**Default permission mode**. The choices are `default`, `plan`, `accept-edits` and `dont-ask`.
+To keep a shortcut for changing agents, bind `agent.cycle`, which now has no default key. The mode shortcut is
+`permission.mode.cycle`.
+
 ### `orb doctor` prints a `sandbox` line, and the TUI says a stalled command waits for input
 
 `orb doctor` now has a `sandbox` line. It asks the same code the shell runner uses, so it names the program a sandboxed
@@ -4573,9 +4596,6 @@ the session's events.
 ACP sessions have a `permission_mode` option, "Permissions", beside the agent, model and effort options. It lists the
 mode in force and the modes the server would take now, and follows the server's changes. ACP never makes bypass
 available, so choosing bypass on a session that was not given it is answered with the server's refusal.
-
-The terminal UI (`orb` without `-p`) does not apply `--permission-mode` and `--allow-dangerously-skip-permissions` yet:
-it stops with a line that says so. Its `--auto`, `--yolo` and `--dangerously-skip-permissions` work as before.
 
 **Affects:** scripts and CI jobs that run `orb -p`, `orb run` or `orb loop` with `--auto`, `--yolo` or
 `--dangerously-skip-permissions`, programs that read the `stream-json` lines, and ACP editors.

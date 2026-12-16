@@ -6,6 +6,8 @@
 // dialog, the real client and a server that answers the route and reports what it wrote; what is asserted is the drawn
 // frame and the requests. Mutation: offer bypass; write the cli.json key instead; keep the old row.
 import { expect, test } from "bun:test"
+import { CliRenderEvents, InputRenderable } from "@opentui/core"
+import { once } from "node:events"
 import { DialogConfig } from "../../src/component/dialog-config"
 import { renderLocal } from "../fixture/local"
 import { json } from "../fixture/tui-client"
@@ -49,8 +51,12 @@ test("the default mode row writes `permission_mode` globally", async () => {
   // The retired cli.json row is not listed.
   expect(listed).not.toMatch(/\bPermissions\b/)
 
+  if (!(setup.renderer.currentFocusedRenderable instanceof InputRenderable))
+    await once(setup.renderer, CliRenderEvents.FOCUSED_RENDERABLE)
+  expect(setup.renderer.currentFocusedRenderable).toBeInstanceOf(InputRenderable)
   await setup.mockInput.typeText("Default permission mode")
-  const row = (frame: string) => frame.split("\n").find((line) => line.includes("Default permission mode")) ?? ""
+  // The typed search text occupies its own line above the matching setting.
+  const row = (frame: string) => frame.split("\n").findLast((line) => line.includes("Default permission mode")) ?? ""
   let line = row(await until((frame) => row(frame) !== "", "the default mode row"))
   for (let press = 1; press <= 4; press++) {
     setup.mockInput.pressEnter()

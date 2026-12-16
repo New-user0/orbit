@@ -79,7 +79,7 @@ test("prompt footer can hide details", async () => {
     keymap: {
       shortcuts: (id: string) => {
         if (id === "command.palette.show") return ["ctrl+p"]
-        if (id === "agent.cycle") return ["shift+tab"]
+        if (id === "agent.cycle") return ["f6"]
         return []
       },
     },
@@ -135,13 +135,13 @@ test("prompt footer can hide details", async () => {
 
     setSessionID(undefined)
     await app.renderOnce()
-    expect(app.captureCharFrame()).not.toContain("shift+tab agents")
+    expect(app.captureCharFrame()).not.toContain("f6 agents")
   } finally {
     app.renderer.destroy()
   }
 })
 
-test("prompt footer offers the agent and command shortcuts when nothing is running", async () => {
+test("prompt footer offers the configured agent and command shortcuts when nothing is running", async () => {
   const color = RGBA.fromInts(200, 200, 200)
   const context = {
     location: { directory: "/workspace" },
@@ -149,7 +149,7 @@ test("prompt footer offers the agent and command shortcuts when nothing is runni
     keymap: {
       shortcuts: (id: string) => {
         if (id === "command.palette.show") return ["ctrl+p"]
-        if (id === "agent.cycle") return ["shift+tab"]
+        if (id === "agent.cycle") return ["f6"]
         return []
       },
     },
@@ -177,7 +177,7 @@ test("prompt footer offers the agent and command shortcuts when nothing is runni
 
   try {
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("shift+tab agents")
+    expect(app.captureCharFrame()).toContain("f6 agents")
     expect(app.captureCharFrame()).toContain("ctrl+p commands")
   } finally {
     app.renderer.destroy()

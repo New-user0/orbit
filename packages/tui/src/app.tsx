@@ -168,6 +168,7 @@ const appBindingCommands = [
   "mcp.list",
   "flow.runs",
   "agent.map",
+  "permission.mode.cycle",
   "agent.cycle",
   "agent.cycle.reverse",
   "variant.cycle",
@@ -1028,6 +1029,17 @@ function App() {
         run: () => {
           const sessionID = route.data.type === "session" ? route.data.sessionID : undefined
           dialog.replace(() => <DialogTodos sessionID={sessionID} />)
+        },
+      },
+      {
+        name: "permission.mode.cycle",
+        title: "Cycle the permission mode",
+        category: "Session",
+        run: () => {
+          if (route.data.type !== "session") return
+          const id = route.data.sessionID
+          if ([id, ...data.session.family(id)].some((session) => data.session.permission.list(session)?.length)) return
+          local.permission.cycle()
         },
       },
       {

@@ -1,4 +1,6 @@
 import { createMemo, createSignal } from "solid-js"
+import type { PermissionMode } from "@orbit/client/promise"
+import { useClient } from "../context/client"
 import { useConfig } from "../config"
 import { useThemes } from "../context/theme"
 import { DialogSelect } from "../ui/dialog-select"
@@ -8,6 +10,7 @@ type Setting = {
   title: string
   category: string
   path: string[]
+  server?: "permission_mode"
   default: unknown
   values?: readonly unknown[]
   labels?: readonly string[]
@@ -19,6 +22,8 @@ type Setting = {
   /** Listed only while the terminal UI is linked to an editor. */
   linked?: true
 }
+
+const modes: PermissionMode[] = ["default", "plan", "accept-edits", "dont-ask"]
 
 export const settings: Setting[] = [
   {
@@ -122,12 +127,12 @@ export const settings: Setting[] = [
     keywords: ["directory", "cwd", "inherit"],
   },
   {
-    title: "Permissions",
+    title: "Default permission mode",
     category: "Session",
-    path: ["session", "permissions"],
-    default: "prompt",
-    values: ["prompt", "autoaccept"],
-    labels: ["prompt", "auto accept"],
+    path: ["permission_mode"],
+    server: "permission_mode",
+    default: "default",
+    values: modes,
     keywords: ["approve", "accept", "permission requests"],
   },
   {
@@ -354,6 +359,9 @@ export function DialogConfig(props: { current?: string; linked?: () => boolean }
   const config = useConfig()
   const toast = useToast()
   const themes = useThemes()
+  const client = useClient()
+  const [mode, setMode] = createSignal<PermissionMode>()
+  void client.api.config.effective({}).then((config) => setMode(config.permissions?.mode ?? "default"), toast.error)
   const current = Math.max(
     0,
     settings.findIndex((setting) => settingID(setting) === props.current),
@@ -362,6 +370,7 @@ export function DialogConfig(props: { current?: string; linked?: () => boolean }
   const [saving, setSaving] = createSignal(false)
 
   const value = (setting: Setting) => {
+    if (setting.server === "permission_mode") return mode() ?? "…"
     const current = setting.path.reduce<unknown>((result, key) => {
       if (!result || typeof result !== "object") return undefined
       return (result as Record<string, unknown>)[key]
@@ -398,6 +407,16 @@ export function DialogConfig(props: { current?: string; linked?: () => boolean }
   async function change(direction: number, index = selected()) {
     if (saving()) return
     const setting = settings[index]
+    if (setting.server === "permission_mode") {
+      const current = mode()
+      if (!current) return
+      const next = modes[(modes.indexOf(current) + direction + modes.length) % modes.length]
+      setSaving(true)
+      await client.api.config.update({ permission_mode: next })
+        .then(() => setMode(next), toast.error)
+        .finally(() => setSaving(false))
+      return
+    }
     const current = value(setting)
     const choices = values(setting)
     const next = choices

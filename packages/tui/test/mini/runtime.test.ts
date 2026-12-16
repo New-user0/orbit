@@ -1,3 +1,4 @@
+import { createFetch } from "../fixture/tui-client"
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { Orbit } from "@orbit/client/promise"
 import { runInteractiveDeferredMode } from "../../src/mini/runtime"
@@ -52,7 +53,7 @@ afterEach(() => {
 
 describe("run interactive runtime", () => {
   test("resolves the default model reactively without blocking catalog startup", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const events: FooterEvent[] = []
     const ui = createFooterApiFixture({ events })
     const api = ui.api
@@ -168,7 +169,7 @@ describe("run interactive runtime", () => {
   })
 
   test("hands the transport's events to the lifecycle's attention observer", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const api = footer()
     const observed: string[] = []
     stubCatalogLists(sdk)
@@ -228,7 +229,7 @@ describe("run interactive runtime", () => {
   })
 
   test("routes form responses to their owners with global location and local settlement", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const api = footer()
     const streamStarted = defer<void>()
     let lifecycle!: LifecycleInput
@@ -321,7 +322,7 @@ describe("run interactive runtime", () => {
   // clients-ux-27: the lifecycle's away-summary request reaches the recap route for Mini's session, with its signal, and
   // the session's running state read by the transport reaches the lifecycle.
   test("asks the recap route for its own session and hands the lifecycle its running state", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const api = footer()
     const streamStarted = defer<void>()
     let lifecycle!: LifecycleInput
@@ -396,7 +397,7 @@ describe("run interactive runtime", () => {
   // clients-ux-37: the lifecycle's next-prompt request reaches the suggestion route for the session it names, with its
   // signal, and hands back the route's answer.
   test("asks the suggestion route for the session the lifecycle names", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const api = footer()
     const lifecycleStarted = defer<void>()
     let lifecycle!: LifecycleInput
@@ -460,7 +461,7 @@ describe("run interactive runtime", () => {
   })
 
   test("sends the text after /compact to the compact route as its instructions", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const ui = createFooterApiFixture()
     stubCatalogLists(sdk)
     const compacted = defer<void>()
@@ -525,7 +526,7 @@ describe("run interactive runtime", () => {
   })
 
   test("resolves the deferred session only after first paint", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const lifecycleStarted = defer<void>()
     const painted = defer<void>()
     const api = footer()
@@ -580,7 +581,7 @@ describe("run interactive runtime", () => {
   })
 
   test("restores deferred session history and model after first paint", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const lifecycleStarted = defer<void>()
     const painted = defer<void>()
     const events: FooterEvent[] = []
@@ -678,7 +679,7 @@ describe("run interactive runtime", () => {
   })
 
   test("aborts deferred resume history on close and uses the cached exit title", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const painted = defer<void>()
     const readsStarted = defer<void>()
     const api = footer()
@@ -757,7 +758,7 @@ describe("run interactive runtime", () => {
   })
 
   test("adopts deferred target placement and supplied TUI config", async () => {
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch().fetch })
     const lifecycleStarted = defer<void>()
     const painted = defer<void>()
     const api = footer()
