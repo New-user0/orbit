@@ -86,17 +86,35 @@ describe("the plugin sources register the folders they read", () => {
   })
 
   // The folder can be gone by the time the plugin is read (the plugin was removed after its gates passed): nothing is
-  // registered, and the read goes on to Bun's own answer.
-  test("but not a folder that is not there", async () => {
+  // registered, and the read goes on to Bun's own answer. The read that missed it keeps nothing, so a read once the
+  // folder is there again registers it.
+  test("but not a folder that is not there, until a read finds it there", async () => {
     await using where = await plugins("a")
     const sources = createPluginSources(async () => {})
     using _sources = { [Symbol.dispose]: sources.dispose }
+    const gone = path.join(where.root, "gone")
     const before = folders()
-    expect((await sources.read(where.entries[0]!, path.join(where.root, "gone"))).module).toMatchObject({ default: "a" })
+    expect((await sources.read(where.entries[0]!, gone)).module).toMatchObject({ default: "a" })
     expect(folders()).toEqual(before)
-    expect(register(path.join(where.root, "gone"))).toBeUndefined()
+    expect(register(gone)).toBeUndefined()
     expect(folders()).toEqual(before)
+    await mkdir(gone)
+    await sources.read(where.entries[0]!, gone)
+    expect(where.registered()).toEqual(["gone"])
   })
+})
+
+// The scan cannot read a script with a syntax error, so it leaves the file to the loader, which reports the error; the
+// file is still watched, and the read once it is fixed loads it.
+test("a script with a syntax error fails with the loader's error, and loads once it is fixed", async () => {
+  await using where = await plugins("a")
+  const sources = createPluginSources(async () => {})
+  using _sources = { [Symbol.dispose]: sources.dispose }
+  const entry = path.join(where.root, "a", "index.ts")
+  await writeFile(entry, "export default {")
+  await expect(sources.read(where.entries[0]!)).rejects.toThrow("Expected identifier but found end of file")
+  await writeFile(entry, 'export default "fixed"')
+  expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "fixed" })
 })
 
 // The scan follows a require call as it follows an import, so a helper the plugin requires is watched and read again.
@@ -166,6 +184,16 @@ describe("the fresh resolver", () => {
     const real = register(folder)!
     using _registered = { [Symbol.dispose]: () => unregister(real) }
     expect(resolve("dep", path.join(folder, "index.ts"))).toBe(path.join(where.root, "node_modules", "dep", "main.js"))
+  })
+
+  // An importer can be gone by the time it is asked about (deleted after the scan read it): it has no real path to
+  // place inside the folder, so Bun's own answer stands.
+  test("leaves an importer that is not there to Bun", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const real = register(folder)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    expect(resolve("dep", path.join(folder, "gone.ts"))).toBeUndefined()
   })
 
   // The importer is a file of the plugin's folder that is a link to a file outside it: its real path decides (class 4).

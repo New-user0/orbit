@@ -396,6 +396,9 @@ test("a project's plugin finds a package added to its node_modules, and its fold
   const real = realpathSync.native(plugin)
   const registered = () => folders().filter((folder) => folder === real || folder.startsWith(real + path.sep))
   const failed: string[] = []
+  // The folders registered as each reconciliation ends, which is after its reads and its prune and before a later one
+  // can prune a folder this one read: only the plugin's folder is registered, never the folder of its entry.
+  const ended: string[][] = []
   let trusted = true
   await inside(fixture.path, async () => {
     await using setup = await createAppFixture({
@@ -406,6 +409,7 @@ test("a project's plugin finds a package added to its node_modules, and its fold
       },
       log: (_level, message, tags) => {
         if (message === "plugin operation failed" && tags.stage === "read") failed.push(String(tags.error))
+        if (message === "plugin reconciliation completed") ended.push(registered())
       },
     })
     await setup.ready
@@ -437,6 +441,8 @@ test("a project's plugin finds a package added to its node_modules, and its fold
     expect(await fixture.marks()).toEqual(["installed", "unloaded"])
     expect(registered()).toEqual([])
   })
+  expect(ended.flat().filter((folder) => folder !== real)).toEqual([])
+  expect(ended.some((items) => items.length > 0)).toBe(true)
 }, TUI_STALL_LIMIT)
 
 // Classes 3, 4, 7 and 12: Bun's resolver passes over a link that loops as if the entry were not there, so the terminal

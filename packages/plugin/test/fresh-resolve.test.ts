@@ -218,6 +218,16 @@ describe("the fresh resolver of a local plugin", () => {
         resolved: (where) => path.join(where.plugin, "node_modules", "dep", "main.js"),
         imported: "installed",
       },
+      {
+        // The walk up from the importer ends at the root of the file system, the last folder it looks in, and a name in
+        // none of them keeps the native error.
+        name: "a folder registered at the root of the file system ends the walk at the root",
+        folder: (where) => path.parse(where.root).root,
+        importer: (where) => path.join(where.plugin, "index.ts"),
+        specifier: "orbit-fresh-resolve-absent",
+        install: () => ({}),
+        resolved: () => null,
+      },
     ]),
   )("rescues only importers inside a registered folder: $name", run)
 

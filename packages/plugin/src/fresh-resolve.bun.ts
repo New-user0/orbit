@@ -60,11 +60,12 @@ function inside(file: string) {
 }
 
 // A folder and those above it, for as long as each is inside a registered folder by its real path. Bun keeps a listing
-// by the folder as it spells it, so the folders keep the importer's spelling.
+// by the folder as it spells it, so the folders keep the importer's spelling. A registered folder can be the root of
+// the file system, where the walk ends at the root.
 function walk(directory: string): string[] {
   if (!inside(directory)) return []
   const parent = path.dirname(directory)
-  return parent === directory ? [directory] : [directory, ...walk(parent)]
+  return [directory, ...(parent === directory ? [] : walk(parent))]
 }
 
 // Bun's resolver, through the lookup the build holds for the plugins Orbit loads on purpose. A builtin module, which no
