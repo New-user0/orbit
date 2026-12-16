@@ -13,7 +13,7 @@ export function asksTrust(status: TrustStatus | undefined) {
 /**
  * What the plugin and theme loaders need from one read of the startup folder's status. A read that did not come back
  * (unset) is an untrusted folder, so nothing of the project loads on an answer that was not there. `root` is the folder
- * the server decided trust for, which bounds the terminal UI's own walk where it is the narrower one (class 3).
+ * the server decided trust for, which the project's walks start from whenever it holds the start folder (class 3).
  */
 export function pluginTrust(status: TrustStatus | undefined) {
   return { trusted: status?.trusted === true, root: status?.directory }

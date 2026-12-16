@@ -9,6 +9,7 @@ import { runProgram } from "../../core/test/fixture/run-program"
 import { isolatedEnv } from "./fixture/environment"
 import { startSlot, takeStartSlot } from "./fixture/start-gate"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Orbit must only talk to the model provider it is configured with. Every proxy variable points at a trap that
 // records each connection attempt; only loopback (the configured mock model and the local server) is exempt.
@@ -66,7 +67,7 @@ test("a headless run reaches only the configured model", async () => {
   expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({ code: 0, stderr: "" })
   expect(requests.length).toBeGreaterThan(0)
   expect(attempts).toEqual([])
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // Web search sends the query to a third-party provider, so only a person can agree to it. Headless runs cancel the
 // consent form, whatever the permission flag says, and an untrusted folder cannot select a provider for itself.
@@ -84,7 +85,7 @@ searchFlags.forEach((flags) => {
     expect(requests.some((request) => JSON.stringify(request).includes("Web search is not enabled"))).toBe(true)
     expect(attempts).toEqual([])
     expect(consent({ databaseExists: true })).toBeUndefined()
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 })
 
 // Stream input hands asks to a program, but the search consent is not one it may answer: the form is cancelled and
@@ -108,13 +109,13 @@ test("a stream-json input run cannot search the web without consent, and does no
         "stream-json",
         "Search the web",
       ],
-      { PWD: workspace, ORBIT_TRUST_PROJECT: "1" },
+      { ORBIT_DEV_DIRECTORY: workspace, ORBIT_TRUST_PROJECT: "1" },
       "pipe",
     )
     // The controller stays connected until the run has its result, so an ask that was offered to it would wait for it.
     const stdoutText = new Response(child.stdout).text()
     const seen = (async () => {
-      const deadline = Date.now() + 60_000
+      const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
       while (Date.now() < deadline) {
         const text = await Promise.race([stdoutText, Bun.sleep(200).then(() => undefined)])
         if (text !== undefined) return
@@ -140,7 +141,7 @@ test("a stream-json input run cannot search the web without consent, and does no
     release()
     script.search = false
   }
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 const controls = [
   ["firecrawl", "mcp.firecrawl.dev:443"],
@@ -151,7 +152,7 @@ controls.forEach(([provider, host]) => {
     const workspace = await fresh(`control-${provider}`, { websearch: { provider } })
     await run(workspace, [], { ORBIT_TRUST_PROJECT: "1" })
     expect(attempts.some((attempt) => attempt.includes(host))).toBe(true)
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 })
 
 test("an untrusted repository that selects a search provider is refused before any work", async () => {
@@ -166,7 +167,7 @@ test("an untrusted repository that selects a search provider is refused before a
   expect(attempts).toEqual([])
   // The run stops at requireTrust, so the file may not exist yet, or may hold an earlier row's data.
   expect(consent({ databaseExists: false })).toBeUndefined()
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("control C1: a provider selected in the user's own config reaches the search service", async () => {
   const file = path.join(root, "config", "orbit.json")
@@ -181,14 +182,14 @@ test("control C1: a provider selected in the user's own config reaches the searc
   // of their hosts counts as reaching the search service.
   const hosts = ["mcp.exa.ai", "mcp.firecrawl.dev", "search.parallel.ai", "api.tavily.com", "agent.tinyfish.ai"]
   expect(attempts.some((attempt) => hosts.some((host) => attempt.includes(`${host}:443`)))).toBe(true)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("control C2: --trust on a repository that selects firecrawl is the user's grant, so the selection applies", async () => {
   const workspace = await fresh("control-trust", { websearch: { provider: "firecrawl" } })
   const result = await run(workspace, ["--trust"], {})
   expect(result.code).toBe(0)
   expect(attempts.some((attempt) => attempt.includes("mcp.firecrawl.dev:443"))).toBe(true)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test(
   "an idle server makes no outbound connections",
@@ -199,10 +200,10 @@ test(
     await child.exited
     expect(attempts).toEqual([])
   },
-  idle + 60_000,
+  idle + CLI_STALL_LIMIT,
 )
 
-// A git repository of its own, with the given project config; the run's folder comes from PWD.
+// A git repository of its own, with the given project config, which the source run works in (ORBIT_DEV_DIRECTORY).
 async function fresh(name: string, project?: object) {
   const directory = path.join(root, "work", name)
   await fs.mkdir(directory, { recursive: true })
@@ -218,7 +219,7 @@ async function run(directory: string, flags: string[], env: Record<string, strin
   try {
     return await startSlot(async () => {
       const child = spawn(["run", "--standalone", "--model", "test/test-model", ...flags, "Search the web"], {
-        PWD: directory,
+        ORBIT_DEV_DIRECTORY: directory,
         ORBIT_TRUST_PROJECT: undefined,
         ...env,
       })

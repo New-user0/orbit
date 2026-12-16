@@ -30,6 +30,29 @@ export function truncateMiddle(text: string, maxLength = 20) {
   return text.slice(0, start) + "…" + text.slice(-end)
 }
 
+/**
+ * Whether a path names the same place whichever process reads it. On Linux and macOS that is a path that starts with
+ * `/`. On Windows it is a drive letter with a separator (`C:\x`, `C:/x`) or a share (`\\server\share`). Windows also
+ * calls a path that starts at the root of the reader's drive (`\x`) or at the reader's folder on a drive (`C:x`)
+ * absolute, and those are not. Neither are the `\\?\` and `\\.\` device forms, nor the Git Bash form `/c/x`, which
+ * the reader cannot tell from a path of another system. It is here, with no imports, so that the global folders and
+ * the editor bridge can use it without loading `FSUtil`.
+ */
+export function fullyAbsolutePath(input: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "win32") return input.startsWith("/")
+  return /^[a-zA-Z]:[\\/]/.test(input) || /^[\\/]{2}(?![?.][\\/])[^\\/]+[\\/][^\\/]/.test(input)
+}
+
+/**
+ * The folder an XDG base variable (`XDG_DATA_HOME`, `XDG_RUNTIME_DIR` and the rest) names, or undefined when it is
+ * unset, empty or not fully absolute. The XDG Base Directory spec calls a relative value invalid and says to ignore it,
+ * and Orbit's processes start in different folders (the service in the home folder, `orb` where the person started it,
+ * a terminal UI in the project), so one read as typed would be a different folder in each (class 3).
+ */
+export function xdgBase(value: string | undefined, platform: NodeJS.Platform = process.platform) {
+  return value && fullyAbsolutePath(value, platform) ? value : undefined
+}
+
 const isDrive = (value: string) => {
   if (value.length !== 2) return false
   const code = value.charCodeAt(0)

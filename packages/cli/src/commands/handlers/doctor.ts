@@ -1,8 +1,11 @@
 import { Orbit } from "@orbit/client"
 import { Service } from "@orbit/client/effect/service"
+import { Global } from "@orbit/util/global"
 import { ManagedPath } from "@orbit/util/managed-path"
 import { Network } from "@orbit/util/network"
 import { plain } from "@orbit/util/plain"
+import { findRipgrep } from "@orbit/util/ripgrep-path"
+import { which } from "@orbit/util/which"
 import { Effect, Option } from "effect"
 import { EOL } from "node:os"
 import path from "node:path"
@@ -45,7 +48,7 @@ export default Runtime.handler(
         label: "proxy",
         detail: names(proxyVariables) || "none (direct connections)",
       },
-      ripgrep(),
+      ripgrep(Global.Path.bin),
       git(),
       sandboxCheck(probed, sandboxState(managed.info.sandbox)),
       tachyon(),
@@ -128,16 +131,18 @@ function managedChecks(managed: {
   ]
 }
 
-function ripgrep(): Check {
-  const found = Bun.which("rg")
+// The ripgrep and git lines are found with the runner's own lookups, so they name the program Orbit starts and never one
+// that only a relative or working-folder PATH entry offers (class 3, class 10).
+export function ripgrep(bin: string): Check {
+  const found = findRipgrep(bin)
   return found
     ? { ok: true, label: "ripgrep", detail: found }
-    : { ok: false, label: "ripgrep", detail: "rg is not on PATH; search tools need it" }
+    : { ok: false, label: "ripgrep", detail: `rg is not on PATH or in ${bin}; search tools need it` }
 }
 
 // orb flow needs git for its worktrees and merges; everything else works without it.
 function git(): Check {
-  const found = Bun.which("git")
+  const found = which("git")
   return found
     ? { ok: true, label: "git", detail: found }
     : { ok: undefined, label: "git", detail: "git is not on PATH; orb flow runs without worktrees or merges" }

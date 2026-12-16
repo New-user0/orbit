@@ -3,7 +3,7 @@ export * as Session from "./session.js"
 import { DateTime, Effect, Fiber, Scope } from "effect"
 import type { Agent } from "@orbit/schema/agent"
 import type { Model } from "@orbit/schema/model"
-import type { Permission } from "@orbit/schema/permission"
+import { Permission } from "@orbit/schema/permission"
 import { Event } from "@orbit/schema/event"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Bus } from "../bus.js"
@@ -24,12 +24,14 @@ import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
 import { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 import { SessionPrompt } from "./prompt.js"
 import { SessionRevert } from "./revert.js"
 import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { StoredTitle } from "./stored-title.js"
 
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
@@ -71,7 +73,7 @@ export const make = Effect.fn("Session.make")(function* () {
   })
   const rename = Effect.fn("Session.rename")(function* (sessionID: SessionSchema.ID, input: { title: string }) {
     yield* get(sessionID)
-    yield* bus.publish(SessionEvent.Renamed, { sessionID, title: input.title })
+    yield* bus.publish(SessionEvent.Renamed, { sessionID, title: StoredTitle.of(input.title) })
   })
   const setMetadata = Effect.fn("Session.setMetadata")(function* (
     sessionID: SessionSchema.ID,
@@ -85,7 +87,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { permissions: Permission.Ruleset },
   ) {
     yield* get(sessionID)
-    yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: input.permissions })
+    yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: Permission.written(input.permissions) })
   })
   const switchAgent = Effect.fn("Session.switchAgent")(function* (
     sessionID: SessionSchema.ID,
@@ -185,16 +187,17 @@ export const make = Effect.fn("Session.make")(function* () {
     // A person's command is new work, so it settles a staged revert as a prompt does;
     // otherwise its message and output land after the boundary and the next prompt drops them.
     if (session.revert) yield* SessionRevert.commit(bus, session)
+    const notice = (message: { text: ModelText.Text; description?: string; metadata: Record<string, unknown> }) =>
+      synthetic(sessionID, { ...message, resume: false })
     // The server owns completion recording even if the submitting client disconnects.
     const running = yield* Effect.gen(function* () {
       const started = yield* SessionShell.start({ session, command: input.command }).pipe(
         Effect.provideService(Instance.Service, instances),
         Effect.tapError((error) =>
-          synthetic(sessionID, {
-            text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
+          notice({
+            text: ModelText.orbit`User shell command failed to start:\n${ModelText.block("command", input.command)}\n\n${ModelText.block("tool_result", error.message)}`,
             description: input.command,
             metadata: { source: "shell", state: "error" },
-            resume: false,
           }),
         ),
         Effect.orDie,
@@ -214,10 +217,7 @@ export const make = Effect.fn("Session.make")(function* () {
         shell: terminal.info,
         output: preview,
       })
-      yield* synthetic(sessionID, {
-        ...ShellResult.userNotification(terminal),
-        resume: false,
-      }).pipe(
+      yield* notice(ShellResult.userNotification(terminal)).pipe(
         Effect.catchTag("Session.NotFoundError", () => Effect.void),
         Effect.orDie,
       )

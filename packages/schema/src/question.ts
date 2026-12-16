@@ -10,7 +10,7 @@ const Option = Schema.Struct({
   preview: optional(
     Schema.String.annotate({
       description:
-        "Optional markdown that a client may show while this option is focused. Single-select questions only; ignored when multiple is true.",
+        "Optional markdown that a client may show while this option is focused. Single-select questions only; ignored when multiSelect is true.",
     }),
   ),
 })
@@ -36,7 +36,7 @@ const base = {
         },
       ),
     ),
-  multiple: optional(Schema.Boolean.annotate({ description: "Allow selecting multiple choices" })),
+  multiSelect: optional(Schema.Boolean.annotate({ description: "Allow selecting multiple choices" })),
 }
 
 export const Prompt = Schema.Struct(base).annotate({ identifier: "Question.Prompt" })

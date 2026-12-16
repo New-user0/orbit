@@ -6,6 +6,7 @@ import { InstructionEntry } from "@orbit/schema/instruction-entry"
 import { Database } from "../database/database.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Instructions } from "../instructions/index.js"
+import { ModelText } from "./model-text.js"
 import { SessionSchema } from "./schema.js"
 import { InstructionEntryTable } from "./sql.js"
 
@@ -83,7 +84,7 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/Instr
 const renderValue = (value: Schema.Json) => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
 
 const renderBlock = (key: Key, value: Schema.Json) =>
-  [`<context key="${key}">`, renderValue(value), "</context>"].join("\n")
+  ModelText.orbit`<context key="${ModelText.block("entry", key, "line")}">\n${ModelText.block("entry", renderValue(value))}\n</context>`
 
 // Rendering stays mechanism-neutral: the model sees session context, not how
 // it was attached. Only chronological updates and removals carry narration.
@@ -95,11 +96,9 @@ const source = (entry: Info & { readonly removed: boolean }) =>
     render: {
       initial: (value) => renderBlock(entry.key, value),
       changed: (_previous, value) =>
-        [
-          `The context under "${entry.key}" changed and supersedes the previous value:`,
-          renderBlock(entry.key, value),
-        ].join("\n"),
-      removed: () => `The context under "${entry.key}" no longer applies. Disregard it.`,
+        ModelText.orbit`The context under "${ModelText.block("entry", entry.key, "line")}" changed and supersedes the previous value:\n${renderBlock(entry.key, value)}`,
+      removed: () =>
+        ModelText.orbit`The context under "${ModelText.block("entry", entry.key, "line")}" no longer applies. Disregard it.`,
     },
   })
 

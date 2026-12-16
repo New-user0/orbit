@@ -18,6 +18,7 @@ import { Workspace } from "@orbit/schema/workspace"
 import { InstructionState } from "./instruction-state.js"
 import {
   SessionAdmissionTable,
+  SessionCallTable,
   SessionInboxTable,
   SessionMessageTable,
   SessionRemovedTable,
@@ -363,12 +364,15 @@ function copiedData(row: typeof SessionMessageTable.$inferSelect, copiedIDs: Rea
   return first === undefined ? undefined : { ...row.data, tools: [first, ...rest] as const }
 }
 
-/** An output-escalation notice keeps naming the parent's attempt unless it is remapped to that attempt's copy. */
+/**
+ * The runner's output-escalation notice keeps naming the parent's attempt unless it is remapped to that attempt's copy.
+ * A client's synthetic message (one with a delivery) is copied as it was written: its metadata replaces nothing.
+ */
 function replacedToCopy(
   row: typeof SessionMessageTable.$inferSelect,
   copiedIDs: ReadonlyMap<string, SessionMessage.ID>,
 ) {
-  if (row.type !== "synthetic") return row.data
+  if (row.type !== "synthetic" || ("delivery" in row.data && row.data.delivery !== undefined)) return row.data
   const metadata = row.data.metadata
   if (metadata?.notice !== "output-escalation" || typeof metadata.replaces !== "string") return row.data
   const copy = copiedIDs.get(metadata.replaces)
@@ -637,6 +641,24 @@ const layer = Layer.effectDiscard(
     // are untouched: the session did not move, its directory got identified.
     yield* bus.project(Worktree.Event.Resolved, (event) =>
       Effect.gen(function* () {
+        const move = (sessionID: SessionSchema.ID, relative: string) =>
+          db
+            .update(SessionTable)
+            .set({
+              project_id: event.data.projectID,
+              path: RelativePath.make(relative.replaceAll("\\", "/")),
+              // Self-assignment suppresses the column's $onUpdate: adoption is not activity.
+              time_updated: sql`${SessionTable.time_updated}`,
+            })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+        // The resolve names the sessions it moved, by the repository of each session's real folder, which the projection
+        // cannot read. An event written before it did names them by its earlier projects and its folder, as below.
+        if (event.data.sessions) {
+          yield* Effect.forEach(event.data.sessions, (session) => move(session.id, session.path), { discard: true })
+          return
+        }
         const candidates = [
           ...new Set(
             [event.data.previous, Project.ID.global, ...(event.data.adopted ?? [])].filter(
@@ -676,17 +698,7 @@ const layer = Layer.effectDiscard(
               ? row.canonical
               : AbsolutePath.make(path.resolve(row.directory))
             if (!FSUtil.contains(event.data.directory, directory)) return Effect.void
-            return db
-              .update(SessionTable)
-              .set({
-                project_id: event.data.projectID,
-                path: RelativePath.make(path.relative(event.data.directory, directory).replaceAll("\\", "/")),
-                // Self-assignment suppresses the column's $onUpdate: adoption is not activity.
-                time_updated: sql`${SessionTable.time_updated}`,
-              })
-              .where(eq(SessionTable.id, row.id))
-              .run()
-              .pipe(Effect.orDie)
+            return move(row.id, path.relative(event.data.directory, directory))
           },
           { discard: true },
         )
@@ -708,7 +720,18 @@ const layer = Layer.effectDiscard(
         yield* run(db, event)
         yield* db
           .update(SessionTable)
-          .set({ agent: event.data.agent, time_updated: event.created })
+          .set({
+            agent: event.data.agent,
+            // While a run's selection is armed, a switch marks that the agent changed after the run's latest selection,
+            // and the first switch after an arming that named no agent names the one the session ran as until then: no
+            // switch came in between, and a selection's own switch names it even when the session has none of its own.
+            // A run's own switch is followed in its batch by the run's selection, which clears the mark.
+            permission_run: sql`CASE WHEN ${SessionTable.permission_run} IS NULL THEN NULL
+              WHEN json_type(${SessionTable.permission_run}, '$.back') IS NULL
+                THEN json_set(${SessionTable.permission_run}, '$.back', ${event.data.previous ?? null}, '$.moved', json('true'))
+              ELSE json_set(${SessionTable.permission_run}, '$.moved', json('true')) END`,
+            time_updated: event.created,
+          })
           .where(eq(SessionTable.id, event.data.sessionID))
           .run()
           .pipe(Effect.orDie)
@@ -749,6 +772,40 @@ const layer = Layer.effectDiscard(
         .run()
         .pipe(Effect.orDie),
     )
+    yield* bus.project(SessionEvent.DirectoriesUpdated, (event) =>
+      db
+        .update(SessionTable)
+        .set({
+          directories: event.data.directories.length === 0 ? null : [...event.data.directories],
+          time_updated: event.created,
+        })
+        .where(eq(SessionTable.id, event.data.sessionID))
+        .run()
+        .pipe(Effect.orDie),
+    )
+    yield* bus.project(SessionEvent.PermissionModeSelected, (event) =>
+      db
+        .update(SessionTable)
+        .set({
+          // Kept as written: a mode this build does not know costs only itself when it is read.
+          permission_mode: event.data.mode,
+          ...(event.data.allow_bypass === undefined ? {} : { allow_bypass: event.data.allow_bypass }),
+          // A run's selection arms its undo once, and a re-send keeps the first target; any other selection, the undo
+          // itself included, disarms it. Every selection of the run clears `moved`, which a later agent switch sets. The
+          // arming names the agent to go back to, `back`, when it entered or left plan; otherwise the first agent switch
+          // after it does.
+          permission_run:
+            event.data.scope !== "run" || event.data.source === "revert"
+              ? null
+              : event.data.restore === undefined
+                ? sql`json_set(${SessionTable.permission_run}, '$.moved', json('false'))`
+                : { ...event.data.restore, back: event.data.restore.agent, moved: false },
+          time_updated: event.created,
+        })
+        .where(eq(SessionTable.id, event.data.sessionID))
+        .run()
+        .pipe(Effect.orDie),
+    )
     yield* bus.project(SessionEvent.Viewed, (event) => {
       const idle = event.data.idle
       return db
@@ -775,6 +832,41 @@ const layer = Layer.effectDiscard(
         yield* applyUsage(db, event.data.sessionID, event.data)
         yield* recordUsage(db, event, "side_query", { ...event.data, source: event.data.purpose })
       }),
+    )
+    // A call's mark is kept only while its Session is there (the delete cascades), and its end removes it.
+    yield* bus.project(SessionEvent.CallSent, (event) =>
+      Effect.gen(function* () {
+        const session = yield* db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        if (!session) return
+        yield* db
+          .insert(SessionCallTable)
+          .values({
+            id: event.data.callID,
+            session_id: event.data.sessionID,
+            seq: event.durable.seq,
+            kind: event.data.kind,
+            purpose: event.data.purpose,
+            provider_id: event.data.model.providerID,
+            model_id: event.data.model.id,
+            cost: event.data.cost,
+            tokens_input: event.data.tokens.input,
+            tokens_output: event.data.tokens.output,
+            tokens_reasoning: event.data.tokens.reasoning,
+            tokens_cache_read: event.data.tokens.cache.read,
+            tokens_cache_write: event.data.tokens.cache.write,
+          })
+          .onConflictDoNothing()
+          .run()
+          .pipe(Effect.orDie)
+      }),
+    )
+    yield* bus.project(SessionEvent.CallEnded, (event) =>
+      db.delete(SessionCallTable).where(eq(SessionCallTable.id, event.data.callID)).run().pipe(Effect.orDie),
     )
     yield* bus.project(SessionEvent.Forked, (event) => projectFork(db, event))
     yield* bus.project(SessionEvent.InboxDelivered, (event) =>

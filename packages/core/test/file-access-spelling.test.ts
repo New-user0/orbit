@@ -15,12 +15,14 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { location } from "./fixture/location"
+import { shortPath } from "./fixture/short-name"
 import { untrustedProjectNodes } from "./fixture/project-trust"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { junctionSpellings, junctionTemporary } from "./fixture/legacy-junction"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const provideProject = (directory: string, trusted: boolean, recorded?: ReturnType<typeof recordedFileSystem>) =>
   Effect.provide(
@@ -50,7 +52,7 @@ const layout = (spelled = false) => Effect.gen(function* () {
     await fs.symlink(project, path.join(tmp, "alias"), "junction")
   })
   // The 8.3 short names of the project's folder, and of it and the folders above it. Only where the volume makes them.
-  const shortened = process.platform === "win32" ? yield* Effect.promise(() => shortPath(project)) : project
+  const shortened = shortPath(project) ?? project
   const short =
     shortened === project
       ? []
@@ -76,18 +78,11 @@ const layout = (spelled = false) => Effect.gen(function* () {
   return { project, outside, spellings: existing.flat() }
 })
 
-async function shortPath(file: string) {
-  const result = await runProgram(["cmd", "/d", "/c", `for %I in ("${file}") do @echo %~sI`], {
-    windowsVerbatimArguments: true,
-  })
-  return result.stdout.toString().trim() || file
-}
-
 // The rows that build their project with `layout(true)` keep it where the legacy junctions lead, which on Windows CI is
-// the runner's C: disk (fixture/legacy-junction.ts). That disk stops answering for up to 7 s at a time (check.yml), so
-// each such row has a measured limit: the slowest, 'decides every spelling ...', took at most 2.70 s in 51 loaded runs
-// (4 CPUs, 2 workers, coverage on), and twice the sum of that and a 7 s stall, rounded up to 5 s, is 20 s.
-const JUNCTION_ROW_LIMIT = 20_000
+// the runner's C: disk (fixture/legacy-junction.ts). That disk stops answering for up to 23 s at a time, so each such row
+// takes the stall limit of fixture/runner-stall.ts; the slowest, 'decides every spelling ...', took at most 2.70 s in 51
+// loaded runs (4 CPUs, 2 workers, coverage on).
+const JUNCTION_ROW_LIMIT = CORE_STALL_LIMIT
 
 describe("FileAccess for another spelling of the project's folder", () => {
   it.live("decides every spelling as the project's own name, and follows a repository link below it", () =>

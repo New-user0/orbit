@@ -48,6 +48,8 @@ export const register = Effect.fn("BrowserTools.register")(function* (
             namespace: separator < 0 ? "browser" : `browser.${operation.name.slice(0, separator)}`,
             permission: "browser",
             codemode: true,
+            // Offered only to a session with a desktop browser attached, from the step after it attaches until it ends.
+            available: connection.attached,
           },
           // The selected schema owns this correlation; the heterogeneous registry erases it.
           execute: (input, tool) => execute(operation, { ...input, type: operation.name } as Browser.Action, tool),

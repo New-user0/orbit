@@ -117,6 +117,17 @@ describe("ToolResultValue", () => {
   })
 })
 
+describe("ProviderShared.toolFileMedia", () => {
+  // The scheme of a URL is case-insensitive, so a tool file whose uri spells it in capitals is still fetched by the
+  // provider, not sent as base64 bytes.
+  test("takes an http(s) uri in any letter case as a URL", () => {
+    for (const uri of ["https://example.test/a.png", "HTTPS://example.test/a.png", "Http://example.test/a.png"])
+      expect(ProviderShared.toolFileMedia({ type: "file", uri, mime: "image/png" }).media.source).toMatchObject({
+        type: "url",
+      })
+  })
+})
+
 describe("AI.Usage", () => {
   test("subtractTokens clamps non-sensical breakdowns to zero", () => {
     // Defense against a provider reporting cached_tokens > prompt_tokens or

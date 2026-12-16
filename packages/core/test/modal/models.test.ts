@@ -91,6 +91,8 @@ test("maps live Modal models onto catalog templates", async () => {
     expect(fresh?.capabilities).toMatchObject({ tools: true, input: ["text"], output: ["text"] })
     expect(fresh?.variants).toEqual([])
     expect(fresh?.limit).toMatchObject({ context: 64000, output: 0 })
+    // No price from the proxy and no template: no entry, so it is not mistaken for a free model.
+    expect(fresh?.cost).toEqual([])
   } finally {
     await server.stop(true)
   }
@@ -121,6 +123,31 @@ test("keeps template cost and limits when the proxy omits them", async () => {
     expect(model?.name).toBe("hf-base catalog")
     expect(model?.cost[0]).toMatchObject({ input: 5, output: 10, cache: { read: 1, write: 2 } })
     expect(model?.limit).toMatchObject({ context: 1000, input: 500, output: 250 })
+  } finally {
+    await server.stop(true)
+  }
+})
+
+// Any one price from the proxy is a price, so the model has an entry; only a model with none from the proxy and none
+// from its template has no entry (the "standalone" model above).
+test("lists an entry for a model the proxy gives any one price", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        data: [
+          { id: "prompt-only", pricing: { prompt: "0.000001" } },
+          { id: "completion-only", pricing: { completion: "0.000002" } },
+          { id: "cache-only", pricing: { input_cache_read: "0.0000003" } },
+        ],
+      }),
+  })
+
+  try {
+    const models = await ModalModels.get(server.url.origin, "test-key", [])
+    expect(models.get(Model.ID.make("prompt-only"))?.cost).toMatchObject([{ input: 1, output: 0 }])
+    expect(models.get(Model.ID.make("completion-only"))?.cost).toMatchObject([{ input: 0, output: 2 }])
+    expect(models.get(Model.ID.make("cache-only"))?.cost).toHaveLength(1)
   } finally {
     await server.stop(true)
   }

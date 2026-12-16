@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { runProgram } from "../../../core/test/fixture/run-program"
 import { createAcpFixture, initialize, newSession, type AcpProcess } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // `orb acp` ends with process.exit and does not wait for the private server it started (src/commands/handlers/acp.ts): the
 // server ends because the pipe it reads as its lease closes with the process. The server then closes orbit.db and exits on
@@ -18,7 +19,7 @@ describe("orb acp and its private server", () => {
     const server = await serverOf(acp)
     expect(await acp.close()).toBe(0)
     await expectEnded(server)
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 
   // The server has the most to close here: a session, a model call it is waiting on, and the database it writes them to.
   test("stdin EOF with a model call in flight: the server ends", async () => {
@@ -31,7 +32,7 @@ describe("orb acp and its private server", () => {
     while (fixture.llm.requests.length === 0) await Bun.sleep(50)
     expect(await acp.close()).toBe(0)
     await expectEnded(server)
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 
   test("the server killed under it: exit 1 naming the server, and no server is left", async () => {
     await using fixture = await createAcpFixture()
@@ -42,7 +43,7 @@ describe("orb acp and its private server", () => {
     expect(await acp.exited).toBe(1)
     expect(acp.stderr()).toContain("orb acp: server exited unexpectedly")
     await expectEnded(server)
-  }, 120_000)
+  }, CLI_STALL_LIMIT)
 
   // A signal the process cannot catch (Windows has no other way to stop a child that has no console) and one it can.
   test.each(process.platform === "win32" ? (["SIGKILL"] as const) : (["SIGKILL", "SIGINT", "SIGTERM"] as const))(
@@ -56,7 +57,7 @@ describe("orb acp and its private server", () => {
       await acp.exited
       await expectEnded(server)
     },
-    120_000,
+    CLI_STALL_LIMIT,
   )
 })
 

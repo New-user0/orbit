@@ -34,6 +34,7 @@ import { SessionReminders } from "@orbit/core/session/reminders"
 import { SessionEvent } from "@orbit/core/session/event"
 import { InstructionState } from "@orbit/core/session/instruction-state"
 import { SessionMessage } from "@orbit/core/session/message"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRecap } from "@orbit/core/session/recap"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
@@ -57,6 +58,7 @@ import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { stubSnapshot } from "./lib/tool"
+import { trustedProject } from "./fixture/project-trust"
 
 const sessionID = SessionSchema.ID.make("ses_recap_test")
 const primary = LanguageModel.make({ id: "recap-primary", provider: "test", route: OpenAIChat.route })
@@ -117,7 +119,10 @@ const builtins = Layer.mock(InstructionBuiltIns.Service, {
         key: Instructions.Key.make("test/context"),
         codec: Schema.toCodecJson(Schema.String),
         read: Effect.succeed("Session instructions"),
-        render: { initial: String, changed: (_previous, current) => current },
+        render: {
+          initial: (value) => ModelText.block("instruction", String(value)),
+          changed: (_previous, current) => ModelText.block("instruction", current),
+        },
       }),
     ),
 })
@@ -224,6 +229,8 @@ const setup = (config?: { readonly pinned?: boolean }) =>
             Layer.succeed(SessionContext.Service, context),
             Layer.succeed(SessionReminders.Service, reminders),
             Layer.mock(Plugin.Service, { awaitActivation: Effect.void }),
+            // A recap asks first whether the session's folder is trusted.
+            trustedProject,
           ) as Layer.Layer<Instance.Services>,
         ),
     })

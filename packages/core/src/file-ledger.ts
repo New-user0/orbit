@@ -44,6 +44,12 @@ export interface Seen {
   readonly place?: string
 }
 
+/** The tool call that stored a repeat-read mark: its assistant message and its id. */
+export interface Call {
+  readonly messageID: string
+  readonly callID: string
+}
+
 /** A record that holds text, which the file-change reminder compares the file on disk with. */
 export interface Watched {
   readonly path: string
@@ -92,8 +98,25 @@ export interface Interface {
     display: string,
     current?: Seen & { readonly digest: string },
   ) => Effect.Effect<void, ToolFailure>
-  /** True when the Session's last read of `path` under `key` showed the same digest; either way the digest is kept. */
-  readonly markRead: (sessionID: Session.ID, path: string, key: string, digest: string) => Effect.Effect<boolean>
+  /** True when the Session's last read of `path` under `key` showed the same digest. It stores nothing. */
+  readonly repeat: (sessionID: Session.ID, path: string, key: string, digest: string) => Effect.Effect<boolean>
+  /**
+   * Remember that the Session's read of `path` under `key` showed this digest, replacing the file's last mark. A read
+   * calls it as its last step, so a read whose result is dropped before then leaves no mark. A read passes its `call`,
+   * so the step can take the mark back when it drops the result after this (`dropped`).
+   */
+  readonly markRead: (
+    sessionID: Session.ID,
+    path: string,
+    key: string,
+    digest: string,
+    call?: Call,
+  ) => Effect.Effect<void>
+  /**
+   * The step did not publish this call's result (it was cancelled or interrupted), so the model never saw what the call
+   * read: forget each mark the call stored that no later read has replaced.
+   */
+  readonly dropped: (sessionID: Session.ID, call: Call) => Effect.Effect<void>
   /** Forget what reads showed, keeping freshness. */
   readonly forgetReads: (sessionID: Session.ID) => Effect.Effect<void>
   /** The records that hold text, least recently used first. Listing them is not a use. */
@@ -144,8 +167,9 @@ export const layer = Layer.effect(
     const store = yield* SessionStore.Service
     // session -> path -> record, in order of use, the least recent first
     const sessions = new Map<Session.ID, Map<string, Seen>>()
-    // session -> path -> the last read's key and the digest of the text the model was shown (one slot per path)
-    const marks = new Map<Session.ID, Map<string, { readonly key: string; readonly digest: string }>>()
+    // session -> path -> the last read's key, the digest of the text the model was shown and the call that showed it
+    // (one slot per path)
+    const marks = new Map<Session.ID, Map<string, Mark>>()
     const rebuilt = new Set<Session.ID>()
     // session -> the watched files checked in the current scan, so each step goes on where the last one stopped
     const scans = new Map<Session.ID, Set<string>>()
@@ -280,12 +304,20 @@ export const layer = Layer.effect(
           code: Tool.ErrorCode.FileStale,
         })
       }),
-      markRead: Effect.fn("FileLedger.markRead")(function* (sessionID, path, key, digest) {
-        const files = marks.get(sessionID) ?? new Map<string, { readonly key: string; readonly digest: string }>()
-        const last = files.get(path)
-        files.set(path, { key, digest })
-        marks.set(sessionID, files)
+      repeat: Effect.fn("FileLedger.repeat")(function* (sessionID, path, key, digest) {
+        const last = marks.get(sessionID)?.get(path)
         return last?.key === key && last.digest === digest
+      }),
+      markRead: Effect.fn("FileLedger.markRead")(function* (sessionID, path, key, digest, call) {
+        const files = marks.get(sessionID) ?? new Map<string, Mark>()
+        files.set(path, { key, digest, ...(call === undefined ? {} : { call: callKey(call) }) })
+        marks.set(sessionID, files)
+      }),
+      dropped: Effect.fn("FileLedger.dropped")(function* (sessionID, call) {
+        const files = marks.get(sessionID)
+        Array.from(files ?? [])
+          .filter(([, mark]) => mark.call === callKey(call))
+          .forEach(([path]) => files?.delete(path))
       }),
       forgetReads: Effect.fn("FileLedger.forgetReads")(function* (sessionID) {
         marks.delete(sessionID)
@@ -330,6 +362,14 @@ export const layer = Layer.effect(
   }),
 )
 
+interface Mark {
+  readonly key: string
+  readonly digest: string
+  readonly call?: string
+}
+
+const callKey = (call: Call) => JSON.stringify([call.messageID, call.callID])
+
 const same = (left: Seen, right: Seen) =>
   left.mtimeMs === right.mtimeMs &&
   left.digest === right.digest &&
@@ -355,7 +395,9 @@ export const permissiveLayer = Layer.succeed(
     recordWrite: () => Effect.void,
     assertRead: () => Effect.void,
     assertFresh: () => Effect.void,
-    markRead: () => Effect.succeed(false),
+    repeat: () => Effect.succeed(false),
+    markRead: () => Effect.void,
+    dropped: () => Effect.void,
     forgetReads: () => Effect.void,
     watched: () => Effect.succeed([]),
     toCheck: () => Effect.succeed([]),

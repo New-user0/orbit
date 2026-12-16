@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { Money } from "@orbit/schema/money"
 import { Effect, Fiber, Layer, Ref, Scope, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/unstable/http"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -67,16 +66,8 @@ const fixtureSnapshot = [
         capabilities: { tools: true, input: [], output: [] },
         variants: [],
         time: { released: Date.parse("2026-01-01") },
-        cost: [
-          {
-            input: Money.USDPerMillionTokens.zero,
-            output: Money.USDPerMillionTokens.zero,
-            cache: {
-              read: Money.USDPerMillionTokens.zero,
-              write: Money.USDPerMillionTokens.zero,
-            },
-          },
-        ],
+        // The catalog gives it no price, so it lists no entry.
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 128000, input: undefined, output: 8192 },
@@ -129,16 +120,8 @@ const fixture2Snapshot = [
         capabilities: { tools: false, input: [], output: [] },
         variants: [],
         time: { released: Date.parse("2026-02-01") },
-        cost: [
-          {
-            input: Money.USDPerMillionTokens.zero,
-            output: Money.USDPerMillionTokens.zero,
-            cache: {
-              read: Money.USDPerMillionTokens.zero,
-              write: Money.USDPerMillionTokens.zero,
-            },
-          },
-        ],
+        // The catalog gives it no price, so it lists no entry.
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 64000, input: undefined, output: 4096 },

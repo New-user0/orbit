@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ShellScan } from "../../src/shell/scan"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+import { afterReady } from "../fixture/after-ready"
 
 function scanned(input: string) {
   const result = ShellScan.inspect(input)
@@ -453,19 +455,18 @@ describe("ShellScan.inspect cost", () => {
     "%s finish under a deadline",
     async (_name, expression) => {
       const source = new URL("../../src/shell/scan.ts", import.meta.url).href
-      const child = Bun.spawn({
-        cmd: [
+      // The inspection has its 8 s once the child has loaded the scanner; the start has the stall wait.
+      const child = await afterReady(
+        [
           process.execPath,
           "-e",
-          `const { ShellScan } = await import(${JSON.stringify(source)}); ShellScan.inspect(${expression})`,
+          `const { ShellScan } = await import(${JSON.stringify(source)}); console.log("ready"); ShellScan.inspect(${expression})`,
         ],
-        stdout: "ignore",
-        stderr: "ignore",
-        timeout: 8000,
-      })
-      expect(await child.exited).toBe(0)
+        { start: CORE_STALL_LIMIT - 20_000, timed: 8_000 },
+      )
+      expect({ code: child.code, killed: child.killed }).toEqual({ code: 0, killed: undefined })
     },
-    15000,
+    CORE_STALL_LIMIT,
   )
 
   test("a nested array tree still scans, once per substitution", () => {
@@ -495,7 +496,7 @@ describe("ShellScan.inspect cost", () => {
       ],
       stdout: "pipe",
       stderr: "ignore",
-      timeout: 15000,
+      timeout: CORE_STALL_LIMIT - 10_000,
     })
     const output = await new Response(child.stdout).text()
     // A child killed at its deadline prints nothing, which must fail rather than pass the ratio.
@@ -506,7 +507,7 @@ describe("ShellScan.inspect cost", () => {
     // 64. The sizes are eight apart, not four, so the two stay apart on a fast machine too, where a fixed cost narrows
     // both.
     expect(large / small).toBeLessThan(20)
-  }, 20000)
+  }, CORE_STALL_LIMIT)
 })
 
 // \c followed by a backslash: bash pairs \\ as ctrl-backslash and closes the string at the next quote. The first

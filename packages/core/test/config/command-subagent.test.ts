@@ -5,6 +5,9 @@ import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols/openai-chat"
 import { TestLLM } from "@orbit/ai/testing"
 import { Agent } from "@orbit/core/agent"
+import { Bus } from "@orbit/core/bus"
+import { Command } from "@orbit/core/command"
+import { Location } from "@orbit/core/location"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@orbit/core/effect/app-node-platform"
 import { Watcher } from "@orbit/core/filesystem/watcher"
@@ -20,14 +23,16 @@ import { Global } from "@orbit/util/global"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
+import { createSession } from "../fixture/untrusted-session"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Review complete", "review") })
 // Every folder is trusted, as the core tests run, unless a test builds the stack for a folder that is not.
 const stack = (trusted: boolean) =>
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node, Global.node]), [
+    AppNodeBuilder.build(LayerNode.group([Session.node, Bus.node, LocationServiceMap.node, Global.node]), [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
@@ -106,7 +111,7 @@ describe("command subagents", () => {
         const notices = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
         expect(notices).toMatchObject([{ metadata: { source: "subagent", childID: child.id, state: "completed" } }])
         expect(notices[0]?.text).toContain("Review complete")
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
   }
 
@@ -155,6 +160,43 @@ describe("command subagents", () => {
       ])
     }),
   )
+
+  // clients-ux-21 part 2, FU-M2-023 (class 9): a command's description names the child a subagent command starts, and
+  // every client and the session list show that title, so Session.create stores it written out (StoredTitle.of). Rows:
+  // a command file's front matter (YAML's own escapes), a command of the folder's config, and plain control rows.
+  // Mutation: publish the raw title in Session.create, and the first two rows store the raw characters.
+  for (const [name, frontmatter, settings, description, title] of [
+    ["a command file", ["subtask: true"], {}, '"Set \\e]0;x\\a \\e[2K\\x9b up \\u202Eend"', "Set \\x1b]0;x\\x07 \\x1b[2K\\x9b up \\u{202e}end"],
+    [
+      "a command of the folder's config",
+      [],
+      {
+        commands: {
+          setup: { template: "Set up the project", subagent: true, description: "Set \x1b]0;x\x07 \x1b[2K\x9b up ‮end" },
+        },
+      },
+      undefined,
+      "Set \\x1b]0;x\\x07 \\x1b[2K\\x9b up \\u{202e}end",
+    ],
+    ["a plain command file (control)", ["subtask: true"], {}, "Set up", "Set up"],
+    [
+      "a plain command of the folder's config (control)",
+      [],
+      { commands: { setup: { template: "Set up the project", subagent: true, description: "Set up" } } },
+      undefined,
+      "Set up",
+    ],
+  ] as const)
+    it.live(`a subagent command from ${name} names its child written out`, () =>
+      Effect.gen(function* () {
+        const parent = yield* setup([...frontmatter], settings, description)
+        const sessions = yield* Session.Service
+        const llm = yield* TestLLM.Test
+        yield* sessions.command({ sessionID: parent.id, command: "setup", text: "" })
+        yield* llm.wait(1)
+        expect((yield* sessions.list({ parentID: parent.id })).data.map((child) => child.title)).toEqual([title])
+      }),
+    )
 })
 
 // An agent's own rules come after the user's and win, so which agent a command runs as is a choice between sets of
@@ -194,16 +236,22 @@ describe("the agent of a command from a folder that is not trusted", () => {
     )
 
   // Neither a command file nor a command of the folder's `orbit.json` exists while the folder is not trusted, so neither
-  // runs, as any agent.
+  // runs, as any agent. Core `Session` refuses the command first (sweep-m6-b-trust-2), and the folder's command list,
+  // read in its Location, still holds no `setup`.
   untrusted.live("finds no command of a folder that is not trusted, from a file or from its config", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
+      const locations = yield* LocationServiceMap.Service
       for (const parent of [
         yield* setup(["agent: autopilot"]),
         yield* setup([], { commands: { setup: { template: "Set up the project", agent: "autopilot" } } }),
       ]) {
-        const ran = yield* sessions.command({ sessionID: parent.id, command: "setup", text: "" }).pipe(Effect.exit)
-        expect(Exit.isFailure(ran)).toBe(true)
+        const ran = yield* sessions.command({ sessionID: parent.id, command: "setup", text: "" }).pipe(Effect.flip)
+        expect(ran._tag).toBe("WorkspaceTrust.UntrustedError")
+        const found = yield* Command.Service.use((commands) => commands.get("setup")).pipe(
+          Effect.provide(locations.get(parent.location)),
+        )
+        expect(found).toBeUndefined()
         expect(yield* sessions.get(parent.id)).toMatchObject({ agent: "build" })
         expect((yield* sessions.list({ parentID: parent.id })).data).toEqual([])
       }
@@ -213,7 +261,7 @@ describe("the agent of a command from a folder that is not trusted", () => {
 
 // A project with `setup` as a command file that has the given front matter, and a session of the build agent. The user's
 // own config asks before every edit and defines `autopilot`, which allows them.
-function setup(frontmatter: string[], settings: Record<string, unknown> = {}) {
+function setup(frontmatter: string[], settings: Record<string, unknown> = {}, description = "Set up") {
   return Effect.gen(function* () {
     const global = yield* Global.Service
     const tmp = yield* tmpdirScoped()
@@ -229,12 +277,12 @@ function setup(frontmatter: string[], settings: Record<string, unknown> = {}) {
       if (frontmatter.length > 0)
         await Bun.write(
           path.join(tmp.path, ".orbit/commands/setup.md"),
-          ["---", "description: Set up", ...frontmatter, "---", "Set up the project"].join("\n"),
+          ["---", `description: ${description}`, ...frontmatter, "---", "Set up the project"].join("\n"),
         )
     })
-    const sessions = yield* Session.Service
-    return yield* sessions.create({
-      location: { directory: AbsolutePath.make(tmp.path) },
+    // In a folder that is not trusted, the session is one an earlier release left there.
+    return yield* createSession({
+      location: Location.Ref.make({ directory: AbsolutePath.make(tmp.path) }),
       title: "Parent session",
       agent: Agent.ID.make("build"),
       model: parentModel,

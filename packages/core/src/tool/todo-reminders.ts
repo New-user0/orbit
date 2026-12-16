@@ -4,6 +4,7 @@ import { Option, Schema } from "effect"
 import { ReminderText } from "../session/reminder-text.js"
 import type { Derived, Input, Insertion } from "../session/reminders.js"
 import type { SessionMessage } from "../session/message.js"
+import { ModelText } from "../session/model-text.js"
 import { ToolNames } from "./names.js"
 
 /**
@@ -134,7 +135,7 @@ const carried = (message: SessionMessage.Info) => {
 }
 
 const todoText = (listed: boolean) =>
-  `The todo list has sat unchanged for several steps and may no longer match the work. If the work has several steps, bring it up to date with TodoWrite and drop entries that went stale.${listed ? " The list as it stands follows." : ""}`
+  ModelText.orbit`The todo list has sat unchanged for several steps and may no longer match the work. If the work has several steps, bring it up to date with TodoWrite and drop entries that went stale.${listed ? ModelText.orbit` The list as it stands follows.` : ModelText.orbit``}`
 
 const taskText = (listed: boolean) =>
-  `The task list has sat unchanged for several steps and may no longer match the work. If the work has several steps, record new tasks with TaskCreate and update existing ones with TaskUpdate: in_progress when a task starts, completed when it ends. Remove tasks that went stale.${listed ? " The tasks as they stand follow." : ""}`
+  ModelText.orbit`The task list has sat unchanged for several steps and may no longer match the work. If the work has several steps, record new tasks with TaskCreate and update existing ones with TaskUpdate: in_progress when a task starts, completed when it ends. Remove tasks that went stale.${listed ? ModelText.orbit` The tasks as they stand follow.` : ModelText.orbit``}`

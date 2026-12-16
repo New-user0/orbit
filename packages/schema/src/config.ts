@@ -115,6 +115,14 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   permissions: Permission.Ruleset.pipe(optional).annotate({
     description: "Ordered tool permission rules applied to agent tool use",
   }),
+  permission_mode: Schema.String.pipe(optional).annotate({
+    description:
+      'The permission mode a new top-level session starts in when its client asks for none: "default", "accept-edits", "plan", "bypass", "dont-ask" or "auto". A value Orbit does not know reads as "default", and a mode that organization policy turns off starts the session in "default". Not read from a folder that is not trusted. Default "default"',
+  }),
+  additional_directories: Schema.String.pipe(Schema.Array, optional).annotate({
+    description:
+      'Folders outside the project that the file tools and the shell may work in without asking about the folder. Each entry is an absolute path, a path starting with "~", or a path relative to the session folder. The lists of every config level are combined. Your own deny and ask rules for a place inside one still apply, and a link inside one that leads elsewhere is asked about where it leads. A network share, a device path or a name holding "*" or "?" is ignored, as is a folder that is not there. Not read from a folder that is not trusted. Default []',
+  }),
   agents: Schema.Record(Schema.String, ConfigAgent.Info).pipe(optional).annotate({
     description: "Named built-in agent overrides and custom agent definitions",
   }),
@@ -205,13 +213,17 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   experimental: ConfigExperimental.Info.pipe(optional),
 }) {}
 
+// Only the keys present change, and null removes one. A key left undefined encodes as absent, so a client that builds
+// the body from every key of the patch (the generated Effect client does) leaves the keys it was not given alone.
 export const Patch = Schema.Struct({
-  shell: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  output_style: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  language: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  memory: Schema.optionalKey(
+  shell: optional(Schema.NullOr(Schema.String)),
+  output_style: optional(Schema.NullOr(Schema.String)),
+  language: optional(Schema.NullOr(Schema.String)),
+  // The mode new sessions start in, as `permission_mode` in the person's own config.
+  permission_mode: optional(Schema.NullOr(Permission.Mode)),
+  memory: optional(
     Schema.Struct({
-      enabled: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+      enabled: optional(Schema.NullOr(Schema.Boolean)),
     }),
   ),
 }).annotate({ identifier: "Config.Patch" })
@@ -226,15 +238,23 @@ export const Effective = Schema.Struct({
     Schema.Struct({
       bypass: Schema.Boolean.annotate({
         description:
-          "Whether the mode that skips permission prompts may be selected. False when organization-managed settings set disable_bypass_permissions.",
+          "Whether a session asked for in the mode that skips permission prompts could run in it. False when organization-managed settings set disable_bypass_permissions or cannot be read, when a permission.mode policy statement of any scope denies bypass, and when the server runs as root outside Windows without ORBIT_SANDBOXED=1.",
+      }),
+      bypass_reason: Schema.optionalKey(Schema.String).annotate({
+        description:
+          "Why bypass is false, as a session create in bypass would be refused: environment when the server runs as root outside Windows without ORBIT_SANDBOXED=1, managed when settings or policy turn it off. Absent while bypass is true and from a server that predates it. A client reads a reason it does not know as managed.",
       }),
       always: Schema.Boolean.annotate({
         description:
           "Whether an 'always' reply may save a grant. False when organization-managed settings set managed_permissions_only.",
       }),
+      mode: Schema.optionalKey(Permission.Mode).annotate({
+        description:
+          "The permission mode a session created here without permission_mode starts in: the configured permission_mode (the person's own config or a trusted project's) while it can be used, else default, decided as session creation decides it. Absent from a server that predates it.",
+      }),
     }).annotate({
       description:
-        "What organization-managed settings leave open about permission prompts. Absent from a server that predates it, which clients read as bypass refused.",
+        "What the server leaves open about permission prompts. Absent from a server that predates it; clients then cannot confirm bypass and keep asking.",
     }),
   ),
   plugins: Schema.optionalKey(

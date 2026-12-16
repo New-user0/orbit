@@ -1,13 +1,12 @@
 import { Service, type Endpoint } from "@orbit/client/effect/service"
 import { Orbit, type JsonValue, type OrbitClient, type SessionMessageAssistantTool } from "@orbit/client/promise"
-import { body, jsonLine, progress } from "@orbit/flow/plain"
+import { body, jsonLine, plain, progress } from "@orbit/flow/plain"
 import { FSUtil } from "@orbit/util/fs-util"
-import { open } from "node:fs/promises"
 import { EOL } from "node:os"
 import path from "node:path"
 import { readStdin } from "../util/io"
 import { ServerConnection } from "../services/server-connection"
-import { parseSessionTargetModel, resolveSessionTarget } from "../session-target"
+import { parseSessionTargetModel, resolveSessionTarget, type SessionTarget } from "../session-target"
 import { toolInlineInfo, toolOutputText } from "@orbit/tui/mini/tool"
 import { envelopeResultLine, markResultWritten } from "./format"
 import { runNonInteractivePrompt, wroteResult } from "./noninteractive"
@@ -15,7 +14,19 @@ import { runStream } from "./stream"
 import { UI } from "./ui"
 import { Env } from "../env"
 import { errorMessage } from "../util/error"
+import { readInputFile } from "../util/input-file"
+import { printModeNotice } from "../util/managed-bypass"
 import { ORBIT_VERSION } from "../version"
+import type { Requested } from "../permission-flags"
+import {
+  AUTO_NOTICE,
+  readMode,
+  refuseAsRoot,
+  restoreMode,
+  selectLaunchMode,
+  type Selection,
+} from "../permission-launch"
+import type { Permission } from "@orbit/schema/permission"
 
 export type RunCommandInput = {
   server: ServerConnection.Resolved
@@ -39,7 +50,10 @@ export type RunCommandInput = {
   maxCost?: number
   maxTokens?: number
   fallbackModel?: string
-  auto?: boolean
+  /** The permission modes the launch's flags ask for (`requested` in permission-flags.ts). */
+  mode?: Requested
+  /** An earlier run of the same launch printed the `--auto` notice already (`orb loop`). */
+  quiet?: boolean
   /** `orb -p`: init and result lines, the enriched result, and the schema text mode. `orb run --format` has none. */
   envelope?: boolean
   /** With the stream-json envelope: text, reasoning and tool input fragments as they stream. */
@@ -87,6 +101,13 @@ class RunTargetError extends Error {
 const ATTACH_FILE_MAX_BYTES = 10 * 1024 * 1024
 const REPORT_TIMEOUT = 60_000
 
+// The restores of the runs still going. SIGINT and SIGTERM interrupt the command, whose process exits as soon as it
+// ends, so a command waits for these before it ends (`settleModes`).
+const restores = new Set<() => Promise<void>>()
+
+/** Puts back the mode of every run still going, for a command that is ending before its run did. */
+export const settleModes = () => Promise.all(Array.from(restores, (restore) => restore())).then(() => undefined)
+
 export function runNonInteractive(input: RunCommandInput) {
   return runNonInteractiveWithOptions(input, {})
 }
@@ -98,7 +119,8 @@ export function runNonInteractiveWithOptions(input: RunCommandInput, options: Ex
 
 async function run(input: RunCommandInput, options: ExecutionOptions) {
   if (input.fork && !input.continue && !input.session) fail("--fork requires --continue, --session or --resume")
-  const root = options.root ?? process.env.PWD ?? process.cwd()
+  // The process's own folder, never the one PWD names (class 3).
+  const root = options.root ?? process.cwd()
   const local = localDirectory(root)
   const directory = options.useServerDirectory ? undefined : (options.directory ?? local)
   // Stream input leaves standard input to the protocol, and needs no message: the first one may come down the stream.
@@ -110,7 +132,7 @@ async function run(input: RunCommandInput, options: ExecutionOptions) {
     fail("/context takes no --file: it reports the session's context and sends nothing")
   if (!input.stream && costCommand(message) && input.file.length > 0)
     fail("/cost takes no --file: it reports the session's cost and sends nothing")
-  const files = await Promise.all(input.file.map((file) => prepareFile(file, root, options)))
+  const files = await Promise.all(input.file.map((file) => prepareFile(file, root)))
   const prepared = { directory, message: message ?? "", files }
   return execute(input, prepared, input.server.endpoint, options, root)
 }
@@ -130,7 +152,15 @@ async function execute(
       fetch(request, { ...init, timeout: false } as BunFetchRequestInit)) as typeof fetch,
   })
   const explicit = parseRunModel(input.model)
-  const fallback = parseSessionTargetModel(input.fallbackModel)
+  const fallback =
+    input.fallbackModel === "default"
+      ? await defaultFallback(client, prepared.directory)
+      : parseSessionTargetModel(input.fallbackModel)
+  // Switching to the model that is overloaded helps nothing, so the run is refused before anything is sent.
+  if (fallback && explicit && fallback.providerID === explicit.model.providerID && fallback.id === explicit.model.modelID)
+    fail(
+      `--fallback-model names the same model as --model (${plain(`${fallback.providerID}/${fallback.id}`)}); choose a different fallback model`,
+    )
   const turn =
     input.maxSteps === undefined &&
     input.maxCost === undefined &&
@@ -152,6 +182,7 @@ async function execute(
                 },
               }),
         }
+  const notice = (text: string) => printModeNotice(text, input.format, input.envelope)
   const target = await resolveSessionTarget({
     client,
     location: prepared.directory ? { directory: prepared.directory } : undefined,
@@ -164,6 +195,7 @@ async function execute(
       : undefined,
     agent: input.agent,
     environment: input.server.service ? Env.session() : undefined,
+    mode: input.mode ? { requested: input.mode, notice } : undefined,
     prepare: async (next) => {
       const selected =
         next.model ??
@@ -191,86 +223,174 @@ async function execute(
   if (!target) return
   // `/context` reports the session the run resolved and sends nothing to the model. Stream input reads its own lines.
   if (!input.stream && contextCommand(prepared.message)) return printContext(input, client, target.session.id)
-  if (!input.stream && costCommand(prepared.message)) return printCost(input, client, { id: target.session.id, location: target.location })
-  const model = target.model ? { providerID: target.model.providerID, modelID: target.model.id } : undefined
-  const variant = target.model?.variant
-  if (!target.resume && input.title !== undefined) {
-    await client.session.update({
-      sessionID: target.session.id,
-      title: input.title || prepared.message.slice(0, 50) + (prepared.message.length > 50 ? "..." : ""),
-    })
-  }
+  if (!input.stream && costCommand(prepared.message))
+    return printCost(input, client, { id: target.session.id, location: target.location })
+  // The restore is registered before anything is selected, so a failure or a signal that comes once the selection was
+  // sent puts the session back too.
+  const launch = launchMode(input, client, target, notice)
+  restores.add(launch.restore)
+  try {
+    const mode = await launch.apply()
+    const model = target.model ? { providerID: target.model.providerID, modelID: target.model.id } : undefined
+    const variant = target.model?.variant
+    if (!target.resume && input.title !== undefined) {
+      await client.session.update({
+        sessionID: target.session.id,
+        title: input.title || prepared.message.slice(0, 50) + (prepared.message.length > 50 ? "..." : ""),
+      })
+    }
 
-  // The model of the init line is the one the run asks for, or the default of the folder when it asks for none.
-  const initModel =
-    input.envelope && input.format === "stream-json"
-      ? (model ??
-        (await client.model
-          .default({ location: { directory: target.location.directory } })
-          .then((result) => (result.data ? { providerID: result.data.providerID, modelID: result.data.id } : undefined))
-          .catch(() => undefined)))
-      : undefined
-  if (input.stream && input.envelope) {
-    process.exitCode = await runStream({
-      client,
-      sessionID: target.session.id,
-      location: target.location,
-      agent: target.agent,
-      model,
-      variant,
-      thinking: input.thinking ?? false,
-      partial: input.partial,
-      labels: input.labels,
-      suggestions: input.suggestions,
-      jsonSchema: input.jsonSchema,
-      turn,
-      auto: input.auto ?? false,
-      attached: options.attached ?? true,
-      envelope: {
-        cwd: target.location.directory,
+    // The model of the init line is the one the run asks for, or the default of the folder when it asks for none.
+    const initModel =
+      input.envelope && input.format === "stream-json"
+        ? (model ??
+          (await client.model
+            .default({ location: { directory: target.location.directory } })
+            .then((result) =>
+              result.data ? { providerID: result.data.providerID, modelID: result.data.id } : undefined,
+            )
+            .catch(() => undefined)))
+        : undefined
+    if (input.stream && input.envelope) {
+      process.exitCode = await runStream({
+        client,
+        sessionID: target.session.id,
+        location: target.location,
         agent: target.agent,
-        model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
-        version: ORBIT_VERSION,
-      },
-      first: prepared.message.trim() ? { message: prepared.message, files: prepared.files } : undefined,
-      // A terminal is not a stream of inputs: the message on the command line is then the only input.
-      stdin: process.stdin.isTTY ? undefined : process.stdin,
-      resolveFile: (value) => (value.startsWith("data:") ? dataFile(value) : prepareFile(value, root, options)),
-    }).catch((error) => {
-      reportRunError(input, errorMessage(error), target.session.id)
-      return 1
-    })
-    return
-  }
-  await runNonInteractivePrompt({
-    client,
-    sessionID: target.session.id,
-    location: target.location,
-    message: prepared.message,
-    files: prepared.files,
-    agent: target.agent,
-    model,
-    variant,
-    thinking: input.thinking ?? false,
-    format: input.format,
-    envelope: input.envelope
-      ? {
+        model,
+        variant,
+        thinking: input.thinking ?? false,
+        partial: input.partial,
+        labels: input.labels,
+        suggestions: input.suggestions,
+        jsonSchema: input.jsonSchema,
+        turn,
+        // Each prompt the stream admits selects the run's mode again: the server undoes it when a busy period ends.
+        reselect: mode.reselect,
+        attached: options.attached ?? true,
+        envelope: {
           cwd: target.location.directory,
           agent: target.agent,
           model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
           version: ORBIT_VERSION,
-        }
-      : undefined,
-    partial: input.partial,
-    verbose: input.verbose,
-    jsonSchema: input.jsonSchema,
-    turn,
-    auto: input.auto ?? false,
-    attached: options.attached ?? true,
-    compatibility: options.compatibility,
-    renderTool: (part) => renderTool(part, target.location.directory, input.verbose),
-    renderToolError: (part) => renderToolError(part, target.location.directory),
-  }).catch((error) => reportRunError(input, errorMessage(error), target.session.id))
+          permissionMode: mode.state?.mode,
+        },
+        first: prepared.message.trim() ? { message: prepared.message, files: prepared.files } : undefined,
+        // A terminal is not a stream of inputs: the message on the command line is then the only input.
+        stdin: process.stdin.isTTY ? undefined : process.stdin,
+        resolveFile: (value) => (value.startsWith("data:") ? dataFile(value) : prepareFile(value, root)),
+      }).catch((error) => {
+        reportRunError(input, errorMessage(error), target.session.id)
+        return 1
+      })
+      return
+    }
+    await runNonInteractivePrompt({
+      client,
+      sessionID: target.session.id,
+      location: target.location,
+      message: prepared.message,
+      files: prepared.files,
+      agent: target.agent,
+      model,
+      variant,
+      thinking: input.thinking ?? false,
+      format: input.format,
+      envelope: input.envelope
+        ? {
+            cwd: target.location.directory,
+            agent: target.agent,
+            model: initModel ? `${initModel.providerID}/${initModel.modelID}` : undefined,
+            version: ORBIT_VERSION,
+            permissionMode: mode.state?.mode,
+          }
+        : undefined,
+      partial: input.partial,
+      verbose: input.verbose,
+      jsonSchema: input.jsonSchema,
+      turn,
+      attached: options.attached ?? true,
+      compatibility: options.compatibility,
+      renderTool: (part) => renderTool(part, target.location.directory, input.verbose),
+      renderToolError: (part) => renderToolError(part, target.location.directory),
+    }).catch((error) => reportRunError(input, errorMessage(error), target.session.id))
+  } finally {
+    // A signal during this restore waits for it too, so the entry goes only once it has ended.
+    await launch.restore()
+    restores.delete(launch.restore)
+  }
+}
+
+/**
+ * Puts the session in the mode the launch asks for (`apply`) and prints what a person should know about it. A session the
+ * run made was created in that mode already. A session that exists gets a selection with `scope: "run"`, which the server
+ * undoes when the busy period after it ends, and `restore` ends the launch and puts the session back as it was before the
+ * run unless another client changed it in between. A fork is a new session, so it is not put back.
+ */
+function launchMode(
+  input: RunCommandInput,
+  client: OrbitClient,
+  target: SessionTarget,
+  notice: (text: string) => void,
+) {
+  const sessionID = target.session.id
+  const requested = input.mode && (input.mode.candidates.length > 0 || input.mode.allowBypass) ? input.mode : undefined
+  const scope = target.resume && !input.fork ? "run" : undefined
+  const run = {
+    ended: false,
+    before: undefined as Awaited<ReturnType<typeof readMode>> | undefined,
+    selections: [] as Selection[],
+    restored: undefined as Promise<void> | undefined,
+  }
+  // Every selection of the run goes out here. Once the run has ended (`restore` ends it first) nothing more is sent, and
+  // the selection never answers, since the command is ending; before that, each one is kept with the state to put back.
+  // So the restore sees every selection that can still change the session, whatever the run was waiting for when it
+  // ended: the read before it, the root guard's read, an answer, or the next prompt of a stream (class 8).
+  const select = (body: { readonly mode: Permission.Mode; readonly allow_bypass?: true }) => {
+    if (run.ended) return new Promise<never>(() => {})
+    const answer = client.session.permissionMode.set({ sessionID, ...body, ...(scope ? { scope } : {}) })
+    if (run.before) run.selections.push({ mode: body.mode, before: run.before, answer })
+    return answer
+  }
+  return {
+    apply: async () => {
+      run.before = requested && scope ? await readMode(client, sessionID) : undefined
+      const selected =
+        requested && target.resume
+          ? await selectLaunchMode({
+              requested,
+              current: () => client.session.permissionMode.get({ sessionID }),
+              select,
+              notice,
+            })
+          : undefined
+      // Read once the mode is applied, for the init line and the notice of a configured mode that could not start. A
+      // launch that asked for a mode stops when the server cannot say which one is in force.
+      const state = requested
+        ? await readMode(client, sessionID)
+        : await client.session.permissionMode.get({ sessionID }).catch(() => undefined)
+      // A session this run made was created before the server could say it refuses bypass as root.
+      if (requested && state) refuseAsRoot(requested, state)
+      // Only when `--auto` took effect: a refused bypass has said already that the flag is ignored.
+      if (input.mode?.auto && state?.mode === "bypass" && !input.quiet) notice(AUTO_NOTICE)
+      if (!target.resume && state?.notice) notice(state.notice)
+      return {
+        state,
+        reselect:
+          run.before && selected
+            ? () =>
+                select({ mode: selected, ...(requested?.allowBypass ? { allow_bypass: true as const } : {}) }).then(
+                  () => undefined,
+                )
+            : undefined,
+      }
+    },
+    restore: () => {
+      run.ended = true
+      run.restored ??= restoreMode({ client, sessionID, selections: run.selections, limit: REPORT_TIMEOUT })
+      return run.restored
+    },
+  }
 }
 
 /** Whether the message is `/context`; anything after the command is ignored, as the reference ignores it. */
@@ -286,9 +406,8 @@ async function printContext(input: RunCommandInput, client: OrbitClient, session
   const { contextMarkdown, contextUsageLine, readContextUsage } = await import("./context-report")
   const answer = await readContextUsage(client, sessionID, REPORT_TIMEOUT)
   if ("error" in answer) return reportRunError(input, answer.error, sessionID)
-  // The places are the payload's own field names and indexes, so the line is safe to print as it is.
   if (answer.dropped.length > 0)
-    UI.println(`Left out context usage entries this client could not read: ${answer.dropped.join(", ")}`)
+    UI.println(`Left out context usage entries this client could not read: ${plain(answer.dropped.join(", "))}`)
   printLocalCommand(input, sessionID, contextMarkdown(answer.info), contextUsageLine(sessionID, answer.info))
 }
 
@@ -309,7 +428,7 @@ async function printCost(
   const answer = await readSessionCost(client, sessionID, REPORT_TIMEOUT)
   if ("error" in answer) return reportRunError(input, answer.error, sessionID)
   if (answer.dropped.length > 0)
-    UI.println(`Left out cost rows this client could not read: ${answer.dropped.join(", ")}`)
+    UI.println(`Left out cost rows this client could not read: ${plain(answer.dropped.join(", "))}`)
   const models = await readCatalog(client, session.location, REPORT_TIMEOUT, input)
   printLocalCommand(input, sessionID, costText(answer.info, models), costLine(sessionID, answer.info))
 }
@@ -382,6 +501,15 @@ function localDirectory(root: string) {
   }
 }
 
+/** `--fallback-model default`: the configured default model of the run's folder, which must exist. */
+async function defaultFallback(client: OrbitClient, directory: string | undefined) {
+  const model = await client.model
+    .default(directory === undefined ? {} : { location: { directory } })
+    .then((result) => result.data)
+  if (!model) fail("--fallback-model default names the configured default model, and none is configured")
+  return { providerID: model.providerID, id: model.id }
+}
+
 export function parseRunModel(value?: string) {
   const ref = parseSessionTargetModel(value)
   if (!ref) return
@@ -391,38 +519,22 @@ export function parseRunModel(value?: string) {
   }
 }
 
-async function prepareFile(input: string, directory: string, options: ExecutionOptions): Promise<FilePart> {
-  const file = path.resolve(directory, input)
-  const handle = await open(file, "r").catch(() => fail(`File not found: ${input}`))
-  try {
-    const stat = await handle.stat()
-    if (options.compatibility === "v1" && options.attached && stat.isDirectory())
-      fail(`Cannot attach local directory without a shared filesystem: ${input}`)
-    if (!stat.isFile() || stat.size > ATTACH_FILE_MAX_BYTES)
-      fail(`Cannot attach a directory, special file, or file larger than 10 MiB: ${input}`)
-    const content = Buffer.alloc(Number(stat.size))
-    let offset = 0
-    while (offset < content.length) {
-      const read = await handle.read(content, offset, content.length - offset, offset)
-      if (read.bytesRead === 0) break
-      offset += read.bytesRead
-    }
-    const bytes = content.subarray(0, offset)
-    const detected = FSUtil.mimeType(file)
-    const text = bytes.toString("utf8")
-    const mime =
-      detected.startsWith("image/") || detected === "application/pdf"
-        ? detected
-        : !isBinaryContent(bytes) && Buffer.from(text, "utf8").equals(bytes)
-          ? "text/plain"
-          : detected
-    return {
-      url: `data:${mime};base64,${bytes.toString("base64")}`,
-      filename: path.basename(file),
-      mime,
-    }
-  } finally {
-    await handle.close()
+async function prepareFile(input: string, directory: string): Promise<FilePart> {
+  const read = await readInputFile(input, directory, ATTACH_FILE_MAX_BYTES).catch((error: Error) =>
+    fail(`Cannot attach a file: ${error.message}`),
+  )
+  const detected = FSUtil.mimeType(read.file)
+  const text = read.bytes.toString("utf8")
+  const mime =
+    detected.startsWith("image/") || detected === "application/pdf"
+      ? detected
+      : !isBinaryContent(read.bytes) && Buffer.from(text, "utf8").equals(read.bytes)
+        ? "text/plain"
+        : detected
+  return {
+    url: `data:${mime};base64,${read.bytes.toString("base64")}`,
+    filename: path.basename(read.file),
+    mime,
   }
 }
 

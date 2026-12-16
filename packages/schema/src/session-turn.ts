@@ -3,7 +3,8 @@ export * as SessionTurn from "./session-turn.js"
 import { Schema } from "effect"
 import { Model } from "./model.js"
 import { Money } from "./money.js"
-import { optional, PositiveInt } from "./schema.js"
+import { NonNegativeInt, optional, PositiveInt } from "./schema.js"
+import { TokenUsage } from "./token-usage.js"
 
 /** The name of the tool that hands in the answer of a turn that asked for `output`; clients read the answer from its calls. */
 export const OUTPUT_TOOL = "StructuredOutput"
@@ -46,3 +47,27 @@ export const Options = Schema.Struct({
  * have added.
  */
 export const RequestField = Options.pipe(optional, Schema.annotate({ parseOptions: { onExcessProperty: "error" } }))
+
+export interface UsageInfo extends Schema.Schema.Type<typeof UsageInfo> {}
+export const UsageInfo = Schema.Struct({
+  steps: NonNegativeInt.annotate({
+    description:
+      "The main session's logical steps, which `maxSteps` counts: one per model response that ended, with a retry, a fallback retry and an output-limit continuation counted in the step they continue. A subagent's steps are its own.",
+  }),
+  cost: Money.USD.annotate({
+    description:
+      "What `maxCost` counts, in US dollars: the session's responses, its subagents' at any depth, and the title, compaction, side-query and generation spend recorded for them.",
+  }),
+  counted: NonNegativeInt.annotate({
+    description:
+      "The counted tokens: what `maxTokens` and `--max-tokens` count, over the same spend as `cost`, as limits have always counted them. It is the sum of `breakdown`'s `input`, `output`, `reasoning` and `cache.write`; tokens read from the cache are not counted.",
+  }),
+  breakdown: TokenUsage.Info.annotate({
+    description:
+      "The same spend's tokens by kind, as the records hold them, including `cache.read`, which `counted` does not count.",
+  }),
+}).annotate({
+  identifier: "Session.Turn.Usage",
+  description:
+    "What the turn a prompt began has spent, as its limits count it. Spend is counted from the prompt that set the turn's limits, or from the prompt itself when the turn has none. It ends where the person's next turn begins: at the first later prompt that was queued, or the first later prompt delivered after an idle marker, a prompt steered into a wake-up included. A wake-up does not end it, so what a wake-up spends after the turn went idle counts here, and so does a prompt steered into the running turn, which joins it. A subagent's spend counts until the next turn's prompt was delivered.",
+})

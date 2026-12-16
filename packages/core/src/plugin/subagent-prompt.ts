@@ -34,11 +34,12 @@ export const Plugin = define({
         const own = agent.data.system !== undefined && agent.data.system !== ""
         if (!own && !child) return
         const tools = Object.keys(event.tools)
-        const base = own ? SessionSystemPrompt.render(system.text, tools) : SessionSystemPrompt.make(tools, { subagent: true })
-        if (own)
+        const sides = own ? SessionSystemPrompt.authorSides("agent_prompt", system.text) : undefined
+        const base = sides ? SessionSystemPrompt.fill(sides, tools) : SessionSystemPrompt.make(tools, { subagent: true })
+        if (sides)
           SessionSystemPrompt.personal.set(event, [
             ...(SessionSystemPrompt.personal.get(event) ?? []),
-            ...PromptConfigPlugin.authorText(system.text, base).filter((piece) => piece !== ""),
+            ...sides.filter((piece) => piece !== ""),
           ])
         event.system[0] = { ...system, text: child ? `${base}\n\n${SessionSystemPrompt.SUBAGENT_REPORT}` : base }
       }).pipe(

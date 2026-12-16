@@ -10,6 +10,7 @@ import { Bus } from "../bus.js"
 
 import { Mcp } from "../mcp/index.js"
 import { Permission } from "../permission.js"
+import { ModelText } from "../session/model-text.js"
 import { Tool } from "../tool.js"
 
 /**
@@ -47,6 +48,15 @@ export function traits(tool: Mcp.Tool): Tool.Traits {
   }
 }
 
+/**
+ * The server and tool of an MCP tool as a native `mcp__server__tool` rule names them: each part cleaned as the action's
+ * parts are, kept apart, so server `a` with tool `b_c` and server `a_b` with tool `c` are two tools.
+ */
+export function identity(tool: Pick<Mcp.Tool, "server" | "name">) {
+  const server = namespace(tool.server)
+  return { server, tool: name(tool.server, tool.name).slice(server.length + 1) }
+}
+
 export interface Interface {
   /** Wait for the initial MCP tool registration to settle. */
   readonly flush: Effect.Effect<void>
@@ -73,20 +83,34 @@ export const layer = Layer.effect(
             for (const tool of discovered) {
               editor.add({
                 name: tool.name,
-                options: { authorizes: true, namespace: namespace(tool.server), codemode: tool.codemode !== false },
+                options: {
+                  authorizes: true,
+                  namespace: namespace(tool.server),
+                  codemode: tool.codemode !== false,
+                  mcp: identity(tool),
+                },
                 traits: traits(tool),
-                description: tool.description ?? "",
-                input: (tool.inputSchema ?? { type: "object", properties: {} }) as JsonSchema.JsonSchema,
-                output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
+                description: ModelText.block("mcp", tool.description ?? ""),
+                input: neutralizeSchema(
+                  tool.inputSchema ?? { type: "object", properties: {} },
+                ) as JsonSchema.JsonSchema,
+                output: neutralizeSchema(tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
                 execute: (input, context) =>
                   Effect.gen(function* () {
                     yield* permission.assert({
                       action: name(tool.server, tool.name),
+                      mcp: identity(tool),
                       resources: ["*"],
                       save: ["*"],
                       // The arguments the server receives, so an MCP call through Code Mode, whose caller is the Execute tool,
                       // is approved with what it sends.
                       metadata: { arguments: input ?? {} },
+                      // An MCP call is never read-only, whatever its server's hints say.
+                      traits: {
+                        readOnly: false,
+                        requiresUserInteraction: context.traits.requiresUserInteraction,
+                        mcp: true,
+                      },
                       sessionID: context.sessionID,
                       agent: context.agent,
                       source: {
@@ -184,6 +208,20 @@ export const layer = Layer.effect(
     return Service.of({ flush: Effect.asVoid(Fiber.await(initial)) })
   }),
 )
+
+// The server writes schema descriptions and titles, and a direct tool sends them to the model as written.
+function neutralizeSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(neutralizeSchema)
+  if (value === null || typeof value !== "object") return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      (key === "description" || key === "title") && typeof item === "string"
+        ? ModelText.block("mcp", item)
+        : neutralizeSchema(item),
+    ]),
+  )
+}
 
 export const node = makeLocationNode({
   service: Service,

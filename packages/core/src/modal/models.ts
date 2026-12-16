@@ -120,16 +120,23 @@ function build(id: Model.ID, remote: RemoteModel, baseURL: string, previous?: Mo
     },
     variants: remote.reasoning_options === undefined ? (previous?.variants ?? []) : variants(remote),
     time: previous?.time ?? { released: 0 },
-    cost: [
-      {
-        input: price(remote.pricing?.prompt, cost?.input ?? Money.USDPerMillionTokens.zero),
-        output: price(remote.pricing?.completion, cost?.output ?? Money.USDPerMillionTokens.zero),
-        cache: {
-          read: price(remote.pricing?.input_cache_read, cost?.cache.read ?? Money.USDPerMillionTokens.zero),
-          write: cost?.cache.write ?? Money.USDPerMillionTokens.zero,
-        },
-      },
-    ],
+    // With no price from the proxy or the catalog, the model has no entry, so it is not mistaken for a free one.
+    cost:
+      cost === undefined &&
+      remote.pricing?.prompt === undefined &&
+      remote.pricing?.completion === undefined &&
+      remote.pricing?.input_cache_read === undefined
+        ? []
+        : [
+            {
+              input: price(remote.pricing?.prompt, cost?.input ?? Money.USDPerMillionTokens.zero),
+              output: price(remote.pricing?.completion, cost?.output ?? Money.USDPerMillionTokens.zero),
+              cache: {
+                read: price(remote.pricing?.input_cache_read, cost?.cache.read ?? Money.USDPerMillionTokens.zero),
+                write: cost?.cache.write ?? Money.USDPerMillionTokens.zero,
+              },
+            },
+          ],
     status: previous?.status ?? "active",
     enabled: previous?.enabled ?? true,
     limit: {

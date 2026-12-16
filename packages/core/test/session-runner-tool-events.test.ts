@@ -21,8 +21,12 @@ import { Provider } from "@orbit/core/provider"
 import { AbsolutePath, RelativePath } from "@orbit/core/schema"
 import { Snapshot } from "@orbit/core/snapshot"
 import { createLLMEventPublisher } from "@orbit/core/session/runner/publish-llm-event"
+import { ToolStream } from "@orbit/ai/protocols/utils/tool-stream"
+import { TestLLM } from "@orbit/ai/testing"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { it, testEffect } from "./lib/effect"
+import { scenario } from "./lib/runner"
+import { Expected } from "./lib/session-message"
 import { TestClock } from "effect/testing"
 
 const sessionID = Session.ID.make("ses_tool_event_test")
@@ -276,7 +280,9 @@ test("cancelled subagent failures expose their existing child session to the mod
   })
   await Effect.runPromise(publisher.publish(subagent))
   await Effect.runPromiseExit(publisher.progress(subagent.id, { sessionID: "ses_existing_child", status: "running" }))
-  await Effect.runPromise(publisher.failTool(subagent.id, { type: "tool.cancelled", message: "Cancelled: a call failed" }))
+  await Effect.runPromise(
+    publisher.failTool(subagent.id, { type: "tool.cancelled", message: "Cancelled: a call failed" }),
+  )
 
   expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
     error: { type: "tool.cancelled", message: "Cancelled: a call failed (sessionID: ses_existing_child)" },
@@ -856,4 +862,49 @@ test("failing uncalled tool inputs leaves called and settled tools alone", async
   expect(settledBefore).toBe(1)
   expect(failed).toHaveLength(2)
   expect(failed[1]?.data).toMatchObject({ id: "cut", error: { type: "tool.input-truncated" } })
+})
+
+// FU-M2-104 (class 7, class 8). A native route streams the argument text and the shared tool-stream helper closes the
+// call, so these events are what a provider's stream becomes, not a hand-written input error. After a clean finish,
+// argument text that is not valid JSON must reach the runner as `tool.input-json`: never as a call whose arguments were
+// rebuilt from it, which the tool would act on and ask about. The harness tool records each call it is handed, the
+// point where a tool asks for itself and acts.
+const streamedCall = (id: string, raw: string) =>
+  Effect.gen(function* () {
+    const opened = ToolStream.appendOrStart(
+      "test",
+      ToolStream.empty<number>(),
+      0,
+      { id, name: "echo", text: raw },
+      "no tool",
+    )
+    if (ToolStream.isError(opened)) return yield* opened
+    const closed = yield* ToolStream.finish("test", opened.tools, 0)
+    return [...opened.events, ...(closed.events ?? [])]
+  })
+
+scenario("a malformed native tool call is recorded as tool.input-json and never executed or asked", function* (s) {
+  yield* s.llm.push(TestLLM.toolCalls(...(yield* streamedCall("call-malformed", '{"text":"par'))), TestLLM.stop())
+
+  yield* s.runPrompt("Write it")
+
+  expect(s.executions).toEqual([])
+  expect(s.authorizations).toHaveLength(0)
+  expect(
+    (yield* s.context).find(
+      (message) => message.type === "assistant" && message.content.some((item) => item.type === "tool"),
+    ),
+  ).toMatchObject({
+    content: [Expected.failedTool({ id: "call-malformed", executed: false }, { error: { type: "tool.input-json" } })],
+  })
+})
+
+// The control: the same stream with whole arguments is handed to the tool, which asks and acts.
+scenario("a whole native tool call from the same stream is executed and asked", function* (s) {
+  yield* s.llm.push(TestLLM.toolCalls(...(yield* streamedCall("call-whole", '{"text":"all"}'))), TestLLM.stop())
+
+  yield* s.runPrompt("Write it")
+
+  expect(s.executions).toEqual(["all"])
+  expect(s.authorizations).toHaveLength(1)
 })

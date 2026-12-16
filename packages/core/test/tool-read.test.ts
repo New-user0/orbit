@@ -319,7 +319,10 @@ describe("ReadTool", () => {
       // The real reader, so that the paging of the raw JSON (a few lines) and of the rendering (thousands) are both real.
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const environment = Environment.makeFiles(Environment.makeLocalDriver(spawner))
-      readOverride = (input, resource, page) => ReadToolFileSystem.read(environment, input, resource, page)
+      readOverride = (input, resource, page) =>
+        ReadToolFileSystem.read(environment, input, resource, page).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        )
 
       // Page to the end: each page stays within the budget and starts where the one before said to continue.
       const starts: number[] = []
@@ -381,7 +384,10 @@ describe("ReadTool", () => {
       })
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const environment = Environment.makeFiles(Environment.makeLocalDriver(spawner))
-      readOverride = (input, resource, page) => ReadToolFileSystem.read(environment, input, resource, page)
+      readOverride = (input, resource, page) =>
+        ReadToolFileSystem.read(environment, input, resource, page).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        )
 
       const past = yield* executeTool(registry, {
         sessionID,

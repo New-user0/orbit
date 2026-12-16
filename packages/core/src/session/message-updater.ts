@@ -88,6 +88,8 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
         }),
       "session.usage.recorded": () => Effect.void,
       "session.side_query.recorded": () => Effect.void,
+      "session.call.sent": () => Effect.void,
+      "session.call.ended": () => Effect.void,
       "session.agent.selected": (event) =>
         Effect.gen(function* () {
           const previous = event.data.previous ?? (yield* adapter.getAgent())
@@ -134,6 +136,8 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.renamed": () => Effect.void,
       "session.metadata.updated": () => Effect.void,
       "session.permissions": () => Effect.void,
+      "session.permission.mode.selected": () => Effect.void,
+      "session.directories.updated": () => Effect.void,
       "session.deleted": () => Effect.void,
       "session.forked": () => Effect.void,
       "session.inbox.delivered": () => Effect.void,
@@ -245,6 +249,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
                 draft.rawFinish = undefined
                 draft.providerState = undefined
                 draft.time.created = DateTime.makeUnsafe(event.data.started)
+                draft.streamFinish = undefined
                 draft.time.streamed = undefined
                 draft.time.completed = undefined
                 if (event.data.snapshot) draft.snapshot = { ...draft.snapshot, start: event.data.snapshot }
@@ -277,6 +282,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.step.streamed": (event) => {
         return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
           draft.time.streamed = created
+          draft.streamFinish = event.data.finish
         })
       },
       "session.step.ended": (event) => {
@@ -458,6 +464,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             reason: event.data.reason,
             summary: "",
             recent: event.data.recent ?? "",
+            model: event.data.model,
             time: { created },
           }),
         ),

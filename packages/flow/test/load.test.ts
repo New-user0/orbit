@@ -267,25 +267,31 @@ test("workflowApprovals lists a template that can fill in as auto, because a rep
   ])
 })
 
-test("workflowApprovals lists nothing for a value that the runner takes for a rejection", async () => {
+// A `permissions` with no template that is not exactly `reject` or `auto` fails the load and the listers alike, one line
+// for each such node, so a file the runner would refuse is never listed as one that asks for less (class 7). `reject`
+// is a policy, and asks for nothing. Mutation: drop the check from `validate`, and the listers list nothing and load it.
+test("workflowApprovals and loadWorkflow fail on each value that is not a policy, and list nothing for reject", async () => {
   const file = path.join(root, "rejections.yaml")
+  const values = ["AUTO", "' auto'", "yes", "true", "1", "[auto]", "{ policy: auto }", "''", "null", ""]
   await Bun.write(
     file,
     [
       "name: rejections",
       "nodes:",
-      // The runner approves for exactly the string auto: any other value is answered as a rejection.
-      ...["AUTO", "' auto'", "yes", "true", "1", "[auto]", "{ policy: auto }", "reject", "''", "null"].flatMap(
-        (value, index) => [`  - id: node${index}`, "    prompt: say ok", `    permissions: ${value}`],
-      ),
-      "  - id: unset",
-      "    prompt: say ok",
-      "    permissions:",
+      ...values.flatMap((value, index) => [`  - id: node${index}`, "    prompt: say ok", `    permissions: ${value}`]),
       "",
     ].join("\n"),
   )
+  const reject = path.join(root, "reject.yaml")
+  await Bun.write(reject, "name: reject\nnodes:\n  - id: work\n    prompt: say ok\n    permissions: reject\n")
+  const shown = ['"AUTO"', '" auto"', '"yes"', "true", "1", '["auto"]', '{"policy":"auto"}', '""', "null", "null"]
+  const problems = shown.map((value, index) => `- node${index}: permissions must be "reject" or "auto", not ${value}`)
 
-  expect(await workflowApprovals(file)).toEqual([])
+  for (const read of [workflowApprovals, workflowAgents, workflowCommands, workflowModels, loadWorkflow])
+    expect(await Promise.resolve(read(file)).catch((error: Error) => error.message)).toBe(
+      [`${file} is not a valid workflow:`, ...problems].join("\n"),
+    )
+  expect(await workflowApprovals(reject)).toEqual([])
 })
 
 test("workflowApprovals takes the members of a team as validate does, and fails on none of them", async () => {

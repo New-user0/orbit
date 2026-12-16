@@ -2,14 +2,14 @@ export * as EmbeddedHost from "./host"
 
 import { SdkPlugins } from "@orbit/core/plugin/sdk"
 import { SessionRestart } from "@orbit/core/session/execution/restart"
-import { Project } from "@orbit/core/project"
+import { Location } from "@orbit/core/location"
 import { Session } from "@orbit/core/session"
 import { Workspace } from "@orbit/core/workspace"
 import { WorkspaceDriver } from "@orbit/core/workspace/driver"
-import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { createEmbeddedRoutes } from "@orbit/server/routes"
 import type { ServerOptions } from "@orbit/server/options"
 import type { LayerNode } from "@orbit/util/effect/layer-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { Context, Effect, Layer, ManagedRuntime, Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer, HttpServerRequest } from "effect/unstable/http"
@@ -52,29 +52,28 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never>(
 
   return yield* Effect.gen(function* () {
     const services = yield* runtime.contextEffect
-    // The sweep is a no-op when nothing is suspended. ManagedRuntime owns the
-    // fiber so recovery never delays startup but still stops with the host.
-    runtime.runFork(Context.get(services, SessionRestart.Service).resumeSuspendedSessions)
+    const restart = Context.get(services, SessionRestart.Service)
+    // The undo of the runs a stopped host left armed comes before the host is returned, so no prompt runs in their
+    // mode. The sweep is a no-op when nothing is suspended. ManagedRuntime owns the
+    // fiber so the resume never delays startup but still stops with the host.
+    yield* restart.revertRuns
+    runtime.runFork(restart.resumeSuspendedSessions)
     const handler = HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest | Scope.Scope>(
       context(services),
     )(Context.get(services, HttpRouter.HttpRouter).asHttpEffect())
     const transport = OwnedFetch.make(handler, runtime.dispose)
-    const sessions = Context.get(services, Session.Service)
-    const projects = Context.get(services, Project.Service)
-    const trust = Context.get(services, WorkspaceTrust.Service)
-    // The Effect SDK creates a session through core, past the `session.create` route and its check, so it asks what the
-    // route asks: whether the folder the session will work in (the one named, or the parent's) is trusted, decided by its
-    // project's canonical folder (trust-first, class 12). A move is checked in core `SessionMove` itself.
+    // Core's own operations, past every route. Core `Session` refuses a folder that is not trusted for each one that
+    // starts work, reads the folder or asks a model (trust-first, class 12). `notice`, which records the outcome of work
+    // core already ran and asks no trust, is core's own and is not handed out.
+    const { notice: _, ...sessions } = Context.get(services, Session.Service)
+    const fs = Context.get(services, FSUtil.Service)
+    // A create also checks what the `session.create` route checks before core does: the folder named is absolute and
+    // one the disk takes, as this process's own folder is no base for it (class 3).
     const create = Effect.fn("EmbeddedHost.sessions.create")(function* (
       input: Parameters<Session.Interface["create"]>[0],
     ) {
-      const directory =
-        input.parentID === undefined
-          ? input.location.directory
-          : (yield* sessions.get(input.parentID)).location.directory
-      const state = yield* trust.status((yield* projects.resolve(directory)).canonical)
-      if (!state.trusted)
-        return yield* new WorkspaceTrust.UntrustedError({ directory: state.directory, persistent: state.persistent })
+      if (input.parentID === undefined)
+        yield* Location.directory(input.location.directory).pipe(Effect.provideService(FSUtil.Service, fs))
       return yield* sessions.create(input)
     })
 

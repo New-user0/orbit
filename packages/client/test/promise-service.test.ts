@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { Service, type EnsureReason } from "../src/promise/service"
 import { recordedSignal, serviceFixture, stoppedByClient } from "./fixture/service-fixture"
 import { accelerate } from "./fixture/service-timing"
+import { CLIENT_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const ensure = accelerate(Service.ensure)
 
@@ -124,7 +125,7 @@ test("reports a bounded contender stderr tail with native promises", async () =>
   if (!(error instanceof Error)) throw error
   expect(error.message).toContain("actionable startup failure")
   expect(error.message.length).toBeLessThan(9_000)
-}, 10_000)
+}, CLIENT_STALL_LIMIT)
 
 test("evicts an unresponsive registered service before starting its replacement", async () => {
   await using fixture = await serviceFixture()

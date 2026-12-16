@@ -10,6 +10,7 @@ import { resolveRunTheme, RUN_THEME_MONO } from "../../src/mini/theme"
 import type { MiniHost } from "../../src/mini/types"
 import { DEFAULT_THEMES } from "../../src/theme"
 import { tmpdir } from "../fixture/fixture"
+import { initRepo } from "../../../core/test/fixture/git"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
 // trust-first part 2, D7 (owner, 2026-10-21: "match refrence"): Mini starts only in a trusted folder (part 1), and then
@@ -239,4 +240,33 @@ test("turning monochrome off in the settings keeps to the folder the server deci
   // The control: without the server's answer the footer reads the theme of the folder that holds the `.git` file.
   expect(unbounded).toEqual(await text("tokyonight"))
   expect(bounded).toEqual(await text("orbit"))
+})
+
+// Class 3 (FU-M4-327), row 5 of the outcome matrix, for the Mini. Git and the server pass over a `.git` folder that
+// holds no repository, so the server names and trusts `clone` for a start in `clone/sub`, while the Mini's own walk
+// stops at the empty `sub/.git`. The Mini reads its themes from the folder the server decided trust for, as the
+// terminal UI does: the theme in `clone/.orbit` is used. The theme of the start folder's own `.orbit` is the control.
+test("a theme in the outer .orbit of the trusted project is listed", async () => {
+  const clone = path.join(tmp.path, "outer-clone")
+  const sub = path.join(clone, "sub")
+  await mkdir(path.join(sub, ".git"), { recursive: true })
+  await initRepo(clone)
+  await Bun.write(
+    path.join(clone, ".orbit", "themes", "clone-outer-theme.json"),
+    JSON.stringify(DEFAULT_THEMES.tokyonight),
+  )
+  await Bun.write(
+    path.join(sub, ".orbit", "themes", "clone-inner-theme.json"),
+    JSON.stringify(DEFAULT_THEMES.tokyonight),
+  )
+  process.chdir(sub)
+
+  const shown = async (name: string) => {
+    const theme = await resolveRunTheme(renderer, { name, mode: "dark" }, false, await realpath(clone))
+    return (theme.footer.text as RGBA).toInts()
+  }
+  const tokyonight = await text("tokyonight")
+  expect(tokyonight).not.toEqual(await text("orbit"))
+  expect(await shown("clone-inner-theme")).toEqual(tokyonight)
+  expect(await shown("clone-outer-theme")).toEqual(tokyonight)
 })

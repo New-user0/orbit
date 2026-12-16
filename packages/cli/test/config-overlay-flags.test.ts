@@ -7,6 +7,7 @@ import { ServiceConfig } from "../src/services/service-config"
 import { ORBIT_VERSION } from "../src/version"
 import { scriptedModel } from "./fixture/scripted-model"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
 
 // `orb -p` with --mcp-config and --agents against a real private server and a scripted model. Every run is a child
 // process of src/index.ts, so the flags, the overlay file and the server's read of it are the ones a user reaches.
@@ -45,11 +46,11 @@ afterAll(async () => {
 async function orb(
   args: string[],
   env: Record<string, string | undefined> = {},
-  cwd = path.join(import.meta.dir, ".."),
-  timeout = 120_000,
+  cwd = workspace,
+  timeout = CLI_STALL_LIMIT - 10_000,
 ) {
   // The preload that compiles the interface's JSX comes from the package's bunfig.toml, which Bun reads from the
-  // working folder, and some runs start elsewhere.
+  // working folder, and the runs start in folders of their own.
   const preload = Bun.resolveSync("@opentui/solid/preload", path.join(import.meta.dir, ".."))
   const child = Bun.spawn(
     [process.execPath, "run", "--preload", preload, path.join(import.meta.dir, "../src/index.ts"), ...args],
@@ -58,7 +59,6 @@ async function orb(
       timeout,
       env: isolatedEnv(root, {
         USERPROFILE: root,
-        PWD: workspace,
         TMPDIR: temporary,
         TMP: temporary,
         TEMP: temporary,
@@ -107,7 +107,7 @@ test("--agents with --agent: the agent's system prompt reaches the model, and no
   expect(midRun.every((seen) => seen.folders === 0)).toBe(true)
   expect(midRun.flatMap((seen) => seen.files)).toEqual([])
   expect(status.stdout.trim()).toBe("stopped")
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("--mcp-config adds the tools of the server it names", async () => {
   const servers = JSON.stringify({
@@ -129,7 +129,7 @@ test("--mcp-config adds the tools of the server it names", async () => {
   expect(tools(file)).toContain("fx_first")
   expect(tools(plain)).not.toContain("fx_first")
   expect(await leftovers()).toEqual([])
-}, 240_000)
+}, stallLimit(25.01))
 
 test("--mcp-config naming a server stops the run when managed settings run only their own servers", async () => {
   const servers = JSON.stringify({
@@ -168,12 +168,9 @@ test("--mcp-config naming a server stops the run when managed settings run only 
 
   // The root command refuses at its own door, before it starts the interface. The controls name no server, or run in
   // an organization without the rule, so the message is the rule and not what any root run without a terminal prints.
-  const rootRun = await orb(
-    ["--standalone", "--mcp-config", servers],
-    { ORBIT_MANAGED_DIR: onlyManaged },
-    undefined,
-    60_000,
-  )
+  // The refused run ends on its own exit, under `orb`'s default deadline (10 s under the stall limit). A control may go
+  // on to the interface, which has no terminal here, so each has a window of 60 s, at whose end it is stopped.
+  const rootRun = await orb(["--standalone", "--mcp-config", servers], { ORBIT_MANAGED_DIR: onlyManaged })
   expect(rootRun.code).toBe(1)
   expect(rootRun.stdout + rootRun.stderr).toContain("Managed settings run only the MCP servers they define")
   for (const control of [
@@ -193,7 +190,7 @@ test("--mcp-config naming a server stops the run when managed settings run only 
   const empty = await sent(["--mcp-config", '{"servers":{}}'], { ORBIT_MANAGED_DIR: onlyManaged })
   expect(tools(empty.requests)).not.toContain("fx_first")
   expect(await leftovers()).toEqual([])
-}, 300_000)
+}, stallLimit(155.49))
 
 test("an --agents payload over 40 KB arrives intact", async () => {
   // A file, because a command line holds less than that on Windows; the environment is what the overlay file avoids.
@@ -204,7 +201,7 @@ test("an --agents payload over 40 KB arrives intact", async () => {
 
   expect(system.length).toBeGreaterThan(40_000)
   expect(run.requests.map((request) => request.system).join("")).toContain(system)
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // A 40 KB --settings value is a file. Inline, it is bounded by the operating system's command line, not by Orbit: Windows
 // caps a whole command line at 32,767 characters (CreateProcess), so a 40 KB inline value fails to spawn there before
@@ -219,7 +216,7 @@ test("a 40 KB --settings file arrives intact", async () => {
   expect(system.length).toBeGreaterThan(40_000)
   expect(run.requests.map((request) => request.system).join("")).toContain(system)
   expect(await leftovers()).toEqual([])
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("a near-limit inline --settings (about 28 KB) arrives intact", async () => {
   const system = `START-${"alpha ".repeat(4_600)}-END`
@@ -232,7 +229,7 @@ test("a near-limit inline --settings (about 28 KB) arrives intact", async () => 
   expect(settings.length).toBeLessThan(30_000)
   expect(run.requests.map((request) => request.system).join("")).toContain(system)
   expect(await leftovers()).toEqual([])
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("a value that does not fit stops the run before any server starts, naming the flag and the path", async () => {
   const before = model.requests.length
@@ -247,14 +244,14 @@ test("a value that does not fit stops the run before any server starts, naming t
   expect(foreign.stderr).toContain('"mcpServers" is another product\'s shape')
   expect(model.requests.length).toBe(before)
   expect(await leftovers()).toEqual([])
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("the overlay flags cannot be combined with --server", async () => {
   const run = await orb(["-p", "--server", "http://127.0.0.1:1", "--agents", "{}", "say ok"])
 
   expect(run.code).not.toBe(0)
   expect(run.stderr).toContain("--agents cannot be combined with --server")
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // A refusal before a session exists goes out in the format that was asked for, so a script that asked for JSON gets one
 // result object on stdout and no stack trace.
@@ -287,7 +284,7 @@ test.each([
     })
     expect(run.stderr).not.toMatch(/^\s+at /m)
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 // The overlay adds a private server; it must not add trust. A folder that is not trusted stops `orb -p` whatever flags
@@ -307,7 +304,7 @@ test("an overlay run in a folder that is not trusted is refused, and --trust and
   expect(granted.stdout + granted.stderr).not.toContain("is not trusted")
   expect({ code: trusting.code, stderr: trusting.code === 0 ? "" : trusting.stderr }).toEqual({ code: 0, stderr: "" })
   expect(trusting.stdout).toContain("ok")
-}, 240_000)
+}, stallLimit(22.54))
 
 // On the root path the person's start folder is the one that holds their files; the folder they ask Orbit to open may be
 // a clone that ships a file of the same name.
@@ -339,7 +336,7 @@ test.each([
     expect(run.stderr).toContain(`${flag}: invalid JSON`)
     expect(await Bun.file(marker).exists()).toBe(false)
   },
-  180_000,
+  CLI_STALL_LIMIT,
 )
 
 // With --continue the run must not drain a session the background service is running. The service here is a stand-in
@@ -351,7 +348,7 @@ async function sessionIn(directory: string) {
   const preload = Bun.resolveSync("@opentui/solid/preload", path.join(import.meta.dir, ".."))
   await Bun.write(path.join(directory, "bunfig.toml"), `preload = [${JSON.stringify(preload.replaceAll("\\", "/"))}]\n`)
   const first = await orb(["-p", "--output-format", "json", "--model", model.model, "--agents", "{}", "say ok"], {
-    PWD: directory,
+    ORBIT_DEV_DIRECTORY: directory,
   })
   const sessionID = JSON.parse(first.stdout.trim()).sessionID as string
   expect(sessionID).toStartWith("ses")
@@ -387,7 +384,7 @@ test.each([
   ["a trailing separator", (dir: string) => dir + path.sep, true],
   ["a link to it", (dir: string) => dir.replace(/workspace$/, "workspace-link"), process.platform !== "win32"],
 ])(
-  "--continue never drains the session the service runs, with PWD as %s",
+  "--continue never drains the session the service runs, with the start folder as %s",
   async (_, spell, refusal) => {
     const sessionID = await sessionIn(workspace)
     const link = path.join(root, "workspace-link")
@@ -396,7 +393,7 @@ test.each([
     try {
       const run = await whileServiceRuns(sessionID, () =>
         orb(["-p", "--output-format", "json", "--model", model.model, "--agents", "{}", "--continue", "say ok"], {
-          PWD: spell(workspace),
+          ORBIT_DEV_DIRECTORY: spell(workspace),
         }),
       )
 
@@ -412,7 +409,7 @@ test.each([
       await fs.rm(link, { force: true })
     }
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 // `orb <directory>` opens the interface in <directory>, not in the folder it was started in, so the guard must ask
@@ -432,7 +429,7 @@ test.each([
       orb(
         [...(start === named ? [] : [folders[named as "project"]]), "--agents", "{}", "--continue"],
         {
-          PWD: folders[start as "home" | "project"],
+          ORBIT_DEV_DIRECTORY: folders[start as "home" | "project"],
         },
         folders[start as "home" | "project"],
         // A run that is not refused starts the interface, which has no terminal here and is stopped at the deadline.
@@ -444,7 +441,7 @@ test.each([
     if (refused) expect(run.stdout + run.stderr).toContain(message)
     else expect(run.stdout + run.stderr).not.toContain(message)
   },
-  240_000,
+  stallLimit(46.87),
 )
 
 // Core reads a relative {file:} against the folder it opens. A reference in the person's own value means the folder of
@@ -491,7 +488,7 @@ test("a command that starts a standalone server is not stopped by an ORBIT_CONFI
   expect(run.stderr).not.toMatch(/Standalone server exited( with code \d+)? before reporting readiness/)
   expect(run.code).toBe(0)
   expect(await Bun.file(own).text()).toBe('{"model":"a/b"}')
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 // A path of the CLI's own shape that names nothing (a run that is over left the variable behind) is refused like any
 // file that is not the CLI's. One that cannot be read stops the server, so a config is never silently dropped.
@@ -516,17 +513,17 @@ test.each([
       expect(run.stderr).toContain("Directories cannot be read like files")
     }
   },
-  120_000,
+  CLI_STALL_LIMIT,
 )
 
 // release() runs once the private server is up, while the interface is still running. The interface needs a terminal,
 // so the run is stopped at the deadline; the folder must be gone by then.
 test("the run's overlay folder is removed while the interface is still up", async () => {
-  const run = await orb(["--agents", '{"h": {"system": "x"}}'], { PWD: workspace }, workspace, 30_000)
+  const run = await orb(["--agents", '{"h": {"system": "x"}}'], { ORBIT_DEV_DIRECTORY: workspace }, workspace, 30_000)
 
   expect(run.stdout + run.stderr).not.toContain("not a file that exists")
   expect(await leftovers()).toEqual([])
-}, 120_000)
+}, stallLimit(30.07))
 
 // `orb loop --settings` reaches the settings through a private server like the other commands, and it never drives a
 // session the background service is running. The stand-in service records every path it is asked: the guard asks which
@@ -553,9 +550,8 @@ test("orb loop --settings never drives the session the service runs, and keeps t
   try {
     const run = await orb(
       ["loop", "--model", model.model, "--settings", "{}", "--session", sessionID, "--times", "1", "10s", "say ok"],
-      { PWD: workspace },
+      { ORBIT_DEV_DIRECTORY: workspace },
       workspace,
-      120_000,
     )
     expect(run.code).not.toBe(0)
     expect(run.stdout + run.stderr).toContain(`Session ${sessionID} is running in the background service`)
@@ -565,4 +561,4 @@ test("orb loop --settings never drives the session the service runs, and keeps t
     await service.stop(true)
     await fs.rm(registration, { force: true })
   }
-}, 240_000)
+}, CLI_STALL_LIMIT)

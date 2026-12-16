@@ -4,8 +4,9 @@ import { Effect } from "effect"
 import type { Job } from "../job.js"
 import type { Session } from "../session.js"
 import type { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 
-export const NO_TEXT = "Subagent completed without a text response."
+export const NO_TEXT = ModelText.orbit`Subagent completed without a text response.`
 
 export function text(message: SessionMessage.Info | undefined) {
   if (message?.type !== "assistant") return NO_TEXT
@@ -18,7 +19,7 @@ export function text(message: SessionMessage.Info | undefined) {
 }
 
 export const deliver = Effect.fnUntraced(function* (
-  sessions: Pick<Session.Interface, "synthetic">,
+  sessions: Pick<Session.Interface, "notice">,
   jobs: Pick<Job.Interface, "completeBackground">,
   input: Pick<Job.Info, "status" | "output" | "error" | "notificationID"> & {
     recovery: Extract<Job.Recovery, { kind: "subagent" }>
@@ -29,16 +30,16 @@ export const deliver = Effect.fnUntraced(function* (
   const recovery = input.recovery
   const text =
     input.status === "completed"
-      ? (input.output ?? NO_TEXT)
+      ? ModelText.block("session", input.output ?? NO_TEXT)
       : input.status === "error"
-        ? (input.error ?? "Subagent failed")
-        : "Subagent cancelled"
-  yield* sessions.synthetic({
+        ? ModelText.block("session", input.error ?? "Subagent failed")
+        : ModelText.orbit`Subagent cancelled`
+  yield* sessions.notice({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
     ...(input.resume === false ? { resume: false } : {}),
     description: recovery.description,
-    text: `<subagent sessionID="${recovery.childSessionID}" state="${input.status}" description="${recovery.description}">\n${text}\n</subagent>`,
+    text: ModelText.orbit`<subagent sessionID="${ModelText.block("session", recovery.childSessionID, "line")}" state="${ModelText.block("session", input.status, "line")}" description="${ModelText.block("session", recovery.description, "line")}">\n${text}\n</subagent>`,
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: input.status },
   })
   if (input.notificationID) yield* jobs.completeBackground(input.notificationID)

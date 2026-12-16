@@ -18,6 +18,7 @@ import { realpath, stat } from "fs/promises"
 import { PluginRestriction } from "@orbit/plugin/restriction"
 import { fileURLToPath } from "url"
 import { FSUtil } from "@orbit/util/fs-util"
+import { LinkShare } from "@orbit/util/link-share"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Effect, Logger } from "effect"
 import type { Page } from "@orbit/plugin/tui/context"
@@ -40,6 +41,7 @@ import {
   discoverPluginTargets,
   localSource,
   mergePluginTargets,
+  pluginRoot,
   trustedPluginDirectories,
   type PluginDirectories,
 } from "./discovery"
@@ -309,7 +311,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     clearTimeout(pending)
     watcher.dispose()
   }
-  const sources = createPluginSources(watcher.wait)
+  const sources = createPluginSources(watcher.wait, (message, fields) => log.warn(message, fields), watcher.changed)
   onCleanup(stopWatching)
 
   // Rebuild the plugin generation as resolve → compare → swap, mirroring the
@@ -321,6 +323,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
   // Package resolution failures would otherwise retry a full npm install on
   // every watch event; remember them until the configuration changes.
   const npmFailures = new Map<string, string>()
+  // Startup can reconcile several times. Warn once while the same path keeps failing for the same reason.
+  let previousSkips = new Map<string, string>()
   let reconciliationID = 0
   const reconcile = async () => {
     const id = ++reconciliationID
@@ -335,28 +339,38 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     const read = await trust.startup.refresh()
     if (read === undefined) log.warn("project plugins left out: workspace trust could not be read", { id })
     const startup = pluginTrust(read)
-    const directories = trustedPluginDirectories(props.directories, startup.trusted, startup.root)
-    await trace("watch", { reconciliation: id, directories }, () =>
-      Promise.all(directories.map(watcher.wait)).then(() => undefined),
+    // The project's plugin folders are worked out from the folder the server decided trust for, and only once it is
+    // trusted, so a grant made while the terminal UI runs reads them with no restart.
+    const listed = await trustedPluginDirectories(props.directories, startup.trusted, startup.root)
+    const directories = [...listed.own, ...listed.project]
+    const watched = directories.filter((directory) => LinkShare.ofSync(directory) === undefined)
+    await trace("watch", { reconciliation: id, directories: watched }, () =>
+      Promise.all(watched.map(watcher.wait)).then(() => undefined),
     )
     const discovered = await trace("discover", { reconciliation: id, directories }, () =>
       Promise.all([
-        discoverPluginTargets(directories.filter((item) => !props.directories.project.includes(item))),
-        discoverPluginTargets(
-          directories.filter((item) => props.directories.project.includes(item)),
-          props.directories.root,
-        ),
-      ]).then((targets) => targets.flat()),
+        discoverPluginTargets(listed.own),
+        discoverPluginTargets(listed.project, pluginRoot(props.directories, startup.root)),
+      ]),
     )
+    const skipped = new Map<string, string>()
+    for (const item of discovered.flatMap((result) => result.skipped)) {
+      if (previousSkips.get(item.path) !== item.reason && !skipped.has(item.path))
+        log.warn("plugin entry skipped", item)
+      skipped.set(item.path, item.reason)
+    }
+    previousSkips = skipped
     // Discovery admits TUI-only plugins while server inventory carries combined plugins.
     // Their overlap is intentional; explicit configuration remains the final authority.
     const entries = mergePluginTargets(
       [
-        ...discovered.map((entry) => ({
-          entry,
-          install: true,
-          optional: true,
-        })),
+        ...discovered
+          .flatMap((result) => result.targets)
+          .map((entry) => ({
+            entry,
+            install: true,
+            optional: true,
+          })),
         ...serverTuiPlugins().map((plugin) => ({
           entry: plugin.source.type === "package" ? plugin.source.target : path.dirname(plugin.source.path),
           install: false,
@@ -484,6 +498,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
         enabled: true,
       })
     }
+    // Every local plugin this generation keeps was read above, so the folders of the others stop being rescued (class 1).
+    sources.prune()
 
     // Compare: unchanged plugins are never touched, and a fully unchanged
     // generation is a no-op, so spurious watch events cost nothing.
@@ -797,7 +813,9 @@ async function resolvePlugin(
   // Content remains stable across the several mtimes one save may expose to
   // filesystem watchers, while the generation keeps reverted modules fresh.
   let source = local
-    ? await trace("read", { reconciliation, target: spec, entrypoint }, () => readSource(entrypoint))
+    ? await trace("read", { reconciliation, target: spec, entrypoint }, () =>
+        readSource(entrypoint, fileURLToPath(local)),
+      )
     : {
         version: entrypoint,
         module: await trace("load", { reconciliation, target: spec, entrypoint }, () => Host.load(entrypoint)),
@@ -808,7 +826,7 @@ async function resolvePlugin(
       return { status: "unchanged" as const, plugin: previous.plugin, version }
     const mod = source.module
     if (local) {
-      const observed = await readSource(entrypoint)
+      const observed = await readSource(entrypoint, fileURLToPath(local))
       // In-place saves can change the file between hashing and import. Retry
       // so setup always runs under the generation of the imported bytes.
       if (version !== observed.version) {

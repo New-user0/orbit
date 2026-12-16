@@ -1,4 +1,5 @@
 import path from "node:path"
+import { LinkShare } from "@orbit/util/link-share"
 
 // Bound filesystem work per terminal paste; the byte budget also bounds staged data.
 const MAX_PASTED_FILEPATHS = 32
@@ -11,15 +12,13 @@ export type LocalFiles = Readonly<{
 
 export type LocalAttachment = Readonly<{ type: "binary"; mime: string; content: Uint8Array }>
 
+const localFiles: LocalFiles = {
+  readBytes: readFileBounded,
+  mime: async (value) => mimeTypes[path.extname(value).toLowerCase()] ?? "application/octet-stream",
+}
+
 export function readLocalAttachment(file: string, maxBytes = MAX_LOCAL_ATTACHMENT_BYTES) {
-  return readLocalAttachmentWith(
-    {
-      readBytes: readFileBounded,
-      mime: async (value) => mimeTypes[path.extname(value).toLowerCase()] ?? "application/octet-stream",
-    },
-    file,
-    maxBytes,
-  )
+  return readLocalAttachmentWith(localFiles, file, maxBytes)
 }
 
 // A paste or a drop is cut into lines, and a line is cut again only where a space is followed by the start of an
@@ -28,7 +27,7 @@ export function readLocalAttachment(file: string, maxBytes = MAX_LOCAL_ATTACHMEN
 // an image. Every other piece (prose, a relative path, an svg, a pdf, a missing or oversized file) is never read and
 // stays in `rest` exactly as typed, with the separator that came before it. Returns undefined when nothing attaches,
 // so the caller inserts the paste unchanged.
-export async function resolvePastedAttachments(text: string, platform: string) {
+export async function resolvePastedAttachments(text: string, platform: string, files: LocalFiles = localFiles) {
   // Even indexes hold the pieces, odd indexes the line break or space that came between two of them.
   const parts = text.trim().split(/(\r?\n| (?=['"]?(?:\/|[A-Za-z]:\\)))/)
   const candidates = parts.flatMap((part, index) => {
@@ -37,22 +36,22 @@ export async function resolvePastedAttachments(text: string, platform: string) {
   })
   if (candidates.length === 0 || candidates.length > MAX_PASTED_FILEPATHS) return undefined
 
-  const files: ReturnType<typeof toFilePart>[] = []
+  const attachments: ReturnType<typeof toFilePart>[] = []
   const attached = new Set<number>()
   let remaining = MAX_LOCAL_ATTACHMENT_BYTES
   for (const candidate of candidates) {
-    const attachment = await readLocalAttachment(candidate.file, remaining)
+    const attachment = await readLocalAttachmentWith(files, candidate.file, remaining)
     if (!attachment) continue
     remaining -= attachment.content.byteLength
     attached.add(candidate.index)
-    files.push(toFilePart(candidate.file, attachment))
+    attachments.push(toFilePart(candidate.file, attachment))
   }
-  if (files.length === 0) return undefined
+  if (attachments.length === 0) return undefined
   const rest = parts
     .flatMap((part, index) => (index % 2 === 0 && !attached.has(index) ? [{ separator: parts[index - 1], part }] : []))
     .map((kept, order) => (order === 0 ? kept.part : kept.separator + kept.part))
     .join("")
-  return { files, rest }
+  return { files: attachments, rest }
 }
 
 // The file a piece names when it is an absolute path to one of the attachable image types, read after one pair of
@@ -92,19 +91,18 @@ async function readFileBounded(file: string, maxBytes: number) {
   return content
 }
 
+// A file URL can name a share in its authority or at the start of its path. Checking it could open an SMB
+// connection. A UNC path pasted directly follows the same rules as other absolute paths.
 function decodeFileURL(value: string, platform: string): string | undefined {
   if (!value.startsWith("file://")) return undefined
   try {
     const url = new URL(value)
+    if (url.hostname && url.hostname !== "localhost") return undefined
     if (/%2f|%5c/i.test(url.pathname)) return undefined
     const pathname = decodeURIComponent(url.pathname)
-    if (platform !== "win32") {
-      if (url.hostname && url.hostname !== "localhost") return undefined
-      return pathname
-    }
-    const local = pathname.replace(/^\/([A-Za-z]:)/, "$1").replaceAll("/", "\\")
-    if (url.hostname && url.hostname !== "localhost") return `\\\\${url.hostname}${local}`
-    return local
+    if (LinkShare.isShare(pathname)) return undefined
+    if (platform !== "win32") return pathname
+    return pathname.replace(/^\/([A-Za-z]:)/, "$1").replaceAll("/", "\\")
   } catch {
     return undefined
   }

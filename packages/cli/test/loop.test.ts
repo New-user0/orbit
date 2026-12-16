@@ -5,9 +5,12 @@ import path from "node:path"
 import { parseInterval } from "../src/commands/handlers/loop"
 import { isolatedEnv } from "./fixture/environment"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-// A scripted Ollama that answers every prompt with how many user messages it has seen, so repeated loop runs in one
-// session show up as a growing count.
+// A scripted Ollama that answers every prompt with how many of the loop's prompts it has seen, so repeated loop runs in
+// one session show up as a growing count. Only the prompts count: a run that starts on a new day carries the date's
+// update, which a chat model reads as one more user message (a Windows run of this file that crossed midnight UTC saw
+// "seen 3" on its second run).
 const counts: number[] = []
 const details = {
   format: "gguf",
@@ -35,8 +38,10 @@ const ollama = Bun.serve({
         details: { parent_model: "", ...details },
       })
     if (pathname === "/api/ps") return Response.json({ models: [] })
-    const body: { tools?: unknown; messages: { role: string }[] } = await request.json()
-    const users = body.messages.filter((message) => message.role === "user").length
+    const body: { tools?: unknown; messages: { role: string; content: unknown }[] } = await request.json()
+    const users = body.messages.filter(
+      (message) => message.role === "user" && JSON.stringify(message.content).includes("check the build"),
+    ).length
     if (body.tools) counts.push(users)
     const text = body.tools ? `seen ${users}` : "Loop"
     const events = [
@@ -92,7 +97,7 @@ test("orb loop sends the message to one session on each run", async () => {
       cwd: path.join(import.meta.dir, ".."),
       env: isolatedEnv(root, {
         USERPROFILE: root,
-        PWD: path.join(root, "work"),
+        ORBIT_DEV_DIRECTORY: path.join(root, "work"),
         ORBIT_CONFIG: undefined,
         ORBIT_CONFIG_CONTENT: undefined,
         OLLAMA_CONTEXT_LENGTH: undefined,
@@ -112,4 +117,9 @@ test("orb loop sends the message to one session on each run", async () => {
   expect(stdout).toContain("seen 2")
   expect(stderr).toContain("Loop run 2 of 2")
   expect(counts).toEqual([1, 2])
-}, 60_000)
+}, CLI_STALL_LIMIT)
+
+// permissions-5c T8 (FU-M3-332): once managed settings turn bypass off, the next edit is rejected, not approved, so a loop
+// started with --auto stops approving everything. clients-ux-19 moved `orb loop --auto` onto the server's bypass mode, and
+// the row is live in permission-mode.test.ts, "orb loop --auto stops approving when bypass is turned off (FU-M3-332)",
+// whose fixture can change the running server's policy.

@@ -155,6 +155,65 @@ test("the question about the folder the terminal UI started in is not answered f
   expect(grants).toEqual([{ directory: elsewhere, trust: true, persist: true }])
 })
 
+// Added by the test gate of permissions-6-p2. The grant's answer stands for the folder it was made for while the read
+// after it is under way (`trust-first.test.ts`), and only for that folder (class 3): a grant for the folder the terminal
+// UI started in that answers once a session's folder is in view leaves the question about the session's folder as it
+// was, while that folder's next read is held. Mutation: take the grant's answer for whatever folder is in view (the
+// question names the start folder, or closes).
+test("a grant that answers after a session's folder came into view is not taken for that folder", async () => {
+  await using state = await tmpdir()
+  const elsewhere = "/elsewhere/late-grant"
+  const opened = Promise.withResolvers<void>()
+  const posted = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<void>()
+  const read = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const { session, serve } = sessionIn(elsewhere, opened.promise)
+  const grants: unknown[] = []
+  const trusted = new Set<string>()
+  const status = (folder: string): TrustStatus =>
+    trusted.has(folder)
+      ? { directory: folder, trusted: true, persistent: true, source: "saved", withheld: [] }
+      : untrusted(folder)
+  const answered = { now: false }
+  await using setup = await createAppFixture({
+    state: state.path,
+    args: { sessionID: session.id },
+    config: { animations: false },
+    fetch: async (url, request) => {
+      if (url.pathname !== "/api/location/trust") return serve(url, request)
+      const folder = url.searchParams.get("location[directory]") ?? ""
+      if (request.method === "POST") {
+        grants.push({ directory: folder, ...((await request.json()) as object) })
+        trusted.add(folder)
+        posted.resolve()
+        await answer.promise
+        return json(status(folder))
+      }
+      // The session folder's reads once the grant has answered wait, so only the grant's answer could change it.
+      if (folder === elsewhere && answered.now) {
+        read.resolve()
+        await held.promise
+      }
+      return json(status(folder))
+    },
+  })
+
+  await setup.waitForFrame((frame) => asksAbout(frame, directory))
+  setup.mockInput.pressEnter()
+  await posted.promise
+  opened.resolve()
+  await setup.waitForFrame((frame) => asksAbout(frame, elsewhere))
+
+  answered.now = true
+  answer.resolve()
+  await read.promise
+  await setup.renderOnce()
+  expect(asksAbout(setup.captureCharFrame(), elsewhere)).toBe(true)
+  expect(grants).toEqual([{ directory, trust: true, persist: true }])
+  held.resolve()
+})
+
 // An orbit.json that only rewrites the text of an agent that exists is reported with the kind `permissions` (core
 // `ProjectTrust.status`), and that is enough for the question to open: before, the status listed nothing for it.
 test("Home asks about a folder whose only held-back config is agent text", async () => {

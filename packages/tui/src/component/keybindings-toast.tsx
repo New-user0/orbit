@@ -57,7 +57,14 @@ export async function editKeybindings(input: {
   open?: typeof openFile
 }) {
   await KeybindingsFile.create(input.file)
-    .then(() => (input.open ?? openFile)({ file: input.file, renderer: input.renderer }))
+    .then(async (created) => {
+      await (input.open ?? openFile)({ file: input.file, renderer: input.renderer })
+      const file = plain(input.file)
+      input.toast.show({
+        variant: "info",
+        message: created ? `Created ${file} with the template` : `Opened ${file}`,
+      })
+    })
     .catch((error) =>
       input.toast.show({
         variant: "warning",

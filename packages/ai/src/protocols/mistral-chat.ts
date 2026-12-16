@@ -727,7 +727,8 @@ const finishEvents = Effect.fn("MistralChat.finishEvents")(function* (state: Par
   const lifecycle = closed.completedTools.length > 0 ? Lifecycle.stepStart(closed.lifecycle, events) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
-    state.finishReason.normalized === "stop" && closed.completedTools.some(LLMEvent.is.toolCall)
+    state.finishReason.normalized === "stop" &&
+    closed.completedTools.some((event) => LLMEvent.is.toolCall(event) || LLMEvent.is.toolInputError(event))
       ? { ...state.finishReason, normalized: "tool-calls" as const }
       : state.finishReason
   Lifecycle.finish(lifecycle, events, { reason, usage: closed.usage })

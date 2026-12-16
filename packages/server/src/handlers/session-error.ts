@@ -1,7 +1,8 @@
 import { Session } from "@orbit/core/session"
 import type { Snapshot } from "@orbit/core/snapshot"
-import { MessageNotFoundError, SessionNotFoundError, UnknownError } from "@orbit/protocol/errors"
+import { InvalidRequestError, MessageNotFoundError, SessionNotFoundError, UnknownError } from "@orbit/protocol/errors"
 import { Effect } from "effect"
+import { untrustedFolder } from "./trust-error"
 
 export function missingSession(error: Session.NotFoundError) {
   return new SessionNotFoundError({
@@ -9,6 +10,27 @@ export function missingSession(error: Session.NotFoundError) {
     message: `Session not found: ${error.sessionID}`,
   })
 }
+
+/**
+ * A session move's failures as the `session.move` route answers them. The embedded SDK host maps its own moves with this
+ * too, so a caller meets the same typed errors through either transport (class 13).
+ */
+export const moveFailures = <A, R>(effect: Effect.Effect<A, MoveFailure, R>) =>
+  effect.pipe(
+    Effect.catchTag("Session.NotFoundError", (error) => Effect.fail(missingSession(error))),
+    Effect.catchTag("WorkspaceTrust.UntrustedError", (error) => Effect.fail(untrustedFolder(error))),
+    Effect.catchTag("Session.DestinationNotFoundError", (error) =>
+      Effect.fail(new InvalidRequestError({ message: `Directory does not exist: ${error.directory}` })),
+    ),
+    Effect.catchTag("Session.DestinationNotDirectoryError", (error) =>
+      Effect.fail(new InvalidRequestError({ message: `Not a directory: ${error.directory}` })),
+    ),
+    Effect.catchTag("Session.DestinationUnavailableError", (error) =>
+      Effect.fail(new InvalidRequestError({ message: `Directory is unavailable: ${error.directory}` })),
+    ),
+  )
+
+type MoveFailure = Effect.Error<ReturnType<Session.Interface["move"]>>
 
 export function missingMessage(error: Session.MessageNotFoundError) {
   return new MessageNotFoundError({

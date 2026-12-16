@@ -34,6 +34,8 @@ import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, toolIdentity } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
+import { createSession } from "./fixture/untrusted-session"
 
 const sessionID = Session.ID.make("ses_share_lock_test")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
@@ -50,6 +52,8 @@ const executionNode = makeGlobalNode({
       isActive: () => Effect.succeed(false),
       resume: () => Effect.void,
       wake: () => Effect.void,
+      hold: () => Effect.void,
+      release: () => Effect.void,
       interrupt: () => Effect.succeed(false),
       awaitIdle: () => Effect.void,
     }),
@@ -91,9 +95,8 @@ const untrusted = testEffect(
 
 const withTools = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    const sessions = yield* Session.Service
     const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
-    yield* sessions.create({ id: sessionID, title: "share lock test", location, model: sessionModel })
+    yield* createSession({ id: sessionID, title: "share lock test", location, model: sessionModel })
     const locations = yield* LocationServiceMap.Service
     return yield* Effect.gen(function* () {
       const plugins = yield* Plugin.Service
@@ -162,7 +165,7 @@ describe.skipIf(process.platform !== "win32")("file tools lock a file only after
           ),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // The spelling is ordinary and only the real place is a share, so a lock key resolved before FileAccess checked
@@ -203,6 +206,6 @@ describe.skipIf(process.platform !== "win32")("file tools lock a file only after
           ),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 120_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })

@@ -2,6 +2,7 @@ export * as LspReminder from "./reminder.js"
 
 import path from "path"
 import { Effect } from "effect"
+import { ModelText } from "../session/model-text.js"
 import type { Durable } from "../session/reminders.js"
 import { ToolNames } from "../tool/names.js"
 import { LspClient } from "./client.js"
@@ -40,7 +41,7 @@ export const durable = (diagnostics: LspDiagnostics.Interface, directory: string
       return [
         {
           kind: KIND,
-          text: "The language servers reported new problems in files changed during this session. The list follows.",
+          text: ModelText.orbit`The language servers reported new problems in files changed during this session. The list follows.`,
           data: {
             label: "Language server problems",
             content: content.length > MAX_CONTENT ? `${content.slice(0, MAX_CONTENT)}\n… (cut off)` : content,

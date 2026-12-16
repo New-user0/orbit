@@ -20,6 +20,7 @@ import { SessionInbox } from "@orbit/core/session/inbox"
 import { InstructionState } from "@orbit/core/session/instruction-state"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionModelRequest } from "@orbit/core/session/model-request"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionProviderContext } from "@orbit/core/session/provider-context"
 import { SessionReminders } from "@orbit/core/session/reminders"
@@ -32,6 +33,7 @@ import { eq } from "drizzle-orm"
 import { DateTime, Deferred, Effect, Fiber, Schema } from "effect"
 import { testEffect } from "./lib/effect"
 import { stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -220,7 +222,11 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     key: Instructions.Key.make("test/native"),
     codec: Schema.toCodecJson(Schema.String),
     read: Effect.succeed("Current instructions"),
-    render: { initial: String, changed: (_previous, value) => value, removed: () => "removed" },
+    render: {
+      initial: (value) => ModelText.block("instruction", String(value)),
+      changed: (_previous, value) => ModelText.block("instruction", value),
+      removed: () => ModelText.orbit`removed`,
+    },
   })
   yield* InstructionState.prepare(db, bus, instructions, sessionID)
   yield* hooks.register("session", "model.request", (event) =>
@@ -380,7 +386,7 @@ it.live(
         SessionProviderContext.decode(yield* fixture.checkpoint).filter((message) => message.role === "user"),
       ).toHaveLength(3)
     }),
-  15000,
+  CORE_STALL_LIMIT,
 )
 
 it.live("manual and automatic endpoint compaction keep the provider replacement unchanged", () =>
@@ -429,6 +435,24 @@ it.live("automatic native failures, interruptions, and overflows retain the chec
     expect(fixture.state.calls).toBe(4)
     expect(JSON.stringify(fixture.bodies[3])).toContain("encrypted_1")
     expect(yield* fixture.checkpoint).toEqual(installed)
+  }),
+)
+
+// clients-ux-26 part 2 (class 7): an automatic provider compaction records on its Started event the model it calls, so
+// a restart that cuts it off prices it there whatever the Session names by then. Mutation: dropping the model from this
+// Started event leaves the running row without one.
+it.live("an automatic provider compaction records the model it runs on when it starts", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    yield* fixture.prompt("Original durable request")
+    fixture.state.hang = true
+    const pending = yield* fixture.overflow.pipe(Effect.forkScoped)
+    yield* Deferred.await(fixture.blocked)
+    const running = (yield* fixture.store.context(fixture.sessionID)).findLast((message) => message.type === "compaction")
+    expect(running?.type === "compaction" && running.status === "running" ? running.model : "missing").toEqual(
+      fixture.model.ref,
+    )
+    yield* Fiber.interrupt(pending)
   }),
 )
 
@@ -492,15 +516,18 @@ const usageRows = (sessionID: SessionSchema.ID) =>
   })
 
 for (const endpoint of [false, true])
-  it.live(`records a zero usage row for a ${endpoint ? "endpoint" : "trigger"} compaction that reports no usage`, () =>
+  // D3 (clients-ux-26): a call that completed without reporting usage records the estimate for its request, which
+  // holds the 40,000-character prompt (about 10,000 tokens) beside the base prompt.
+  it.live(`records an estimated usage row for a ${endpoint ? "endpoint" : "trigger"} compaction that reports no usage`, () =>
     Effect.gen(function* () {
       const fixture = yield* setup({ endpoint })
-      yield* fixture.prompt("Original user")
+      yield* fixture.prompt("x".repeat(40_000))
       fixture.state.noUsage = true
       expect(yield* fixture.compact).toEqual({ status: "completed" })
-      expect(yield* usageRows(fixture.sessionID)).toMatchObject([
-        { source: "compaction", tokens_input: 0, tokens_output: 0 },
-      ])
+      const rows = yield* usageRows(fixture.sessionID)
+      expect(rows).toMatchObject([{ source: "compaction", tokens_output: 0 }])
+      expect(rows[0]!.tokens_input).toBeGreaterThan(9_500)
+      expect(rows[0]!.tokens_input).toBeLessThan(12_500)
     }),
   )
 

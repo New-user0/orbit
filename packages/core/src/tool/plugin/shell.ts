@@ -18,6 +18,7 @@ import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
 import { NonNegativeInt } from "../../schema.js"
 import { Session } from "../../session.js"
+import { ModelText } from "../../session/model-text.js"
 import { SessionSchema } from "../../session/schema.js"
 import { Shell } from "../../shell.js"
 import { ToolNames } from "../names.js"
@@ -166,10 +167,13 @@ const resultMessages = (output: Output, exitNotice = true, notes: ReadonlyArray<
 
 // What a command that finished away from its call reports: its result, then the kept file when the output did not fit.
 const completionText = (done: Settled, file: string) =>
-  [
-    ...resultMessages(done.output, true, done.notes),
-    ...(done.output.truncated ? [ShellResult.savedNotice(file)] : []),
-  ].join("\n\n")
+  ModelText.join(
+    [
+      ...resultMessages(done.output, true, done.notes).map((text) => ModelText.block("tool_result", text)),
+      ...(done.output.truncated ? [ShellResult.savedNotice(file)] : []),
+    ],
+    ModelText.orbit`\n\n`,
+  )
 
 // The head that stands for output that did not fit starts at its first line that is not blank and has no trailing space.
 const trimHead = (text: string) => text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd()
@@ -357,7 +361,7 @@ export const Plugin = {
               if ((yield* jobs.get(id))?.status !== "running") return
               // A new message: the completion notice keeps the job's own ID, and the background marker stays until the
               // command really ends.
-              yield* sessions.synthetic({
+              yield* sessions.notice({
                 sessionID,
                 description: command,
                 ...ShellResult.notification({
@@ -382,9 +386,9 @@ export const Plugin = {
         const text = done
           ? completionText(done, file)
           : info.status === "error"
-            ? (info.error ?? "Command failed")
-            : "Cancelled"
-        yield* sessions.synthetic({
+            ? ModelText.block("tool_result", info.error ?? "Command failed")
+            : ModelText.orbit`Cancelled`
+        yield* sessions.notice({
           ...(info.notificationID ? { id: info.notificationID } : {}),
           sessionID,
           description: command,

@@ -5,6 +5,7 @@ import { Option, Schema } from "effect"
 import { directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { createAppFixture } from "./fixture/app"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const whole = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
@@ -144,7 +145,7 @@ console.log("n=" + n + " " + JSON.stringify({
       return Option.isSome(whole(item.slice(item.indexOf("{"), item.lastIndexOf("}") + 1))) ? item : ""
     }
     while (!matches(row())) {
-      if (Date.now() - started > 8_000)
+      if (Date.now() - started > TUI_STALL_LIMIT - 10_000)
         throw new Error(`The line never matched (ran ${await count()} times):\n${setup.captureCharFrame()}`)
       await Bun.sleep(50)
       await setup.renderOnce()
@@ -250,7 +251,7 @@ console.log("n=" + n + " " + JSON.stringify({
   await line((row) => row.includes('"vim":"visual"'))
   setup.mockInput.pressKey("V", { shift: true })
   await line((row) => row.includes('"vim":"visual_line"'))
-}, 60_000)
+}, TUI_STALL_LIMIT)
 
 // With no model list the location is the only thing the line waits for, so only the watch on it can bring the project
 // directory in: the interval is a minute and no event arrives.
@@ -315,7 +316,7 @@ console.log("p=" + input.project_dir)
   const seen = (text: string) => setup.captureCharFrame().includes(text)
   const until = async (text: string) => {
     while (!seen(text)) {
-      if (Date.now() - started > 8_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
+      if (Date.now() - started > TUI_STALL_LIMIT - 10_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
       await Bun.sleep(50)
       await setup.renderOnce()
     }
@@ -323,7 +324,7 @@ console.log("p=" + input.project_dir)
   await until("p=null")
   located.resolve()
   await until(`p=${projectDirectory}`)
-}, 20_000)
+}, TUI_STALL_LIMIT)
 
 // The line shows the prompt's vim mode and the configured output style. Nothing else in this setup asks for a run (the
 // interval is a minute), so only a watch on each of them can bring a change in.
@@ -357,7 +358,7 @@ console.log("L mode=" + input.vim_mode + " style=" + input.output_style)
   const until = async (text: string) => {
     const started = Date.now()
     while (!setup.captureCharFrame().includes(text)) {
-      if (Date.now() - started > 8_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
+      if (Date.now() - started > TUI_STALL_LIMIT - 10_000) throw new Error(`Never saw ${text}:\n${setup.captureCharFrame()}`)
       await Bun.sleep(50)
       await setup.renderOnce()
     }
@@ -378,4 +379,4 @@ console.log("L mode=" + input.vim_mode + " style=" + input.output_style)
     data: {},
   } as never)
   await until("L mode=insert style=terse")
-}, 30_000)
+}, TUI_STALL_LIMIT)

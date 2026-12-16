@@ -1,0 +1,40 @@
+{
+  "acme": {
+    "id": "acme",
+    "name": "Acme",
+    "env": ["ACME_API_KEY"],
+    "npm": "@ai-sdk/openai-compatible",
+    "models": {
+      "acme-unpriced": {
+        "id": "acme-unpriced",
+        "name": "Acme Unpriced",
+        "release_date": "2025-01-01",
+        "attachment": false,
+        "reasoning": false,
+        "tool_call": true,
+        "limit": { "context": 100000, "output": 8000 },
+        "experimental": { "modes": { "priority": { "cost": { "input": 2, "output": 4 } } } }
+      },
+      "acme-free": {
+        "id": "acme-free",
+        "name": "Acme Free",
+        "release_date": "2025-01-01",
+        "attachment": false,
+        "reasoning": false,
+        "tool_call": true,
+        "cost": { "input": 0, "output": 0 },
+        "limit": { "context": 100000, "output": 8000 }
+      },
+      "acme-priced": {
+        "id": "acme-priced",
+        "name": "Acme Priced",
+        "release_date": "2025-01-01",
+        "attachment": false,
+        "reasoning": false,
+        "tool_call": true,
+        "cost": { "input": 3, "output": 15, "cache_read": 0.3 },
+        "limit": { "context": 100000, "output": 8000 }
+      }
+    }
+  }
+}

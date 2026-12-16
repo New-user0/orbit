@@ -18,8 +18,9 @@ import { tempGlobalLayer } from "./fixture/global"
 import { lateNative, processNative } from "./fixture/native-watcher"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A watch of a folder that went away ends (test/filesystem/watcher-overlap.test.ts), so every consumer that keeps a record
 // of what it watches must forget it when its stream ends, or it never watches the folder again: an edit made after the
@@ -136,8 +137,8 @@ describe("a plugin whose package is installed later", () => {
       wait: 300,
     },
     // Bun keeps what it read of a node_modules for the life of the process, so a package added to one it has already
-    // looked in is not found by a later import (docs/follow-ups.md): the row holds the watch to telling of the install.
-    { name: "is told of by the plugin modules, when node_modules holds another package", other: true, wait: 0 },
+    // looked in is found only by the plugin's fallback resolver (FU-M5-024). The install lands at once after the load.
+    { name: "is loaded again by the plugin modules, when node_modules holds another package", other: true, wait: 0 },
   ]
   for (const row of rows)
     it.live(row.name, () =>
@@ -160,9 +161,9 @@ describe("a plugin whose package is installed later", () => {
         if (row.wait) yield* Effect.sleep(row.wait)
         yield* Effect.promise(() => install(plugin))
         if (row.other) {
+          // The install is complete before the change is waited for, so the load that the first change causes finds it.
           yield* until(() => changes > 0)
-          // The load after the change still does not find the package: Bun's resolver kept the folder's old listing.
-          return expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+          return expect(yield* modules.load(operation)).toMatchObject({ id: "installed" })
         }
         const loaded = yield* Effect.gen(function* () {
           for (let seen = 0; ; ) {

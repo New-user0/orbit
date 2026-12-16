@@ -235,8 +235,8 @@ export const ToolCall = Schema.Struct({
   input: Schema.Unknown,
   providerExecuted: Schema.optional(Schema.Boolean),
   /**
-   * The input was rebuilt from incomplete JSON, so it may be missing what the model meant to write. `LLMClient.stream`
-   * holds such a call back until the response finishes and drops it unless the finish is `tool-calls` or `stop`.
+   * The call streamed no argument text, so it may have been cut off before its first argument. `LLMClient.stream` holds
+   * such a call back until the response finishes and drops it unless the finish is `tool-calls` or `stop`.
    */
   partialInput: Schema.optional(Schema.Literal(true)),
   providerMetadata: Schema.optional(ProviderMetadata),

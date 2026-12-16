@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { createAcpFixture } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // A process that opens a SQLite database the way the private server opens orbit.db, says so, and closes it after `ms`.
 async function holdDatabase(file: string, ms: number) {
@@ -33,4 +34,4 @@ test("the ACP fixture's cleanup waits for a process that still holds orbit.db, t
   await fixture[Symbol.asyncDispose]()
   expect(await fs.exists(fixture.root)).toBe(false)
   expect(await holder.exited).toBe(0)
-}, 60_000)
+}, CLI_STALL_LIMIT)

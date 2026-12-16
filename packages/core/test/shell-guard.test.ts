@@ -17,13 +17,14 @@ import { PowerShellParse } from "@orbit/core/shell/powershell-parse"
 import { FSUtil } from "@orbit/util/fs-util"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
-import { runProgram } from "./fixture/run-program"
+import { shortPath } from "./fixture/short-name"
 import { pwshStarted } from "./fixture/pwsh-started"
 import { untrustedProjectNodes } from "./fixture/project-trust"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The guard over a real disk: FileAccess, ProjectTrust and FSUtil are the production services, in a project that is
 // trusted (as the core tests run) and in one that nothing trusts. Bash is analysed with the platform's own path rules, so
@@ -206,11 +207,7 @@ describe("ShellGuard.facts: places", () => {
       const { project, outside } = yield* layout
       yield* Effect.promise(() => fs.writeFile(path.join(outside, "a long file name.txt"), "x"))
       const file = path.join(outside, "a long file name.txt")
-      const shortName = (yield* Effect.promise(() =>
-        runProgram(["cmd.exe", "/d", "/c", `for %I in ("${file}") do @echo %~sI`]),
-      )).stdout
-        .toString()
-        .trim()
+      const shortName = shortPath(file) ?? ""
       yield* Effect.gen(function* () {
         expect((yield* facts(`cat ${slash(project.toUpperCase())}/a/x`, { cwd: project })).external).toEqual([])
         expect((yield* facts(`cat //?/${slash(project)}/a/x`, { cwd: project })).external).toEqual([])
@@ -598,7 +595,7 @@ describe("ShellGuard.authorize", () => {
   const real = host ? it.live : it.live.skip
   beforeAll(async () => {
     if (host) await pwshStarted(host)
-  }, 150_000)
+  }, CORE_STALL_LIMIT)
 
   // Runs the gate over a project with the given deny rule in force. A request that `denied` matches fails when it is
   // asserted, as a rule would; every other one is recorded as a question.
@@ -725,7 +722,7 @@ describe("ShellGuard.authorize", () => {
           expect(Exit.isFailure(exit)).toBe(false)
           expect(asked.filter(anyBash)).toEqual([])
         }),
-      10_000,
+      CORE_STALL_LIMIT,
     )
 
   // Declarations that print every variable (and so the environment's credentials) are commands a Bash rule must see; the
@@ -814,7 +811,7 @@ describe("ShellGuard.authorize", () => {
       expect(Date.now() - started).toBeLessThan(15_000)
     }),
     // The test's own bound above is 15 s; the runner's default of 5 s would cut the scan short on a busy machine.
-    20_000,
+    CORE_STALL_LIMIT,
   )
 
   // Input over the length limit, or that the shell's parser gives up on, still names its folders and files. Each row asks
@@ -882,7 +879,7 @@ describe("ShellGuard.authorize", () => {
         expect(command.length).toBeGreaterThan(10_000)
         expect(folders()).toEqual([expect.stringMatching(/\/outside\/\*$/)])
       }),
-      15_000,
+      CORE_STALL_LIMIT,
     )
   for (const [name, spelling] of spellings)
     real(`asks for the same folder with PowerShell's parser, short: ${name}`, () =>
@@ -1137,13 +1134,13 @@ console.log("done")`,
         ],
         { cwd: import.meta.dir, stdout: "pipe", stderr: "pipe" },
       )
-      const timer = setTimeout(() => child.kill(), 10_000)
+      const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
       const out = await new Response(child.stdout).text()
       await child.exited
       clearTimeout(timer)
       expect(out.trim()).toBe("done")
     }),
-    20_000,
+    CORE_STALL_LIMIT,
   )
   it.live("does not fail the call for block-commented code that holds a refused spelling", () =>
     Effect.gen(function* () {
@@ -1452,6 +1449,107 @@ describe("ShellGuard.facts: the bare-repository probe and links to shares", () =
               // The control: other paths of the walk are stat-ed as before.
               expect(recorded.calls.some((call) => call.startsWith("stat "))).toBe(true)
             }),
-          60_000,
+          CORE_STALL_LIMIT,
         )
+})
+
+// permissions-7: the shell request may carry `fileEdit`, which lets accept-edits allow it, only when every command is a
+// file-system command (`ShellPaths.Facts.fileEdit`) and every place it names really is in the session's folder or the
+// project's (class 4). A place the sandbox may write elsewhere is no working directory, nor is a worktree that is the
+// root of a drive, which FileAccess leaves out of the project's folders too. Mutations: take the guard's status for
+// containment (the sandbox row then reads true), keep a root worktree as a working directory (the root row does), or
+// take one place inside for all of them (the row with one place inside and one outside does).
+describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
+  const prepare = (command: string, options: { cwd: string; project?: string; writable?: string[] }) =>
+    Effect.gen(function* () {
+      const access = yield* FileAccess.Service
+      const prepared = yield* ShellGuard.prepare({
+        command,
+        shell: "sh",
+        cwd: yield* access.resolve({ path: options.cwd, kind: "directory" }),
+        env: {},
+        portable: true,
+        writable: options.writable,
+        base: { sessionID },
+      })
+      return prepared.shell?.fileEdit === true
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(
+          LayerNode.group([
+            FileAccess.node,
+            ProjectTrust.node,
+            FSUtil.node,
+            Location.node,
+            PowerShellParse.node,
+            Permission.node,
+          ]),
+          [
+            Location.node.replace(
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(
+                  location(
+                    { directory: AbsolutePath.make(options.cwd) },
+                    options.project === undefined ? {} : { projectDirectory: AbsolutePath.make(options.project) },
+                  ),
+                ),
+              ),
+            ),
+            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+            PowerShellParse.node.replace(Layer.succeed(PowerShellParse.Service, noHost)),
+          ],
+        ),
+      ),
+    )
+
+  it.live("only for file-system commands whose every place is in a working directory", () =>
+    Effect.gen(function* () {
+      const { project, outside } = yield* layout
+      const sub = path.join(project, "sub")
+      const away = `mkdir ${slash(path.join(outside, "x"))}`
+      expect({
+        inside: yield* prepare("mkdir made && touch made/a", { cwd: project }),
+        "in the project's folder, from a folder below it": yield* prepare(
+          `mkdir ${slash(path.join(project, "a", "x"))}`,
+          { cwd: sub, project },
+        ),
+        outside: yield* prepare(away, { cwd: project }),
+        "one place inside and one outside": yield* prepare(`mkdir made ${slash(path.join(outside, "x"))}`, {
+          cwd: project,
+        }),
+        "outside, where the sandbox may write": yield* prepare(away, { cwd: project, writable: [outside] }),
+        "outside, under a worktree at the root of the drive": yield* prepare(away, {
+          cwd: sub,
+          project: path.parse(project).root,
+        }),
+        "a command that is not one of them": yield* prepare("ls", { cwd: project }),
+        "reading a file outside by a redirect": yield* prepare(`mkdir made < ${slash(path.join(outside, "in"))}`, {
+          cwd: project,
+        }),
+        ...(win
+          ? {
+              "through a loop of links in the project": yield* Effect.gen(function* () {
+                // Windows follows links part by part and gives up on a loop, so the place is unresolved, never placed.
+                yield* Effect.promise(async () => {
+                  await link(path.join(project, "loop-b"), path.join(project, "loop-a"))
+                  await link(path.join(project, "loop-a"), path.join(project, "loop-b"))
+                })
+                return yield* prepare("touch loop-a/x", { cwd: project })
+              }),
+            }
+          : {}),
+      }).toEqual({
+        inside: true,
+        "in the project's folder, from a folder below it": true,
+        outside: false,
+        "one place inside and one outside": false,
+        "outside, where the sandbox may write": false,
+        "outside, under a worktree at the root of the drive": false,
+        "a command that is not one of them": false,
+        "reading a file outside by a redirect": false,
+        ...(win ? { "through a loop of links in the project": false } : {}),
+      })
+    }),
+  )
 })
