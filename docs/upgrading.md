@@ -4755,8 +4755,7 @@ mode.
 
 In any command, a word right after a substitution (`cat $(true) plain/s.txt`, ``cat `true` plain/s.txt``,
 `cat <(true) plain/s.txt`) is now read as a word of the command; before, it was taken for the name of a program, and a
-Read deny of the file it names did not stop it. In PowerShell, a parenthesised or array expression of one string
-(`Get-Content ('plain/s.txt')`, `Get-Content @('plain/s.txt')`) is read as that string.
+Read deny of the file it names did not stop it.
 A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
 (`CDPATH=x cd sub; cat s`), as `CDPATH` in the environment already did.
 
@@ -4764,12 +4763,25 @@ The read-only list decides automatic approval. Orbit still checks Read deny and 
 that check. In PowerShell, listed cmdlets keep their file arguments even with unknown parameters or a variable
 in another argument. This covers aliases, module-qualified names, commands started by `&` or `.` and commands in
 blocks, loops and conditions. Native forms of `cat`, `type` and `gc` use the same rules as `Get-Content`, including
-`/usr/bin/cat` on Linux. Orbit checks colon-bound values and array elements, including parenthesised quoted
-strings and lists such as `Get-Content other.txt, ('plain/s.txt') -Force` and `Get-Content @('other.txt','plain/s.txt')`.
-A leading comma inside `(...)` or `@(...)` also counts, as in `Get-Content -Path:(,'plain/s.txt') -Force`.
+`/usr/bin/cat` on Linux.
+
+PowerShell path checks recognize literal bare words and quoted strings, one level of `(...)` or `@(...)` around
+a quoted string or a flat comma list of quoted strings, and comma arrays of these literals. This includes
+`Get-Content other.txt, ('plain/s.txt') -Force` and the unary comma in `Get-Content -Path:(,'plain/s.txt') -Force`.
+If even one argument that Orbit checks for a read or write fails to reduce to literals, the whole input is now
+unplaced. This includes array elements and colon-bound values. For example, `Get-Content (('plain/s.txt'))`,
+`Get-Content @('other.txt'; 'plain/s.txt')` and `Get-Content $('plain/s.txt')` trigger the raw fragment scan.
+A matching deny stops the command in every mode. Otherwise, unless a rule decides the whole text, Orbit asks
+without an "always" option. Bypass and a tool-wide shell allow lift that question.
 
 Both shells recognize programs in Orbit's Bash reader table by name, ignoring their folder and a final `.exe`,
-`.com`, `.cmd` or `.bat`. Bash also looks past `command`, `command -p` and `exec`. It checks file operands and declared
+`.com`, `.cmd` or `.bat`. Bash now finds readers behind `command` (optional `-p` then optional `--`), `builtin`
+(optional `--`), `exec` (with `-c`, `-l`, `-a NAME` and `--`) and recognized wrappers such as `env`, `nice` and
+`timeout` in any order. A Read deny for `plain/s.txt` now stops `command -- cat plain/s.txt`,
+`command env cat plain/s.txt` and `command exec -a x cat plain/s.txt`. The "round 18 reader" rows in
+`packages/core/test/shell-analysis/paths.test.ts` cover these forms and clustered options. The lookup forms
+`command -v`, `-V`, `-pv` and `-pV` do not count as reads. If Orbit cannot parse an inner wrapper's options, it
+checks each following non-option word as a possible read. It checks file operands and declared
 path options written separately, joined or clustered, such as `man -l file`, `pgrep -Ffile` and `pgrep -xFfile`.
 The Bash fallback also checks the value of any `--name=value` option, including abbreviations such as `--pidf=file`.
 PowerShell also covers `findstr`, `tree` and `file`. When a native command such as `findstr.exe` or `more.com` needs

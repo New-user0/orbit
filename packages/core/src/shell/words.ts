@@ -253,7 +253,8 @@ export function parenthesised(text: string) {
   return list && !list.array ? list.words[0] : undefined
 }
 
-// Use the same quote and escape rules as ordinary words. Only commas outside the quotes separate elements.
+// One level of (...) or @() with quoted literals, an optional leading comma and commas between elements.
+// Nested expressions and statements separated by semicolons or newlines stay unreduced.
 export function parenthesisedList(text: string) {
   const inner = /^@?\(\s*(,?)(.*)\)$/s.exec(text)
   if (!inner) return

@@ -5,7 +5,7 @@ import { ShellPaths } from "../../src/shell/paths"
 import { CMDLETS, type Entry, NATIVE_READERS, READERS } from "../../src/shell/paths-table"
 import { ShellReadOnly } from "../../src/shell/readonly"
 import { bash, linux, nest, powershell, pwsh, pwshLinux, windows } from "./helper"
-import { pathCases } from "./path-cases"
+import { pathCases, unreducedPaths } from "./path-cases"
 import win51 from "./cmdlets-win51.json"
 import linux7 from "./cmdlets-linux7.json"
 
@@ -25,6 +25,51 @@ const files = (result: ReturnType<typeof bash>) => result.paths.files.filter((it
 const reasons = (result: ReturnType<typeof bash>) => result.paths.unvalidatable.map((item): string => item.reason)
 
 describe("bash extraction", () => {
+  test.each([
+    "command -- cat",
+    "command -p -- cat",
+    "command env cat",
+    "command nice cat",
+    "builtin command cat",
+    "command exec cat",
+    "command exec command cat",
+    "command command cat",
+    "builtin -- command cat",
+    "exec command cat",
+    "exec -a x cat",
+    "exec -c cat",
+    "exec -cl -- cat",
+    "exec -la x cat",
+    "command exec -a x cat",
+    "command exec -- cat",
+    "command exec -c -a x -- cat",
+    "builtin exec -l cat",
+    "nohup command cat",
+    "time command cat",
+    "command timeout 5 cat",
+    "command env X=1 cat",
+    "command nice -n 5 cat",
+    "command env builtin command -p -- cat",
+  ])("round 18 reader: %s plain/s.txt", (head) => {
+    const result = bash(`${head} plain/s.txt`)
+    expect(result.paths.files.map(cell)).toEqual(["read /work/plain/s.txt"])
+    expect(result.paths.files[0].guess).toBeUndefined()
+  })
+
+  test.each(["command -v cat plain/s.txt", "command -V cat", "command -V cat plain/s.txt", "command -pv cat plain/s.txt", "command -pV cat plain/s.txt"])(
+    "round 18 lookup: %s",
+    (text) => expect(bash(text).paths.files).toEqual([]),
+  )
+
+  test("round 18 unknown wrapper: command nice -x cat plain/s.txt", () => {
+    for (const [head, program] of [["command nice -x", "cat"], ["command env nice -x", "unknown"]]) {
+      const result = bash(`${head} ${program} plain/s.txt`)
+      expect(reasons(result)).toEqual(["wrapper"])
+      expect(result.paths.files.map(cell)).toEqual([`read /work/${program}`, "read /work/plain/s.txt"])
+      expect(result.paths.files.every((item) => item.guess)).toBe(true)
+    }
+  })
+
   test("bash reader policy keeps operands and path flags with an unknown option", () => {
     // A relative PATH forces the fallback even for commands whose read-only list accepts every option.
     const ctx = linux({ env: { PATH: ".:/usr/bin" } })
@@ -101,6 +146,8 @@ describe("bash extraction", () => {
     ["grep --bogus --f=a x", ["a? /work/a", "x? /work/x"]],
     ["grep --bogus --file=~/a x", ["~/a? /work/~/a", "x? /work/x"]],
     ["exec -p cat a", []],
+    ["command exec -p cat a", []],
+    ["builtin -p cat a", []],
   ])("bash reads exactly: %s", (text, expected) => {
     const reads = bash(text, linux({ env: { PATH: ".:/usr/bin" } })).paths.files.filter((item) => item.role === "read")
     expect(reads.map((item) => `${item.spelled}${item.guess ? "?" : ""} ${item.candidates.join("|")}`)).toEqual(expected)
@@ -714,6 +761,63 @@ describe("fileEdit in bash", () => {
 })
 
 describe("PowerShell extraction", () => {
+  test("round 18 unreduced Get-Content expressions", () => {
+    for (const ctx of [pwsh(), pwshLinux()])
+      for (const text of unreducedPaths) expect(powershell(text, ctx).paths.unreduced, text).toBe(true)
+    expect(powershell(unreducedPaths[0], pwsh()).paths.files.map(cell)).toEqual(["read C:\\work\\other.txt"])
+  })
+
+  test("round 18 unreduced cmdlet, alias and native reads", () => {
+    for (const ctx of [pwsh(), pwshLinux()])
+      for (const text of [
+        "Get-Content -Unknown $x",
+        "Get-Content -Unknown:$x",
+        "Get-Content ($x.ToString())",
+        "Get-Content ('a' | Write-Output)",
+        "Get-Content { 'a' }",
+        'Get-Content "$home\\x"',
+        "cat $x",
+        "type $x",
+        "gc $x",
+        "grep a,$x",
+        "grep -f:$x a",
+      ]) expect(powershell(text, ctx).paths.unreduced, text).toBe(true)
+  })
+
+  test("round 18 unreduced write paths, leaves and siblings", () => {
+    for (const text of [
+      "Remove-Item $x",
+      "Remove-Item -Path:$x",
+      "Remove-Item -Path:a,$x",
+      "Remove-Item -Unknown:$x",
+      "Remove-Item -Unknown $x",
+      "New-Item -Path d -Name:$x",
+      "Rename-Item a $x",
+    ]) expect(powershell(text, pwsh()).paths.unreduced, text).toBe(true)
+    expect(files(powershell("Remove-Item -Path:a,$x", pwsh()))).toEqual(["remove C:\\work\\a"])
+  })
+
+  test("round 18 literal paths stay reduced", () => {
+    for (const [text, paths] of [
+      ["Get-Content -Path ('plain/s.txt') -Force", ["plain/s.txt"]],
+      ["Get-Content other.txt, ('x.txt')", ["other.txt", "x.txt"]],
+      ["Get-Content @('other.txt','a') -Force", ["other.txt", "a"]],
+      ["Get-Content -Path:@('other.txt','a') -Force", ["other.txt", "a"]],
+      ["Get-Content (,'a') -Force", ["a"]],
+      ["Remove-Item a,b", ["a", "b"]],
+      ["grep -fa", ["-fa", "a"]],
+    ] as const) {
+      const result = powershell(text, pwsh()).paths
+      expect(result.unreduced, text).toBe(false)
+      expect(result.files.map((item) => item.spelled), text).toEqual([...paths])
+    }
+  })
+
+  test("round 18 non-path expressions stay out of scope", () => {
+    for (const text of ["Where-Object { $_.Length }", "Set-Content f -Value $x", "Remove-Item -Path a -Force -Recurse:$false"])
+      expect(powershell(text, pwsh()).paths.unreduced, text).toBe(false)
+  })
+
   test("PowerShell reader policy covers reading cmdlets and natives", () => {
     const missing = ShellReadOnly.readers().powershell.filter((spec) => {
       if (!spec.reads && !spec.flags.length) return false

@@ -5156,8 +5156,11 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   in closed under its plain folder changes and option folders, both ways, up to 64 folders), refuses it in every mode.
   Each word, target and option value is read by the one reader the straight-line walk of bash shares (`ShellWords`),
   which follows the shell only in the forms its rows list (`shell-words.test.ts`): quotes, backslash escapes, `$'...'`,
-  a literal brace list of up to 64 words, PowerShell's backtick escapes, and a PowerShell parenthesised or array
-  expression of one string. One reader decodes a PowerShell backtick (`ShellWords.powerShellEscape`), for these words,
+  a literal brace list of up to 64 words and PowerShell's backtick escapes. For a PowerShell folder change,
+  `ShellWords.parenthesised` also accepts one quoted literal in `(...)` or `@(...)`. For file arguments the reader
+  also handles flat lists. An unreduced path argument makes the whole input unplaced, even without a folder change
+  (see "Shell reads and the deny floor" below). One reader decodes a PowerShell backtick
+  (`ShellWords.powerShellEscape`) for these words,
   for a command's name (`ShellWords.powershellName`, the name the analysis and the PowerShell security checks know a
   command by, so `` Get-Conten`u{74} `` is Get-Content and `` Set-Locatio`u{6e} `` a folder change), for the fragments
   the guard's raw scan and `ShellSafety.fragments` cut (`ShellWords.unescapedPowerShell`), and for the portable scanner
@@ -5207,11 +5210,20 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   Read deny and ask rules.
   - PowerShell looks up the resolved cmdlet in `READERS`, including aliases and module-qualified names. The native
     forms of `cat`, `type` and `gc` use the `Get-Content` entry on all platforms. A named path is exact. Other constant
-    values are guesses, including the word after an unknown parameter. This includes colon-bound values, array
-    elements, and quoted strings or comma-separated lists inside `(...)` or `@(...)`. A leading comma makes
-    `(,'a')` and `@(,'a')` one-element arrays. A variable or substitution contributes no constant path of its own
-    (FU-M3-314). See "PowerShell fallback keeps named paths distinct from guesses", "PowerShell keeps unary comma
-    expressions as one-element arrays" and "bound array paths reach the cmdlet binder without becoming auto-allowable" in
+    values are guesses, including the word after an unknown parameter. Orbit reduces bare words and quoted strings
+    that the parser reports as constants, one level of `(...)` or `@(...)` around a quoted literal or flat comma list
+    of quoted literals, and comma arrays whose elements all reduce. A leading comma keeps `(,'a')` and `@(,'a')`
+    as one-element arrays. Array paths still fail the read-only check.
+  - If any PowerShell argument used for a read or write candidate fails to reduce, the whole input is unplaced.
+    This includes array elements, colon-bound values and new names for creation or renaming. Orbit keeps literal
+    siblings and scans raw fragments for denies in every mode. Nested parentheses, separate statements in `@(...)`,
+    `$(...)`, variables and script blocks in path positions therefore trigger that scan. A block passed to
+    `Where-Object` stays outside this check. After deny checks and any rule for the whole text, the plain ask has
+    no "always" option. Bypass and a tool-wide shell allow lift it. See "round 18 unreduced Get-Content expressions",
+    "round 18 unreduced cmdlet, alias and native reads", "round 18 unreduced write paths, leaves and siblings",
+    "round 18 literal paths stay reduced", "round 18 non-path expressions stay out of scope", "PowerShell fallback
+    keeps named paths distinct from guesses", "PowerShell keeps unary comma expressions as one-element arrays" and
+    "bound array paths reach the cmdlet binder without becoming auto-allowable" in
     `packages/core/test/shell-analysis/paths.test.ts`.
   - In both shells the native reader lookup drops the folder and a final `.exe`, `.com`, `.cmd` or `.bat`. PowerShell
     checks `NATIVE_READERS` (`findstr`, `tree`, `file`) and the Bash table `READ_CLASS`. Constant words, including
@@ -5219,16 +5231,24 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     remaining text after each leading letter in a short option cluster (`-rfa` gives `fa` and `a`).
     See "PowerShell reader policy covers reading cmdlets and natives", "Linux pwsh reader",
     "Windows PowerShell reader" and "native PowerShell guesses include words and option values" in `paths.test.ts`.
-  - Bash looks past `command`, `command -p` and `exec`. Programs in `READ_CLASS` keep their operands even with unknown
+  - Bash finds the reader behind `command` (optional `-p` then optional `--`), `builtin` (optional `--`),
+    `exec` (with `-c`, `-l`, `-a NAME` and `--`) and wrappers that `ShellWrappers.unwrap` recognizes, in any order.
+    The "round 18 reader" rows in `paths.test.ts` cover separate and clustered `exec` options, including
+    `command exec -c -a x -- cat` and `exec -la x cat`. The lookup forms `command -v`, `-V`, `-pv` and
+    `-pV` do not count as reads. If an inner wrapper's options cannot be parsed, Orbit records the `wrapper` refusal
+    and treats every following non-option word as a guessed read. See "round 18 lookup" and
+    "round 18 unknown wrapper" in `paths.test.ts`. Programs in `READ_CLASS` keep their operands even with unknown
     options. A declared path flag takes the next word, even one starting with a dash. Orbit also guesses the text
     after a declared short path flag anywhere in a cluster (`-xFfile`) and after the first `=` in any `--name=value`
     option, including abbreviations (`--pidf=file`). A known output still counts as a write. See "bash reader policy
     keeps operands and path flags with an unknown option", "bash guesses paths in clusters and long option values",
     "long output flags keep the write and add a guessed read", "bash reader head and flags", "Windows bash reader
     head" and "bash path flags keep a following word that starts with a dash" in `paths.test.ts`.
-  - `packages/core/test/permission/shell-climb.test.ts` rounds 16 and 17 check the deny in default and bypass and
-    run controls on another file. A program outside both the reference and Orbit's lists can still read a denied
-    file if bypass or a tool-wide shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
+  - `packages/core/test/permission/shell-climb.test.ts` rounds 16 through 18 check the deny in default and bypass and
+    run controls on another file. Round 18 covers "unreduced paths" and "bash: readers behind builtins and wrappers".
+    "what lifts a command Orbit cannot place" checks the order of the ask and the deny.
+    A program outside both the reference and Orbit's lists can still read a denied file if bypass or a tool-wide
+    shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
 - **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-022).** For such a
   command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
   and an allow of the shell with no specifier lift that ask. Orbit keeps that order and adds two checks before the ask:

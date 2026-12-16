@@ -5,6 +5,7 @@ import { stallLimit } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
 import { replace, step, token, tokenFiles, type Call } from "../lib/path-rules"
 import { rule, runner, slashed, type Runner } from "../lib/permission-runner"
+import { unreducedPaths } from "../shell-analysis/path-cases"
 
 // permissions-3a-p2, re-plan round 3 (coordinator decision of 11 Dec: every path word is placed both ways; classes 3 and
 // 4). A shell word is checked where the system opens it, links followed before a later `..` (the kernel, Git Bash,
@@ -770,4 +771,28 @@ describe("permissions-3a-p2: every reader that the reference or Orbit's lists kn
       ["command cat other.txt", "repo/other.txt"],
     ]),
   )
+})
+
+// Class 4, coordinator decision of 16 Dec after round 18. Dropping the unreduced flag or ignoring it in
+// unplaced lets the PowerShell reads run in both modes. Restoring the old findIndex loses the Bash reads.
+describe("permissions-3a-p2: a word the evaluator cannot reduce makes the command unplaced (round 18)", () => {
+  for (const [label, host] of [["PowerShell", powershell], ["pwsh", pwshHost]] as const) {
+    const hostRow = host ? it.live : it.live.skip
+    hostRow(`${label} (${host ?? "no host"}): unreduced paths`, () =>
+      round7(host!, unreducedPaths, unreducedPaths.map((text) => [text.replace("plain/s.txt", "other.txt"), "repo/other.txt"])),
+    )
+  }
+
+  it.live("bash: readers behind builtins and wrappers", () => {
+    const commands = [
+      "command -- cat plain/s.txt",
+      "command -p -- cat plain/s.txt",
+      "command env cat plain/s.txt",
+      "command nice cat plain/s.txt",
+      "builtin command cat plain/s.txt",
+      "command exec -a x cat plain/s.txt",
+      "command exec -- cat plain/s.txt",
+    ]
+    return round7("bash", commands, commands.map((text) => [text.replace("plain/s.txt", "other.txt"), "repo/other.txt"]))
+  })
 })

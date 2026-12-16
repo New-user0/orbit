@@ -1582,8 +1582,9 @@ function adrift(text: string, dialect: Analysis["dialect"], platform: NodeJS.Pla
  * - a loop, condition, `if`, subshell or substitution that changes no folder: every word in it runs from the folder it
  *   starts in, whatever the order. One that changes folder (`enclosed`) cannot be placed: a word before the change runs
  *   from the new folder on the next pass, and a subshell's change ends with it;
- * - in PowerShell, a script block, loop, function or subexpression in input that changes no location: a block may run
- *   after a later `Set-Location`, so input with both cannot be placed.
+ * - in PowerShell, a script block, loop, function or subexpression in input that changes no location, provided
+ *   every argument used for path candidates reduces to literals. An unreduced path makes the whole input unplaced
+ *   even in a single command, so the raw fragment scan can still meet a deny (round 18, 16 Dec).
  * Code a command runs that Orbit does not read cannot be placed (`runsUnread`), and neither can a level that holds
  * scripts nested deeper than Orbit reads. Input Orbit cannot analyse at all is placed from the folder it starts in only
  * while no piece of it, split at every separator whatever the quotes, changes folder or runs such code (`unreadText`).
@@ -1597,6 +1598,7 @@ function unplaced(level: Level, ctx: Context) {
   if (analysis.deep || analysis.commands.some((command) => runsUnread(command, ps, ctx.platform) !== undefined)) return true
   if (ps)
     return (
+      analysis.paths.unreduced ||
       LOCATION_API.test(level.text) ||
       (analysis.commands.some((command) => MOVES.has(command.head)) &&
         analysis.commands.some((command) => command.source?.nested === true))

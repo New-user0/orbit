@@ -5,6 +5,7 @@ import type { Command, Context, Word } from "./analysis.js"
 import type { PowerShellParse } from "./powershell-parse.js"
 import { CMDLETS, type Entry, NATIVE_READERS, READ_CLASS, READERS } from "./paths-table.js"
 import { ShellReadOnly } from "./readonly.js"
+import { ShellWrappers } from "./wrappers.js"
 
 // The files a shell command names, as data: which words are paths, what the command does to each, and in which places a
 // relative spelling may land. Nothing here allows or denies, and nothing here touches the disk or reads process.platform:
@@ -80,6 +81,8 @@ export type Reason =
 export type Facts = {
   /** Every write-class operand, every source, every write redirect, and the read paths of the read-class commands. */
   files: Operand[]
+  /** At least one PowerShell path argument or array element could not be reduced to literals. */
+  unreduced: boolean
   /** Commands whose paths cannot be told from their text. A fixed code, never text from the command. */
   unvalidatable: { command: number; reason: Reason }[]
   /** Counted directory changes; in PowerShell only when the input has more than one command. */
@@ -97,7 +100,7 @@ export type Facts = {
 }
 
 export function empty(): Facts {
-  return { files: [], unvalidatable: [], directoryChanges: 0, links: false, fileEdit: false, scopes: [] }
+  return { files: [], unreduced: false, unvalidatable: [], directoryChanges: 0, links: false, fileEdit: false, scopes: [] }
 }
 
 /** The cmdlets in the table, for the tests that compare it with recorded hosts. */
@@ -727,12 +730,42 @@ export function bash(input: BashInput): Facts {
     const verdict = verdicts[index]
     const name = headName(command.inner[0] ?? "", ctx)
     const words = command.argv.slice(command.argv.length - command.inner.length + 1)
-    const at = command.inner.findIndex(
-      (item, offset, inner) => item !== "command" && item !== "exec" && !(item === "-p" && inner[offset - 1] === "command"),
-    )
-    const reader = readerName(command.inner[at] ?? "", ctx)
+    const inner = command.inner
+    // Analysis already stripped outer wrappers. A builtin can expose another wrapper, whose suffix still
+    // indexes the original words. Leave lookup options (-v, -V and their clusters) in front of the name.
+    let at = 0
+    while (at < inner.length) {
+      const head = inner[at]
+      if (head === "command" || head === "builtin" || head === "exec") {
+        at++
+        while (head === "exec" && inner[at]?.startsWith("-") && inner[at] !== "--") {
+          const option = inner[at]
+          if (!/^-[cla]+$/.test(option)) {
+            at = inner.length
+            break
+          }
+          at += option.includes("a") ? 2 : 1
+        }
+        if (head === "command" && inner[at] === "-p") at++
+        if (inner[at] === "--") at++
+        continue
+      }
+      if (at === 0) break
+      const wrapper = ShellWrappers.unwrap(inner.slice(at))
+      const offset = inner.length - wrapper.inner.length
+      if (wrapper.unanalysable) {
+        refuse(state, index, "wrapper")
+        for (const item of words.slice(offset))
+          if (!item.value.startsWith("-")) word(state, index, "read", item, "argument", true)
+        at = inner.length
+        break
+      }
+      if (offset === at) break
+      at = offset
+    }
+    const reader = readerName(inner[at] ?? "", ctx)
     if (verdict.ok) reads(state, index, verdict.reads, guessed(reader))
-    if (!verdict.ok && at >= 0) operands(state, index, reader, at ? words.slice(at) : words)
+    if (!verdict.ok && at < inner.length) operands(state, index, reader, at ? words.slice(at) : words)
     if (command.wrapper) refuse(state, index, "wrapper")
     const moved = folderChange(command.inner, ctx)
     if (moved) {
@@ -1070,7 +1103,7 @@ function readOperands(state: State, index: number, reader: (typeof READERS)[stri
       named = paths.includes(argument.parameter?.toLowerCase() ?? "")
       if (!argument.bound) continue
     }
-    const candidates = constants(argument).map((value) => ShellReadOnly.expandHome(value, state.ctx))
+    const candidates = constants(state, argument).map((value) => ShellReadOnly.expandHome(value, state.ctx))
     reads(state, index, candidates, named ? undefined : true)
     hasPath ||= named || (!parameter && reader.positional)
     named = false
@@ -1078,15 +1111,18 @@ function readOperands(state: State, index: number, reader: (typeof READERS)[stri
   if (!hasPath && reader.default) reads(state, index, [reader.default])
 }
 
-function constants(argument: PowerShellParse.Argument) {
+// Keep literal siblings for ordinary path checks even when another element makes the whole input unplaced.
+function constants(state: State, argument: PowerShellParse.Argument) {
   const value = argument.bound ?? argument
   const words = value.kind === "ArrayLiteralAst" ? value.elements ?? [] : [value]
-  return words.flatMap((word) => CONSTANT.has(word.kind) && word.value !== undefined ? [word.value] : [])
+  const literals = words.flatMap((word) => CONSTANT.has(word.kind) && word.value !== undefined ? [word.value] : [])
+  if (!literals.length || literals.length !== words.length) state.facts.unreduced = true
+  return literals
 }
 
 function nativeReads(state: State, index: number, name: string, source: PowerShellParse.Command) {
   const candidates = source.arguments.flatMap((argument) => {
-    const words = constants(argument)
+    const words = argument.kind === "CommandParameterAst" && !argument.bound ? [] : constants(state, argument)
     // PowerShell parses a fused native option such as `-fa` as a parameter named `fa`.
     if (argument.kind === "CommandParameterAst" && (!argument.bound || words.length)) words.push(argument.text)
     return words.flatMap((text) => {
@@ -1120,10 +1156,6 @@ function fedByExpression(summary: PowerShellParse.Summary) {
   return fed
 }
 
-function constant(argument: PowerShellParse.Argument): Value | undefined {
-  return CONSTANT.has(argument.kind) && argument.value !== undefined ? { text: argument.value, literal: true, escape: argument.text.includes("`") } : undefined
-}
-
 function bind(state: State, table: Compiled, head: string, command: Command, source: PowerShellParse.Command, index: number, piped: boolean) {
   const given = new Set<string>()
   const bare: PowerShellParse.Argument[] = []
@@ -1133,33 +1165,31 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
   let link = false
   let stream = false
   const bad = (reason: Reason) => refuse(state, index, reason)
-  const take = (param: Param, argument: PowerShellParse.Argument, value: PowerShellParse.Argument | undefined) => {
-    // The value of `-Name:value` is the parameter's bound expression; otherwise it is the argument after it.
-    const expression = argument.bound ?? value
-    const known = expression && constant(expression)
-    const raw = expression?.text ?? ""
+  const take = (param: Param, expression: PowerShellParse.Argument) => {
     if (param.name === "stream") stream = true
     if (param.kind === "path" || param.kind === "leaf" || param.kind === "sibling") {
+      const literals = constants(state, expression)
       // An array makes the paths unvalidatable; its constant elements are still reported for deny rules.
-      if (expression?.kind === "ArrayLiteralAst") {
+      if (expression.kind === "ArrayLiteralAst") {
         bad("array")
-        for (const element of expression.elements ?? [])
-          if (param.kind === "path" && element.value !== undefined) found.push({ role: param.role!, value: { text: element.value, literal: true } })
+        if (param.kind === "path")
+          for (const text of literals) found.push({ role: param.role!, value: { text, literal: true } })
         return
       }
-      if (!known) {
+      if (!literals.length) {
         bad("dynamic")
-        if (param.kind === "path") found.push({ role: param.role!, value: { text: raw, literal: false } })
+        if (param.kind === "path") found.push({ role: param.role!, value: { text: expression.text, literal: false } })
         return
       }
+      const known = { text: literals[0], literal: true, escape: expression.text.includes("`") }
       if (param.kind === "path") found.push({ role: param.role!, value: known })
       else if (/[\\/]/.test(known.text) || known.text === "." || known.text === "..") bad("leaf")
       else (param.kind === "leaf" ? leaves : siblings).push(known)
       return
     }
     // A value parameter: consumed, and not a path. A value that is not a constant leaves the command unvalidatable.
-    if (!known) return bad("dynamic")
-    if (param.name === "itemtype" && !LINK_FREE.has(known.text.toLowerCase())) link = true
+    if (!CONSTANT.has(expression.kind) || expression.value === undefined) return bad("dynamic")
+    if (param.name === "itemtype" && !LINK_FREE.has(expression.value.toLowerCase())) link = true
   }
 
   for (let at = 0; at < source.arguments.length; at++) {
@@ -1172,13 +1202,14 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
     if (param === "unknown" || param === "ambiguous") {
       bad("parameter")
       // A colon-bound value of an unknown parameter is still reported, so a deny rule can match it.
-      if (argument.bound?.value !== undefined && CONSTANT.has(argument.bound.kind)) found.push({ role: "write", value: { text: argument.bound.value, literal: true } })
+      if (argument.bound)
+        for (const text of constants(state, argument.bound)) found.push({ role: "write", value: { text, literal: true } })
       continue
     }
     given.add(param.name)
     if (param.kind === "switch") continue
     if (argument.bound) {
-      take(param, argument, undefined)
+      take(param, argument.bound)
       continue
     }
     const next = source.arguments[at + 1]
@@ -1187,7 +1218,7 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
       continue
     }
     at++
-    take(param, argument, next)
+    take(param, next)
   }
 
   // Bare arguments bind to the cmdlet's positional parameters in order, skipping any that were given by name.
@@ -1198,7 +1229,7 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
     const slot = slots[at]
     const param = slot === undefined ? undefined : table.params.find((item) => item.name === slot)
     if (!param) return bad("positional")
-    take(param, { kind: "CommandParameterAst", text: "", parameter: param.name }, argument)
+    take(param, argument)
   })
 
   const paths = found.filter((item) => item.role !== "chdir")

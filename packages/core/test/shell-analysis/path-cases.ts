@@ -1,5 +1,18 @@
 // Texts for the path operand tests (paths.test.ts). `record-powershell.ts` runs each through the real parser on both hosts,
 // so the same rows run on every platform.
+export const unreducedPaths = [
+  "Get-Content other.txt, (('plain/s.txt')) -Force",
+  "Get-Content ('other.txt', ('plain/s.txt')) -Force",
+  "Get-Content @(@('plain/s.txt')) -Force",
+  "Get-Content (,('plain/s.txt')) -Force",
+  "Get-Content -Path (('plain/s.txt')) -Force",
+  "Get-Content @('other.txt'; 'plain/s.txt') -Force",
+  "Get-Content -Path:@('plain/s.txt';'x') -Force",
+  "Get-Content @('plain/s.txt';) -Force",
+  "Get-Content -Path @('other.txt'\n'plain/s.txt') -Force",
+  "Get-Content $('plain/s.txt') -Force",
+]
+
 export const pathCases = [
   "Remove-Item -Path a -Recurse",
   "ri a",
@@ -146,4 +159,23 @@ export const pathCases = [
   "Get-Content @(,'a') -Force",
   "Get-Content -Path:(,'a') -Force",
   "grep -f:$x a",
+  ...unreducedPaths,
+  "Get-Content -Path ('plain/s.txt') -Force",
+  "Get-Content other.txt, ('x.txt')",
+  "Get-Content -Unknown $x",
+  "Get-Content -Unknown:$x",
+  "Get-Content ($x.ToString())",
+  "Get-Content ('a' | Write-Output)",
+  "Get-Content { 'a' }",
+  "cat $x",
+  "type $x",
+  "gc $x",
+  "grep a,$x",
+  "Remove-Item -Path:a,$x",
+  "Remove-Item -Unknown:$x",
+  "Remove-Item -Unknown $x",
+  "New-Item -Path d -Name:$x",
+  "Rename-Item a $x",
+  "Set-Content f -Value $x",
+  "Where-Object { $_.Length }",
 ]

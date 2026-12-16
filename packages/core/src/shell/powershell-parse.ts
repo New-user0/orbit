@@ -774,8 +774,8 @@ function command(raw: RawCommandType): Command {
   }
 }
 
-// A leading comma keeps even one quoted string inside (...) or @() in an array. The path checks see its
-// elements while the read-only check can still refuse an array path. Older recordings lack element text.
+// Preserve array shape for the read-only check, including a unary comma. Keep the kind of each unreduced
+// expression so ShellPaths can mark a path argument unplaced even when its siblings are literals.
 function constant(raw: Schema.Schema.Type<typeof RawValue>): Expression {
   if (raw.kind === "ArrayLiteralAst")
     return {
@@ -792,6 +792,8 @@ function constant(raw: Schema.Schema.Type<typeof RawValue>): Expression {
   return { kind: raw.kind, text: raw.text, ...(raw.value !== null && raw.value !== undefined ? { value: raw.value } : {}) }
 }
 
+// Only one level of (...) or @() around a flat list of quoted literals reduces here. An expression
+// outside that grammar keeps its original kind, as does an element whose recording lacks text.
 function quotedStrings(kind: string, text: string | null | undefined) {
   if (!text || (kind !== "ParenExpressionAst" && kind !== "ArrayExpressionAst")) return
   const list = ShellWords.parenthesisedList(text)
