@@ -50,9 +50,6 @@ export function createModeState(input: {
   onCleanup(controller.close)
 
   return {
-    get state() {
-      return state()
-    },
     get mode() {
       const current = state()
       return current === "unknown" ? current : current.mode
