@@ -741,12 +741,17 @@ async function toast(raise: "deleted" | "f6" | "f7", title: string) {
 }
 
 test("session-deleted, plugin and titled toasts write out hostile text", async () => {
-  // The session-deleted toast and a plugin's toast about another session name it through `plain`, which writes out
-  // the zero-width space; a plugin's own title is drawn through `bodyText` in the toast.
-  const deleted = await toast("deleted", framed)
-  expectWrittenOut(deleted, ["was deleted", zeroWidthWritten])
-  const other = await toast("f6", framed)
-  expectWrittenOut(other, ["plainmessage", zeroWidthWritten])
+  // The session-deleted toast and a plugin's toast about another session name it through `plain`, which keeps a
+  // session title on one line and writes out the zero-width space; the toast draws its text through `bodyText`, which
+  // keeps a line break. A plugin's own title reaches the toast through `bodyText` alone.
+  const lines = `${framed}\nx`
+  const oneLine = `a\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd${zeroWidthWritten}e\\nx`
+  const deleted = await toast("deleted", lines)
+  // The Home screen it returns to lists the title too, so the toast's is known by its end: the toast wraps the title
+  // inside its written-out line break, and a real one would start the row with `x"`.
+  expectWrittenOut(deleted, ["was deleted", zeroWidthWritten, 'nx" was deleted'])
+  const other = await toast("f6", lines)
+  expectWrittenOut(other, ["plainmessage", oneLine])
   const titled = await toast("f7", framed)
   expectWrittenOut(titled, ["plainmessage"])
 
