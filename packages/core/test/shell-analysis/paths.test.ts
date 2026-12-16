@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
+import { ShellAnalysis } from "../../src/shell/analysis"
 import { ShellPaths } from "../../src/shell/paths"
+import { PowerShellParse } from "../../src/shell/powershell-parse"
 import { CMDLETS, type Entry, NATIVE_READERS, READERS } from "../../src/shell/paths-table"
 import { ShellReadOnly } from "../../src/shell/readonly"
 import { bash, linux, nest, powershell, pwsh, pwshLinux, windows } from "./helper"
 import { pathCases, unreducedPaths } from "./path-cases"
 import win51 from "./cmdlets-win51.json"
 import linux7 from "./cmdlets-linux7.json"
+import recorded from "./powershell.json"
 
 // What a command does to which files, as data (src/shell/paths.ts). Each cell is `role candidates [flags] (form)`; a
 // dynamic operand has no candidates and shows its spelling. The platform is injected, so the Windows rows run on every
@@ -61,8 +64,23 @@ describe("bash extraction", () => {
     (text) => expect(bash(text).paths.files).toEqual([]),
   )
 
+  // Only `exec` takes options: an option given to `builtin`, or one `exec` does not take, stops the command before it
+  // runs a program, so there is no reader.
+  test.each(["builtin -c cat plain/s.txt", "command exec -z cat plain/s.txt"])("round 18 invalid option: %s", (text) =>
+    expect(bash(text).paths.files).toEqual([]),
+  )
+
+  // An outer wrapper Orbit cannot read is analysis' own refusal (the guard leaves such input unplaced), so the reader
+  // search adds no guessed reads for it; only a wrapper behind `command`, `builtin` or `exec` adds them.
+  test("round 18 outer unknown wrapper: nice -x cat plain/s.txt", () => {
+    const result = bash("nice -x cat plain/s.txt")
+    expect(reasons(result)).toEqual(["wrapper"])
+    expect(result.paths.files).toEqual([])
+  })
+
   test("round 18 unknown wrapper: command nice -x cat plain/s.txt", () => {
-    for (const [head, program] of [["command nice -x", "cat"], ["command env nice -x", "unknown"]]) {
+    // stdbuf with no option cannot be read, so the word right after it is a guessed read too.
+    for (const [head, program] of [["command nice -x", "cat"], ["command env nice -x", "unknown"], ["command stdbuf", "cat"]]) {
       const result = bash(`${head} ${program} plain/s.txt`)
       expect(reasons(result)).toEqual(["wrapper"])
       expect(result.paths.files.map(cell)).toEqual([`read /work/${program}`, "read /work/plain/s.txt"])
@@ -791,10 +809,22 @@ describe("PowerShell extraction", () => {
       "Remove-Item -Path:a,$x",
       "Remove-Item -Unknown:$x",
       "Remove-Item -Unknown $x",
+      "Remove-Item -Bogus:a,$x",
       "New-Item -Path d -Name:$x",
       "Rename-Item a $x",
     ]) expect(powershell(text, pwsh()).paths.unreduced, text).toBe(true)
     expect(files(powershell("Remove-Item -Path:a,$x", pwsh()))).toEqual(["remove C:\\work\\a"])
+    // The literal elements colon-bound to a parameter the cmdlet does not have are still reported, so a deny can meet them.
+    expect(files(powershell("Remove-Item -Bogus:a,$x", pwsh()))).toEqual(["write C:\\work\\a"])
+  })
+
+  // PowerShell lists every element of an array literal. A parse that lists none names no literal, so the argument is
+  // unreduced rather than an empty list of paths.
+  test("round 18 an array without its element list is unreduced", () => {
+    const text = "Remove-Item a,b"
+    const output = JSON.parse((recorded as Record<string, { output: string }>)[text].output)
+    delete output.commands[0].arguments[0].elements
+    expect(ShellAnalysis.analyze(text, pwsh(), PowerShellParse.interpret(0, JSON.stringify(output))).paths.unreduced).toBe(true)
   })
 
   test("round 18 literal paths stay reduced", () => {
@@ -816,6 +846,8 @@ describe("PowerShell extraction", () => {
   test("round 18 non-path expressions stay out of scope", () => {
     for (const text of ["Where-Object { $_.Length }", "Set-Content f -Value $x", "Remove-Item -Path a -Force -Recurse:$false"])
       expect(powershell(text, pwsh()).paths.unreduced, text).toBe(false)
+    // A value parameter names no path, but a value Orbit cannot read still leaves the command unvalidatable.
+    expect(reasons(powershell("Set-Content f -Value $x", pwsh()))).toEqual(["dynamic"])
   })
 
   test("PowerShell reader policy covers reading cmdlets and natives", () => {

@@ -174,6 +174,7 @@ export const pathCases = [
   "Remove-Item -Path:a,$x",
   "Remove-Item -Unknown:$x",
   "Remove-Item -Unknown $x",
+  "Remove-Item -Bogus:a,$x",
   "New-Item -Path d -Name:$x",
   "Rename-Item a $x",
   "Set-Content f -Value $x",

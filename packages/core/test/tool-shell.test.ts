@@ -4745,7 +4745,8 @@ describe("ShellTool guard (PowerShell)", () => {
   // form is, and a rejected question keeps the file. Each spelling is one that PowerShell accepts for the same folder.
   // Unplaced input whose folder change is not one plain folder leaves the folders it reaches untold, so the root of the
   // drive is asked about too (the coordinator's decision of 13 Dec after review round 8 of permissions-3a-p2: positive
-  // accounting).
+  // accounting). A variable is a word the evaluator cannot reduce, so short input with one is unplaced as well (the
+  // decision of 16 Dec after review round 18).
   for (const spelling of [
     "Set-Location ../out\"side\"",
     "Set-Location -Path:../outside",
@@ -4773,7 +4774,7 @@ describe("ShellTool guard (PowerShell)", () => {
               yield* permissions([{ action: "Bash", resource: "*", effect: "allow" }])
               const command = `${spelling}; Remove-Item s${padded ? ` #${"x".repeat(10_050)}` : ""}`
               const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "k"), ["reject"])
-              const untold = padded && spelling.includes("$env:") ? [path.parse(fixture.active).root] : []
+              const untold = spelling.includes("$env:") ? [path.parse(fixture.active).root] : []
               expect(result.requests).toHaveLength(1)
               expect(result.requests[0]).toMatchObject({
                 action: "external_directory",

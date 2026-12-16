@@ -1564,11 +1564,16 @@ describe("ShellGuard.authorize", () => {
       }),
       CORE_STALL_LIMIT,
     )
+  // A variable is a word the evaluator cannot reduce, so short input with one is unplaced too, and the root of the drive
+  // is asked about beside the folder (the decision of 16 Dec after review round 18).
   for (const [name, spelling] of spellings)
     real(`asks for the same folder with PowerShell's parser, short: ${name}`, () =>
       Effect.gen(function* () {
         yield* run(`${spelling}; Remove-Item s`, () => false, { shell: host!, real: true })
-        expect(folders()).toEqual([expect.stringMatching(/\/outside\/\*$/)])
+        expect(folders()).toEqual([
+          expect.stringMatching(/\/outside\/\*$/),
+          ...(name.includes("variable") ? [expect.stringMatching(root)] : []),
+        ])
       }),
     )
   for (const [name, spelling] of [
