@@ -44,10 +44,18 @@ async function open(input: {
   prompts?: string[]
   /** Answers config.effective as a server that leaves bypass open does, so a client auto-accept would be in force. */
   bypassOpen?: boolean
+  /** The sessions the server lists; the session in view by default. */
+  sessions?: string[]
+  /** Sessions that run under another (subagents), by their parent. */
+  parents?: Record<string, string>
+  /** Holds a request until the promise it returns settles. */
+  gate?: (url: URL, request: Request) => Promise<void> | undefined
 }) {
   const state = await tmpdir()
   const routes = sessionRoutes({
     server: input.server,
+    sessions: input.sessions,
+    parents: input.parents,
     permissions: input.permissions,
     replies: input.replies,
     creates: input.creates,
@@ -67,6 +75,7 @@ async function open(input: {
     } as never,
     args: input.args ?? { sessionID: "ses_root" },
     fetch: async (url, request) => {
+      await input.gate?.(url, request)
       if (input.bypassOpen && url.pathname === "/api/config/effective")
         return json({
           compatibility: true,
@@ -396,4 +405,298 @@ test("Shift+Tab belongs to a pending permission question until it is answered", 
   await app.press()
   await app.until((frame) => frame.includes(full("accept-edits")), "the next ring slot")
   expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+})
+
+// Rows the test gate added (clients-ux-20-p1): each fails under a mutation of the ring that no row above fails under.
+
+const PLAN_LAUNCH = { candidates: ["plan"], allowBypass: false, auto: false } as const
+
+// §2a.1 steps 3, 4 and 6: presses while a selection is in flight advance the pending target from the pending target
+// itself. Four presses from default come back round to the slot in flight, so nothing is sent after it. Mutations:
+// advance from the target in flight (plan follows); send a pending target that equals the answer.
+test("presses that come back round to the slot in flight send nothing more", async () => {
+  const server = modeServer()
+  await using app = await open({ server })
+  await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
+  const held = server.holdNextSet()
+  await app.press()
+  await reach(held.reached, "sent the first selection")
+  for (let press = 2; press <= 4; press++) await app.press()
+  held.release()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits")
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+})
+
+// §2a.1 step 7: a refusal clears the pending target, so the next press starts from what the server says. Mutation: keep
+// the pending target (the next press sends the slot after it).
+test("a refusal drops the press waiting behind it", async () => {
+  const server = modeServer()
+  await using app = await open({ server })
+  await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
+  const held = server.holdNextSet()
+  server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-refused" })
+  await app.press()
+  await reach(held.reached, "sent the first selection")
+  await app.press()
+  const reads = server.gets()
+  held.release()
+  await app.until((frame) => frame.includes("marker-refused") && server.gets() > reads, "the refusal and a fresh read")
+  await app.press()
+  await app.until(() => server.sets().length === 2, "the next press")
+  expect(server.sets()).toEqual([{ mode: "accept-edits" }, { mode: "accept-edits" }])
+})
+
+// §2a.1 step 7 for a launch (§2a.3): a press made while the launch's selection is in flight waits for the state, and a
+// refusal of that selection drops it, so the ring stays where the server says. Mutation: keep the press.
+test("a press while the launch's selection is refused is dropped", async () => {
+  const server = modeServer()
+  const held = server.holdNextSet()
+  server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "not_allowed", message: "marker-refused" })
+  await using app = await open({ server, args: { sessionID: "ses_root", mode: PLAN_LAUNCH } as TuiInput["args"] })
+  await reach(held.reached, "sent the launch's selection")
+  await app.press()
+  const reads = server.gets()
+  held.release()
+  await app.until((frame) => frame.includes("marker-refused") && server.gets() > reads, "the refusal and a fresh read")
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([{ mode: "plan" }])
+})
+
+// §2a.1 steps 2 to 4: every press made before the first read is applied once the state is known, as presses made then
+// would be: three presses from default end at default with two selections, the first and the last. Mutation: apply one
+// press for each answer (three selections).
+test("three presses before the first mode read apply as fast presses do", async () => {
+  const server = modeServer()
+  const held = server.holdNextGet()
+  await using app = await open({ server })
+  await reach(held.reached, "started the first read")
+  for (let press = 1; press <= 3; press++) await app.press()
+  held.release()
+  await app.until(() => server.sets().length === 2 && server.mode() === "default", "default after the read")
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([{ mode: "accept-edits" }, { mode: "default" }])
+})
+
+// §2.1 and §2a.2 step 3 (class 7): a selection that fails without a typed refusal leaves the state unknown, with the
+// one toast, and the ring off. Mutation: keep the last state.
+test("a selection that fails without a typed refusal turns the ring off", async () => {
+  const server = modeServer({ mode: "accept-edits" })
+  await using app = await open({ server })
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits")
+  server.refuseNextSet({ status: 500 as never, tag: "InternalServerError", reason: "internal", message: "marker-internal" })
+  await app.press()
+  const frame = await app.until((frame) => /cannot change permission modes/i.test(frame), "the toast")
+  expect(indicated(frame)).toBe(false)
+})
+
+// §2a.2 step 3: an answer to a selection that cannot be read leaves the state unknown, and a press waiting behind it is
+// not sent. Mutation: send it while the state is unknown.
+test("a press waiting behind an answer that cannot be read is not sent", async () => {
+  const server = modeServer()
+  await using app = await open({ server })
+  await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
+  const held = server.holdNextSet()
+  server.answerNextSet({ mode: "accept-edits" })
+  await app.press()
+  await reach(held.reached, "sent the first selection")
+  await app.press()
+  held.release()
+  await app.until((frame) => /cannot change permission modes/i.test(frame), "the toast")
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+})
+
+// T17 with a line break (§2a.2 step 4, class 9): the notice reaches the toast through `plain`, which writes the break
+// out. Mutation: show it raw.
+test("a start-mode notice is written out", async () => {
+  const server = modeServer({ notice: "marker-notice\nnext line" })
+  await using app = await open({ server })
+  const frame = await app.until((frame) => frame.includes("marker-notice"), "the notice")
+  expect(frame).toContain("marker-notice\\nnext line")
+})
+
+// §2.1: leaving a session for home clears the indicator, and nothing of the session's state is drawn there. Mutations:
+// keep the session's state when no session is in view; keep the last state until the next read.
+test("the indicator leaves with the session", async () => {
+  const server = modeServer({ mode: "plan" })
+  await using app = await open({ server })
+  await app.until((frame) => frame.includes(full("plan")), "plan")
+  app.setup.mockInput.pressKey("F6")
+  await app.until((frame) => frame.includes("›") && !indicated(frame), "no indicator at home")
+})
+
+// §2.1 and §2a.1 step 6: leaving a session while a selection is in flight drops its answer and the press waiting behind
+// it. Mutations: let a closed view draw its answer; send its pending press; leave the old view open.
+test("leaving a session drops its selection in flight", async () => {
+  const server = modeServer()
+  await using app = await open({ server })
+  await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
+  const held = server.holdNextSet()
+  await app.press()
+  await reach(held.reached, "sent the first selection")
+  await app.press()
+  app.setup.mockInput.pressKey("F6")
+  await app.setup.renderOnce()
+  held.release()
+  await Bun.sleep(300)
+  expect(indicated(await app.until(() => true, "a frame"))).toBe(false)
+  expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+})
+
+// §2a.2 and §2a.3: reads a session left still had queued, and the launch selection its first read would lead to, are
+// dropped. Mutations: start a queued read after leaving; select the launch's mode after leaving.
+test("leaving a session drops the reads and the launch selection it was waiting on", async () => {
+  const server = modeServer()
+  const held = server.holdNextGet()
+  const prompts: string[] = []
+  await using app = await open({ server, prompts, args: { sessionID: "ses_root", mode: PLAN_LAUNCH } as TuiInput["args"] })
+  await reach(held.reached, "started the launch's read")
+  app.setup.events.emit({ id: "evt_config", created: 9, type: "config.updated", data: {} } as never)
+  app.setup.mockInput.pressKey("F6")
+  await app.setup.renderOnce()
+  held.release()
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until(() => prompts.length === 1, "the new session's prompt")
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([])
+  expect(server.requests.filter((item) => item.method === "GET" && item.path === "/api/session/ses_root/permission-mode")).toHaveLength(1)
+})
+
+// §2a.1 step 2: a press waiting for a session's first read belongs to that session; a new session does not inherit it.
+// Mutation: carry the press over.
+test("a press waiting for a read is dropped when the session changes", async () => {
+  const server = modeServer()
+  const held = server.holdNextGet()
+  const prompts: string[] = []
+  await using app = await open({ server, prompts })
+  await reach(held.reached, "started the first read")
+  await app.press()
+  app.setup.mockInput.pressKey("F6")
+  await app.setup.renderOnce()
+  held.release()
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until(() => prompts.length === 1 && server.gets() >= 2, "the new session's read")
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([])
+})
+
+// §2a.2 step 1: a reconnect reads the mode again. Mutation: read only on mount and config changes.
+test("a reconnect reads the mode again", async () => {
+  const server = modeServer()
+  await using app = await open({ server })
+  await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
+  // The change publishes nothing the terminal UI sees: only the reconnect can bring it.
+  server.attach(() => {})
+  server.select("ses_root", "accept-edits")
+  app.setup.events.emit({ id: "evt_connected_again", created: 9, type: "server.connected", data: {} } as never)
+  await app.until((frame) => frame.includes(full("accept-edits")), "the mode after the reconnect")
+})
+
+// §2.2 (clients-ux-18 D4): the target is the state's root, for a press and for a launch, when the session in view is
+// under another. Mutations: select the session in view instead of the root, for either.
+for (const launch of [false, true])
+  test(`a session under another selects its root: ${launch ? "the launch" : "a press"}`, async () => {
+    const server = modeServer({ roots: { ses_child: "ses_root" } })
+    await using app = await open({
+      server,
+      sessions: ["ses_root", "ses_child"],
+      args: { sessionID: "ses_child", ...(launch ? { mode: PLAN_LAUNCH } : {}) } as TuiInput["args"],
+    })
+    if (!launch) {
+      await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
+      await app.press()
+    }
+    await app.until((frame) => frame.includes(full(launch ? "plan" : "accept-edits")), "the root's new mode")
+    expect(server.requests.filter((item) => item.method === "POST").map((item) => item.path)).toEqual([
+      "/api/session/ses_root/permission-mode",
+    ])
+  })
+
+// §2.1 for an optimistic create: a session whose create answers after the person left it is not read, and its mode is
+// not drawn where they went. Mutation: read it whatever is in view.
+test("a session created after the person left it is not read", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const created = Promise.withResolvers<void>()
+  const reached = Promise.withResolvers<void>()
+  await using app = await open({
+    server,
+    creates,
+    args: { mode: PLAN_LAUNCH } as TuiInput["args"],
+    gate: (url, request) => {
+      if (url.pathname !== "/api/session" || request.method !== "POST") return
+      reached.resolve()
+      return created.promise
+    },
+  })
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await reach(reached.promise, "sent the create")
+  app.setup.mockInput.pressKey("F6")
+  await app.setup.renderOnce()
+  created.resolve()
+  await app.until(() => creates.length === 1, "the create")
+  await Bun.sleep(300)
+  const id = String(creates[0]!.id)
+  expect(server.requests.filter((item) => item.path === `/api/session/${id}/permission-mode`)).toEqual([])
+  expect(indicated(await app.until(() => true, "a frame"))).toBe(false)
+})
+
+// §2a.3 for `--continue`: the launch's request waits for the session the launch continues, not the placeholder route
+// shown while it is found. Mutation: treat the placeholder as the first session (its read fails and uses the request).
+test("a continued session gets the launch's mode", async () => {
+  const server = modeServer()
+  await using app = await open({ server, args: { continue: true, mode: PLAN_LAUNCH } as TuiInput["args"] })
+  const frame = await app.until((frame) => frame.includes(full("plan")), "plan on the continued session")
+  expect(frame).not.toMatch(/cannot change permission modes/i)
+  expect(server.sets()).toEqual([{ mode: "plan" }])
+})
+
+// §2a.1 step 1: Shift+Tab is the ring only in a session. A press at home selects nothing, and is not kept for the session
+// opened next. Mutation: let the press through at home (it waits for the next session's read and selects there).
+test("a press at home selects nothing, in the session opened next either", async () => {
+  const server = modeServer()
+  await using app = await open({ server, args: {}, config: { keybinds: { "session.new": "f6", "session.list": "f7" } } })
+  await app.press()
+  app.setup.mockInput.pressKey("F7")
+  await app.until((frame) => frame.includes("Session ses_root"), "the session list")
+  app.setup.mockInput.pressEnter()
+  await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the session's read")
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([])
+})
+
+// §2a.1 step 1 for a subagent: a question one of the session's subagents asks owns Shift+Tab too, while it is pending.
+// Mutation: look only at the session in view's own questions.
+test("Shift+Tab belongs to a subagent's pending permission question too", async () => {
+  const server = modeServer()
+  const question = { id: "per_child", sessionID: "ses_child", action: "Bash", resources: ["echo hi"], save: ["echo *"] }
+  const pending: object[] = []
+  await using app = await open({
+    server,
+    sessions: ["ses_root", "ses_child"],
+    parents: { ses_child: "ses_root" },
+    permissions: () => pending,
+  })
+  await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
+  pending.push(question)
+  app.setup.events.emit({ id: "evt_question", created: 3, type: "permission.asked", data: question })
+  await app.until((frame) => frame.includes("Allow once"), "the subagent's question")
+  await app.press()
+  await app.setup.flush()
+  await Bun.sleep(100)
+  expect(server.sets()).toEqual([])
+})
+
+// §2.4 (a test gate row): the indicator's width comes off the row's budget before the agent, model and provider are laid
+// out, so they give way (the provider goes) and the label is drawn whole. Mutation: lay them out over the whole width.
+test("the indicator takes its width from the model and provider", async () => {
+  const server = modeServer({ mode: "bypass", bypass: true })
+  await using app = await open({ server, width: 56 })
+  const frame = await app.until((frame) => frame.includes(full("bypass")), "the bypass label")
+  const row = frame.split("\n").find((line) => line.includes(full("bypass"))) ?? ""
+  expect(row).not.toContain("Provider")
 })

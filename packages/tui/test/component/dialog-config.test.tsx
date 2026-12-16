@@ -74,3 +74,88 @@ test("the default mode row writes `permission_mode` globally", async () => {
     { permission_mode: "default" },
   ])
 })
+
+// Rows the test gate added (clients-ux-20-p1). The row starts from the mode the server reports (`config.effective`'s
+// `permissions.mode`), shows "…" until the server has answered, moves back with ←, and takes one change at a time; a read
+// that fails leaves it unknown, and a press then writes nothing. Mutations: start from default; show default before the
+// answer; move forward on ←; take a second change while one is in flight; write while the mode is unknown.
+async function openRow(input: { effective: () => Promise<Response>; write?: () => Promise<void> }) {
+  const writes: Array<Record<string, unknown>> = []
+  const setup = await renderLocal({
+    width: 100,
+    height: 60,
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/experimental/config") {
+        writes.push((await request.json()) as Record<string, unknown>)
+        await input.write?.()
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname === "/api/config/effective") return input.effective()
+    },
+  })
+  setup.dialog.replace(() => <DialogConfig />)
+  const until = async (found: (frame: string) => boolean, what: string) => {
+    const started = Date.now()
+    while (true) {
+      await setup.renderOnce()
+      const frame = setup.captureCharFrame()
+      if (found(frame)) return frame
+      if (Date.now() - started > 10_000) throw new Error(`timed out waiting for ${what}:\n${frame}`)
+      await Bun.sleep(10)
+    }
+  }
+  await until((frame) => frame.includes("Settings") && frame.includes("Sidebar"), "the settings list")
+  if (!(setup.renderer.currentFocusedRenderable instanceof InputRenderable))
+    await once(setup.renderer, CliRenderEvents.FOCUSED_RENDERABLE)
+  await setup.mockInput.typeText("Default permission mode")
+  const row = (frame: string) => frame.split("\n").findLast((line) => line.includes("Default permission mode")) ?? ""
+  return { setup, writes, until, row: async (found: (line: string) => boolean, what: string) => row(await until((frame) => found(row(frame)), what)) }
+}
+
+const effective = (mode?: string) =>
+  json({
+    compatibility: true,
+    plugins: {},
+    hooks: { disabled: false, managed_only: false },
+    permissions: { bypass: true, always: true, ...(mode ? { mode } : {}) },
+  })
+
+test("the default mode row starts from the server's mode and moves both ways", async () => {
+  const answered = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  let hold = false
+  const row = await openRow({
+    effective: async () => {
+      await answered.promise
+      return effective("plan")
+    },
+    write: () => (hold ? held.promise : Promise.resolve()),
+  })
+  await using _ = row.setup
+  expect(await row.row((line) => line.trim() !== "", "the row")).toContain("…")
+  answered.resolve()
+  expect(await row.row((line) => /\bplan\b/.test(line), "the server's mode")).not.toContain("…")
+  row.setup.mockInput.pressArrow("left")
+  await row.until(() => row.writes.length === 1, "the write for ←")
+  await row.row((line) => /\bdefault\b/.test(line), "default after ←")
+  hold = true
+  row.setup.mockInput.pressArrow("right")
+  await row.until(() => row.writes.length === 2, "the write for →")
+  row.setup.mockInput.pressArrow("right")
+  await row.setup.renderOnce()
+  held.resolve()
+  await row.row((line) => /\bplan\b/.test(line), "plan after →")
+  await Bun.sleep(100)
+  expect(row.writes).toEqual([{ permission_mode: "default" }, { permission_mode: "plan" }])
+})
+
+test("the default mode row writes nothing while the server's mode is unknown", async () => {
+  const row = await openRow({ effective: async () => new Response(null, { status: 500 }) })
+  await using _ = row.setup
+  await row.row((line) => line.includes("…"), "the unknown mode")
+  row.setup.mockInput.pressEnter()
+  row.setup.mockInput.pressArrow("right")
+  await row.setup.renderOnce()
+  await Bun.sleep(100)
+  expect(row.writes).toEqual([])
+})

@@ -39,6 +39,8 @@ export function modeServer(
     /** The routes answer 404, as a server older than them does. */
     missing?: boolean
     agent?: string
+    /** A session in view whose root is another session: reads answer the root's state, and only the root is selected. */
+    roots?: Record<string, string>
   } = {},
 ) {
   const sessions = input.sessions ?? ["ses_root"]
@@ -49,6 +51,8 @@ export function modeServer(
   const requests: Array<{ method: string; path: string; body?: Record<string, unknown> }> = []
   const holds: { get?: ReturnType<typeof held>; set?: ReturnType<typeof held> } = {}
   const refusals: Refusal[] = []
+  const answers: unknown[] = []
+  const rootOf = (id: string) => input.roots?.[id] ?? id
   const sink: { emit?: (event: OrbitEvent) => void } = {}
   let sequence = 0
 
@@ -104,7 +108,8 @@ export function modeServer(
   const handle: FetchHandler = async (url, request) => {
     const match = /^\/api\/session\/([^/]+)\/permission-mode$/.exec(url.pathname)
     if (!match) return undefined
-    const id = decodeURIComponent(match[1]!)
+    const asked = decodeURIComponent(match[1]!)
+    const id = request.method === "GET" ? rootOf(asked) : asked
     const body = request.method === "POST" ? ((await request.json()) as Record<string, unknown>) : undefined
     requests.push({ method: request.method, path: url.pathname, ...(body ? { body } : {}) })
     if (input.missing) return json({ _tag: "NotFound", message: "Not Found" }, { status: 404 })
@@ -126,6 +131,8 @@ export function modeServer(
       hold.reached.resolve()
       await hold.release.promise
     }
+    const odd = answers.shift()
+    if (odd !== undefined) return json({ data: odd })
     const refusal = refusals.shift()
     if (refusal)
       return json(
@@ -150,7 +157,7 @@ export function modeServer(
     sets: () => requests.filter((item) => item.method === "POST").map((item) => item.body!),
     gets: () => requests.filter((item) => item.method === "GET").length,
     mode: (id = sessions[0]!) => state.get(id)!.mode,
-    agent: (id = sessions[0]!) => agents.get(id)!,
+    agent: (id = sessions[0]!) => agents.get(rootOf(id))!,
     /** Where the server publishes its events: the app fixture's event stream. */
     attach: (emitter: (event: OrbitEvent) => void) => {
       sink.emit = emitter
@@ -171,6 +178,8 @@ export function modeServer(
       return holds.set.view
     },
     refuseNextSet: (refusal: Refusal) => void refusals.push(refusal),
+    /** Answers the next selection with this body, as a server whose answer cannot be decoded does. */
+    answerNextSet: (data: unknown) => void answers.push(data),
   }
 }
 
@@ -184,9 +193,17 @@ export function sessionRoutes(input: {
   replies?: string[]
   creates?: Array<Record<string, unknown>>
   prompts?: string[]
+  /** Sessions that run under another (subagents), by their parent. */
+  parents?: Record<string, string>
 }): FetchHandler {
   const sessions = [...(input.sessions ?? ["ses_root"])]
-  const info = (id: string) => ({ ...base, id, title: `Session ${id}`, agent: input.server.agent(id) })
+  const info = (id: string) => ({
+    ...base,
+    id,
+    title: `Session ${id}`,
+    agent: input.server.agent(id),
+    ...(input.parents?.[id] ? { parentID: input.parents[id] } : {}),
+  })
   return async (url, request) => {
     if (url.pathname.endsWith("/reply")) {
       input.replies?.push(url.pathname)

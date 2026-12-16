@@ -1210,6 +1210,70 @@ test("home startup prompt is submitted exactly once", async () => {
   expect(bodies[0]).toMatchObject({ text: "HOME_READY" })
 })
 
+// clients-ux-20 (a test gate row): home takes `--prompt` only when the launch names no session, and only once. A launch
+// with `-s` sends its prompt to that session, and a later visit home starts empty. Mutation: offer the prompt to home
+// whatever the launch named (home sends it again, to a new session).
+test("a startup prompt for a named session is not offered at home later", async () => {
+  await using state = await tmpdir()
+  const server = modeServer()
+  const prompts: string[] = []
+  await using setup = await createAppFixture({
+    state: state.path,
+    width: 120,
+    height: 30,
+    config: {
+      animations: false,
+      tabs: { mode: "off" },
+      session: { sidebar: "hide" },
+      keybinds: { "session.new": "f6" },
+    } as never,
+    args: { sessionID: "ses_root", prompt: "hi" },
+    fetch: sessionRoutes({ server, prompts }),
+  })
+  server.attach((event) => setup.events.emit(event))
+  await setup.ready
+  await setup.waitForFrame(() => prompts.length === 1, { timeout: 15_000 })
+  setup.mockInput.pressKey("F6")
+  await setup.waitForFrame((frame) => frame.includes("›") && setup.renderer.currentFocusedEditor !== undefined, {
+    timeout: 15_000,
+  })
+  await setup.flush()
+  await Bun.sleep(300)
+  expect(prompts).toEqual(["ses_root"])
+  expect(setup.renderer.currentFocusedEditor?.plainText ?? "").toBe("")
+})
+
+// clients-ux-20 (a test gate row): home sends `--prompt` once it can, and only while the input still holds it; a prompt
+// the person changed before then is theirs to send. Mutation: send whatever the input holds.
+test("a home startup prompt changed before it could be sent is not sent", async () => {
+  await using state = await tmpdir()
+  const server = modeServer({ sessions: [] })
+  const prompts: string[] = []
+  const routes = sessionRoutes({ server, sessions: [], prompts })
+  const models = Promise.withResolvers<void>()
+  await using setup = await createAppFixture({
+    state: state.path,
+    width: 120,
+    height: 30,
+    config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+    args: { prompt: "hi" },
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/model") await models.promise
+      return routes(url, request)
+    },
+  })
+  await setup.ready
+  await setup.waitForFrame(() => setup.renderer.currentFocusedEditor?.plainText === "hi", { timeout: 15_000 })
+  await setup.mockInput.typeText(" there")
+  await setup.waitForFrame(() => setup.renderer.currentFocusedEditor?.plainText === "hi there", { timeout: 15_000 })
+  models.resolve()
+  await setup.waitForFrame((frame) => frame.includes("Model"), { timeout: 15_000 })
+  await setup.flush()
+  await Bun.sleep(300)
+  expect(prompts).toEqual([])
+  expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hi there")
+})
+
 test.each([false, true])("uses the resolved launch directory for new prompts (fallback: %s)", async (fallback) => {
   await using state = await tmpdir()
   const target = fallback ? directory : process.cwd()
@@ -2110,7 +2174,9 @@ for (const first of ["created", "opened"] as const)
     expect(server.sets()).toHaveLength(first === "opened" ? 1 : 0)
   })
 
-for (const outcome of ["held", "refused", "create refused"]) {
+// The "managed" refusals (a test gate row) pin that only a bypass candidate falls back to the next one: a plan launch
+// refused as managed is not tried again. Mutation: fall back from any candidate.
+for (const outcome of ["held", "refused", "create refused", "refused as managed", "create refused as managed"]) {
   test(`the startup prompt waits for the launch mode: ${outcome}`, async () => {
     await using state = await tmpdir()
     const server = modeServer()
@@ -2120,11 +2186,11 @@ for (const outcome of ["held", "refused", "create refused"]) {
     const refusal = {
       status: 403 as const,
       tag: "PermissionModeForbiddenError",
-      reason: "not_allowed",
+      reason: outcome.endsWith("managed") ? "managed" : "not_allowed",
       message: "marker-refused",
     }
-    if (outcome === "refused") server.refuseNextSet(refusal)
-    const creating = outcome === "create refused"
+    if (outcome.startsWith("refused")) server.refuseNextSet(refusal)
+    const creating = outcome.startsWith("create refused")
     const creates: unknown[] = []
     await using setup = await createAppFixture({
       state: state.path,
@@ -2166,6 +2232,31 @@ for (const outcome of ["held", "refused", "create refused"]) {
     if (!creating) expect(server.sets()).toEqual([{ mode: "plan" }])
   })
 }
+
+// A launch without mode flags hands the interface an empty request (clients-ux-19's `requested`): it selects nothing for
+// the first session, and its startup prompt waits for nothing, even where the server cannot report modes (a test gate
+// row). Mutations: send the empty request as a selection; hold the prompt until the request is confirmed.
+for (const missing of [false, true])
+  test(`a launch without mode flags selects nothing and sends its prompt: ${missing ? "older" : "current"} server`, async () => {
+    await using state = await tmpdir()
+    const server = modeServer({ missing })
+    const prompts: string[] = []
+    await using setup = await createAppFixture({
+      state: state.path,
+      width: 120,
+      height: 30,
+      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+      args: { sessionID: "ses_root", prompt: "hi", mode: { candidates: [], allowBypass: false, auto: false } },
+      fetch: sessionRoutes({ server, prompts }),
+    })
+    server.attach((event) => setup.events.emit(event))
+    await setup.ready
+    await setup.waitForFrame(() => prompts.length > 0 && server.gets() > 0, { timeout: 15_000 })
+    await setup.flush()
+    await Bun.sleep(300)
+    expect(prompts).toEqual(["ses_root"])
+    expect(server.sets()).toEqual([])
+  })
 
 for (const first of ["created", "opened"]) {
   for (const reason of ["managed", "not_allowed"]) {

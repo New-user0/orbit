@@ -7,6 +7,9 @@
 import { NodeServices } from "@effect/platform-node"
 import { afterAll, beforeAll, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test"
 import { Global } from "@orbit/util/global"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { Npm } from "@orbit/util/npm"
+import type { TuiInput } from "@orbit/tui"
 import { Cause, Effect, Exit, Fiber, Option, Stream } from "effect"
 import path from "node:path"
 import type { LLMEvent } from "../../ai/src"
@@ -22,6 +25,7 @@ import {
   type ModeHost,
 } from "../../server/test/fixture/mode-http"
 import { Commands, Print } from "../src/commands/commands"
+import { Config } from "../src/config"
 import { classify } from "../src/framework/argv"
 import { Runtime } from "../src/framework/runtime"
 import { requested } from "../src/permission-flags"
@@ -50,6 +54,10 @@ mock.module("@orbit/tui/mini", () => ({
   },
 }))
 const { runMini } = await import("../src/mini")
+
+// The interface draws on a terminal too. In its place, one that keeps the arguments the launch hands it and ends.
+const interfaceArgs: TuiInput["args"][] = []
+mock.module("@orbit/tui", () => ({ run: (input: TuiInput) => Effect.sync(() => void interfaceArgs.push(input.args)) }))
 
 // The interface's handler alone: the root without its subcommands, whose handlers are the ones below.
 const handlers = [
@@ -114,6 +122,14 @@ async function launch(input: { managed?: Record<string, unknown>; host?: ModeHos
   })
   const url = `http://127.0.0.1:${proxy.port}`
   process.chdir(repo)
+  const folders = {
+    home: path.join(tmp.path, "client-home"),
+    config: path.join(tmp.path, "client-config"),
+    data: path.join(tmp.path, "client-data"),
+    cache: path.join(tmp.path, "client-cache"),
+    state: path.join(tmp.path, "client-state"),
+    tmp: path.join(tmp.path, "client-tmp"),
+  }
 
   /**
    * Starts `orb <args> --server <address>` in this process, as index.ts runs it, with its output captured until it ends.
@@ -128,16 +144,12 @@ async function launch(input: { managed?: Record<string, unknown>; host?: ModeHos
         : Runtime.run(Commands, handlers, { version: ORBIT_VERSION }, line.args)
       ).pipe(
         Effect.scoped,
+        // The services index.ts gives the interface's handler.
+        Effect.provide(Config.layer),
         Effect.provide(
-          Global.layerWith({
-            home: path.join(tmp.path, "client-home"),
-            config: path.join(tmp.path, "client-config"),
-            data: path.join(tmp.path, "client-data"),
-            cache: path.join(tmp.path, "client-cache"),
-            state: path.join(tmp.path, "client-state"),
-            tmp: path.join(tmp.path, "client-tmp"),
-          }),
+          LayerNode.compile(LayerNode.group([Npm.node]), { replacements: [Global.node.replace(Global.layerWith(folders))] }),
         ),
+        Effect.provide(Global.layerWith(folders)),
         Effect.provide(NodeServices.layer),
       ),
     )
@@ -929,17 +941,27 @@ test("orb loop --auto runs its session in bypass with the notice", async () => {
 // clients-ux-20 (§2.2, §2a.3): the interface applies a launch's mode to the first session it creates or opens, so these
 // flags no longer stop it: the launch goes on to the interface with the resolved request in its arguments. A bypass flag
 // it does apply still says when the server turns bypass off. Mutations: keep the check (the launch stops before the
-// interface); drop the notice.
-test("orb with a mode flag goes on to the interface, and orb --auto says when bypass is off", async () => {
+// interface); hand the interface no request, or another one; drop the notice.
+test("orb with a mode flag hands the interface its request, and orb --auto says when bypass is off", async () => {
   await using t = await launch({ managed: { disable_bypass_permissions: true } })
-  for (const flags of [["--permission-mode", "plan"], ["--allow-dangerously-skip-permissions"]]) {
-    const started = await t.door(flags)
-    expect(failure(started.result) ?? "").not.toContain("not applied by the interactive interface yet")
+  const rows: Array<{ flags: string[]; mode: TuiInput["args"]["mode"] }> = [
+    { flags: ["--permission-mode", "plan"], mode: { candidates: ["plan"], allowBypass: false, auto: false } },
+    { flags: ["--allow-dangerously-skip-permissions"], mode: { candidates: [], allowBypass: true, auto: false } },
+    { flags: [], mode: { candidates: [], allowBypass: false, auto: false } },
+    { flags: ["--auto"], mode: { candidates: ["bypass"], allowBypass: true, auto: true } },
+  ]
+  for (const row of rows) {
+    interfaceArgs.length = 0
+    const started = await t.door(row.flags)
+    expect({ flags: row.flags, failure: failure(started.result), modes: interfaceArgs.map((args) => args.mode) }).toEqual({
+      flags: row.flags,
+      failure: undefined,
+      modes: [row.mode],
+    })
+    expect(linesOf(started.stderr, /does not allow skipping permission prompts here/)).toHaveLength(
+      row.flags[0] === "--auto" ? 1 : 0,
+    )
   }
-  // The interface itself is not started here: the run stops at the first service this process does not provide.
-  const auto = await t.door(["--auto"])
-  expect(failure(auto.result)).toBeDefined()
-  expect(linesOf(auto.stderr, /does not allow skipping permission prompts here/)).toHaveLength(1)
 })
 
 // `orb flow run --auto` and `orb eval --auto` leave a policy refusal of bypass to each node's session create: under

@@ -184,6 +184,45 @@ test("prompt footer offers the configured agent and command shortcuts when nothi
   }
 })
 
+// clients-ux-20 (§2.3, a test gate row): `agent.cycle` has no key by default, so the footer offers no agent shortcut
+// unless one is configured. Mutation: offer it without a key (" agents" with nothing before it).
+test("prompt footer offers no agent shortcut when agent cycling has no key", async () => {
+  const color = RGBA.fromInts(200, 200, 200)
+  const context = {
+    location: { directory: "/workspace" },
+    theme: { text: { base: color, muted: color } },
+    keymap: { shortcuts: (id: string) => (id === "command.palette.show" ? ["ctrl+p"] : []) },
+    data: {
+      session: {
+        family: () => ["session"],
+        status: () => "idle",
+        get: () => ({ id: "session", location: { directory: "/workspace" } }),
+        cost: () => 0,
+        context: () => undefined,
+        message: { list: () => [] },
+      },
+      shell: { list: () => [] },
+      location: { model: { list: () => [] } },
+    },
+  } as unknown as Context
+  const app = await testRenderTimed(
+    () => (
+      <box width="100%" flexDirection="row" justifyContent="space-between" gap={2}>
+        <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} />
+      </box>
+    ),
+    { width: 80, height: 1 },
+  )
+
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("ctrl+p commands")
+    expect(app.captureCharFrame()).not.toContain("agents")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 // The context line is the only footer output decided by a report. This file imports the footer directly, so the line's
 // branches run in the module instance that a merged parallel coverage run keeps for it.
 test("prompt footer draws the context line in the color of its state and hides it for a staged revert", async () => {

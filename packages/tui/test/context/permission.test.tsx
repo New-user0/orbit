@@ -98,3 +98,62 @@ test("each mode event during the first read queues its own refresh", async () =>
   await app.waitForFrame((frame) => frame.includes("plan mode on") && server.gets() >= 3, { timeout: 15_000 })
   expect(server.sets()).toEqual([])
 })
+
+// Rows the test gate added (clients-ux-20-p1).
+
+// §2a.2 step 3: a press made before a read that fails is dropped with the state, so the next good answer applies none of
+// it. Mutation: keep the press for the next good answer.
+test("a press before a read that fails is dropped", async () => {
+  const server = modeServer({ mode: "plan" })
+  const routes = sessionRoutes({ server })
+  const gate = Promise.withResolvers<void>()
+  const reached = Promise.withResolvers<void>()
+  let failed = true
+  await using app = await createAppFixture({
+    config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+    args: { sessionID: "ses_root" },
+    fetch: async (url, request) => {
+      if (failed && url.pathname.endsWith("/permission-mode") && request.method === "GET") {
+        reached.resolve()
+        await gate.promise
+        return json({ data: { mode: "plan", root: "ses_root" } })
+      }
+      return routes(url, request)
+    },
+  })
+  await reached.promise
+  await app.waitForFrame((frame) => frame.includes("Model"))
+  app.mockInput.pressTab({ shift: true })
+  await app.flush()
+  gate.resolve()
+  await app.waitForFrame((frame) => frame.includes("cannot change permission modes"))
+  failed = false
+  app.events.emit({ type: "config.updated", id: "evt_config", created: 1, data: {} })
+  await app.waitForFrame((frame) => frame.includes("plan mode on"))
+  await Bun.sleep(200)
+  expect(server.sets()).toEqual([])
+})
+
+// §2a.3 with §2a.2 step 3: a launch whose first read fails selects nothing, and the reads after it still work.
+// Mutations: select the launch's mode from an answer that cannot be read; let the failed read stop every later one.
+for (const failure of ["invalid", "unreachable"]) {
+  test(`a launch whose first read is ${failure} selects nothing, and later reads still work`, async () => {
+    const server = modeServer({ mode: "plan" })
+    const routes = sessionRoutes({ server })
+    let failed = true
+    await using app = await createAppFixture({
+      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+      args: { sessionID: "ses_root", mode: { candidates: ["accept-edits"], allowBypass: false, auto: false } },
+      fetch: (url, request) => {
+        if (failed && url.pathname.endsWith("/permission-mode") && request.method === "GET")
+          return failure === "invalid" ? json({ data: { mode: "plan", root: "ses_root" } }) : new Response(null, { status: 503 })
+        return routes(url, request)
+      },
+    })
+    await app.waitForFrame((frame) => frame.includes("cannot change permission modes") && frame.includes("Model"))
+    failed = false
+    app.events.emit({ type: "config.updated", id: "evt_config", created: 1, data: {} })
+    await app.waitForFrame((frame) => frame.includes("plan mode on"))
+    expect(server.sets()).toEqual([])
+  })
+}

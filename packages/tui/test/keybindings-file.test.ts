@@ -378,6 +378,13 @@ test("writes a template that applies nothing and lists every context with its co
   commands.forEach((command) => expect(listed.has(command)).toBe(true))
   // A command's line carries its description, and one with no key by default says so.
   expect(template).toContain('// "session.rewind": "", // Roll back to an earlier prompt (no key by default)')
+  // clients-ux-20 (§2.3, §2.9): the mode ring is listed where it is bound, the app and Mini, with its key.
+  const block = (context: string) => template.split(`"${context}": {\n`)[1]?.split("\n    }")[0] ?? ""
+  for (const context of ["global", "mini"])
+    expect([context, block(context)]).toEqual([
+      context,
+      expect.stringContaining('// "permission.mode.cycle": "shift+tab", // Cycle the permission mode'),
+    ])
 })
 
 test("writes a template whose examples are all valid once they are uncommented", () => {

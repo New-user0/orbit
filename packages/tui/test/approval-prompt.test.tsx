@@ -75,7 +75,13 @@ const rows = kinds.map((id) => {
   return row
 })
 
-async function draw(request: Omit<PermissionRequest, "id" | "sessionID">, width: number, height: number, scroll = 0) {
+async function draw(
+  request: Omit<PermissionRequest, "id" | "sessionID">,
+  width: number,
+  height: number,
+  scroll = 0,
+  focusAlways = false,
+) {
   await using tmp = await tmpdir()
   const ready = Promise.withResolvers<void>()
   const transport = createFetch((url) => {
@@ -122,6 +128,11 @@ async function draw(request: Omit<PermissionRequest, "id" | "sessionID">, width:
     await app.renderOnce()
     await Bun.sleep(0)
     await app.renderOnce()
+    if (focusAlways) {
+      app.mockInput.pressArrow("down")
+      await Bun.sleep(0)
+      await app.renderOnce()
+    }
     // Every screen of a prompt that scrolls: the frame as drawn, then after each wheel step over the body.
     const shots = [app.captureCharFrame()]
     for (let step = 0; step < scroll; step++) {
@@ -256,3 +267,21 @@ for (const row of [
     if (row.line) expect(frame).toContain(row.line)
     else expect(frame).not.toContain("askedin")
   })
+
+// Rows the test gate added (clients-ux-20-p1): the line is drawn in each body the prompt has, an edit's diff and the
+// grant shown while Allow always is focused (the short prompt beside a linked editor is in approval-matrix.test.tsx).
+// Mutations: leave the mode out of the edit body, or out of the grant.
+test("the prompt names the mode it was asked in: an edit", async () => {
+  const edit = matrix.find((item) => item.id === "Edit/relative path/untrusted")!
+  const frame = flat(await draw({ ...edit.request, mode: "plan" }, 220, 60))
+  expect(frame).toContain("Allowonce")
+  expect(frame).toContain("askedinplanmode")
+})
+
+test("the prompt names the mode it was asked in: Allow always focused", async () => {
+  const frame = flat(
+    await draw({ action: "Bash", resources: ["echo hi"], save: ["echo *"], metadata: {}, mode: "plan" }, 120, 40, 0, true),
+  )
+  expect(frame).toContain("Thiswillalwaysallow")
+  expect(frame).toContain("askedinplanmode")
+})

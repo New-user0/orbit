@@ -7,6 +7,7 @@ import type { FooterEvent, MiniHost } from "../../src/mini/types"
 import { catalogModel, catalogProvider, stubCatalogLists } from "./fixture/catalog"
 import { createFooterApiFixture } from "./fixture/footer-api"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { modeServer } from "../fixture/permission-mode"
 
 function defer<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -859,5 +860,260 @@ describe("run interactive runtime", () => {
     expect(catalogs.reference).toHaveBeenCalledWith(query, { signal: expect.any(AbortSignal) })
     expect(catalogs.command).toHaveBeenCalledWith(query, { signal: expect.any(AbortSignal) })
     expect(fileFind).toHaveBeenCalledWith({ query: "index", type: "file", ...query })
+  })
+
+  // clients-ux-20 (§2a.2, §2.5, §2.9): Mini's status line shows what the server says. The transport hands the runtime each
+  // mode event, reconnect and config change; the runtime reads the mode again for an event of the session in view (or
+  // with no session), never for another session's. A `session.agent.selected` of the session in view names the agent,
+  // and a session /new creates is read as well. Mutations: drop the read on an event; read on another session's event;
+  // drop the agent event or take another session's; drop the read after /new.
+  test("follows the server's mode and agent for the session in view, and after /new", async () => {
+    const server = modeServer({ sessions: ["ses_root", "ses_new"], mode: "accept-edits" })
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch(server.handle).fetch })
+    stubCatalogLists(sdk)
+    const ui = createFooterApiFixture()
+    const transport = defer<{
+      refresh: (sessionID?: string) => void
+      event: (type: string, data: Record<string, unknown>) => void
+    }>()
+    const location = { directory: "/tmp", project: { id: "pro-1", directory: "/tmp", canonical: "/tmp" } }
+    const task = runInteractiveDeferredMode(
+      {
+        host: host(),
+        sdk,
+        directory: "/tmp",
+        target: async () => ({
+          sessionID: "ses_root",
+          location,
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: false,
+        }),
+        createSession: async () => ({ sessionID: "ses_new", location, agent: "build", model: undefined, variant: undefined }),
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        files: [],
+      },
+      {
+        createRuntimeLifecycle: async () => ({
+          footer: ui.api,
+          onResize: () => () => {},
+          refreshTheme: () => {},
+          setTitle: () => {},
+          resetForReplay: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        }),
+        streamTransport: Promise.resolve({
+          createSessionTransport: async (input) => {
+            transport.resolve({
+              refresh: (sessionID) => input.onModeRefresh?.(sessionID),
+              event: (type, data) =>
+                input.onEvent?.({ id: "evt_1", created: 0, type, data } as Parameters<NonNullable<typeof input.onEvent>>[0]),
+            })
+            return {
+              runPromptTurn: async () => {},
+              admitPromptTurn: async () => {},
+              waitForIdle: async () => {},
+              interruptActiveTurn: async () => {},
+              selectSubagent: () => {},
+              replayOnResize: async () => false,
+              close: async () => {},
+            }
+          },
+          formatUnknownError: (error: unknown) => String(error),
+        }),
+      },
+    )
+    const shown = () =>
+      ui.events.flatMap((event) =>
+        event.type === "stream.patch" && event.patch.permissionMode !== undefined ? [event.patch.permissionMode] : [],
+      ).at(-1)
+    const until = async (label: string) => {
+      const started = Date.now()
+      while (shown() !== label) {
+        if (Date.now() - started > 10_000) throw new Error(`the status line never showed "${label}" (last "${shown()}")`)
+        await Bun.sleep(5)
+      }
+    }
+    const reads = (id: string) =>
+      server.requests.filter((request) => request.method === "GET" && request.path === `/api/session/${id}/permission-mode`)
+        .length
+    try {
+      const events = await transport.promise
+      await until("accept edits on")
+      expect(reads("ses_root")).toBe(1)
+
+      // A mode event of the session in view reads it again.
+      server.select("ses_root", "plan")
+      events.refresh("ses_root")
+      await until("plan mode on")
+
+      // Another session's event reads nothing. The held read is the one that follows: were the other event read, its
+      // read would be held instead and the status would never change.
+      const before = reads("ses_root")
+      const held = server.holdNextGet()
+      events.refresh("ses_other")
+      server.select("ses_root", "dont-ask")
+      events.refresh("ses_root")
+      await held.reached
+      held.release()
+      await until("don't ask on")
+      // A reconnect or a config change (no session) reads it again too, after every read before it.
+      server.select("ses_root", "default")
+      events.refresh()
+      await until("")
+      expect(reads("ses_root") - before).toBe(2)
+
+      // The agent follows `session.agent.selected` of the session in view only.
+      const from = ui.events.length
+      events.event("session.agent.selected", { sessionID: "ses_other", agent: "review", previous: "build" })
+      events.event("session.agent.selected", { sessionID: "ses_root", agent: "plan", previous: "build" })
+      expect(ui.events.slice(from).filter((event) => event.type === "agent")).toEqual([{ type: "agent", agent: "plan" }])
+
+      // A session /new creates is read: its mode is shown.
+      server.select("ses_new", "plan")
+      await ui.promptReady
+      ui.submit("/new")
+      await until("plan mode on")
+      expect(reads("ses_new")).toBe(1)
+    } finally {
+      ui.api.close()
+      await task
+    }
+  })
+
+  // clients-ux-20 (§2.9, a test gate row): a mode read still in flight when Mini ends draws nothing after it. Mutation:
+  // leave the mode reads running when Mini ends.
+  test("draws no mode after it ends", async () => {
+    const server = modeServer({ mode: "plan" })
+    const held = server.holdNextGet()
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch(server.handle).fetch })
+    stubCatalogLists(sdk)
+    const ui = createFooterApiFixture()
+    const task = runInteractiveDeferredMode(
+      {
+        host: host(),
+        sdk,
+        directory: "/tmp",
+        target: async () => ({
+          sessionID: "ses_root",
+          location: { directory: "/tmp", project: { id: "pro-1", directory: "/tmp", canonical: "/tmp" } },
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: false,
+        }),
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        files: [],
+      },
+      {
+        createRuntimeLifecycle: async () => ({
+          footer: ui.api,
+          onResize: () => () => {},
+          refreshTheme: () => {},
+          setTitle: () => {},
+          resetForReplay: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        }),
+        streamTransport: Promise.resolve({
+          createSessionTransport: async () => ({
+            runPromptTurn: async () => {},
+            admitPromptTurn: async () => {},
+            waitForIdle: async () => {},
+            interruptActiveTurn: async () => {},
+            selectSubagent: () => {},
+            replayOnResize: async () => false,
+            close: async () => {},
+          }),
+          formatUnknownError: (error: unknown) => String(error),
+        }),
+      },
+    )
+    await held.reached
+    ui.api.close()
+    await task
+    const ended = ui.events.length
+    held.release()
+    await Bun.sleep(200)
+    expect(
+      ui.events.slice(ended).filter((event) => event.type === "stream.patch" && event.patch.permissionMode !== undefined),
+    ).toEqual([])
+  })
+
+  // clients-ux-20 (§2.9, §2a.1 step 7, class 9, a test gate row): a refused selection is one status line in Mini, with the
+  // server's message through `plain`. Mutation: drop the line.
+  test("shows a refused selection as one status line", async () => {
+    const server = modeServer()
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch(server.handle).fetch })
+    stubCatalogLists(sdk)
+    const ui = createFooterApiFixture()
+    const lifecycle = defer<LifecycleInput>()
+    const task = runInteractiveDeferredMode(
+      {
+        host: host(),
+        sdk,
+        directory: "/tmp",
+        target: async () => ({
+          sessionID: "ses_root",
+          location: { directory: "/tmp", project: { id: "pro-1", directory: "/tmp", canonical: "/tmp" } },
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: false,
+        }),
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        files: [],
+      },
+      {
+        createRuntimeLifecycle: async (input) => {
+          lifecycle.resolve(input)
+          return {
+            footer: ui.api,
+            onResize: () => () => {},
+            refreshTheme: () => {},
+            setTitle: () => {},
+            resetForReplay: () => Promise.resolve(),
+            close: () => Promise.resolve(),
+          }
+        },
+        streamTransport: Promise.resolve({
+          createSessionTransport: async () => ({
+            runPromptTurn: async () => {},
+            admitPromptTurn: async () => {},
+            waitForIdle: async () => {},
+            interruptActiveTurn: async () => {},
+            selectSubagent: () => {},
+            replayOnResize: async () => false,
+            close: async () => {},
+          }),
+          formatUnknownError: (error: unknown) => String(error),
+        }),
+      },
+    )
+    const notices = () => ui.events.flatMap((event) => (event.type === "notice" ? [event.message] : []))
+    try {
+      const input = await lifecycle.promise
+      const started = Date.now()
+      while (server.gets() === 0 || !ui.events.some((event) => event.type === "stream.patch" && event.patch.permissionMode === "")) {
+        if (Date.now() - started > 10_000) throw new Error("Mini never read the mode")
+        await Bun.sleep(5)
+      }
+      server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-refused\nnext" })
+      input.onCycleMode?.()
+      while (notices().length === 0) {
+        if (Date.now() - started > 10_000) throw new Error("Mini never showed the refusal")
+        await Bun.sleep(5)
+      }
+      expect(notices()).toEqual(["marker-refused\\nnext"])
+    } finally {
+      ui.api.close()
+      await task
+    }
   })
 })

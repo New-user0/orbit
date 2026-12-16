@@ -316,6 +316,9 @@ test("preserves migrated v1 keybind defaults", () => {
     ["session.delete", "session_delete"],
     ["session.list", "session_list"],
     ["agent.list", "agent_list"],
+    // clients-ux-20 (§2.3): Shift+Tab moved from the agent ring to the permission mode ring in both forms.
+    ["permission.mode.cycle", "permission_mode_cycle"],
+    ["agent.cycle", "agent_cycle"],
   ] as const
 
   pairs.forEach(([command, name]) => {

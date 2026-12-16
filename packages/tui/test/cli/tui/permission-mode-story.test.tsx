@@ -105,6 +105,26 @@ test("the story renders the real row", async () => {
     await settled(app)
     app.mockInput.pressKey("x")
     expect(await settled(app)).toBe(start)
+
+    // Rows the test gate added (clients-ux-20-p1). Shift+Tab runs the real ring against the fixture, and the row shows
+    // what the fixture answered; `w` narrows the row to 40 columns, where the label is the short one; `n` makes the
+    // fixture refuse the next selection, whose message becomes the status while the mode stays; `b` puts bypass in the
+    // fixture's available modes. Mutations: draw the row at the terminal's width; drop any of these keys.
+    app.mockInput.pressTab({ shift: true })
+    expect(await settled(app)).toContain("accept edits on")
+    app.mockInput.pressKey("w")
+    const narrow = await settled(app)
+    expect(narrow).toContain("accept on")
+    // At 40 columns the row has no room for the agent, as a 40-column terminal has none.
+    expect(narrow).not.toContain("Build")
+    app.mockInput.pressKey("n")
+    expect(await settled(app)).toContain("Next selection will be refused")
+    app.mockInput.pressTab({ shift: true })
+    const refused = await settled(app)
+    expect(refused).toContain("Selection refused")
+    expect(refused).toContain("accept on")
+    app.mockInput.pressKey("b")
+    expect(await settled(app)).toContain("plan, bypass")
   } finally {
     app.renderer.destroy()
   }
