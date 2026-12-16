@@ -9,6 +9,7 @@ import path from "path"
 import { Config } from "../config.js"
 import { ConfigMarkdown } from "../config/markdown.js"
 import { ProjectTrust } from "../project-trust.js"
+import { ModelText } from "../session/model-text.js"
 import { ReminderText } from "../session/reminder-text.js"
 import type { Durable } from "../session/reminders.js"
 import { SessionSystemPrompt } from "../session/system-prompt.js"
@@ -41,9 +42,9 @@ export interface Style {
   readonly trusted: boolean
 }
 
-const BUILT_IN: Record<string, Style> = {
+const BUILT_IN: Record<string, Style & { name: ModelText.Orbit }> = {
   explanatory: {
-    name: "Explanatory",
+    name: ModelText.orbit`Explanatory`,
     trusted: true,
     keepCodingInstructions: true,
     body: [
@@ -54,7 +55,7 @@ const BUILT_IN: Record<string, Style> = {
     ].join("\n"),
   },
   learning: {
-    name: "Learning",
+    name: ModelText.orbit`Learning`,
     trusted: true,
     keepCodingInstructions: true,
     body: [
@@ -68,7 +69,7 @@ const BUILT_IN: Record<string, Style> = {
 }
 
 /** The built-in style a name stands for, whatever its case, or undefined for the default style and any style file. */
-export const builtIn = (name: string): Style | undefined => BUILT_IN[name.toLowerCase()]
+export const builtIn = (name: string): (Style & { name: ModelText.Orbit }) | undefined => BUILT_IN[name.toLowerCase()]
 
 const KIND = "output-style"
 
@@ -87,7 +88,12 @@ export const durable = (config: Config.Interface): Durable => ({
       if (style === undefined) return []
       // A drain that restarts between collection and the request runs this again for the same step.
       if (ReminderText.postedInRun(input.messages, KIND)) return []
-      return [{ kind: KIND, text: `Your replies follow the ${style.name} output style; keep to its guidelines.` }]
+      return [
+        {
+          kind: KIND,
+          text: ModelText.orbit`Your replies follow the ${style.name} output style; keep to its guidelines.`,
+        },
+      ]
     }),
 })
 
@@ -169,7 +175,13 @@ export const Plugin = define({
           style.trusted && sections.startsWith(SessionSystemPrompt.INTRO)
             ? `${STYLED_INTRO}${sections.slice(SessionSystemPrompt.INTRO.length)}`
             : sections
-        event.system[0] = { ...system, text: `${base}${STYLE_HEADING}${style.name}\n${style.body}` }
+        event.system[0] = {
+          ...system,
+          text: `${base}${styleSection(
+            ModelText.block("output_style", style.name, "line"),
+            ModelText.block("output_style", style.body),
+          )}`,
+        }
       }).pipe(Effect.catch(() => Effect.void))
 
     // Compaction and generate requests carry the same system[0] as the main request, so they reuse its cached prefix.
@@ -181,6 +193,10 @@ export const Plugin = define({
 
 /** What introduces an output style's text in the system prompt; the text after it is the person's own. */
 export const STYLE_HEADING = "\n\n# Output style: "
+
+export function styleSection(name: ModelText.Block<"output_style">, body: ModelText.Block<"output_style">) {
+  return `${STYLE_HEADING}${name}\n${body}`
+}
 
 /** Removes top-level `# Heading` sections by name, up to the next top-level heading. */
 export function withoutSections(text: string, names: readonly string[]) {

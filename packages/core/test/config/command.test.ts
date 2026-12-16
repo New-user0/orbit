@@ -99,6 +99,8 @@ describe("ConfigCommandPlugin.Plugin", () => {
       input: '"alpha beta" gamma delta',
       expected: "First alpha beta. Rest gamma delta.",
     },
+    // A placeholder past the typed arguments, before the last one, is empty.
+    { template: "First $1. Second $2. Third $3.", input: "alpha", expected: "First alpha. Second . Third ." },
     { template: "$ARGUMENTS / $ARGUMENTS", input: "$& $$", expected: "$& $$ / $& $$" },
   ]) {
     it.live(`interpolates ${JSON.stringify(item.template)} with literal input ${JSON.stringify(item.input)}`, () =>

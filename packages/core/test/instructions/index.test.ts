@@ -2,22 +2,23 @@ import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit, Option, Schema } from "effect"
 import { Instructions } from "@orbit/core/instructions/index"
 import { it } from "../lib/effect"
+import { ModelText } from "@orbit/core/session/model-text"
 
 const key = (value: string) => Instructions.Key.make(value)
 const source = (input: {
   key: string
   value: string | Instructions.Unavailable | Instructions.Removed
-  initial?: (value: string) => string
-  changed?: (previous: string, current: string) => string
-  removed?: (value: string) => string
+  initial?: (value: string) => ModelText.Text
+  changed?: (previous: string, current: string) => ModelText.Text
+  removed?: (value: string) => ModelText.Text
 }) =>
   Instructions.make({
     key: key(input.key),
     codec: Schema.toCodecJson(Schema.String),
     read: Effect.succeed(input.value),
     render: {
-      initial: input.initial ?? String,
-      changed: input.changed ?? ((_previous, current) => current),
+      initial: input.initial ?? ((value) => ModelText.block("instruction", value)),
+      changed: input.changed ?? ((_previous, current) => ModelText.block("instruction", current)),
       removed: input.removed,
     },
   })
@@ -34,8 +35,9 @@ describe("Instructions", () => {
           return "2026-07-09"
         }),
         render: {
-          initial: (date) => `Today's date: ${date}`,
-          changed: (previous, current) => `The date changed from ${previous} to ${current}`,
+          initial: (date) => ModelText.block("instruction", `Today's date: ${date}`),
+          changed: (previous, current) =>
+            ModelText.block("instruction", `The date changed from ${previous} to ${current}`),
         },
       })
 
@@ -47,7 +49,9 @@ describe("Instructions", () => {
         delta: { "core/date": hash },
         blobs: { [hash]: "2026-07-09" },
       })
-      expect(Instructions.renderInitial(instructions, { "core/date": "2026-07-09" })).toBe("Today's date: 2026-07-09")
+      expect<string>(Instructions.renderInitial(instructions, { "core/date": "2026-07-09" })).toBe(
+        "Today's date: 2026-07-09",
+      )
     }),
   )
 
@@ -67,14 +71,15 @@ describe("Instructions", () => {
       const instructions = source({
         key: "core/date",
         value: "2026-07-10",
-        changed: (previous, current) => `The date changed from ${previous} to ${current}`,
+        changed: (previous, current) =>
+          ModelText.block("instruction", `The date changed from ${previous} to ${current}`),
       })
       const admitted = yield* Instructions.read(instructions).pipe(
         Effect.flatMap((observed) => Instructions.diff(observed, { "core/date": Instructions.hash("2026-07-09") })),
       )
 
       expect(admitted.delta).toEqual({ "core/date": Instructions.hash("2026-07-10") })
-      expect(
+      expect<string>(
         Instructions.renderUpdate(
           instructions,
           { "core/date": "2026-07-09" },
@@ -89,14 +94,14 @@ describe("Instructions", () => {
       const instructions = source({
         key: "core/remote",
         value: Instructions.removed,
-        removed: (previous) => `Stop applying ${previous}`,
+        removed: (previous) => ModelText.block("instruction", `Stop applying ${previous}`),
       })
       const admitted = yield* Instructions.read(instructions).pipe(
         Effect.flatMap((observed) => Instructions.diff(observed, { "core/remote": Instructions.hash("instructions") })),
       )
 
       expect(admitted).toEqual({ delta: { "core/remote": "removed" }, blobs: {} })
-      expect(
+      expect<string>(
         Instructions.renderUpdate(instructions, { "core/remote": "instructions" }, { "core/remote": Option.none() }),
       ).toBe("Stop applying instructions")
     }),
@@ -109,9 +114,9 @@ describe("Instructions", () => {
         codec: Schema.toCodecJson(Schema.Json),
         read: Effect.succeed(null),
         render: {
-          initial: String,
-          changed: (_previous, current) => String(current),
-          removed: () => "removed",
+          initial: (value) => ModelText.block("instruction", String(value)),
+          changed: (_previous, current) => ModelText.block("instruction", String(current)),
+          removed: () => ModelText.orbit`removed`,
         },
       })
       const admitted = yield* Instructions.read(instructions).pipe(
@@ -122,7 +127,7 @@ describe("Instructions", () => {
         delta: { "api/value": Instructions.hash(null) },
         blobs: { [Instructions.hash(null)]: null },
       })
-      expect(
+      expect<string>(
         Instructions.renderUpdate(instructions, { "api/value": "previous" }, { "api/value": Option.some(null) }),
       ).toBe("null")
     }),
@@ -168,10 +173,10 @@ describe("Instructions", () => {
       const instructions = source({
         key: "core/skills",
         value: "effect",
-        initial: (skill) => `Available skill: ${skill}`,
+        initial: (skill) => ModelText.block("instruction", `Available skill: ${skill}`),
       })
 
-      expect(Instructions.renderUpdate(instructions, {}, { "core/skills": Option.some("effect") })).toBe(
+      expect<string>(Instructions.renderUpdate(instructions, {}, { "core/skills": Option.some("effect") })).toBe(
         "Available skill: effect",
       )
     }),
@@ -189,7 +194,7 @@ describe("Instructions", () => {
       source({ key: "core/location", value: "location" }),
     ])
 
-    expect(Instructions.renderInitial(instructions, { "core/date": "date", "core/location": "location" })).toBe(
+    expect<string>(Instructions.renderInitial(instructions, { "core/date": "date", "core/location": "location" })).toBe(
       "date\n\nlocation",
     )
   })
@@ -201,7 +206,7 @@ describe("Instructions", () => {
   })
 
   test("rejects empty model-visible renderings", () => {
-    const instructions = source({ key: "core/empty", value: "value", initial: () => "" })
+    const instructions = source({ key: "core/empty", value: "value", initial: () => ModelText.orbit`` })
 
     expect(() => Instructions.renderInitial(instructions, { "core/empty": "value" })).toThrow(
       "Instruction source core/empty rendered an empty initial",

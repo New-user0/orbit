@@ -14,6 +14,7 @@ import { Instructions } from "../instructions/index.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionEvent } from "./event.js"
 import { SessionFolder } from "./folder.js"
+import { ModelText } from "./model-text.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionTable } from "./sql.js"
 
@@ -163,11 +164,7 @@ const layer = Layer.effect(
           render: {
             initial: section,
             changed: (_previous, directory) =>
-              [
-                "Your scratchpad moved. Keep temporary files in the new folder from now on:",
-                "",
-                `\`${directory}\``,
-              ].join("\n"),
+              ModelText.orbit`Your scratchpad moved. Keep temporary files in the new folder from now on:\n\n\`${ModelText.block("environment", directory, "line")}\``,
           },
         }),
       ensure,
@@ -179,13 +176,16 @@ export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node,
 
 // Written for the model: where temporary files go, what the folder is for and whose it is. It makes no claim about approval, because Plan mode refuses edits.
 function section(directory: string) {
-  return [
-    "# Scratchpad",
-    "",
-    "This session has a scratch folder:",
-    "",
-    `\`${directory}\``,
-    "",
-    "Temporary files belong there instead of in the system temp folder, unless the user says otherwise. It is not part of the user's project.",
-  ].join("\n")
+  return ModelText.join(
+    [
+      ModelText.orbit`# Scratchpad`,
+      ModelText.orbit``,
+      ModelText.orbit`This session has a scratch folder:`,
+      ModelText.orbit``,
+      ModelText.orbit`\`${ModelText.block("environment", directory, "line")}\``,
+      ModelText.orbit``,
+      ModelText.orbit`Temporary files belong there instead of in the system temp folder, unless the user says otherwise. It is not part of the user's project.`,
+    ],
+    ModelText.orbit`\n`,
+  )
 }

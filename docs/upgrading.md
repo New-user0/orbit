@@ -7057,6 +7057,16 @@ past the limit no longer load.
 
 **What to do:** Keep fewer folders in your rules folders, or move rules up so that fewer folders hold them.
 
+### Reminder look-alikes in folder names and notices
+
+Orbit now escapes reminder tags in working-folder names and background job titles before sending them to the model.
+It also escapes them in shell and subagent notices when it stores them. Previously those notices were escaped only
+when Orbit prepared the model request.
+
+**Affects:** sessions with extra working folders or background work whose names or output contain reminder tags.
+
+**What to do:** Nothing.
+
 ## Shell sandbox
 
 ### Shell sandbox: WSL1 refuses commands; WSL2 commands cannot start Windows programs
