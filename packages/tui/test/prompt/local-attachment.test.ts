@@ -392,6 +392,9 @@ describe("pasted file URLs and raw share paths", () => {
     String.raw`file:///\\host.invalid\share\x.png`,
     "file:///%2Fhost.invalid/share/x.png",
     "file:///%5Chost.invalid/share/x.png",
+    "file:///%3F%3F/UNC/host.invalid/share/x.png",
+    "file://localhost/%3F%3F/UNC/host.invalid/share/x.png",
+    "file:///x/../%3F%3F/UNC/host.invalid/share/x.png",
   ]
   for (const table of tables) {
     test(`${table.platform} reads local file URLs and raw share paths`, async () => {

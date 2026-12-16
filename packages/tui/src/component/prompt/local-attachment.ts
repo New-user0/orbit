@@ -1,4 +1,5 @@
 import path from "node:path"
+import { LinkShare } from "@orbit/util/link-share"
 
 // Bound filesystem work per terminal paste; the byte budget also bounds staged data.
 const MAX_PASTED_FILEPATHS = 32
@@ -99,7 +100,7 @@ function decodeFileURL(value: string, platform: string): string | undefined {
     if (url.hostname && url.hostname !== "localhost") return undefined
     if (/%2f|%5c/i.test(url.pathname)) return undefined
     const pathname = decodeURIComponent(url.pathname)
-    if (/^[\\/]{2}/.test(pathname)) return undefined
+    if (LinkShare.isShare(pathname)) return undefined
     if (platform !== "win32") return pathname
     return pathname.replace(/^\/([A-Za-z]:)/, "$1").replaceAll("/", "\\")
   } catch {
