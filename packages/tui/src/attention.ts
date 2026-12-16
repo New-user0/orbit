@@ -7,10 +7,11 @@ import type {
   AttentionWhen,
   AttentionSoundName,
 } from "@orbit/plugin/tui/context"
+import { BIDI_CONTROLS } from "@orbit/util/plain"
 import { Config } from "./config"
 import { Schema } from "effect"
 import stripAnsi from "strip-ansi"
-import * as TuiAudio from "./audio"
+import { loadSoundFile, play } from "./audio"
 import { ringTerminalBell } from "./util/terminal-bell"
 import { notifySystem } from "./util/os-notify"
 import {
@@ -41,6 +42,7 @@ export type AttentionHost = Attention & {
 const DEFAULT_TITLE = "Orbit"
 const TITLE_LIMIT = 80
 const MESSAGE_LIMIT = 240
+const defaultAudio = { loadSoundFile, play }
 const BUILTIN_SOUNDS: Record<AttentionSoundName, string> = {
   default: defaultSoundPath,
   question: questionSoundPath,
@@ -63,6 +65,7 @@ function normalizeText(input: string | undefined, fallback: string, limit: numbe
   const text = stripAnsi(input ?? "")
     .replace(/[ \t]*[\r\n]+[ \t]*/g, " ")
     .replace(/[\u0000-\u0009\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "")
+    .replace(BIDI_CONTROLS, "")
     .trim()
   const normalized = text.length ? text : fallback
   return Array.from(normalized).slice(0, limit).join("")
@@ -91,7 +94,7 @@ function focusSkip(when: AttentionWhen, focus: FocusState) {
 export function createTuiAttention(input: {
   renderer: AttentionRenderer
   config: Pick<Config.Resolved, "attention">
-  audio?: Pick<typeof TuiAudio, "loadSoundFile" | "play">
+  audio?: typeof defaultAudio
   /** Where the bell byte goes; defaults to the process stdout. */
   writeBell?: (text: string) => unknown
   /** Shows an operating system notification; true only when one was shown. Defaults to the real programs. */
@@ -99,7 +102,7 @@ export function createTuiAttention(input: {
 }): AttentionHost {
   let focus: FocusState = "unknown"
   let disposed = false
-  const audio = input.audio ?? TuiAudio
+  const audio = input.audio ?? defaultAudio
   const showSystem = input.notifySystem ?? notifySystem
 
   // One operating system program runs at a time. The newest request waits in a single slot and replaces an older one,
