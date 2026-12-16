@@ -1173,6 +1173,31 @@ describe("rehydration after a compaction", () => {
     }),
   )
 
+  // RH9b. Mutations: print the error as stored after a one-line check (the trailing line break ends up in the note),
+  // and show an error whatever the status (the finished job's leftover error is printed).
+  it.live("a one-line error is printed on the note's line, and only for a job that failed", () =>
+    Effect.gen(function* () {
+      const h = yield* setup()
+      yield* h.prompt("hello")
+      yield* h.seedJob({ notificationID: "msg_job_a", status: "error", description: "failed one", error: "it broke\n" })
+      yield* h.seedJob({
+        notificationID: "msg_job_b",
+        status: "completed",
+        description: "finished one",
+        error: "stale",
+      })
+      expect(yield* h.compact()).toEqual({ status: "completed" })
+      const notes = sectionsOf((yield* h.row()).text)
+      const failed = notes.find((section) => section.harness.includes("failed one"))!
+      expect(failed.harness).toContain('failed one") failed: it broke. Its result arrives as a message.')
+      expect(failed.blocks).toEqual([])
+      const finished = notes.find((section) => section.harness.includes("finished one"))!
+      expect(finished.harness).toContain('finished one") finished. Its result arrives as a message.')
+      expect(finished.harness).not.toContain("stale")
+      expect(finished.blocks).toEqual([])
+    }),
+  )
+
   // RH10
   describe("the re-read is gated on the real path at re-read time", () => {
     it.live("an untrusted folder restores no file, while agents and the plan still come", () =>

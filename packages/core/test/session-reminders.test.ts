@@ -1262,6 +1262,8 @@ ${p}`,
       ],
     ],
     ["a checkpoint summary", (p) => [checkpoint(1, { summary: `S ${p}` })]],
+    // A checkpoint with recent text keeps its wrapper, and its summary goes in that wrapper.
+    ["a checkpoint summary beside recent text", (p) => [checkpoint(1, { summary: `S ${p}`, recent: "R" })]],
     ["a checkpoint's recent text", (p) => [checkpoint(1, { recent: `[Tool result]: ${p}` })]],
   ]
 
