@@ -1,5 +1,4 @@
 import path from "path"
-import { onMount } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
@@ -41,38 +40,43 @@ export const { use: useFrecency, provider: FrecencyProvider } = createSimpleCont
     const paths = useTuiPaths()
     const frecencyPath = path.join(paths.state, "frecency.jsonl")
     const writes = createWriteQueue()
+    const [store, setStore] = createStore({ data: {} as Record<string, { frequency: number; lastOpen: number }> })
+    let ready = false
+    writes.enqueue(load)
 
-    function rewrite(entries: FrecencyEntry[]) {
-      const content = entries.map((entry) => JSON.stringify(entry) + "\n").join("")
-      writes.enqueue(() => writeText(frecencyPath, content))
+    async function load() {
+      const lines = parseFrecency(await readText(frecencyPath).catch(() => ""))
+      const data = Object.fromEntries(
+        lines.map((entry) => [entry.path, { frequency: entry.frequency, lastOpen: entry.lastOpen }]),
+      )
+      Object.entries(store.data).forEach(([file, early]) => {
+        data[file] = { frequency: (data[file]?.frequency ?? 0) + early.frequency, lastOpen: early.lastOpen }
+      })
+      const content = trim(data)
+      ready = true
+      if (content) await writeText(frecencyPath, content)
     }
 
-    onMount(async () => {
-      const lines = parseFrecency(await readText(frecencyPath).catch(() => ""))
-      setStore(
-        "data",
-        Object.fromEntries(
-          lines.map((entry) => [entry.path, { frequency: entry.frequency, lastOpen: entry.lastOpen }]),
-        ),
-      )
-      if (lines.length > 0) rewrite(lines)
-    })
-
-    const [store, setStore] = createStore({ data: {} as Record<string, { frequency: number; lastOpen: number }> })
+    function trim(data: typeof store.data) {
+      const sorted = Object.entries(data)
+        .sort(([, a], [, b]) => b.lastOpen - a.lastOpen)
+        .slice(0, MAX_FRECENCY_ENTRIES)
+      setStore("data", reconcile(Object.fromEntries(sorted)))
+      return sorted.map(([file, entry]) => JSON.stringify({ path: file, ...entry }) + "\n").join("")
+    }
 
     function updateFrecency(filePath: string) {
       const absolutePath = path.resolve(paths.cwd, filePath)
       const newEntry = { frequency: (store.data[absolutePath]?.frequency || 0) + 1, lastOpen: Date.now() }
       setStore("data", absolutePath, newEntry)
-      const line = JSON.stringify({ path: absolutePath, ...newEntry }) + "\n"
-      writes.enqueue(() => appendText(frecencyPath, line))
+      if (ready) {
+        const line = JSON.stringify({ path: absolutePath, ...newEntry }) + "\n"
+        writes.enqueue(() => appendText(frecencyPath, line))
+      }
 
       if (Object.keys(store.data).length <= MAX_FRECENCY_ENTRIES) return
-      const sorted = Object.entries(store.data)
-        .sort(([, a], [, b]) => b.lastOpen - a.lastOpen)
-        .slice(0, MAX_FRECENCY_ENTRIES)
-      setStore("data", reconcile(Object.fromEntries(sorted)))
-      rewrite(sorted.map(([entryPath, entry]) => ({ path: entryPath, ...entry })))
+      const content = trim(store.data)
+      if (ready) writes.enqueue(() => writeText(frecencyPath, content))
     }
 
     return {

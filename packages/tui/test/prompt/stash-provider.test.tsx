@@ -14,6 +14,27 @@ import { tmpdir } from "../fixture/fixture"
 // tick and waits for the provider's queue with settled(); a fresh provider on the same state folder then reads the
 // file the way the next start does.
 
+for (const row of [
+  { name: "a push before the start's read finishes is kept", pop: false, expected: ["kept", "early"] },
+  { name: "popping an early push before the start's read finishes keeps saved entries", pop: true, expected: ["kept"] },
+]) {
+  test(row.name, async () => {
+    await using tmp = await tmpdir()
+    const first = await renderStash(tmp.path, ["kept"])
+    try {
+      expect(first.stash.list()).toHaveLength(0)
+      first.stash.push(entry("early"))
+      if (row.pop) expect(first.stash.pop()?.prompt.text).toBe("early")
+      await loaded(first.stash, row.expected)
+      await settled(first.stash)
+      expect(saved(tmp.path)).toEqual(row.expected)
+    } finally {
+      first.app.renderer.destroy()
+    }
+    expect(await restarted(tmp.path)).toEqual(row.expected)
+  })
+}
+
 test("a popped entry stays popped after a restart: push then pop in the same tick", async () => {
   await using tmp = await tmpdir()
   const first = await renderStash(tmp.path, ["kept"])

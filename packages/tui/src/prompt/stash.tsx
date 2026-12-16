@@ -1,5 +1,4 @@
 import path from "path"
-import { onMount } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
@@ -40,17 +39,25 @@ export const { use: usePromptStash, provider: PromptStashProvider } = createSimp
     const stashPath = path.join(paths.state, "prompt-stash.jsonl")
     const writes = createWriteQueue()
     const [store, setStore] = createStore({ entries: [] as StashEntry[] })
+    let ready = false
+    writes.enqueue(load)
 
-    function rewrite() {
-      const content = store.entries.map((line) => JSON.stringify(line) + "\n").join("")
-      writes.enqueue(() => writeText(stashPath, content))
+    async function load() {
+      const lines = parsePromptStash(await readText(stashPath).catch(() => ""))
+      setStore("entries", [...lines, ...store.entries].slice(-MAX_STASH_ENTRIES))
+      ready = true
+      if (store.entries.length > 0) await writeText(stashPath, content())
     }
 
-    onMount(async () => {
-      const lines = parsePromptStash(await readText(stashPath).catch(() => ""))
-      setStore("entries", lines)
-      if (lines.length > 0) rewrite()
-    })
+    function content() {
+      return store.entries.map((line) => JSON.stringify(line) + "\n").join("")
+    }
+
+    function rewrite() {
+      if (!ready) return
+      const snapshot = content()
+      writes.enqueue(() => writeText(stashPath, snapshot))
+    }
 
     return {
       settled: writes.settled,
@@ -71,6 +78,7 @@ export const { use: usePromptStash, provider: PromptStashProvider } = createSimp
         )
 
         if (trimmed) return rewrite()
+        if (!ready) return
         const line = JSON.stringify(stash) + "\n"
         writes.enqueue(() => appendText(stashPath, line))
       },
