@@ -1,7 +1,8 @@
 import { dlopen } from "bun:ffi"
+import { systemFolder } from "../program-lookup.js"
 
 const openKernel32 = () =>
-  dlopen("kernel32.dll", {
+  dlopen(systemFolder() + "\\kernel32.dll", {
     OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
     CloseHandle: { args: ["ptr"], returns: "i32" },
   })

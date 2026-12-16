@@ -142,10 +142,10 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
     ["packages/util/src/runtime/process-handle.bun.ts", `import { dlopen } from "bun:ffi"`],
   ),
   ...held(
-    "stopping a status-line command or a spawned process opens kernel32.dll only on Windows, where the loader maps this known DLL from System32 without searching the folder. The handle prevents PID reuse until taskkill exits",
+    "opens kernel32.dll only on Windows by its absolute path in the System32 folder under a validated SystemRoot, so nothing is looked up in the working folder. The handle prevents PID reuse until taskkill exits",
     [
       "packages/util/src/runtime/process-handle.bun.ts",
-      `dlopen("kernel32.dll", { OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" }, CloseHandle: { args: ["ptr"], ret`,
+      String.raw`dlopen(systemFolder() + "\\kernel32.dll", { OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" }, CloseHandle: {`,
     ],
   ),
   ...held(

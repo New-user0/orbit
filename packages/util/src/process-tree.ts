@@ -36,7 +36,7 @@ export async function stopWindows(child: Child, launch: (pid: number) => Promise
 function taskkill(pid: number) {
   return new Promise<void>((resolve, reject) => {
     execFile(
-      path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe"),
+      path.join(ProgramLookup.systemFolder(), "taskkill.exe"),
       ["/T", "/F", "/PID", String(pid)],
       { windowsHide: true, env: ProgramLookup.environment(undefined) },
       (error) => (error ? reject(error) : resolve()),
