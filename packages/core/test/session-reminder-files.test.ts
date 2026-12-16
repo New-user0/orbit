@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { LanguageModel, LLM } from "@orbit/ai"
+import { ProviderShared } from "@orbit/ai/protocols/shared"
 import { compileRequest } from "@orbit/ai/route/client"
 import { Anthropic, Google, OpenAI } from "@orbit/ai/providers"
 import { SessionMessage } from "@orbit/core/session/message"
@@ -159,6 +160,11 @@ describe("file items in a tool result", () => {
       compiles: true,
     },
     {
+      name: "a text data URL with an empty declared mime",
+      file: { uri: dataURL("text/plain", `notes ${TAG}`), mime: "" },
+      text: "notes",
+    },
+    {
       name: "a declared text file whose data URL says octet-stream",
       file: { uri: dataURL("application/octet-stream", `notes ${TAG}`), mime: "text/markdown" },
       text: "notes",
@@ -277,6 +283,15 @@ describe("file items in a tool result", () => {
     }),
   )
 
+  it.effect("keeps an uppercase HTTPS file unchanged and sends it as a URL", () =>
+    Effect.sync(() => {
+      const file = { uri: `HTTPS://example.test/notes.txt?q=${encodeURIComponent(TAG)}`, mime: "text/plain" }
+      const item = lowered(file)
+      expect(item).toMatchObject(file)
+      expect(ProviderShared.toolFileMedia(item).media.source.type).toBe("url")
+    }),
+  )
+
   it.effect("keeps a UTF-16 text file without a tag byte for byte", () =>
     Effect.sync(() => {
       const file = { uri: dataURL("text/plain", utf16("a < b, café")), mime: "text/plain" }
@@ -331,10 +346,11 @@ describe("file items in a tool result", () => {
     }),
   )
 
-  it.effect("leaves raw base64 whose type nobody names alone", () =>
+  it.effect("leaves raw base64 with an empty mime unchanged and defaults to octet-stream", () =>
     Effect.sync(() => {
       const file = { uri: Buffer.from(`notes ${TAG}`).toString("base64"), mime: "" }
       expect(lowered(file)).toMatchObject(file)
+      expect(ProviderShared.toolFile(file).asset.mediaType).toBe("application/octet-stream")
     }),
   )
 
