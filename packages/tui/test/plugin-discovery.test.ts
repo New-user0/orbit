@@ -331,6 +331,16 @@ test("plugin discovery keeps a plain plugin beside a looping link and a dangling
   })
 })
 
+test("a plugin link to a file is not a plugin, and the folder beside it is", async () => {
+  await using root = await tmpdir()
+  const folder = path.join(root.path, "plugins")
+  const good = path.join(folder, "good")
+  await mkdir(good, { recursive: true })
+  await Bun.write(path.join(root.path, "tui.ts"), "")
+  await symlink(path.join(root.path, "tui.ts"), path.join(folder, "file"), "file")
+  expect(await discoverPluginTargets([folder])).toEqual({ targets: [good], skipped: [] })
+})
+
 test("a plugin link past the system's stat limit costs only itself", async () => {
   await using root = await tmpdir()
   const folder = path.join(root.path, "plugins")

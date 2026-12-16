@@ -759,6 +759,8 @@ describe("links in a project plugin, before and after the grant", () => {
     trusted: string[]
     unseen?: true
     skipped?: (at: Paths) => { path: string; reason: string }
+    /** The user's config folder is the project's own `.orbit`, so its plugins folder is both the user's and the project's. */
+    shared?: true
   }[] = [
     {
       name: "a plugin folder link that loops beside a plain plugin",
@@ -789,6 +791,18 @@ describe("links in a project plugin, before and after the grant", () => {
       },
       trusted: ["good", "loaded"],
       skipped: (at) => ({ path: path.join(at.global, "plugins", "loop"), reason: "ELOOP" }),
+    },
+    {
+      // Both discoveries of the reconcile report the link; it is still one log line.
+      name: "a plugin folder link that loops in a plugins folder that is both the user's and the project's",
+      make: async (at) => {
+        await plainPlugin(at)
+        const loop = path.join(path.dirname(at.plugin), "loop")
+        return link(loop, loop, "dir")
+      },
+      trusted: ["good", "loaded"],
+      skipped: (at) => ({ path: path.join(path.dirname(at.plugin), "loop"), reason: "ELOOP" }),
+      shared: true,
     },
     {
       name: "a plugin folder link to a share beside a plain plugin",
@@ -915,13 +929,14 @@ describe("links in a project plugin, before and after the grant", () => {
     },
   ]
   for (const row of rows)
-    for (const trusted of [false, true]) {
+    // Untrusted, a shared folder's plugins are the user's own and load, which is not what that row is about.
+    for (const trusted of row.shared ? [true] : [false, true]) {
       const expected = trusted ? row.trusted : ["good"]
       test(`${row.name}, ${trusted ? "trusted" : "untrusted"}, sets up ${expected.join(" and ")}`, async () => {
         await using root = await tmpdir()
         await using state = await tmpdir()
         const project = path.join(root.path, "project")
-        const global = path.join(root.path, "config")
+        const global = row.shared ? path.join(project, ".orbit") : path.join(root.path, "config")
         const at = {
           project,
           global,
