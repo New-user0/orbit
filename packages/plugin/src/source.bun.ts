@@ -53,7 +53,8 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
           }
           continue
         }
-        if (!path.isAbsolute(resolved) || (!dependency && !inNodeModules(resolved))) continue
+        // A builtin (`node:fs`, `bun`) resolves to its name, which is no script, so its visit scans nothing.
+        if (!dependency && !inNodeModules(resolved)) continue
         if (visit(resolved, true)) missed = true
         continue
       }

@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs"
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { folders, register, resolve, unregister } from "../src/fresh-resolve.bun"
 import { createPluginSources } from "../src/source"
 
@@ -171,6 +171,184 @@ test("a package found again is not watched as missing", async () => {
   watched.length = 0
   expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "installed" })
   expect(watched).toEqual([path.join(folder, "index.ts")])
+})
+
+// The scan of a plugin's graph, through the sources' read. A package keeps its module across reads unless a name along
+// its import chain was missed, its files are never watched, and an own file stays watched however the scan first
+// reaches it.
+describe("the scan of a plugin's graph", () => {
+  const manifest = '{"type":"module","main":"index.js"}'
+  const layout = async (folder: string, files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(folder, file)), { recursive: true })
+      await writeFile(path.join(folder, file), text)
+    }
+  }
+  const link = (target: string, at: string) => symlink(target, at, process.platform === "win32" ? "junction" : "dir")
+  // Reads the plugin twice, with the entry changed between the reads, and returns what each read loaded.
+  const twice = async (sources: ReturnType<typeof createPluginSources>, entry: string, source: string) => {
+    const loaded = []
+    for (const generation of [1, 2]) {
+      await writeFile(fileURLToPath(entry), `${source}\nexport const generation = ${generation}`)
+      loaded.push((await sources.read(entry)).module as { value: unknown; generation: number })
+    }
+    return loaded
+  }
+
+  // A cycle inside a package misses no name, so its modules stay as they were (a cycle's back edge is not a miss).
+  test("a package whose files import each other keeps its module", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/cycle/package.json": manifest,
+      "node_modules/cycle/index.js": 'import { other } from "./other.js"\nexport const value = { other: () => other }',
+      "node_modules/cycle/other.js": 'import { value } from "./index.js"\nexport const other = () => value',
+    })
+    const [first, second] = await twice(sources, where.entries[0]!, 'export { value } from "cycle"')
+    expect(second!.generation).toBe(2)
+    expect(second!.value).toBe(first!.value)
+  })
+
+  // Each package below catches the failed import of a package that misses a name, so the first read loads a fallback and
+  // its rejection cleanup never runs. Once the name is installed, every package along a chain to the miss must be read
+  // again, or it keeps its fallback.
+  const fallback = (specifier: string) =>
+    `export default await import(${JSON.stringify(specifier)}).then((m) => m.default, () => "fallback")`
+  const install = {
+    "node_modules/dep/package.json": manifest,
+    "node_modules/dep/index.js": 'export default "installed"',
+  }
+
+  // Two packages share a third. The second reaches it once its scan is done and must still count its miss.
+  test("a package that reaches a missed name through a package already scanned reads the install", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/first/package.json": manifest,
+      "node_modules/first/index.js": fallback("shared"),
+      "node_modules/second/package.json": manifest,
+      "node_modules/second/index.js": fallback("shared"),
+      "node_modules/shared/package.json": manifest,
+      "node_modules/shared/index.js": 'export { default } from "dep"',
+      "index.ts": 'import first from "first"\nimport second from "second"\nexport default [first, second]',
+    })
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: ["fallback", "fallback"] })
+    await layout(folder, install)
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: ["installed", "installed"] })
+  })
+
+  // A package file imports a file of its own package that misses a name: the miss counts for the importer too.
+  test("a package whose own file misses a name reads the install", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/outer/package.json": manifest,
+      "node_modules/outer/index.js": fallback("./inner.js"),
+      "node_modules/outer/inner.js": 'export { default } from "dep"',
+      "index.ts": 'export { default } from "outer"',
+    })
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "fallback" })
+    await layout(folder, install)
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "installed" })
+  })
+
+  // A package's import of a file that is not there is left to the loader: the package's folder is not watched.
+  test("a package's missing file is not watched for", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const watched: string[] = []
+    const sources = createPluginSources(async (file) => {
+      watched.push(file)
+    })
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/lazy/package.json": manifest,
+      "node_modules/lazy/index.js": 'export const later = () => import("./gone.js")\nexport default "lazy"',
+      "index.ts": 'export { default } from "lazy"',
+    })
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "lazy" })
+    expect(watched).toEqual([path.join(folder, "index.ts")])
+  })
+
+  // A package linked into node_modules from a folder of the plugin (a workspace) stays a package: the file it imports
+  // beside it is neither watched nor read again, though neither path holds node_modules once the link is resolved.
+  test("a package linked in from the plugin's folder stays a package", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const watched: string[] = []
+    const sources = createPluginSources(async (file) => {
+      watched.push(file)
+    })
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "packages/lib/package.json": manifest,
+      "packages/lib/index.js": 'export { value } from "./util.js"',
+      "packages/lib/util.js": "export const value = {}",
+    })
+    await mkdir(path.join(folder, "node_modules"))
+    await link(path.join(folder, "packages", "lib"), path.join(folder, "node_modules", "lib"))
+    const [first, second] = await twice(
+      sources,
+      where.entries[0]!,
+      'export { value } from "./node_modules/lib/index.js"',
+    )
+    expect(second!.value).toBe(first!.value)
+    expect(watched.filter((file) => file !== path.join(folder, "index.ts"))).toEqual([])
+  })
+
+  // An own file's import through a link into node_modules reaches a package, which keeps its module and is not watched.
+  test("a package reached through a link of the plugin's folder stays a package", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const watched: string[] = []
+    const sources = createPluginSources(async (file) => {
+      watched.push(file)
+    })
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/vendor/package.json": manifest,
+      "node_modules/vendor/index.js": "export const value = {}",
+    })
+    await link(path.join(folder, "node_modules", "vendor"), path.join(folder, "vendored"))
+    const [first, second] = await twice(sources, where.entries[0]!, 'export { value } from "./vendored/index.js"')
+    expect(second!.value).toBe(first!.value)
+    expect(watched.filter((file) => file !== path.join(folder, "index.ts"))).toEqual([])
+  })
+
+  // The plugin names a file of its own by its package name before it imports the file by path: the file is still the
+  // plugin's own, so it is watched and an edit to it is read.
+  test("an own file the plugin also names by its package name reloads when it is edited", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const watched: string[] = []
+    const sources = createPluginSources(async (file) => {
+      watched.push(file)
+    })
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    const helper = path.join(folder, "helper.ts")
+    await layout(folder, {
+      "package.json": '{"name":"self","type":"module","exports":{"./helper":"./helper.ts"}}',
+      "helper.ts": 'export const value = "before"',
+      "index.ts":
+        'import { value as named } from "self/helper"\nimport { value } from "./helper.ts"\nexport default [named, value]',
+    })
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: ["before", "before"] })
+    expect(watched).toContain(helper)
+    await writeFile(helper, 'export const value = "after"')
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: ["after", "after"] })
+  })
 })
 
 // `resolve` called on its own, as the loaders' scan calls it. Each row registers its own folder and gives it up.
