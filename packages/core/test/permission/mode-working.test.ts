@@ -1014,15 +1014,31 @@ describe("permissions-3a-p2: a fragment must name a place the deny covers (round
             "deep/s.txt", "PWD/plain/s.txt", "~+/plain/s.txt", "~0/plain/s.txt", "x\\plain\\s.txt",
             "-aplain/s.txt", "-as.txt", "-Path:plain/s.txt", "-Path:s.txt", "--file=s.txt",
             "D:/other/s.txt", "/other/s*", "~/other/s.txt",
+            // Test gate on 15b19cee: a dash-led fragment is also read with only its dashes taken off (mutation: the glued
+            // substrings started after the first option letter).
+            "-s.txt",
           ],
           ["ls", "other.txt", "*", "?????", "s.txt.bak", "-a", "PWD/other.txt", "~+/other.txt"],
         ],
-        [[native(rooted(plain) + "/**")], ["plain", "x/plain", "PWD/plain"], ["ls", "other", "repo", ".", ".."]],
+        // Test gate on 15b19cee. A value after `:` or `=` in a later part (mutation: no value after the delimiter); a
+        // glued option spelled with a backslash on every host (mutation: the backslash kept as written, the Windows row
+        // runs); an absolute word that climbs back into the folder, which only the direct check meets (mutation: no
+        // direct check of an absolute word). An option glued to a part after `..` is no option (mutation: glued
+        // substrings of any first part); `-.` and `-..` name ancestors.
+        [
+          [native(rooted(plain) + "/**")],
+          ["plain", "x/plain", "PWD/plain", "-I/usr/include:plain", "-aplain\\x", `${plain}/x/..`],
+          ["ls", "other", "repo", ".", "..", "-x/../aplain", "-.", "-..", "-./x", "-../x", `${plain}/x/../..`],
+        ],
+        // Test gate on 15b19cee: a one-part relative folder deny meets its own folder (mutation: the whole-place
+        // alignment allowed only for a one-part place, not for the folder part of a longer one).
+        [[deny("plain/**")], ["plain"], ["repo"]],
         [[native(rooted(plain) + "/**/**")], ["plain"], ["repo"]],
         [[deny(plain.replaceAll("\\", "/") + "/**")], ["plain"], ["repo"]],
         [[deny(`${ssh}/**`)], [".ssh/id_rsa", `${ssh}/id_rsa`], ["ls", "id_rsa", "a/b"]],
         [[deny(`${global.home.replaceAll("\\", "/")}/.ssh/**`)], ["~/.ssh/id_rsa"], []],
-        [[deny("~/.ssh/**")], ["~/.ssh/id_rsa", "HOME/.ssh/id_rsa", ".ssh"], ["id_rsa", "ls"]],
+        // `~/.ssh/x/..` names the denied folder only by the direct check (mutation: no direct check of a `~/` word).
+        [[deny("~/.ssh/**")], ["~/.ssh/id_rsa", "HOME/.ssh/id_rsa", ".ssh", "~/.ssh/x/.."], ["id_rsa", "ls"]],
         [[native("~/.ssh/**")], ["HOME/.ssh/id_rsa", ".ssh"], ["id_rsa", "ls"]],
         [[wide], [], ["ls", file.resource]],
         [[deny("**")], [], [file.resource]],

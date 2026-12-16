@@ -1217,6 +1217,41 @@ describe("ShellGuard.authorize", () => {
         expect(Exit.isFailure(yield* run(command, deny, { shell }))).toBe(refused)
       }),
     )
+  // Test gate on 15b19cee (fix round 20): every wildcard argument is probed as a pattern once per folder and role. A
+  // wildcard a placed command writes is an Edit pattern from the folder its scope is in, even though the same argument
+  // is also probed as a Read pattern (mutations: the operand's role taken as a read; the probes made distinct by folder
+  // and word alone, so the later Read probe of `*` replaces the Edit one: the `rm` row runs). A wildcard argument with no
+  // file role is a Read pattern from its scope's folder (mutations: only known readers probed, or every scope taken as
+  // the working folder: the `echo *` row runs), and a word that is no wildcard is placed as a name, not probed as a
+  // pattern (mutation: every argument probed as a pattern, the `echo n` row is refused).
+  const subPattern = (action: string, name: string) => (input: Permission.AssertInput) =>
+    input.action === action &&
+    input.glob === true &&
+    input.named !== true &&
+    input.resources.some((resource) => slash(resource).endsWith(`sub/${name}`))
+  for (const [command, action, name, refused] of [
+    ["cd sub && rm -f *", "Edit", "*", true],
+    ["cd sub && echo *", "Read", "*", true],
+    ["cd sub && echo n", "Read", "n", false],
+  ] as const)
+    it.live(`probes each wildcard argument as a pattern of its role: ${command}`, () =>
+      Effect.gen(function* () {
+        expect(Exit.isFailure(yield* run(command, subPattern(action, name)))).toBe(refused)
+      }),
+    )
+  // A wildcard is probed from every folder the shell may be in when it runs: after `cd sub;` that is `sub`, and the
+  // working folder too where the change fails (mutation: the probes made distinct by role and word alone, so the probe
+  // from `sub` replaces the one from the working folder and the command runs).
+  it.live("probes a wildcard argument from each folder the shell may be in", () =>
+    Effect.gen(function* () {
+      const working = (input: Permission.AssertInput) =>
+        input.action === "Read" &&
+        input.glob === true &&
+        input.named !== true &&
+        input.resources.some((resource) => slash(resource) === "*")
+      expect(Exit.isFailure(yield* run("cd sub; echo *", working))).toBe(true)
+    }),
+  )
   // Test gate on db619fec: the same for a word PowerShell reads, and for a folder a program is started in, each matched
   // as written with only the probe that names it: a word whose folder cannot be told is met as a trailing path in
   // PowerShell's spelling (mutation: the words not given `/` off Windows, the trailing word keeps its backslash), and a
