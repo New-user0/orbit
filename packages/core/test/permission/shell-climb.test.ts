@@ -265,7 +265,9 @@ const lifting = (shell: string) =>
     user: { shell },
     allowBypass: true,
     files: {
-      ...tokenFiles(["repo/s.txt", "repo/plain/s.txt", "repo/other.txt", "repo/deep/s.txt", "repo/[s].txt"]),
+      ...tokenFiles(["repo/s.txt", "repo/other.txt", "repo/deep/s.txt", "repo/[s].txt"]),
+      // With LF alone Windows more.com mistakes this particular token for UTF-16.
+      "repo/plain/s.txt": `${token("repo/plain/s.txt")}\r\n`,
       // Scripts a command may run in the shell itself, each of which changes folder.
       "repo/go.sh": "cd plain\n",
       "repo/go.ps1": "Set-Location plain\n",
@@ -678,5 +680,56 @@ describe("permissions-3a-p2: a PowerShell command name as pwsh reads it (round 1
   )
   ;(pwshHost ? it.live : it.live.skip)(`pwsh (${pwshHost ?? "no host"}): refused in default and in bypass`, () =>
     round7(pwshHost!, ROUND14_PWSH, [["Set-Locatio`u{6e} deep; Get-Content s.txt", "repo/deep/s.txt"]]),
+  )
+})
+
+// Class 4, round 16. Each spelling meets the same Read deny in default and bypass on both PowerShell hosts.
+const ROUND16_PARAMETERS = [
+  // Unknown valued parameter and unknown switch, including a switch before the file and a command in a block.
+  "Get-Content plain/s.txt -First 5",
+  "Get-Content plain/s.txt -Exclude x.txt",
+  "Get-Content plain/s.txt -Force",
+  "Get-Content -Force plain/s.txt",
+  "Get-Content plain/s.txt -Stream ':$DATA'",
+  "Select-String -Path plain/s.txt -Pattern TOKEN -Exclude x.txt",
+  "if ($true) { Get-Content plain/s.txt -Force }",
+]
+const ROUND16_VALUES = [
+  // Non-constant value of a known parameter.
+  "$x = 'utf8'; Get-Content plain/s.txt -Encoding $x",
+  "Get-Content plain/s.txt -TotalCount ([int]5)",
+  "Get-Content plain/s.txt -ErrorAction $ErrorActionPreference",
+  "Get-Content plain/s.txt -Delimiter $([char]10)",
+  // Array path, bare and colon-bound.
+  "Get-Content plain/s.txt, other.txt -ReadCount 0",
+  "Get-Content -Path:other.txt,plain/s.txt",
+]
+const ROUND16_NAMES = [
+  // Module-qualified name with and without & or ., and an alias.
+  "Microsoft.PowerShell.Management\\Get-Content plain/s.txt",
+  "& Microsoft.PowerShell.Management\\Get-Content plain/s.txt",
+  ". Microsoft.PowerShell.Management\\Get-Content -Path:plain/s.txt",
+  "gc plain/s.txt -First 5",
+]
+
+describe("permissions-3a-p2: what a command reads never depends on the read-only verdict (round 16)", () => {
+  for (const [label, host] of [["PowerShell", powershell], ["pwsh", pwshHost]] as const) {
+    const run = host ? it.live : it.live.skip
+    run(`${label} (${host ?? "no host"}): unknown parameters`, () =>
+      round7(host!, ROUND16_PARAMETERS, [["Get-Content other.txt -First 5", "repo/other.txt"]]),
+    )
+    run(`${label} (${host ?? "no host"}): expressions and arrays`, () => round7(host!, ROUND16_VALUES, []))
+    run(`${label} (${host ?? "no host"}): qualified names and aliases`, () =>
+      round7(host!, ROUND16_NAMES, [["Microsoft.PowerShell.Management\\Get-Content other.txt", "repo/other.txt"]]),
+    )
+  }
+
+  // Git Bash finds the Windows pager as more.com, which treats a slash as an option.
+  it.live("bash: pagers and a grep option outside the read-only list", () =>
+    round7("bash", ["less plain/s.txt", windows ? "more.com 'plain\\s.txt'" : "more plain/s.txt", "grep -R TOKEN plain/s.txt"], [
+      ["less other.txt", "repo/other.txt"],
+      [windows ? "more.com other.txt" : "more other.txt", "repo/other.txt"],
+      ["grep -R TOKEN other.txt", "repo/other.txt"],
+    ]),
   )
 })

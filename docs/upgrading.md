@@ -4756,13 +4756,20 @@ mode.
 In any command, a word right after a substitution (`cat $(true) plain/s.txt`, ``cat `true` plain/s.txt``,
 `cat <(true) plain/s.txt`) is now read as a word of the command; before, it was taken for the name of a program, and a
 Read deny of the file it names did not stop it. In PowerShell, a parenthesised or array expression of one string
-(`Get-Content ('plain/s.txt')`, `Get-Content @('plain/s.txt')`) is read as that string, and a command inside a block,
-loop or condition (`if ($true) { Get-Content plain/s.txt }`) has the files it reads checked; before, a Read deny met
-neither. So does a command started by `&` or `.` (`& "Get-Content" plain/s.txt`, `. Get-Content plain/s.txt`), which
-a Read deny did not meet before either. A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
+(`Get-Content ('plain/s.txt')`, `Get-Content @('plain/s.txt')`) is read as that string.
+A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
 (`CDPATH=x cd sub; cat s`), as `CDPATH` in the environment already did.
 
-**Affects:** anyone with Read or Edit deny rules, whose agent runs such commands: a deny now refuses them in bypass too.
+The read-only list decides automatic approval. When it accepts a command, Orbit checks the files the command
+reads. When it rejects a PowerShell cmdlet in the reader table, Orbit checks every constant non-option word
+against Read rules, including array elements and values attached with a colon. An unknown parameter
+(`Get-Content plain/s.txt -Force`) or a non-constant value
+(`gc plain/s.txt -Encoding $x`) no longer hides the file. This also covers aliases, module-qualified names such as
+`Microsoft.PowerShell.Management\Get-Content`, commands started by `&` or `.`, and commands in blocks, loops and
+conditions. Bash readers including `less`, `more`, `xxd` and `fd` keep their file operands even with an unknown option.
+
+**Affects** anyone whose agent runs these commands under Read or Edit deny rules. A matching deny now stops the
+command even in bypass.
 A command Orbit cannot place that runs a program or cmdlet not on its lists is now asked about as the root of the drive,
 and one with a raw fragment that meets a deny is refused, where either ran before.
 Anyone who allows the shell by prefix only (`Bash(git *)`) or by a saved approval of a prefix: such commands now ask

@@ -53,6 +53,13 @@ export const readOnly = [
 ]
 
 export const notReadOnly = [
+  "Select-String -Pattern '\\\\d+' -Path ~/a -Exclude x",
+  "Get-Content -PSPath:a,$x,b -Stream ':$DATA'",
+  "Get-Content -Force -LiteralPath a,b -Unknown:c,d -Encoding $x",
+  "Import-Csv -Path:a -Other:b",
+  "Get-AuthenticodeSignature -FilePath a",
+  "Get-WinEvent -Path a -Bogus b",
+  "Test-Json -LiteralPath a",
   "Get-Content $env:SECRET",
   "Get-Process -Name:$x",
   "Get-Process ($x)",

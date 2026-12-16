@@ -3,7 +3,7 @@ export * as ShellPaths from "./paths.js"
 import { FSUtil } from "@orbit/util/fs-util"
 import type { Command, Context, Word } from "./analysis.js"
 import type { PowerShellParse } from "./powershell-parse.js"
-import { CMDLETS, type Entry } from "./paths-table.js"
+import { CMDLETS, type Entry, READ_CLASS, READERS } from "./paths-table.js"
 import { ShellReadOnly } from "./readonly.js"
 
 // The files a shell command names, as data: which words are paths, what the command does to each, and in which places a
@@ -319,7 +319,7 @@ function word(state: State, command: number, role: Role, item: Word, via: "argum
   return add(state, { command, role, via, text: item.value, literal: item.literal, glob: item.glob, tilde: item.tilde, guess })
 }
 
-// The read paths the read-only check reported, already expanded by it.
+// Read paths with home prefixes already expanded.
 function reads(state: State, command: number, paths: string[], guess?: true) {
   for (const text of paths) add(state, { command, role: "read", text, literal: !text.includes(UNKNOWN), glob: true, guess })
 }
@@ -747,10 +747,6 @@ export function bash(input: BashInput): Facts {
   return state.facts
 }
 
-const READ_CLASS = new Set(
-  "ls find tree cat head tail sort uniq wc cut paste column tr file stat diff awk strings hexdump od base64 nl grep rg jq sha256sum sha1sum md5sum".split(" "),
-)
-
 // A read-class command that the read-only check does not pass still reads what it names, so a read rule or an allow rule
 // for the command must not hide it: every word that is not an option (and every word after `--`) is a read operand. `git`
 // names paths only in `diff --no-index`. The files that an output option names (`sort -o`, `find -fprint`) are writes,
@@ -995,7 +991,11 @@ export type PowerShellInput = {
   summary: PowerShellParse.Summary
   /** The analysis index of each parser command. */
   index: Map<PowerShellParse.Command, number>
-  reads: string[][]
+  /**
+   * For each command, the reads reported by an accepting read-only verdict (possibly empty), or `undefined` if the
+   * verdict refuses it, in which case its reads come from the reader table (`READERS`) whatever its parameters.
+   */
+  reads: (string[] | undefined)[]
 }
 
 type Value = { text: string; literal: boolean; escape?: boolean }
@@ -1006,9 +1006,11 @@ export function powershell(input: PowerShellInput): Facts {
   const fed = fedByExpression(input.summary)
   input.commands.forEach((command, index) => {
     state.facts.scopes[index] = { bases: [...state.bases], trails: [...state.trails], lost: state.lost }
-    reads(state, index, input.reads[index] ?? [])
     const source = command.source
     if (!source || source.placeholder) return
+    const exact = input.reads[index]
+    if (exact !== undefined) reads(state, index, exact)
+    else if (!command.dynamicHead && Object.hasOwn(READERS, command.head)) readOperands(state, index, command.head, source)
     const head = ctx.platform === "win32" && command.head === "mkdir" ? "new-item" : command.head
     const table = compile(head)
     if (LOCATION.has(head)) state.facts.directoryChanges++
@@ -1022,6 +1024,31 @@ export function powershell(input: PowerShellInput): Facts {
   redirects(state, input)
   state.facts.fileEdit = powershellFileEdit(input, state.facts)
   return state.facts
+}
+
+// Only a named path is certain. An unknown parameter may be a switch, so its next word stays a candidate,
+// as does a value attached with a colon. A pattern or stream name that looks like a path is only a guess.
+function readOperands(state: State, index: number, head: string, source: PowerShellParse.Command) {
+  const reader = READERS[head]
+  const paths = reader.paths.flatMap((name) => name.toLowerCase().split("|"))
+  let named = false
+  let hasPath = false
+  for (const argument of source.arguments) {
+    const parameter = argument.kind === "CommandParameterAst"
+    if (parameter) {
+      named = paths.includes(argument.parameter?.toLowerCase() ?? "")
+      if (!argument.bound) continue
+    }
+    const value = argument.bound ?? argument
+    const words = value.kind === "ArrayLiteralAst" ? value.elements ?? [] : [value]
+    const candidates = words.flatMap((word) =>
+      CONSTANT.has(word.kind) && word.value !== undefined ? [ShellReadOnly.expandHome(word.value, state.ctx)] : [],
+    )
+    reads(state, index, candidates, named ? undefined : true)
+    hasPath ||= named || (!parameter && reader.positional)
+    named = false
+  }
+  if (!hasPath && reader.default) reads(state, index, [reader.default])
 }
 
 // A command that follows a pipeline element that is not a command: the piped value binds to a path parameter.

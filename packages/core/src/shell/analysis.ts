@@ -1283,12 +1283,15 @@ function analyzePowerShell(ctx: Context, kind: Dialect, parse?: Parse): Analysis
     // names all the same, so a Read deny meets it there too (permissions-3a-p2, review round 8: `if ($true) { Get-Content
     // s }` read `s` with no Read check). So does a command started by `&` or `.` (review round 14: `& "Get-Content"
     // plain/s.txt` read `plain/s.txt` with no Read check).
+    // A refused command passes `undefined`, so `ShellPaths` takes its reads from the reader table and a Read deny meets
+    // them whatever parameters, values or name spelling made the check refuse it (permissions-3a-p2, review round 16:
+    // `Get-Content plain/s.txt -Force` read `plain/s.txt` with no Read check).
     reads: commands.map((item) => {
       const verdict =
         item.source?.nested === true || item.source?.operator !== undefined
           ? ShellReadOnly.powershell({ ...item, source: { ...item.source, nested: false, operator: undefined } }, ctx, false)
           : verdicts.get(item)
-      return verdict?.ok ? verdict.reads : []
+      return verdict?.ok ? verdict.reads : undefined
     }),
   })
   return {

@@ -5048,8 +5048,7 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   not a literal is a computed name, which asks; in the fragments such a backtick is dropped. Windows PowerShell 5.1
   reads `` `u `` and `` `e `` as `u` and `e` (`shell-words.test.ts`, "PowerShell escape", "PowerShell continued",
   "PowerShell command name" and "PowerShell unescaped"; `permission/shell-climb.test.ts`, "a PowerShell command name as
-  pwsh reads it (round 14)", which also pins that a command started by `&` or `.` has the files it reads checked as one
-  named plainly does;
+  pwsh reads it (round 14)", which also covers a command started by `&` or `.`;
   `shell-scan/powershell-syntax.test.ts`, "reads a backtick before a line break or a blank as pwsh does";
   `shell-guard.test.ts`, "reads a PowerShell escape as pwsh does"; `shell-analysis/safety.test.ts`, "an unparsed
   PowerShell text", "the escaped name", "a command name the escape reader cannot read" and "the fragments read a
@@ -5079,7 +5078,18 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
   ("permissions-3a test 14", FU-M3-335). The placement of an unplaced command's words from every folder it can reach,
-  and the raw fragment scan, go beyond the reference and are best-effort: the next entry is the boundary they rest on.
+  and the raw fragment scan, go beyond the reference and are best-effort. FU-M6-022 below describes their limits.
+- **Shell reads and the deny floor (class 4).** The read-only list decides automatic approval. Orbit keeps the exact
+  reads of an accepted command. When the check refuses a command, `ShellPaths` uses the separate reader tables in
+  `packages/core/src/shell/paths-table.ts` for Read deny and ask rules. Bash readers in `READ_CLASS` keep their operands
+  with an unknown option. Orbit looks up the resolved PowerShell cmdlet name in `READERS`, including aliases and names
+  with a module qualifier, even inside blocks or after `&` or `.`. A named path parameter gives an exact path. Every other
+  constant non-option word is a candidate, including a stream name, a pattern, a colon-bound value or a constant
+  element of an array. An unknown parameter never consumes the next word. Non-constant words contribute no path
+  candidate and meet only the whole-text and fragment checks. See `permission/shell-climb.test.ts`,
+  "permissions-3a-p2: what a command reads never depends on the read-only verdict (round 16)", and
+  `shell-analysis/paths.test.ts`, "PowerShell fallback keeps named paths distinct from guesses" and
+  "every bash reader keeps its operands with an unknown option".
 - **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-022).** For such a
   command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
   and an allow of the shell with no specifier lift that ask. Orbit keeps that order and adds two checks before the ask:

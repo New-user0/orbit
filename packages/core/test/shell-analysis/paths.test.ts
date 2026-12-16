@@ -24,6 +24,21 @@ const files = (result: ReturnType<typeof bash>) => result.paths.files.filter((it
 const reasons = (result: ReturnType<typeof bash>) => result.paths.unvalidatable.map((item): string => item.reason)
 
 describe("bash extraction", () => {
+  test("every bash reader keeps its operands with an unknown option", () => {
+    // A relative PATH forces the fallback even for commands whose read-only list accepts every option.
+    const ctx = linux({ env: { PATH: ".:/usr/bin" } })
+    const readers = [
+      "cat head tail wc stat strings hexdump od nl cut paste column tac rev fold expand unexpand fmt comm cmp diff",
+      "tsort pr df du ls realpath readlink test file sort grep rg fd fdfind sha256sum sha1sum md5sum tree base64 lsof",
+      "find uniq tr awk jq less more more.com xxd sha224sum sha384sum sha512sum b2sum cksum sum zcat bat iconv",
+    ].flatMap((group) => group.split(" "))
+    const missing = readers.filter((name) => {
+      const result = bash(`${name} --orbit-unknown plain/s.txt`, ctx)
+      return !result.paths.files.map(cell).includes("read /work/plain/s.txt")
+    })
+    expect(missing).toEqual([])
+  })
+
   const rows: Case[] = [
     ["rm -rf build dist", ["remove /work/build", "remove /work/dist"]],
     ["rm -- -x", ["remove /work/-x"]],
@@ -585,6 +600,22 @@ describe("fileEdit in bash", () => {
 })
 
 describe("PowerShell extraction", () => {
+  const candidates: [string, string[], string[]][] = [
+    ["Select-String -Pattern '\\\\d+' -Path ~/a -Exclude x", ["C:\\Users\\u\\a"], ["\\\\d+", "x"]],
+    ["Get-Content -PSPath:a,$x,b -Stream ':$DATA'", ["a", "b"], [":$DATA"]],
+    ["Get-Content -Force -LiteralPath a,b -Unknown:c,d -Encoding $x", ["a", "b"], ["c", "d"]],
+    ["Import-Csv -Path:a -Other:b", ["a"], ["b"]],
+    ["Get-AuthenticodeSignature -FilePath a", ["a"], []],
+    ["Get-WinEvent -Path a -Bogus b", ["a"], ["b"]],
+    ["Test-Json -LiteralPath a", ["a"], []],
+    ["Get-ChildItem -Bogus", ["."], []],
+  ]
+  test.each(candidates)("PowerShell fallback keeps named paths distinct from guesses: %s", (text, exact, guesses) => {
+    const reads = powershell(text, pwsh()).paths.files.filter((item) => item.role === "read")
+    expect(reads.filter((item) => !item.guess).map((item) => item.spelled)).toEqual(exact)
+    expect(reads.filter((item) => item.guess).map((item) => item.spelled)).toEqual(guesses)
+  })
+
   type Row = [text: string, windows: string[], linux: string[], reasons?: { windows?: string[]; linux?: string[] }]
   const rows: Row[] = [
     ["Remove-Item -Path a -Recurse", ["remove C:\\work\\a"], ["remove /work/a"]],
