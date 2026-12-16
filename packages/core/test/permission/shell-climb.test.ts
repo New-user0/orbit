@@ -1174,3 +1174,132 @@ describe("permissions-3a-p2: fragments that exist are also matched by real path 
     }).pipe(Effect.scoped),
   )
 })
+
+// permissions-3a-p2, the coordinator's decision of 17 Dec after review round 22 (class 4): links resolve on every path,
+// and the budget never opens the floor. A wildcard fragment is expanded on the disk from each folder the command can run
+// in, and each match that may be a link is followed to its real place; a place that is not there yet is the real place
+// of its nearest folder that is, with the rest appended; a word of one part costs a lookup only when a listing names it;
+// and past the budget a Read or Edit deny with a place refuses the command in every mode. `repo/lnk` leads to
+// `repo/plain` and `repo/dlnk` to `repo/deep` (junctions on Windows, symlinks elsewhere).
+//
+// Mutations, each failing the rows named: no wildcard expansion (`expand` returns nothing: every glob row runs in bypass);
+// a place that is not there yet dropped (`placeOf` without its walk up: the `lnk/n` write rows run); past the budget
+// unplaced again (no `crowded` probes: the padded row runs in bypass); every word of one part charged as before (the long
+// `echo` asks). Run on the head before this round (91efc2c6) on Windows, the glob rows, the `lnk` write rows and the padded
+// row ran in bypass, and the long `echo` asked.
+describe("permissions-3a-p2: links resolve on every path, and the budget never opens the floor (round 22)", () => {
+  const links = { "repo/lnk": "repo/plain", "repo/dlnk": "repo/deep" }
+  // What each call became, in each mode, with `rules` in place of the built-in allow of every tool.
+  const outcomes = (
+    s: Runner,
+    shell: string,
+    rules: ReadonlyArray<ReturnType<typeof rule>>,
+    rows: ReadonlyArray<{ command: (mode: string) => string; opens: (mode: string) => string; writes?: true }>,
+    modes: ReadonlyArray<"default" | "bypass">,
+    // Call IDs are unique in a session, since a result is found by its call's ID.
+    label: string,
+  ) =>
+    Effect.gen(function* () {
+      const seen: unknown[] = []
+      for (const [index, item] of rows.entries())
+        for (const mode of modes) {
+          const row: Row = { command: item.command(mode), opens: item.opens(mode), writes: item.writes, expect: ["ran", "ran"] }
+          seen.push([row.command, mode, yield* under(s, shell, row, rules, mode, `${label}-${mode}-${index}`)])
+        }
+      return seen
+    })
+  const fixed = (command: string, opens = "repo/plain/s.txt") => ({ command: () => command, opens: () => opens })
+  const expected = (rows: ReadonlyArray<{ command: (mode: string) => string }>, modes: readonly string[], outcome: string) =>
+    rows.flatMap((item) => modes.map((mode) => [item.command(mode), mode, outcome]))
+  const both = ["default", "bypass"] as const
+
+  for (const shell of ["bash", ...(windows ? ["powershell"] : []), "pwsh"]) {
+    const host = shell !== "pwsh" || pwshHost
+    const live = host ? it.live : it.live.skip
+    const bash = shell === "bash"
+
+    live(`${shell} a wildcard through a link or junction into a denied folder`, () =>
+      Effect.gen(function* () {
+        const s = yield* lifting(shell, links)
+        const deny = rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny")
+        const rows = (
+          bash
+            ? ["perl -pe 1 lnk/*", "perl -pe 1 l*/s.txt", "perl -pe 1 l?k/s.txt", "perl -pe 1 [l]nk/s.txt", "perl -pe 1 l*/*", "perl -pe 1 ./l*/s.txt"]
+            : ["Get-Content l*/s.txt", "Get-Content l?k/s.txt", "Get-Content [l]nk/s.txt", "Get-Content lnk/s*"]
+        ).map((command) => fixed(command))
+        expect(yield* outcomes(s, shell, [deny], rows, both, "glob")).toEqual(expected(rows, both, "refused"))
+        const control = [fixed(bash ? "perl -pe 1 d*/other.txt" : "Get-Content d*/other.txt", "repo/deep/other.txt")]
+        expect(yield* outcomes(s, shell, [deny], control, ["bypass"], "control")).toEqual(expected(control, ["bypass"], "ran"))
+      }),
+    )
+
+    live(`${shell} a new file written through a link into an Edit-denied folder`, () =>
+      Effect.gen(function* () {
+        const s = yield* lifting(shell, links)
+        const deny = rule("Edit", slashed(path.join(s.root, "repo/plain")) + "/**", "deny")
+        const sep = windows ? "\\" : "/"
+        const writes = (into: string, name: string) => ({
+          command: (mode: string) =>
+            bash
+              ? `perl -e 'open(F, ">", "${into}/${name}-${mode}.txt"); print F "x"'`
+              : `[IO.File]::WriteAllText("$PWD${sep}${into}${sep}${name}-${mode}.txt","x")`,
+          opens: (mode: string) => `repo/${into === "dlnk" ? "deep" : "plain"}/${name}-${mode}.txt`,
+          writes: true as const,
+        })
+        const rows = [
+          writes("lnk", "n0"),
+          writes("plain", "n2"),
+          ...(bash
+            ? [
+                {
+                  command: (mode: string) => `${windows ? "python" : "python3"} -c "open('lnk/n1-${mode}.txt','w').write('x')"`,
+                  opens: (mode: string) => `repo/plain/n1-${mode}.txt`,
+                  writes: true as const,
+                },
+              ]
+            : []),
+        ]
+        expect(yield* outcomes(s, shell, [deny], rows, both, "write")).toEqual(expected(rows, both, "refused"))
+        const control = [writes("dlnk", "w0")]
+        expect(yield* outcomes(s, shell, [deny], control, ["bypass"], "control")).toEqual(expected(control, ["bypass"], "ran"))
+      }),
+    )
+  }
+
+  // The reviewer's padding: a word of 1,101 parts takes the whole budget, so the link spelling after it is never looked
+  // up. Under a Read deny the command is refused in default and in bypass, with the message that says why; with no deny
+  // it is unplaced, so the prefix allows are set aside and it asks, and bypass lifts it.
+  it.live("bash past the budget: refused under a deny, unplaced with none", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash", links)
+      const deny = rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny")
+      const prefixes = [rule("Bash", "echo *", "allow"), rule("Bash", "perl *", "allow")]
+      const padded = [fixed(`echo ${"a/".repeat(1100)}b; perl -pe 1 lnk/s.txt`)]
+      // With no deny first, since the rules of one runner accumulate.
+      expect(yield* outcomes(s, "bash", prefixes, padded, both, "unplaced")).toEqual([
+        [padded[0]!.command(), "default", "asked"],
+        [padded[0]!.command(), "bypass", "ran"],
+      ])
+      expect(yield* outcomes(s, "bash", [deny], padded, both, "padded")).toEqual(expected(padded, both, "refused"))
+      const reason = "the command names more paths than Orbit can check against the Read deny rule"
+      expect(resultOf((yield* s.requests).at(-1), "padded-bypass-0")).toContain(reason)
+    }),
+  )
+
+  // A long message of ordinary words (1,100 distinct ones, none of them a name in the folder) costs no lookup, so it stays
+  // placed and keeps its prefix allows under a deny. It is kept under the parser's 10,000-character limit
+  // (`ShellParse.MAX_LENGTH`), past which input is unplaced in any case.
+  it.live("bash a long message of ordinary words keeps its prefix allows", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash", links)
+      const words = Array.from({ length: 1100 }, (_, index) => `w${index}`).join(" ")
+      const message = [fixed(`echo '${words}' > /dev/null; perl -pe 1 other.txt`, "repo/other.txt")]
+      const rules = [
+        rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny"),
+        rule("Bash", "echo *", "allow"),
+        rule("Bash", "perl *", "allow"),
+      ]
+      expect(yield* outcomes(s, "bash", rules, message, ["default"], "message")).toEqual(expected(message, ["default"], "ran"))
+    }),
+  )
+})

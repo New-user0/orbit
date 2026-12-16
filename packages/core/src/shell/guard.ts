@@ -57,6 +57,8 @@ export type Probe = {
   trailing?: true
   named?: true
   glob?: true
+  /** The command names more places than `CHECKS` lets Orbit look up (`Permission.AssertInput.crowded`). */
+  crowded?: true
 }
 
 export type Facts = {
@@ -533,15 +535,18 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         : [{ action, resources, named: true, ...(glob ? { glob: true as const } : {}) }]
     }),
   )
-  // The coordinator's decision of 16 Dec after review round 21 (class 4): text cannot see another spelling of a place (a
-  // link or junction, an 8.3 short name, the trailing dots and spaces Windows drops), so a fragment that names something
-  // that exists also meets the denies by its real place, from the working folder and every folder the input can reach.
-  // A share is never asked the disk (class 6): neither a fragment that names one nor a place a link leads to on one is
-  // looked up, and such a word is asked about as before. Past `CHECKS` checks the command is unplaced.
+  // The coordinator's decisions of 16 Dec after review round 21 and of 17 Dec after review round 22 (class 4): text
+  // cannot see another spelling of a place (a link or junction, an 8.3 short name, the trailing dots and spaces Windows
+  // drops), so a fragment also meets the denies by its real place, from the working folder and every folder the input
+  // can reach. A place that is not there yet is the real place of its nearest folder that is, with the rest appended, so a
+  // new file written through a link meets the deny of the folder it lands in; and a wildcard fragment is expanded on the
+  // disk, each match that may be a link followed. A share is never asked the disk (class 6): neither a fragment that
+  // names one nor a place a link leads to on one is looked up, and such a word is asked about as before.
   const win = input.ctx.platform === "win32"
-  const local = fragments
-    .map((fragment) => ({ word: win ? fragment.replace(DEVICE_DRIVE, "") : native({ ps })(fragment), spelled: fragment }))
-    .filter((item) => !/[*?[]/.test(item.word))
+  const local = fragments.map((fragment) => ({
+    word: win ? fragment.replace(DEVICE_DRIVE, "") : native({ ps })(fragment),
+    spelled: fragment,
+  }))
   // The folders a relative fragment may be opened from: the working folder, each folder a command of a placed input
   // runs in, and every folder input Orbit cannot place can reach.
   const reachable = distinct([
@@ -549,29 +554,133 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     ...all.flatMap((level) => level.analysis.paths.scopes.flatMap((scope) => scope?.bases ?? [])),
     ...(reach ?? []),
   ])
+  // Every check on the disk is paid from `CHECKS` (`meter`): a folder's listing, each part of a word walked, and each match
+  // of a wildcard that may be a link. A word of one part is looked up only when the listing of its folder names it, so
+  // ordinary text costs nothing; on Windows one that may be another spelling of a name (`SECRET~1.TXT`, `s.txt.`, a data
+  // stream) is looked up whatever the listing says. Past the budget the deny rules cannot be checked (`crowded`).
+  const meter = { left: CHECKS, crowded: false }
+  const pay = (cost: number) => {
+    meter.left -= cost
+    if (meter.left < 0) meter.crowded = true
+    return !meter.crowded
+  }
+  const listings = new Map<string, readonly { name: string; type: string }[] | undefined>()
+  // A folder that is not there names nothing; one that is but cannot be listed may name anything.
+  const listing = (folder: string) =>
+    Effect.gen(function* () {
+      if (listings.has(folder)) return listings.get(folder)
+      if (!pay(1)) return []
+      const entries = yield* fs
+        .readDirectoryEntries(folder)
+        .pipe(Effect.catch(() => fs.isDir(folder).pipe(Effect.map((dir) => (dir ? undefined : [])))))
+      listings.set(folder, entries)
+      return entries
+    })
+  yield* Effect.forEach(
+    reachable,
+    (folder) => (share(folder) ? Effect.sync(() => void listings.set(folder, [])) : listing(folder)),
+    { discard: true },
+  )
+  const wild = (word: string) => /[*?[]/.test(word)
+  const parts = (word: string) => word.split(win ? /[\\/]/ : "/")
   const lookups = budgeted(
     lookupsOf(local, (word) => (relative(word) ? reachable : [input.cwd.absolute]), relative),
-    CHECKS,
+    (spot) => {
+      if (wild(spot.word) || !relative(spot.word) || /[\\/]/.test(spot.word) || spot.word === "." || spot.word === "..")
+        return (spot.word.match(/[\\/]+/g)?.length ?? 0) + 1
+      const entries = listings.get(spot.folder)
+      return entries === undefined ||
+        entries.some((entry) => sameName(entry.name, spot.word)) ||
+        (win && /[~:]|[. ]$/.test(spot.word))
+        ? 1
+        : 0
+    },
+    meter.left,
   )
-  const existing = yield* Effect.forEach(
-    lookups.taken,
-    (spot) =>
-      both(spot.folder, spot.word).pipe(
-        Effect.flatMap((candidates) => Effect.forEach(candidates, (candidate) => trust.leads(candidate))),
-        Effect.flatMap((leads) =>
-          Effect.forEach(distinct(leads).filter((lead) => !(win && LinkShare.isShare(lead))), (lead) =>
-            fs.real(lead).pipe(
-              Effect.orElseSucceed(() => undefined),
-              Effect.flatMap((real) => (real === undefined ? Effect.succeed(undefined) : fs.resolve(real))),
-            ),
-          ),
-        ),
-        Effect.map((places) =>
-          distinct(places.filter((place) => place !== undefined)).map((place) => ({ place, spelled: spot.spelled })),
-        ),
+  meter.left -= lookups.spent
+  meter.crowded = meter.crowded || lookups.crowded
+  // Where a lead really is: its real place, or, when it is not there yet, the real place of its nearest folder that is,
+  // with the rest appended as Windows names it (trailing dots and spaces dropped).
+  const placeOf = (lead: string, tail: readonly string[] = []): Effect.Effect<string | undefined> =>
+    fs.real(lead).pipe(
+      Effect.orElseSucceed(() => undefined),
+      Effect.flatMap((real) => {
+        if (real !== undefined) return fs.resolve(real).pipe(Effect.map((place) => path.join(place, ...tail)))
+        const up = path.dirname(lead)
+        const name = path.basename(lead)
+        return up === lead
+          ? Effect.succeed(undefined)
+          : placeOf(up, [win ? name.replace(/[. ]+$/, "") || name : name, ...tail])
+      }),
+    )
+  // The places a word names from a folder, links followed through `ProjectTrust`, which names a share without reading it.
+  const leadsOf = (folder: string, word: string) =>
+    both(folder, word).pipe(
+      Effect.flatMap((candidates) => Effect.forEach(candidates, (candidate) => trust.leads(candidate))),
+      Effect.flatMap((leads) =>
+        Effect.forEach(distinct(leads).filter((lead) => !(win && LinkShare.isShare(lead))), (lead) => placeOf(lead)),
       ),
+      Effect.map((places) => distinct(places.filter((place) => place !== undefined))),
+    )
+  // A wildcard word: its folder before the first wildcard part placed as a plain word is, then each wildcard part
+  // matched against the listing of each folder reached so far (case ignored, dot names included, so it matches at least
+  // what the shell does), each match that is not a plain file followed to its real place, and each run of literal parts
+  // placed from there.
+  const walk = (reached: readonly string[], rest: readonly string[]): Effect.Effect<readonly string[]> =>
+    Effect.gen(function* () {
+      const part = rest[0]
+      if (part === undefined || reached.length === 0) return reached
+      if (!wild(part)) {
+        const next = rest.findIndex(wild)
+        const run = next === -1 ? rest : rest.slice(0, next)
+        if (!pay(reached.length * run.length)) return []
+        const placed = yield* Effect.forEach(reached, (folder) => placeOf(path.join(folder, ...run)))
+        return yield* walk(distinct(placed.filter((place) => place !== undefined)), next === -1 ? [] : rest.slice(next))
+      }
+      // A shell may match a part that starts with a dot against `.` and `..` (bash without `globskipdots`), which the
+      // matcher never does, so such a part takes both.
+      const dots = part.startsWith(".") ? [".", ".."] : []
+      const listed = yield* Effect.forEach(reached, (folder) =>
+        listing(folder).pipe(
+          Effect.map((entries) => [
+            ...(entries ?? [])
+              .filter(
+                (entry) =>
+                  (rest.length === 1 || entry.type !== "file") &&
+                  fs.globMatch(part.toLowerCase(), entry.name.toLowerCase()),
+              )
+              .map((entry) => ({ at: path.join(folder, entry.name), file: entry.type === "file" })),
+            ...dots.map((name) => ({ at: path.join(folder, name), file: false })),
+          ]),
+        ),
+      )
+      const matches = listed.flat()
+      if (!pay(matches.filter((match) => !match.file).length)) return []
+      const placed = yield* Effect.forEach(matches, (match) =>
+        match.file ? Effect.succeed(match.at) : placeOf(match.at),
+      )
+      return yield* walk(distinct(placed.filter((place) => place !== undefined)), rest.slice(1))
+    })
+  const expand = (folder: string, word: string) =>
+    Effect.gen(function* () {
+      const split = parts(word)
+      const first = split.findIndex(wild)
+      const roots = yield* leadsOf(folder, first === 0 ? "." : split.slice(0, first).join("/") + "/")
+      return yield* walk(roots, split.slice(first))
+    })
+  const spelledBy = (spot: { spelled: string }) => (places: readonly string[]) =>
+    places.map((place) => ({ place, spelled: spot.spelled }))
+  const plain = yield* Effect.forEach(
+    lookups.taken.filter((spot) => !wild(spot.word)),
+    (spot) => leadsOf(spot.folder, spot.word).pipe(Effect.map(spelledBy(spot))),
     { concurrency: 8 },
   )
+  // One at a time, since they share the listings and what is left of the budget.
+  const expanded = yield* Effect.forEach(
+    lookups.taken.filter((spot) => wild(spot.word)),
+    (spot) => expand(spot.folder, spot.word).pipe(Effect.map(spelledBy(spot))),
+  )
+  const existing = [...plain, ...expanded]
   const reals = [...new Map(existing.flat().map((item) => [item.place, item] as const)).values()]
   const realProbes: Probe[] =
     reals.length === 0
@@ -658,6 +767,11 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       }),
       ...trailing,
       ...patterns,
+      // Past the budget the real places of the command's words are not all known, so any Read or Edit deny with a place
+      // refuses it, in every mode (the coordinator's decision of 17 Dec after review round 22); with none it is unplaced.
+      ...(meter.crowded
+        ? (["Read", "Edit"] as const).map((action): Probe => ({ action, resources: [], crowded: true }))
+        : []),
     ],
     bare,
     findings: [
@@ -668,9 +782,9 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         .filter((item) => item.status === "unresolved")
         .map(() => ShellSafety.finding("too-complex", "unresolved-path")),
       ...(probed.dynamic ? [ShellSafety.finding("too-complex", "dynamic-git-dir")] : []),
-      ...(unplacedInput || lookups.crowded ? [ShellSafety.finding("too-complex", "unplaced")] : []),
+      ...(unplacedInput || meter.crowded ? [ShellSafety.finding("too-complex", "unplaced")] : []),
     ].filter(unique),
-    unplaced: unplacedInput || lookups.crowded,
+    unplaced: unplacedInput || meter.crowded,
     anywhere: unknown.length > 0,
   } satisfies Facts
 })
@@ -712,16 +826,24 @@ function* wordsOf(word: string, relative: boolean) {
   if (letters < word.length) yield word.slice(letters)
 }
 
-// The lookups that fit in `budget` checks, each part of a word walked counting as one, and whether any did not.
-function budgeted<A extends { word: string }>(items: Iterable<A>, budget: number) {
+// The lookups that fit in `budget` checks at what each `costs` (none for a lookup that is not made), what they spent, and
+// whether any did not fit.
+function budgeted<A>(items: Iterable<A>, costs: (item: A) => number, budget: number) {
   const taken: A[] = []
   let spent = 0
   for (const item of items) {
-    spent += (item.word.match(/[\\/]+/g)?.length ?? 0) + 1
-    if (spent > budget) return { taken, crowded: true }
+    const cost = costs(item)
+    if (cost === 0) continue
+    spent += cost
+    if (spent > budget) return { taken, spent, crowded: true }
     taken.push(item)
   }
-  return { taken, crowded: false }
+  return { taken, spent, crowded: false }
+}
+
+// Whether a listed name is the name a word spells, as a case-insensitive disk would read it.
+function sameName(listed: string, word: string) {
+  return listed.normalize("NFC").toLowerCase() === word.normalize("NFC").toLowerCase()
 }
 
 function unique(finding: ShellSafety.Finding, index: number, list: ShellSafety.Finding[]) {
@@ -987,6 +1109,7 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
         ...(probe.named ? { named: true } : {}),
         ...(probe.spelled ? { spelled: probe.spelled } : {}),
         ...(probe.glob ? { glob: true } : {}),
+        ...(probe.crowded ? { crowded: true } : {}),
         ...input.base,
       }),
     ),
@@ -1897,8 +2020,10 @@ const RAW_CUT = /[\s;&|()<>`$'"‘’‚‛“”„{},=]+/
 
 // The most folders `ShellGuard.facts` places a word of input it cannot place from; past it, the folders count as untold.
 const REACH = 64
-// The most checks `ShellGuard.facts` makes on the disk to look the fragments of one command up, each part of each word
-// it walks counting as one; past it the command is unplaced (the coordinator's decision of 16 Dec after review round 21).
+// The most checks `ShellGuard.facts` makes on the disk to look the fragments of one command up: each listing of a folder,
+// each part of each word it walks, and each wildcard match that may be a link. Past it, a Read or Edit deny with a place
+// refuses the command, and with none the command is unplaced (the coordinator's decisions of 16 Dec after review round
+// 21 and of 17 Dec after review round 22).
 const CHECKS = 1024
 // The longest name of one file or folder on the file systems Orbit runs on (255 bytes, or UTF-16 units on NTFS).
 const NAME_MAX = 255

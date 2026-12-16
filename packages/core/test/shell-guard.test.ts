@@ -99,18 +99,24 @@ const layout = Effect.gen(function* () {
   return { tmp, project, outside, home }
 })
 
-// permissions-3a-p2, the coordinator's decision of 16 Dec after review round 21 (classes 4 and 6): each fragment of a
-// command is looked up on the disk within a budget of 1,024 checks, each part of a word walked counting as one, and past
-// it the command is unplaced while the text scan still runs; a fragment that names a share is never looked up, and a
-// device prefix before a drive path is looked up as that path. Mutations: no budget (1,025 lookups, placed); a lookup
-// counted as one check whatever its parts (the 600-part word is placed); no device prefix taken off (the drive path is
-// not looked up). A place a link leads to on a share is not looked up either ("leaves a share unresolved without touching
-// it" below).
+// permissions-3a-p2, the coordinators' decisions of 16 Dec after review round 21 and of 17 Dec after review round 22
+// (classes 4 and 6): each fragment of a command is looked up on the disk within a budget of 1,024 checks: each listing of
+// a folder, each part of a word walked, and a word of one part only when a listing names it. Past the budget the command
+// is unplaced, the text is still scanned, and a `crowded` probe lets a deny with a place refuse it. A fragment that names
+// a share is never looked up, and a device prefix before a drive path is looked up as that path. Mutations: no budget
+// (1,025 checks, placed); a lookup counted as one check whatever its parts (the 600-part word is placed); a word of one
+// part charged whether or not a listing names it (the 2,000 missing words are unplaced); no device prefix taken off (the
+// drive path is not looked up). A place a link leads to on a share is not looked up either ("leaves a share unresolved
+// without touching it" below).
 describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
   it.live("at most 1,024 checks, past which the command is unplaced and the text is still scanned", () =>
     Effect.gen(function* () {
       const site = yield* layout
       const recorded = recordedFileSystem()
+      // Names the listing of the working folder holds, so each costs a check; the listing costs one more.
+      yield* Effect.promise(() =>
+        Promise.all(Array.from({ length: 1024 }, (_, i) => fs.writeFile(path.join(site.project, `f${i}`), ""))),
+      )
       yield* Effect.gen(function* () {
         for (const count of [1023, 1024, 1025]) {
           const command = "echo " + Array.from({ length: count - 1 }, (_, i) => `f${i}`).join(" ")
@@ -118,9 +124,17 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
           const found = yield* facts(command, { cwd: site.project })
           expect(found.unplaced).toBe(count > 1024)
           expect(found.findings.some((finding) => finding.reason === "unplaced")).toBe(count > 1024)
+          expect(found.probes.filter((probe) => probe.crowded).map((probe) => probe.action)).toEqual(
+            count > 1024 ? ["Read", "Edit"] : [],
+          )
           expect(found.probes.find((probe) => probe.named)?.resources).toContain(`f${count - 2}`)
           expect(recorded.calls.filter((call) => /^real .*[/\\]f\d+$/.test(call))).toHaveLength(Math.min(count, 1024) - 1)
         }
+        // Words no listing names cost nothing, however many there are.
+        recorded.calls.length = 0
+        const missing = yield* facts("echo " + Array.from({ length: 2000 }, (_, i) => `g${i}`).join(" "), { cwd: site.project })
+        expect(missing.unplaced).toBe(false)
+        expect(recorded.calls.filter((call) => /^real .*[/\\]g\d+$/.test(call))).toEqual([])
         const deep = yield* facts(`echo ${"a/".repeat(600)}b`, { cwd: site.project })
         expect(deep.unplaced).toBe(true)
       }).pipe(provide(site.project, true, recorded))
@@ -134,6 +148,8 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
       const recorded = recordedFileSystem()
       for (const command of [
         String.raw`echo '\\host\share\x'`,
+        // A wildcard on a share is never listed (round 22).
+        String.raw`echo '\\host\share\*' '\\?\UNC\host\share\x*'`,
         String.raw`xargs '-a\\host\share\x' echo`,
         "grep -n //TODO a",
         `echo '\\\\?\\${site.project}\\sub'`,
@@ -144,12 +160,12 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
     }),
   )
 
-  // Which words are looked up (test gate on c05073de): each word from each folder once, never a word that is still a
-  // wildcard, a value glued to an option only after its first letter, and none further than a file name's length
-  // (`NAME_MAX`) from the end of its letters. Mutations: no `seen` set (sub/x, also the end of a/sub/x, is looked up twice); the wildcard filter
-  // dropped (`p*` and `s?b/x` are looked up); a glued value from the first letter on (`-sub/x` looks up sub/x); no
-  // `NAME_MAX` bound (the glued values of 256 to 299 letters are looked up).
-  it.live("looks each word up once, never a wildcard, and a glued value only within its option's letters", () =>
+  // Which words are looked up (test gate on c05073de): each word from each folder once, a wildcard never as written but
+  // through the listings it matches (round 22), a value glued to an option only after its first letter, and none further
+  // than a file name's length (`NAME_MAX`) from the end of its letters. Mutations: no `seen` set (sub/x, also the end of
+  // a/sub/x, is looked up twice); a wildcard looked up as written (`p*` and `s?b/x` are looked up); a glued value from the
+  // first letter on (`-sub/x` looks up sub/x); no `NAME_MAX` bound (the glued values of 256 to 299 letters are looked up).
+  it.live("looks each word up once, a wildcard only through listings, and a glued value only within its option's letters", () =>
     Effect.gen(function* () {
       const site = yield* layout
       const recorded = recordedFileSystem()
@@ -168,7 +184,7 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
         expect(looked(/./)).toContain(`real ${path.join(site.project, "ub", "x")}`)
         recorded.calls.length = 0
         yield* facts(`echo -${"a".repeat(300)}/x`, { cwd: site.project })
-        expect(looked(/a{256}/)).toHaveLength(1)
+        expect(looked(/a{256}[\\/]x$/)).toHaveLength(1)
         expect(looked(/(?<!a)a{255}[\\/]x$/)).toHaveLength(1)
       }).pipe(provide(site.project, true, recorded))
     }),
@@ -193,6 +209,64 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
       expect(sharesTouched(recorded.touched)).toEqual([])
     }),
     CORE_STALL_LIMIT,
+  )
+})
+
+// permissions-3a-p2, the coordinator's decision of 17 Dec after review round 22 (class 4), at the guard: which lookups a
+// word costs and what real places they give. Mutations, each failing the row named: a listed name compared with its case
+// (`SUB` is not looked up); no other spelling looked up on Windows whatever the listing says (`x~1`, `y.`, `z.txt:s`); a
+// wildcard's plain file match followed on the disk (`real …sub/x` is called); no `.` and `..` for a dotted wildcard part
+// (`.*/sub/x` from `a` gives no place); a place that is not there yet dropped (`lnk/new/n.txt`), or kept with Windows'
+// trailing dots (`l?k/n.txt..`).
+describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
+  const placesOf = (found: ShellGuard.Facts) =>
+    found.probes.filter((probe) => probe.spelled !== undefined).flatMap((probe) => probe.resources.map(slash))
+
+  it.live("a word of one part is looked up only when a listing names it, or may be another spelling on Windows", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const recorded = recordedFileSystem()
+      yield* facts("echo SUB nothere x~1 y. z.txt:s", { cwd: site.project }).pipe(provide(site.project, true, recorded))
+      const looked = recorded.calls.filter((call) => call.startsWith("real ")).map((call) => path.basename(call.slice(5)))
+      expect(looked).toContain("SUB")
+      expect(looked).not.toContain("nothere")
+      // FileAccess names `y.` as Windows does, without its trailing dot.
+      for (const name of ["x~1", "y", "z.txt:s"]) expect(looked.includes(name)).toBe(win)
+    }),
+  )
+
+  it.live("a wildcard is matched against listings, following only what may be a link, with . and .. for a dotted part", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const recorded = recordedFileSystem()
+      yield* Effect.promise(async () => {
+        await fs.writeFile(path.join(site.project, "sub", "x"), "x")
+        await link(path.join(site.project, "sub"), path.join(site.project, "lnk"))
+      })
+      const sub = slash(path.join(yield* Effect.promise(() => fs.realpath(site.project)), "sub"))
+      yield* Effect.gen(function* () {
+        const looked = () => recorded.calls.filter((call) => call.startsWith("real ")).map((call) => slash(call.slice(5)))
+        expect(placesOf(yield* facts("echo 's*/*'", { cwd: site.project }))).toContain(`${sub}/x`)
+        expect(looked()).toContain(slash(path.join(site.project, "sub")))
+        expect(looked()).not.toContain(slash(path.join(site.project, "sub", "x")))
+        expect(placesOf(yield* facts("echo 'l?k/x'", { cwd: site.project }))).toContain(`${sub}/x`)
+        expect(looked()).toContain(slash(path.join(site.project, "lnk")))
+        expect(placesOf(yield* facts("echo '.*/sub/x'", { cwd: path.join(site.project, "a") }))).toContain(`${sub}/x`)
+      }).pipe(provide(site.project, true, recorded))
+    }),
+  )
+
+  it.live("a place that is not there yet is the real place of its nearest folder, with the rest", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      yield* Effect.promise(() => link(path.join(site.project, "sub"), path.join(site.project, "lnk")))
+      const sub = slash(path.join(yield* Effect.promise(() => fs.realpath(site.project)), "sub"))
+      yield* Effect.gen(function* () {
+        expect(placesOf(yield* facts("echo lnk/new/n.txt", { cwd: site.project }))).toContain(`${sub}/new/n.txt`)
+        // FileAccess drops the trailing dots of a word it names; a wildcard's literal parts are named here.
+        if (win) expect(placesOf(yield* facts("echo 'l?k/n.txt..'", { cwd: site.project }))).toContain(`${sub}/n.txt`)
+      }).pipe(provide(site.project, true))
+    }),
   )
 })
 

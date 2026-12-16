@@ -141,6 +141,10 @@ export const AssertInput = Schema.Struct({
   // wildcard part is filled with a name that both the word and the deny's part name (`PermissionWitness`). It stays off
   // the public Request.
   glob: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a deny-only check with no resources, made when a shell command names more places than it may
+  // look up on the disk. Any Read or Edit deny of its action that names a place then refuses the command, in every mode,
+  // since the real places of its words are not all known; with none it decides nothing. It stays off the public Request.
+  crowded: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "Permission.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 export type Traits = NonNullable<AssertInput["traits"]>
@@ -563,10 +567,12 @@ const layer = Layer.effect(
         ]
       })
     // Native anchors can give even a tool-wide rule a directory. Stars alone still name no place.
-    const named = (input: AssertInput, rules: Permission.Ruleset) => {
-      const places = denials(input, rules).filter(
+    const placed = (input: Pick<AssertInput, "action" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) =>
+      denials(input, rules).filter(
         (denial) => !Agent.isModeRule(denial.rule) && denial.place.some(literalPart) && !/^\*+$/.test(denial.rule.resource),
       )
+    const named = (input: AssertInput, rules: Permission.Ruleset) => {
+      const places = placed(input, rules)
       if (places.length === 0) return []
       const facts = factsOf(input)
       const limit = Math.max(...places.map((denial) => denial.place.length))
@@ -1001,6 +1007,21 @@ const layer = Layer.effect(
       // its top-level rules, so neither lifts the other's deny.
       const forAgent = configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])
       const layer = [...current.rules, ...forAgent]
+      // A command whose places could not all be looked up meets every deny that names a place (`AssertInput.crowded`).
+      if (given.crowded) {
+        const held = placed(given, [...all, ...layer])[0]?.rule
+        if (held === undefined) return { effect: "allow" as const, stage: "allow" as const, rules }
+        return {
+          effect: "deny" as const,
+          stage: "floor" as const,
+          rule: held,
+          message:
+            `Permission denied: the command names more paths than Orbit can check against the ${given.action} deny rule ` +
+            `"${plain(held.resource)}". Orbit refuses such a command in every mode while a Read or Edit deny is in force. ` +
+            "Split it into shorter commands.",
+          rules,
+        }
+      }
       // Keep the fragment beside each candidate while all the lists decide it, including any later allow.
       const candidates = given.named ? named(given, [...all, ...layer]) : undefined
       if (candidates?.length === 0) return { effect: "allow" as const, stage: "allow" as const, rules }
