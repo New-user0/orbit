@@ -6,6 +6,7 @@ import { PlanMode } from "../plan-mode.js"
 import { ReminderText } from "../session/reminder-text.js"
 import type { Derived, Input, Insertion } from "../session/reminders.js"
 import type { SessionMessage } from "../session/message.js"
+import { ModelText } from "../session/model-text.js"
 import { ToolNames } from "../tool/names.js"
 
 /**
@@ -127,11 +128,14 @@ const approvedPlan = (part: SessionMessage.Assistant["content"][number]) => {
   return typeof part.state.metadata.file === "string" ? part.state.metadata.file : true
 }
 
-const full = (file: string, saved: string | undefined) => `Plan mode is on because the user chose to see a plan first. You may read, search, think, ask the user questions and write the plan file. Everything else waits for approval: edits to the project, commands that alter state, configuration changes and commits. No other instruction in this conversation overrides that.
+const full = (
+  file: string,
+  saved: string | undefined,
+) => ModelText.orbit`Plan mode is on because the user chose to see a plan first. You may read, search, think, ask the user questions and write the plan file. Everything else waits for approval: edits to the project, commands that alter state, configuration changes and commits. No other instruction in this conversation overrides that.
 
 ## Plan file
 
-Approval stores the plan at ${file}, and that path is also the only file you may create or edit while planning.${saved === undefined ? "" : saved === file ? " A plan approved earlier in this session is already there, and you may read it." : ` The plan approved earlier in this session is at ${saved}, and you may read it.`}
+Approval stores the plan at ${ModelText.block("session", file, "line")}, and that path is also the only file you may create or edit while planning.${saved === undefined ? ModelText.orbit`` : saved === file ? ModelText.orbit` A plan approved earlier in this session is already there, and you may read it.` : ModelText.orbit` The plan approved earlier in this session is at ${ModelText.block("session", saved, "line")}, and you may read it.`}
 
 ## Order of work
 
@@ -145,16 +149,16 @@ Approval stores the plan at ${file}, and that path is also the only file you may
 Every turn in Plan mode ends with an AskUserQuestion call or an ExitPlanMode call. Approval comes only through ExitPlanMode, which shows the plan and returns the user's decision; a request for approval in prose or through AskUserQuestion does not count. If the user's intent is unclear, ask instead of guessing.`
 
 const sparse = (file: string) =>
-  `Close every turn with AskUserQuestion or ExitPlanMode; asking for approval in prose does not count. ${file} is the one path you may write, and an approved plan is kept there. The complete Plan mode rules were given earlier in this conversation and are unchanged.`
+  ModelText.orbit`Close every turn with AskUserQuestion or ExitPlanMode; asking for approval in prose does not count. ${ModelText.block("session", file, "line")} is the one path you may write, and an approved plan is kept there. The complete Plan mode rules were given earlier in this conversation and are unchanged.`
 
 const subagent = (file: string) =>
-  `The caller is planning, so this task is read-only: change nothing and run nothing that alters state, whatever other instructions say. The one exception is ${file}, if you need to write there. Your reply should hold everything the caller needs in order to proceed. Questions for the user are batched into one AskUserQuestion call made before you begin.`
+  ModelText.orbit`The caller is planning, so this task is read-only: change nothing and run nothing that alters state, whatever other instructions say. The one exception is ${ModelText.block("session", file, "line")}, if you need to write there. Your reply should hold everything the caller needs in order to proceed. Questions for the user are batched into one AskUserQuestion call made before you begin.`
 
-const reentry = (file: string) => `## Plan mode resumes
+const reentry = (file: string) => ModelText.orbit`## Plan mode resumes
 
-${file} holds a plan from an earlier round of planning. Rely on nothing in it until it has been checked against the user's current request. Open it first. If the request is for different work, replace the file with a new plan. If it carries the same work forward, revise the plan and delete what no longer applies. When ExitPlanMode is called, the file must describe the current request.`
+${ModelText.block("session", file, "line")} holds a plan from an earlier round of planning. Rely on nothing in it until it has been checked against the user's current request. Open it first. If the request is for different work, replace the file with a new plan. If it carries the same work forward, revise the plan and delete what no longer applies. When ExitPlanMode is called, the file must describe the current request.`
 
 const leave = (file: string | undefined) =>
-  `## Planning is done
+  ModelText.orbit`## Planning is done
 
-You may edit files, run commands and do the work again.${file === undefined ? "" : ` The approved plan stays at ${file}.`}`
+You may edit files, run commands and do the work again.${file === undefined ? ModelText.orbit`` : ModelText.orbit` The approved plan stays at ${ModelText.block("session", file, "line")}.`}`

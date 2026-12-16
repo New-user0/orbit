@@ -2,31 +2,36 @@ export * as ReferenceInstructions from "./instructions.js"
 
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
+import { ModelText } from "../session/model-text.js"
 import { Reference } from "../reference.js"
 import { Instructions } from "../instructions/index.js"
 
 const Summary = Schema.Struct({
   name: Schema.String,
   path: Schema.String,
-  description: Schema.String.pipe(Schema.optional),
+  // Only a reference with a description is listed (`load`).
+  description: Schema.String,
 })
 
 const entries = (references: ReadonlyArray<typeof Summary.Type>) =>
   references.flatMap((reference) => [
-    "  <reference>",
-    `    <name>${reference.name}</name>`,
-    `    <path>${reference.path}</path>`,
-    ...(reference.description === undefined ? [] : [`    <description>${reference.description}</description>`]),
-    "  </reference>",
+    ModelText.orbit`  <reference>`,
+    ModelText.orbit`    <name>${ModelText.block("reference", reference.name, "line")}</name>`,
+    ModelText.orbit`    <path>${ModelText.block("reference", reference.path, "line")}</path>`,
+    ModelText.orbit`    <description>${ModelText.block("reference", reference.description)}</description>`,
+    ModelText.orbit`  </reference>`,
   ])
 
 const render = (references: ReadonlyArray<typeof Summary.Type>) =>
-  [
-    "Project references provide additional directories that can be accessed when relevant.",
-    "<available_references>",
-    ...entries(references),
-    "</available_references>",
-  ].join("\n")
+  ModelText.join(
+    [
+      ModelText.orbit`Project references provide additional directories that can be accessed when relevant.`,
+      ModelText.orbit`<available_references>`,
+      ...entries(references),
+      ModelText.orbit`</available_references>`,
+    ],
+    ModelText.orbit`\n`,
+  )
 
 const update = (previous: ReadonlyArray<typeof Summary.Type>, current: ReadonlyArray<typeof Summary.Type>) => {
   const diff = Instructions.diffByKey(
@@ -37,20 +42,32 @@ const update = (previous: ReadonlyArray<typeof Summary.Type>, current: ReadonlyA
   )
   // Additions and removals render as small deltas; anything else restates the full list.
   if (diff.changed.length > 0 || (diff.added.length === 0 && diff.removed.length === 0))
-    return [
-      "The available project references have changed. This list supersedes the previous reference list.",
-      render(current),
-    ].join("\n")
-  return [
-    ...(diff.added.length === 0
-      ? []
-      : ["New project references are available in addition to those previously listed:", ...entries(diff.added)]),
-    ...(diff.removed.length === 0
-      ? []
-      : [
-          `The following project references are no longer available and must not be used: ${diff.removed.map((reference) => reference.name).join(", ")}.`,
-        ]),
-  ].join("\n")
+    return ModelText.join(
+      [
+        ModelText.orbit`The available project references have changed. This list supersedes the previous reference list.`,
+        render(current),
+      ],
+      ModelText.orbit`\n`,
+    )
+  return ModelText.join(
+    [
+      ...(diff.added.length === 0
+        ? []
+        : [
+            ModelText.orbit`New project references are available in addition to those previously listed:`,
+            ...entries(diff.added),
+          ]),
+      ...(diff.removed.length === 0
+        ? []
+        : [
+            ModelText.orbit`The following project references are no longer available and must not be used: ${ModelText.join(
+              diff.removed.map((reference) => ModelText.block("reference", reference.name, "line")),
+              ModelText.orbit`, `,
+            )}.`,
+          ]),
+    ],
+    ModelText.orbit`\n`,
+  )
 }
 
 export interface Interface {
@@ -67,7 +84,9 @@ const layer = Layer.effect(
     return Service.of({
       load: Effect.fn("ReferenceInstructions.load")(function* () {
         const available = (yield* references.list())
-          .filter((reference) => reference.description !== undefined)
+          .filter(
+            (reference): reference is typeof reference & { description: string } => reference.description !== undefined,
+          )
           .map((reference) => ({
             name: reference.name,
             path: reference.path,
@@ -82,7 +101,7 @@ const layer = Layer.effect(
             initial: render,
             changed: update,
             removed: () =>
-              "Project reference guidance is no longer available. Do not use previously listed references.",
+              ModelText.orbit`Project reference guidance is no longer available. Do not use previously listed references.`,
           },
         })
       }),

@@ -14,6 +14,7 @@ import { SessionHistory } from "@orbit/core/session/history"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { InstructionState } from "@orbit/core/session/instruction-state"
 import { SessionMessage } from "@orbit/core/session/message"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionProviderContext } from "@orbit/core/session/provider-context"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
@@ -119,7 +120,11 @@ const setup = Effect.gen(function* () {
     key: Instructions.Key.make("test/context"),
     codec: Schema.toCodecJson(Schema.String),
     read: Effect.sync(() => state.value),
-    render: { initial: String, changed: (_previous, value) => value, removed: () => "removed" },
+    render: {
+      initial: (value) => ModelText.block("instruction", String(value)),
+      changed: (_previous, value) => ModelText.block("instruction", value),
+      removed: () => ModelText.orbit`removed`,
+    },
   })
   const prepare = InstructionState.prepare(database.db, bus, instructions, sessionID)
   const prompt = Effect.fnUntraced(function* (text: string) {
@@ -280,7 +285,7 @@ it.effect(
           current_values: { "test/context": Instructions.hash("newest instructions") },
         })
         const native = yield* s.load(target)
-        expect(native.initial).toBe("changed instructions")
+        expect<string>(native.initial).toBe("changed instructions")
         expect(
           toLLMMessages(
             native.entries.map((entry) => entry.message),
@@ -297,7 +302,7 @@ it.effect(
           { ...providerContext.provenance, provider: "other" },
         ]) {
           const expanded = yield* s.load(incompatible)
-          expect(expanded.initial).toBe("changed instructions")
+          expect<string>(expanded.initial).toBe("changed instructions")
           expect(
             toLLMMessages(
               expanded.entries.map((entry) => entry.message),
@@ -310,7 +315,7 @@ it.effect(
           ])
         }
         const preview = yield* SessionHistory.preview(s.db, sessionID, s.instructions, target)
-        expect(preview.initial).toBe("changed instructions")
+        expect<string>(preview.initial).toBe("changed instructions")
         expect(preview.messages).toEqual(native.entries.map((entry) => entry.message))
         const store = yield* SessionStore.Service
         expect((yield* store.messages({ sessionID })).map((message) => message.type)).toEqual([
@@ -361,7 +366,7 @@ it.effect("falls back to an earlier compatible native or local checkpoint", () =
     s.state.value = "post-epoch update"
     yield* s.prepare
     const native = yield* s.load(target)
-    expect(native.initial).toBe("new native baseline")
+    expect<string>(native.initial).toBe("new native baseline")
     expect(native.entries.map((entry) => entry.message.type)).toEqual(["compaction", "user", "system"])
     expect(native.entries[0]?.message).toMatchObject({ providerContext })
     expect(
@@ -371,7 +376,7 @@ it.effect("falls back to an earlier compatible native or local checkpoint", () =
       ).filter((message) => message.role === "system"),
     ).toEqual([Message.system("post-epoch update")])
     const local = yield* s.load("local")
-    expect(local.initial).toBe("new native baseline")
+    expect<string>(local.initial).toBe("new native baseline")
     expect(local.entries.map((entry) => entry.message.type)).toEqual(["compaction", "user", "user", "system"])
     expect(local.entries[0]?.message).toMatchObject({ summary: "local summary" })
   }),

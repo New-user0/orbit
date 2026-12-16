@@ -1,7 +1,8 @@
 export * as ReminderText from "./reminder-text.js"
 
-import { TAG, block, envelope, neutralize } from "@orbit/util/reminder-text"
+import { TAG, block, neutralize } from "@orbit/util/reminder-text"
 import type { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 
 /** Where a derived insertion lands: the run that follows one assistant message, the first run, or the newest run. */
 export type Anchor = "start" | "tail" | SessionMessage.ID
@@ -14,23 +15,17 @@ export interface Data {
 }
 
 export interface Rendered {
-  readonly text: string
+  readonly text: ModelText.Text
   readonly data?: Data
 }
 
 export { neutralize }
 
 /**
- * Text from a repository file or a config that becomes one line of a listing: control characters and line or
- * paragraph separators (CR, LF, U+2028/9, ESC, BEL) collapse to a space, and envelope look-alikes are escaped.
- */
-export const oneLine = (value: string) => neutralize(value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim())
-
-/**
  * Neutralizes text parts that an adapter may join into one string. A provider joins tool-result parts with nothing or
  * with a line break, and the server chooses where the parts split, so a tag cut across parts is escaped when it would
- * read as a tag under either join. Each returned part is the input part with its `<` escaped. `tag` matches the `<` of
- * each tag to escape (a global pattern); it is the envelope's unless a caller escapes another tag of Orbit's.
+ * read as a tag under either join. The global pattern matches just the opening bracket, which can be fullwidth.
+ * Callers can supply a different pattern for another tag Orbit writes.
  */
 export const neutralizeParts = (parts: ReadonlyArray<string>, tag: RegExp = TAG) => {
   const marked = parts.map(() => new Set<number>())
@@ -44,7 +39,7 @@ export const neutralizeParts = (parts: ReadonlyArray<string>, tag: RegExp = TAG)
     }
   }
   return parts.map((part, index) =>
-    part.replace(/</g, (_, offset: number) => (marked[index].has(offset) ? "&lt;" : "<")),
+    part.replace(/[<\uFF1C]/g, (bracket, offset: number) => (marked[index].has(offset) ? "&lt;" : bracket)),
   )
 }
 
@@ -53,8 +48,12 @@ export const neutralizeParts = (parts: ReadonlyArray<string>, tag: RegExp = TAG)
  * message as a labelled fenced block, because Orbit's base prompt promises that nothing inside an envelope came from a
  * file or a tool.
  */
-export const render = (input: Rendered) =>
-  input.data ? `${envelope(input.text)}\n\n${block(input.data.label, input.data.content)}` : envelope(input.text)
+export const render = (input: Rendered): ModelText.Text => {
+  const envelope = ModelText.orbit`<system-reminder>\n${input.text}\n</system-reminder>`
+  return input.data
+    ? ModelText.orbit`${envelope}\n\n${ModelText.block("session", block(input.data.label, input.data.content))}`
+    : envelope
+}
 
 /** True for a `synthetic` message that a reminder producer stored. */
 export const isReminder = (message: SessionMessage.Info) => {

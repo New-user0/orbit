@@ -18,6 +18,7 @@ import { PluginSupervisor } from "@orbit/core/plugin/supervisor"
 import { ReferenceInstructions } from "@orbit/core/reference/instructions"
 import { AbsolutePath } from "@orbit/core/schema"
 import { SessionContext } from "@orbit/core/session/context"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionSchema } from "@orbit/core/session/schema"
 import { SessionTable } from "@orbit/core/session/sql"
@@ -107,7 +108,11 @@ const it = testEffect(
                 key: Instructions.Key.make("core/skill-guidance"),
                 codec: Schema.toCodecJson(Schema.String),
                 read: Effect.succeed(Instructions.removed),
-                render: { initial: () => "", changed: () => "", removed: () => "" },
+                render: {
+                  initial: () => ModelText.orbit``,
+                  changed: () => ModelText.orbit``,
+                  removed: () => ModelText.orbit``,
+                },
               }),
             )
           },

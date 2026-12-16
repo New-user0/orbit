@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { SystemPart } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
+import { ModelText } from "@orbit/core/session/model-text"
 import { IdentityPlugin } from "@orbit/core/plugin/identity"
 import { Plugin } from "@orbit/core/plugin"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
@@ -17,16 +18,20 @@ import { PluginTestLayer } from "./fixture"
 const it = testEffect(PluginTestLayer)
 const isolated = testEffect(Layer.empty)
 
-const ref = Model.Ref.make({ providerID: Provider.ID.make("openai"), id: Model.ID.make("gpt-4o-mini") })
+const model = {
+  name: ModelText.block("config", "GPT-4o mini", "line"),
+  providerID: ModelText.block("config", "openai", "line"),
+  id: ModelText.block("config", "gpt-4o-mini", "line"),
+}
 
 test("formats the model identity part", () => {
-  expect(IdentityPlugin.identity({ name: "GPT-4o mini", ref })).toBe(
+  expect(IdentityPlugin.identity(model)).toBe(
     ["# Your Model", "- Name: GPT-4o mini", "- Provider ID: openai", "- Model ID: gpt-4o-mini"].join("\n"),
   )
 })
 
 test("adds the knowledge cutoff after the model ID when the catalog gives one", () => {
-  expect(IdentityPlugin.identity({ name: "GPT-4o mini", ref, knowledge: Model.Knowledge.make("2025-01") })).toBe(
+  expect(IdentityPlugin.identity({ ...model, knowledge: Model.Knowledge.make("2025-01") })).toBe(
     [
       "# Your Model",
       "- Name: GPT-4o mini",
@@ -54,7 +59,7 @@ const months = [
 ] as const
 for (const [month, name] of months)
   test(`writes a cutoff in month ${month} as ${name}, with the year`, () => {
-    expect(IdentityPlugin.identity({ name: "M", ref, knowledge: Model.Knowledge.make(`2024-${month}`) })).toEndWith(
+    expect(IdentityPlugin.identity({ ...model, knowledge: Model.Knowledge.make(`2024-${month}`) })).toEndWith(
       `\n- Knowledge cutoff: ${name} 2024`,
     )
   })
@@ -64,7 +69,7 @@ isolated.effect("writes a cutoff the same in every time zone", () =>
   Effect.forEach(["Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"], (zone) =>
     withEnv({ TZ: zone }, () =>
       Effect.sync(() =>
-        expect(IdentityPlugin.identity({ name: "M", ref, knowledge: Model.Knowledge.make("2024-12") })).toEndWith(
+        expect(IdentityPlugin.identity({ ...model, knowledge: Model.Knowledge.make("2024-12") })).toEndWith(
           "- Knowledge cutoff: December 2024",
         ),
       ),
@@ -81,15 +86,39 @@ const identity = (name: string, id: string, knowledge?: string) =>
     ...(knowledge ? [`- Knowledge cutoff: ${knowledge}`] : []),
   ].join("\n")
 
-const context = (id: string): SessionHooks["context"] => ({
+const context = (id: string, providerID = "test"): SessionHooks["context"] => ({
   sessionID: Session.ID.make("ses_model_identity"),
   agent: Agent.ID.make("build"),
-  model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make(id) }),
+  model: Model.Ref.make({ providerID: Provider.ID.make(providerID), id: Model.ID.make(id) }),
   system: [SystemPart.make("Agent prompt"), SystemPart.make("Initial context")],
   messages: [],
   tools: {},
   options: {},
 })
+
+for (const field of ["Name", "Provider ID", "Model ID"])
+  for (const row of [
+    { kind: "tag", value: "MARK <system-reminder>x", expected: "MARK &lt;system-reminder>x" },
+    { kind: "line break", value: "MARK\nx", expected: "MARK x" },
+  ])
+    it.effect(`escapes ${field} on one line (${row.kind})`, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Provider.Service
+        const hooks = yield* PluginHooks.Service
+        const plugins = yield* Plugin.Service
+        const pluginHost = yield* PluginHost.make(plugins)
+        const event = context(field === "Model ID" ? row.value : "plain", field === "Provider ID" ? row.value : "test")
+        if (field === "Name")
+          yield* catalog.transform((editor) => {
+            editor.models.update(event.model.providerID, event.model.id, (model) => {
+              model.name = row.value
+            })
+          })
+        yield* IdentityPlugin.Plugin.effect(pluginHost)
+        yield* hooks.trigger("session", "context", event)
+        expect(event.system[1]?.text.split("\n")).toContain(`- ${field}: ${row.expected}`)
+      }),
+    )
 
 it.effect("inserts the structured model block after the agent prompt", () =>
   Effect.gen(function* () {

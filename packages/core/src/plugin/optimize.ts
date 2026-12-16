@@ -4,6 +4,7 @@ import { define } from "@orbit/plugin/effect/plugin"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
 import { Model } from "@orbit/schema/model"
 import { Effect } from "effect"
+import { ModelText } from "../session/model-text.js"
 import { SessionSystemPrompt } from "../session/system-prompt.js"
 import { PromptConfigPlugin } from "./prompt-config.js"
 import { SubagentPromptPlugin } from "./subagent-prompt.js"
@@ -60,7 +61,7 @@ export const ArceePlugin = make("orbit.prompt.arcee", (model) =>
 )
 export const MetaPlugin = make("orbit.prompt.meta", (model) => {
   if (!model.id.toLowerCase().includes("muse")) return undefined
-  return PROMPT_META.replaceAll("{{MODEL_NAME}}", model.name)
+  return PROMPT_META
 })
 
 const LOCAL_PROVIDERS = new Set(["ollama", "lmstudio", "llamacpp", "llama.cpp", "vllm"])
@@ -97,7 +98,11 @@ function make(
           if (yield* SubagentPromptPlugin.subagent(ctx, event.sessionID)) return
           const system = event.system[0]
           if (!system) return
-          const rendered = SessionSystemPrompt.render(template, Object.keys(event.tools))
+          // Fill the name last by function so a guidance slot or $& in the name stays literal.
+          const rendered = SessionSystemPrompt.render(template, Object.keys(event.tools)).replaceAll(
+            "{{MODEL_NAME}}",
+            () => ModelText.block("config", model.name, "line"),
+          )
           // Overrides replace the baseline wholesale, so they carry Orbit's shared rules with them.
           const text = mode === "append" ? `${system.text}\n\n${rendered}` : `${rendered}\n\n${CORE_RULES}`
           event.system[0] = { ...system, text }

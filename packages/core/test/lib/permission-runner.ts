@@ -47,6 +47,7 @@ export interface Setup {
   readonly directory?: string
   /** The home folder, relative to the root (`home` when not given). */
   readonly home?: string
+  readonly tmp?: string
   /** The global config folder, relative to the root (`config` when not given). */
   readonly config?: string
   /** Watch the managed folder with the test watcher, so a test can tell the server a managed file changed. */
@@ -109,6 +110,7 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
           Global.node.replace(
             Global.layerWith({
               home,
+              ...(setup.tmp ? { tmp: path.join(root, setup.tmp) } : {}),
               config,
               data: path.join(root, "data"),
               state: path.join(root, "state"),
