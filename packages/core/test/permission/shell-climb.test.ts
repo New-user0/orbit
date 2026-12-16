@@ -714,12 +714,12 @@ const ROUND16_NAMES = [
 
 describe("permissions-3a-p2: what a command reads never depends on the read-only verdict (round 16)", () => {
   for (const [label, host] of [["PowerShell", powershell], ["pwsh", pwshHost]] as const) {
-    const run = host ? it.live : it.live.skip
-    run(`${label} (${host ?? "no host"}): unknown parameters`, () =>
+    const hostRow = host ? it.live : it.live.skip
+    hostRow(`${label} (${host ?? "no host"}): unknown parameters`, () =>
       round7(host!, ROUND16_PARAMETERS, [["Get-Content other.txt -First 5", "repo/other.txt"]]),
     )
-    run(`${label} (${host ?? "no host"}): expressions and arrays`, () => round7(host!, ROUND16_VALUES, []))
-    run(`${label} (${host ?? "no host"}): qualified names and aliases`, () =>
+    hostRow(`${label} (${host ?? "no host"}): expressions and arrays`, () => round7(host!, ROUND16_VALUES, []))
+    hostRow(`${label} (${host ?? "no host"}): qualified names and aliases`, () =>
       round7(host!, ROUND16_NAMES, [["Microsoft.PowerShell.Management\\Get-Content other.txt", "repo/other.txt"]]),
     )
   }

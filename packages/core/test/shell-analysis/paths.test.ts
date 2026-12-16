@@ -609,6 +609,11 @@ describe("PowerShell extraction", () => {
     ["Get-WinEvent -Path a -Bogus b", ["a"], ["b"]],
     ["Test-Json -LiteralPath a", ["a"], []],
     ["Get-ChildItem -Bogus", ["."], []],
+    // A path given by name or by position replaces the folder a listing reads by default.
+    ["Get-ChildItem -Bogus a", [], ["a"]],
+    ["Get-ChildItem -Path:a -Bogus", ["a"], []],
+    // Only the word after a named path parameter is certain; the one after it is a guess again.
+    ["Get-Content -Bogus -Path a b", ["a"], ["b"]],
   ]
   test.each(candidates)("PowerShell fallback keeps named paths distinct from guesses: %s", (text, exact, guesses) => {
     const reads = powershell(text, pwsh()).paths.files.filter((item) => item.role === "read")
