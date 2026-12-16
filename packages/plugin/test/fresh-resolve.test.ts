@@ -208,6 +208,22 @@ describe("the fresh resolver of a local plugin", () => {
         imported: "nearest",
       },
       {
+        // A nearer folder of the name that holds no package.json (an install still writing it) is passed over, as Bun
+        // passes it over, for the package further up that has one.
+        name: "a nearer folder of the name without a package.json is passed over for the package above it",
+        folder: (where) => where.plugin,
+        importer: (where) => path.join(where.plugin, "node_modules", "a", "index.js"),
+        before: (where) => ({
+          [path.join(where.plugin, "node_modules", "a", "package.json")]: JSON.stringify({ name: "a", type: "module" }),
+          [path.join(where.plugin, "node_modules", "a", "node_modules", "dep", "README.md")]: "not yet installed",
+        }),
+        specifier: "dep",
+        install: (where) => main(where.plugin),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "main.js"),
+        imported: "installed",
+      },
+      {
         name: "a folder registered in another case rescues the importers of its real folder",
         platform: "win32",
         folder: (where) => where.plugin.toUpperCase(),

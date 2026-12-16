@@ -534,6 +534,30 @@ describe("the scan of a plugin's graph", () => {
     }
   })
 
+  // A plugin folder without a package.json of its own installs into the node_modules beside the package.json above it,
+  // outside the registered folder. That node_modules is watched for a name an own file misses and for one a package of
+  // the plugin misses, as it was before the fresh resolver.
+  test("a missing name is also watched beside the package.json above a plugin folder that has none", async () => {
+    await using where = await plugins("plugin")
+    const plugin = path.join(where.root, "plugin")
+    const watched: string[] = []
+    const sources = createPluginSources(async (file) => {
+      watched.push(file)
+    })
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(where.root, {
+      "package.json": '{"type":"module"}',
+      "plugin/index.ts": `${fallback("dep")}\nexport { default as a } from "a"`,
+      "plugin/node_modules/a/package.json": manifest,
+      "plugin/node_modules/a/index.js": optionalImport,
+    })
+    expect(await sources.read(where.entries[0]!, plugin)).toMatchObject({
+      module: { default: "fallback", a: { id: "fallback" } },
+    })
+    expect(watched).toContain(path.join(where.root, "node_modules", "dep"))
+    expect(watched).toContain(path.join(where.root, "node_modules", "opt"))
+  })
+
   test("a deep importer finds a scoped install in a new ancestor node_modules", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
