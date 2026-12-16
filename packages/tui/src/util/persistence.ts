@@ -2,6 +2,23 @@ import path from "path"
 import { appendFile, mkdir, readFile, rm, writeFile } from "fs/promises"
 import { replaceFile } from "@orbit/util/replace-file"
 
+export function createWriteQueue() {
+  let tail: Promise<unknown> = Promise.resolve()
+  return {
+    enqueue(write: () => Promise<unknown>) {
+      tail = tail.then(write).catch(() => undefined)
+    },
+    async settled() {
+      // Loading history can queue a repair while shutdown is already waiting for the load.
+      for (;;) {
+        const current = tail
+        await current
+        if (tail === current) return
+      }
+    },
+  }
+}
+
 export function readText(filePath: string) {
   return readFile(filePath, "utf8")
 }

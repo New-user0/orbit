@@ -3221,6 +3221,34 @@ history as before.
 
 **What to do:** Nothing. Restart older terminal UIs to have every one of them take the lock.
 
+### Pasted file URLs with a remote host stay text on Windows
+
+Pasting `file://host/share/image.png` used to make Orbit check the image on the network share. Orbit now leaves the
+URL in the prompt. Local file URLs, including those with `localhost`, still work.
+
+**Affects:** Windows users who paste image paths into the terminal UI or Mini.
+
+**What to do:** To attach an image from a share you trust, paste its UNC path directly.
+
+### Edit keybindings shows which file opened
+
+The terminal UI used to open the editor without a message. It now shows the path and says whether it created the
+file from the template or opened an existing file.
+
+**Affects:** Anyone who runs Edit keybindings.
+
+**What to do:** Nothing.
+
+### One bad value in `cli.json` drops only that setting
+
+An invalid value used to disable every setting in the file. Orbit now skips only the affected top-level setting and
+logs its name. For example, an out-of-range `attention.volume` skips `attention` and keeps your theme. You can still
+change other settings without overwriting the invalid value.
+
+**Affects:** Terminal UI and Mini users who configure `cli.json` or `ORBIT_CLI_CONFIG_CONTENT`.
+
+**What to do:** Correct the setting named in the warning to use it again.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

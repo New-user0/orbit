@@ -20,9 +20,27 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/cli/config/Config") {}
 
-const decode = Schema.decodeUnknownOption(Info)
 const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
-const empty: Info = {}
+
+function decode(record: Record<string, unknown>) {
+  const invalid: string[] = []
+  const info: Info = Object.fromEntries(
+    Object.entries(Info.fields).flatMap(([key, field]) => {
+      if (!Object.hasOwn(record, key)) return []
+      const result = Schema.decodeUnknownOption(field)(record[key])
+      if (Option.isSome(result)) return [[key, result.value]]
+      invalid.push(key)
+      return []
+    }),
+  )
+  return { info, invalid }
+}
+
+const readConfig = Effect.fnUntraced(function* (record: Record<string, unknown> | undefined) {
+  const config = decode(record ?? {})
+  for (const key of config.invalid) yield* Effect.logWarning("Ignoring invalid CLI setting", { key })
+  return config.info
+})
 
 export const layer = Layer.effect(
   Service,
@@ -31,14 +49,10 @@ export const layer = Layer.effect(
     const global = yield* Global.Service
     const file = path.join(global.config, "cli.json")
     const content = process.env.ORBIT_CLI_CONFIG_CONTENT
-      ? Option.getOrUndefined(decode(parseRecord(process.env.ORBIT_CLI_CONFIG_CONTENT)))
+      ? yield* readConfig(parseRecord(process.env.ORBIT_CLI_CONFIG_CONTENT))
       : undefined
 
-    const readJson = Effect.fnUntraced(function* () {
-      const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => undefined))
-      if (text === undefined) return undefined
-      return parseRecord(text)
-    })
+    const read = fs.readFileString(file).pipe(Effect.orElseSucceed(() => undefined))
 
     const write = Effect.fnUntraced(function* (text: string) {
       const temp = file + ".tmp"
@@ -62,9 +76,6 @@ export const layer = Layer.effect(
           }),
         ),
       )
-    const load = Effect.fnUntraced(function* (migration?: Info) {
-      return merge(migration ?? Option.getOrUndefined(decode(yield* readJson())), content)
-    })
 
     const get = Effect.fn("cli.config.get")(() =>
       withLock(
@@ -76,7 +87,10 @@ export const layer = Layer.effect(
           )
           if (migration?.cause)
             yield* Effect.logWarning("failed to persist migrated cli config", { cause: migration.cause })
-          return yield* load(migration?.info)
+          if (migration) return yield* merge(migration.info, content)
+          const text = yield* read
+          const config = yield* readConfig(text === undefined ? undefined : parseRecord(text))
+          return yield* merge(config, content)
         }),
       ),
     )
@@ -86,26 +100,29 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           const migration = yield* migrate
           if (migration?.cause) return yield* Effect.failCause(migration.cause)
-          const current = yield* load(migration?.info)
+          const text = yield* read
+          const before = text === undefined ? {} : parseRecord(text)
+          if (!before) return yield* Effect.fail(new Error("Invalid CLI config update"))
+          const base = migration?.info ?? (yield* readConfig(before))
+          const current = yield* merge(base, content)
           const next = produce(current, update)
           const edits = changes(current, next)
           if (!edits.length) return current
-          const text = yield* fs
-            .readFileString(file)
-            .pipe(Effect.orElseSucceed(() => JSON.stringify({ $schema: SchemaURL }, null, 2)))
           const updated = edits.reduce(
             (text, edit) =>
               applyEdits(
                 text,
                 modify(text, edit.path, edit.value, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
               ),
-            text,
+            text ?? JSON.stringify({ $schema: SchemaURL }, null, 2),
           )
-          const errors: ParseError[] = []
-          const config = Option.getOrUndefined(decode(parse(updated, errors, { allowTrailingComma: true })))
-          if (errors.length || config === undefined) return yield* Effect.fail(new Error("Invalid CLI config update"))
+          const record = parseRecord(updated)
+          if (!record) return yield* Effect.fail(new Error("Invalid CLI config update"))
+          const config = decode(record)
+          if (config.invalid.some((key) => edits.some((edit) => edit.path[0] === key)))
+            return yield* Effect.fail(new Error("Invalid CLI config update"))
           yield* write(updated.endsWith("\n") ? updated : updated + "\n")
-          return merge(config, content)
+          return yield* merge(config.info, content)
         }),
       ).pipe(Effect.mapError((cause) => new Error("Failed to update CLI config", { cause }))),
     )
@@ -117,14 +134,11 @@ export const layer = Layer.effect(
 type Edit = { readonly path: (string | number)[]; readonly value: any }
 
 function merge(...values: readonly (Info | undefined)[]) {
-  return Option.getOrElse(
-    decode(
-      values.reduce<Record<string, unknown>>(
-        (result, value) => mergeRecords(result, normalizeLegacyTabs(value) ?? {}),
-        {},
-      ),
+  return readConfig(
+    values.reduce<Record<string, unknown>>(
+      (result, value) => mergeRecords(result, normalizeLegacyTabs(value) ?? {}),
+      {},
     ),
-    () => empty,
   )
 }
 

@@ -3,7 +3,7 @@ import { onMount } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
-import { appendText, readText, writeText } from "../util/persistence"
+import { appendText, createWriteQueue, readText, writeText } from "../util/persistence"
 import { parsePromptInfo, type PromptInfo } from "./history"
 
 export type StashEntry = {
@@ -38,16 +38,22 @@ export const { use: usePromptStash, provider: PromptStashProvider } = createSimp
   init: () => {
     const paths = useTuiPaths()
     const stashPath = path.join(paths.state, "prompt-stash.jsonl")
+    const writes = createWriteQueue()
+    const [store, setStore] = createStore({ entries: [] as StashEntry[] })
+
+    function rewrite() {
+      const content = store.entries.map((line) => JSON.stringify(line) + "\n").join("")
+      writes.enqueue(() => writeText(stashPath, content))
+    }
+
     onMount(async () => {
       const lines = parsePromptStash(await readText(stashPath).catch(() => ""))
       setStore("entries", lines)
-      if (lines.length > 0)
-        writeText(stashPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
+      if (lines.length > 0) rewrite()
     })
 
-    const [store, setStore] = createStore({ entries: [] as StashEntry[] })
-
     return {
+      settled: writes.settled,
       list() {
         return store.entries
       },
@@ -64,29 +70,21 @@ export const { use: usePromptStash, provider: PromptStashProvider } = createSimp
           }),
         )
 
-        if (trimmed) {
-          writeText(stashPath, store.entries.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
-          return
-        }
-        appendText(stashPath, JSON.stringify(stash) + "\n").catch(() => {})
+        if (trimmed) return rewrite()
+        const line = JSON.stringify(stash) + "\n"
+        writes.enqueue(() => appendText(stashPath, line))
       },
       pop() {
         if (store.entries.length === 0) return undefined
         const entry = store.entries[store.entries.length - 1]
         setStore(produce((draft) => void draft.entries.pop()))
-        writeText(
-          stashPath,
-          store.entries.length > 0 ? store.entries.map((line) => JSON.stringify(line)).join("\n") + "\n" : "",
-        ).catch(() => {})
+        rewrite()
         return entry
       },
       remove(index: number) {
         if (index < 0 || index >= store.entries.length) return
         setStore(produce((draft) => void draft.entries.splice(index, 1)))
-        writeText(
-          stashPath,
-          store.entries.length > 0 ? store.entries.map((line) => JSON.stringify(line)).join("\n") + "\n" : "",
-        ).catch(() => {})
+        rewrite()
       },
     }
   },
