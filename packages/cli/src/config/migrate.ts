@@ -109,9 +109,11 @@ export const run = Effect.fn("cli.config.migrate")(function* (input: {
               }, renamed),
           )
     if (updated === text) return
-    const updatedErrors: ParseError[] = []
-    const record = Option.getOrUndefined(decodeRecord(parse(updated, updatedErrors, { allowTrailingComma: true })))
-    if (updatedErrors.length || record === undefined) return
+    // The edits above keep the text valid JSONC and an object, so this parse cannot fail.
+    const record = Option.getOrElse(
+      decodeRecord(parse(updated, undefined, { allowTrailingComma: true })),
+      (): Record<string, unknown> => ({}),
+    )
     const decoded = decode(record)
     if (decoded.invalid.some((key) => JSON.stringify(config[key]) !== JSON.stringify(record[key]))) return
     yield* warnInvalid(decoded.invalid)

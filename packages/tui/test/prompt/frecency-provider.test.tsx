@@ -8,12 +8,12 @@ import { TuiPathsProvider } from "../../src/context/runtime"
 import { FrecencyProvider, MAX_FRECENCY_ENTRIES, parseFrecency, useFrecency } from "../../src/prompt/frecency"
 import { tmpdir } from "../fixture/fixture"
 
-async function renderFrecency(root: string, frequency: number) {
+async function renderFrecency(root: string, frequency: number, lastOpen = 1) {
   const state = path.join(root, "state")
   const file = path.join(state, "frecency.jsonl")
   const seed = path.join(root, "seed.ts")
   await mkdir(state, { recursive: true })
-  await Bun.write(file, JSON.stringify({ path: seed, frequency, lastOpen: 1 }) + "\n")
+  await Bun.write(file, JSON.stringify({ path: seed, frequency, lastOpen }) + "\n")
   let frecency: ReturnType<typeof useFrecency>
 
   function Consumer() {
@@ -80,6 +80,29 @@ test("a trim and the append that caused it land in order", async () => {
     // Exactly the kept entries, once each: no append landed after the rewrite, and the trimmed seed is not back.
     const lines = readFileSync(file, "utf8").split("\n").filter(Boolean)
     expect({ file: lines.map((line) => JSON.parse(line).path).sort() }).toEqual({ file: kept })
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+// FU-M3-246, class 7. Opens before the start's read finishes that take the list past its cap are trimmed in memory
+// only: the start's own write holds the merged and trimmed list, and a write of the early snapshot after it would drop
+// the saved entry that is newer than all of them.
+test("opens past the cap before the start's read finishes leave the merged list in the file", async () => {
+  await using tmp = await tmpdir()
+  const { app, frecency, seed, file } = await renderFrecency(tmp.path, 1, Date.now() + 1_000_000)
+  try {
+    expect(frecency.data()[seed]).toBeUndefined()
+    Array.from({ length: MAX_FRECENCY_ENTRIES + 1 }, (_, index) => path.join(tmp.path, `early-${index}.ts`)).forEach(
+      (item) => frecency.updateFrecency(item),
+    )
+    await app.waitFor(() => Boolean(frecency.data()[seed]))
+    await settled(frecency)
+
+    const lines = readFileSync(file, "utf8").split("\n").filter(Boolean)
+    expect(lines).toHaveLength(MAX_FRECENCY_ENTRIES)
+    expect(lines.map((line) => JSON.parse(line).path)).toContain(seed)
+    expect(Object.keys(frecency.data())).toHaveLength(MAX_FRECENCY_ENTRIES)
   } finally {
     app.renderer.destroy()
   }

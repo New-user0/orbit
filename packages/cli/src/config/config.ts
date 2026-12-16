@@ -90,13 +90,13 @@ export const layer = Layer.effect(
           const before = text === undefined ? {} : parseRecord(text)
           if (!before) return yield* Effect.fail(new Error("Invalid CLI config update"))
           const base = ConfigMigration.decode(before)
-          if (!migration) yield* ConfigMigration.warnInvalid(base.invalid)
-          const current = yield* merge(migration?.info ?? base.info, content)
+          yield* ConfigMigration.warnInvalid(base.invalid)
+          const current = yield* merge(base.info, content)
           const previous: Record<string, unknown> = { ...current }
           const next: Record<string, unknown> = { ...produce(current, update) }
           // Restore dropped settings on both sides of the diff so JSONC edits touch only changed leaves.
           for (const key of base.invalid) {
-            if (!Object.hasOwn(next, key) || Object.is(previous[key], next[key])) continue
+            if (Object.is(previous[key], next[key])) continue
             const raw = before[key]
             const value = next[key]
             previous[key] = raw

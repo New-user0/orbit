@@ -858,6 +858,25 @@ test("an update of a cli.json that does not parse is refused and leaves the file
   }
 })
 
+test("an update beside a bad key warns once, naming the key and not its value", async () => {
+  await using directory = await tmpdir()
+  await Bun.write(path.join(directory.path, "cli.json"), JSON.stringify({ attention: { volume: 2 }, animations: true }))
+  const read = await runLogged(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        // Reads the saved value: an update built on anything but the file's own settings flips it the wrong way.
+        draft.animations = !draft.animations
+      })
+    }),
+  )
+
+  expect(read.value).toEqual({ animations: false })
+  expect(read.warnings).toHaveLength(1)
+  expect(read.warnings[0]).toContain("attention")
+})
+
 // Runs the effect as `run` does and keeps the text of each warning it logged, building the layer included.
 async function runLogged<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
   const warnings: string[] = []
