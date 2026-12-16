@@ -9,7 +9,8 @@ import { Instructions } from "../instructions/index.js"
 const Summary = Schema.Struct({
   name: Schema.String,
   path: Schema.String,
-  description: Schema.String.pipe(Schema.optional),
+  // Only a reference with a description is listed (`load`).
+  description: Schema.String,
 })
 
 const entries = (references: ReadonlyArray<typeof Summary.Type>) =>
@@ -17,9 +18,7 @@ const entries = (references: ReadonlyArray<typeof Summary.Type>) =>
     "  <reference>",
     `    <name>${ReminderText.oneLine(reference.name)}</name>`,
     `    <path>${ReminderText.oneLine(reference.path)}</path>`,
-    ...(reference.description === undefined
-      ? []
-      : [`    <description>${ReminderText.neutralize(reference.description)}</description>`]),
+    `    <description>${ReminderText.neutralize(reference.description)}</description>`,
     "  </reference>",
   ])
 
@@ -70,7 +69,9 @@ const layer = Layer.effect(
     return Service.of({
       load: Effect.fn("ReferenceInstructions.load")(function* () {
         const available = (yield* references.list())
-          .filter((reference) => reference.description !== undefined)
+          .filter(
+            (reference): reference is typeof reference & { description: string } => reference.description !== undefined,
+          )
           .map((reference) => ({
             name: reference.name,
             path: reference.path,

@@ -1470,13 +1470,17 @@ describe("neutralization at the sinks, through the production entry points", () 
               references: {
                 docs: { path: "docs", description: "PLAIN-REF a < b <div>" },
                 evil: { path: "evil", description: `MARK-REF ${tag}` },
+                bare: { path: "bare" },
               },
             },
-            files: { "config/docs/.keep": "", "config/evil/.keep": "" },
+            files: { "config/docs/.keep": "", "config/evil/.keep": "", "config/bare/.keep": "" },
           }),
         )
         expect(text).toContain("PLAIN-REF a < b <div>")
         expect(reached(text, "MARK-REF")).toBe("escaped")
+        // A reference without a description is not listed.
+        expect(text).toContain("<name>evil</name>")
+        expect(text).not.toContain("<name>bare</name>")
       }),
     CORE_STALL_LIMIT,
   )
