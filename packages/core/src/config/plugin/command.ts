@@ -241,22 +241,31 @@ function evaluateTemplate(
     const append =
       placeholders.length === 0 && !prose.some((text) => text.includes("$ARGUMENTS")) && input.trim() !== ""
     const end = prose.length - 1
+    // Escape template text and span output against the whole prompt so a tag split across an empty argument
+    // or a span boundary is still escaped. Put back what the person typed exactly as typed.
     const pieces = prose.map((text, part) => {
-      const expanded = ReminderText.neutralize(text)
-        .replaceAll(placeholderRegex, (_, index) => {
-          const position = Number(index)
-          const argIndex = position - 1
-          if (argIndex >= args.length) return ""
-          if (position === last) return args.slice(argIndex).join(" ")
-          return args[argIndex]
-        })
-        .replaceAll("$ARGUMENTS", () => input)
-      const piece = part === end && append ? `${expanded}\n\n${input}` : expanded
-      // Trim only the template's edges so the whitespace in span output survives.
-      const head = part === 0 ? piece.trimStart() : piece
-      return part === end ? head.trimEnd() : head
+      const fragments = text.split(/(\$\d+|\$ARGUMENTS)/).map((value, index) => {
+        if (index % 2 === 0) return { text: value, typed: false }
+        if (value === "$ARGUMENTS") return { text: input, typed: true }
+        const position = Number(value.slice(1))
+        const argIndex = position - 1
+        if (argIndex >= args.length) return { text: "", typed: true }
+        return { text: position === last ? args.slice(argIndex).join(" ") : args[argIndex], typed: true }
+      })
+      if (part === end && append) fragments.push({ text: "\n\n", typed: false }, { text: input, typed: true })
+      return { fragments, output: { text: outputs[part] ?? "", typed: false } }
     })
-    return pieces.flatMap((piece, part) => [piece, ReminderText.neutralize(outputs[part] ?? "")]).join("")
+    const entries = pieces.flatMap((piece) => [...piece.fragments, piece.output])
+    const escaped = ReminderText.neutralizeParts(entries.map((entry) => entry.text))
+    const rendered = new Map(entries.map((entry, index) => [entry, entry.typed ? entry.text : escaped[index]]))
+    return pieces
+      .flatMap((piece, part) => {
+        const text = piece.fragments.map((fragment) => rendered.get(fragment)).join("")
+        // Trim only the template's edges so the whitespace in span output survives.
+        const head = part === 0 ? text.trimStart() : text
+        return [part === end ? head.trimEnd() : head, rendered.get(piece.output)]
+      })
+      .join("")
   })
 }
 
