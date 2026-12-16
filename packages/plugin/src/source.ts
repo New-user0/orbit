@@ -3,11 +3,12 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import path from "node:path"
 import { Hash } from "@orbit/util/hash"
 import { register, unregister } from "#fresh-resolve"
+import type { Warn } from "./fresh-resolve.bun.js"
 import type { PackageGraph } from "./source.bun.js"
 
 // Keep source fingerprints and import attempts together. Filesystem events
 // should reload changed local graphs, not repeat unchanged evaluations.
-export function createPluginSources(watch: (file: string) => Promise<void>) {
+export function createPluginSources(watch: (file: string) => Promise<void>, warn: Warn) {
   const sources = new Map<string, Source>()
   const cleanups: Array<() => void> = []
   const watching = new Set<Promise<void>>()
@@ -29,27 +30,32 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
         return previous.loaded
 
       const files: Source["files"] = new Map()
-      const track = (file: string, directory = false) => {
-        if (files.has(file)) return
-        files.set(file, { digest: digest(file, directory), directory })
+      const track = (file: string, directory = false, seen?: string) => {
+        const tracked = files.get(file)
+        if (tracked) {
+          if (seen !== undefined) tracked.digest = seen
+          return
+        }
+        files.set(file, { digest: seen ?? digest(file, directory), directory })
         const pending = watch(file).finally(() => watching.delete(pending))
         watching.add(pending)
         // Watch setup can be interrupted while module evaluation is still pending.
         void pending.catch(() => {})
       }
       track(fileURLToPath(entrypoint))
-      // The Node side keeps no graph, so it takes the Bun side's third argument and leaves it unread.
+      // Only the Bun loader uses the graph and warning callback.
       const {
         prepareSource,
       }: {
         prepareSource: (
           entrypoint: string,
-          track: (file: string, directory?: boolean) => void,
+          trackFile: typeof track,
           graph: PackageGraph,
+          warn: Warn,
         ) => Promise<{ version: string; load: () => Promise<unknown>; dispose?: () => void }>
       } = await import("#plugin-source")
       const graph = previous?.graph ?? { files: new Map(), misses: new Map() }
-      const prepared = await prepareSource(entrypoint, track, graph)
+      const prepared = await prepareSource(entrypoint, track, graph, warn)
       if (prepared.dispose) cleanups.push(prepared.dispose)
       // Cache the attempt before evaluating it: unchanged failing modules must
       // not repeat import-time effects on every filesystem notification.
@@ -81,7 +87,7 @@ type Source = {
   files: Map<string, { digest: string; directory: boolean }>
 }
 
-function digest(file: string, directory: boolean) {
+export function digest(file: string, directory: boolean) {
   try {
     return Hash.sha256(directory ? JSON.stringify(readdirSync(file).sort()) : readFileSync(file))
   } catch {

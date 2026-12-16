@@ -1,12 +1,14 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, Logger, Stream } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { PluginModule } from "@orbit/core/plugin/module"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
+import { installLater } from "../../plugin/test/fixture/install-later"
+import { withEnv } from "./fixture/env"
 import { tempGlobalLayer } from "./fixture/global"
 import { processNativeLayer } from "./fixture/native-watcher"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -144,6 +146,52 @@ const evil = (where: Layout) => ({
 // it, without an edit to the plugin.
 describe("a package in a local plugin's node_modules finds what it imports once it is installed", () => {
   const listening = testEffect(Layer.merge(npm, Watcher.layer().pipe(Layer.provide(processNativeLayer))))
+  // An explicit preload in the parent environment lets the real child fail without changing its command.
+  for (const failure of [
+    { name: "invalid output", source: 'console.log("private file contents")' },
+    { name: "nonzero exit", source: 'console.error("private file contents"); process.exit(2)' },
+  ])
+    it.live(`C5 the server logs one warning for ${failure.name} and retries after an install`, () =>
+      Effect.gen(function* () {
+        const folder = (yield* layout()).plugin
+        yield* write({
+          [path.join(folder, "failure.ts")]: failure.source,
+          [path.join(folder, "index.ts")]: `await import("other-missing").catch(() => null)
+            const id = await import("opt").then(m => m.default, () => "fallback")
+            export default { id, async setup() {} }`,
+        })
+        const warnings: unknown[] = []
+        const logger = Logger.make((entry) => {
+          if (entry.logLevel === "Warn") warnings.push(entry.message)
+        })
+        const plugins = yield* PluginModule.make().pipe(Effect.provide(Logger.layer([logger])))
+        const first = yield* withEnv({ BUN_OPTIONS: "--preload=./failure.ts" }, () => load(plugins, folder))
+        expect(first).toEqual({ id: "fallback" })
+        expect(warnings).toEqual([
+          ["Plugin package recheck failed", { count: 2, reason: "nonzero exit or invalid response" }],
+        ])
+        yield* write(modules(folder, { "opt/index.js": 'export default "installed"' }))
+        expect(yield* load(plugins, folder)).toEqual({ id: "installed" })
+        expect(warnings).toHaveLength(1)
+      }),
+    )
+
+  for (const row of installLater)
+    listening.live(row.name, () =>
+      Effect.gen(function* () {
+        const folder = (yield* tmpdirScoped()).path
+        yield* Effect.promise(() => row.setup(folder))
+        const plugins = yield* PluginModule.make()
+        expect(yield* load(plugins, folder)).toEqual({ id: "fallback" })
+        for (const step of row.steps) {
+          const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+          yield* Effect.promise(() => step.write(folder))
+          yield* Fiber.join(change)
+          expect(yield* load(plugins, folder)).toEqual({ id: step.expected })
+        }
+      }),
+    )
+
   const installed = (folder: string, name: string, source: string) =>
     modules(folder, {
       [`${name}/package.json`]: JSON.stringify({ name, type: "module", main: "main.js" }),

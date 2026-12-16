@@ -210,7 +210,6 @@ const waits = [
   { file: "packages/cli/test/input-file.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 5 },
   { file: "packages/cli/test/start-folder.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 7 },
   { file: "packages/cli/test/usage-before-files.test.ts", text: "CLI_STALL_LIMIT-10_000", count: 1 },
-  { file: "packages/plugin/test/fresh-resolve.test.ts", text: "timeout:STALL_LIMIT.plugin-10_000", count: 2 },
 ]
 
 test("each wait on a started program that follows its package's limit is still written so", async () => {

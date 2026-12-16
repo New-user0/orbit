@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
 import { Context, Duration, Effect, Layer, LayerMap, Stream } from "effect"
-import { folders, resolve } from "@orbit/plugin/fresh-resolve.bun"
+import { folders, rescues } from "@orbit/plugin/fresh-resolve.bun"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
@@ -137,12 +137,8 @@ describe("the fresh resolver of a local plugin", () => {
           // A package added to each folder afterwards: the kept plugin's importer is rescued, the removed one's is not.
           yield* install(removed)
           yield* install(kept)
-          const rescued = (folder: string) => {
-            const file: string | undefined = resolve("dep", path.join(folder, "index.ts"))
-            return file === undefined ? undefined : realpathSync.native(file)
-          }
-          expect(rescued(kept)).toBe(path.join(kept, "node_modules", "dep", "main.js"))
-          expect(rescued(removed)).toBeUndefined()
+          expect(rescues(path.join(kept, "index.ts"))).toBe(true)
+          expect(rescues(path.join(removed, "index.ts"))).toBe(false)
         }).pipe(Effect.scoped, Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(root) }))))
       }).pipe(
         Effect.ensuring(

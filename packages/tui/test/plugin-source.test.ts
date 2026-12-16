@@ -9,6 +9,7 @@ import { createPluginSources } from "../src/plugin/source"
 import { createSourceWatcher } from "../src/plugin/watch"
 import { createSignal } from "solid-js"
 import { Plugin } from "@orbit/plugin/tui"
+import { installLater } from "../../plugin/test/fixture/install-later"
 import { tmpdir } from "./fixture/fixture"
 
 test("a fresh local plugin generation observes edited helper exports", async () => {
@@ -88,6 +89,23 @@ test("renamed exports, failed loads, and new dependencies recover without cached
   await expect(sources.read(entry.href)).rejects.toThrow("leaf")
   await Bun.write(new URL("new/leaf.ts", sources.url), "export const value = 3")
   expect((await sources.read(entry.href)).module).toMatchObject({ default: 3 })
+})
+
+test.each(installLater)("$name", async (row) => {
+  const notices = { next: Promise.withResolvers<void>() }
+  const watcher = createSourceWatcher(() => notices.next.resolve())
+  using _watcher = { [Symbol.dispose]: watcher.dispose }
+  await using sources = await fixture(watcher.wait)
+  const folder = fileURLToPath(sources.url)
+  const entry = pathToFileURL(await row.setup(folder)).href
+  const read = async () => (await sources.read(entry)).module
+  expect(await read()).toMatchObject({ default: { id: "fallback" } })
+  for (const step of row.steps) {
+    notices.next = Promise.withResolvers<void>()
+    await step.write(folder)
+    await notices.next.promise
+    expect(await read()).toMatchObject({ default: { id: step.expected } })
+  }
 })
 
 test("a missing package dependency reloads when it is installed", async () => {
@@ -348,7 +366,7 @@ test.each(["", "?mode=plugin", "?mode=plugin#section"])(
     const helper = new URL("./helper.mjs", import.meta.url)
     const suffix = ${JSON.stringify(suffix)}
     const watched = []
-    const sources = createPluginSources(async file => { watched.push(file) })
+    const sources = createPluginSources(async file => { watched.push(file) }, () => {})
     try {
       const library = new URL("./shared/index.mjs", import.meta.url)
       await mkdir(new URL("./shared", import.meta.url), { recursive: true })
@@ -885,7 +903,7 @@ test.each(["ts", "tsx"])("%s wildcard package barrels retain live exports", asyn
 
 async function fixture(watch: (file: string) => Promise<void> = async () => {}) {
   const dir = await tmpdir()
-  const sources = createPluginSources(watch)
+  const sources = createPluginSources(watch, () => {})
   return {
     ...sources,
     url: pathToFileURL(dir.path + path.sep),

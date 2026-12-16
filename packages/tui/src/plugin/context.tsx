@@ -311,7 +311,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     clearTimeout(pending)
     watcher.dispose()
   }
-  const sources = createPluginSources(watcher.wait)
+  const sources = createPluginSources(watcher.wait, (message, fields) => log.warn(message, fields))
   onCleanup(stopWatching)
 
   // Rebuild the plugin generation as resolve → compare → swap, mirroring the
