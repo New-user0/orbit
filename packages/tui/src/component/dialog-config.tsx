@@ -1,5 +1,7 @@
 import { createMemo, createSignal } from "solid-js"
 import type { PermissionMode } from "@orbit/client/promise"
+import { Permission } from "@orbit/schema/permission"
+import { Option, Schema } from "effect"
 import { useClient } from "../context/client"
 import { useConfig } from "../config"
 import { useThemes } from "../context/theme"
@@ -24,6 +26,7 @@ type Setting = {
 }
 
 const modes: PermissionMode[] = ["default", "plan", "accept-edits", "dont-ask"]
+const decodeMode = Schema.decodeUnknownOption(Permission.Mode)
 
 export const settings: Setting[] = [
   {
@@ -361,7 +364,24 @@ export function DialogConfig(props: { current?: string; linked?: () => boolean }
   const themes = useThemes()
   const client = useClient()
   const [mode, setMode] = createSignal<PermissionMode>()
-  void client.api.config.effective({}).then((config) => setMode(config.permissions?.mode ?? "default"), toast.error)
+
+  function readMode() {
+    return client.api.config.get({}).then(
+      (entries) => {
+        const document = entries
+          .filter((entry) => entry.type === "document")
+          .findLast((entry) => (entry.scope ?? "user") === "user" && entry.info.permission_mode !== undefined)
+        setMode(Option.getOrUndefined(decodeMode(document?.info.permission_mode)) ?? "default")
+      },
+      (error) => {
+        setMode(undefined)
+        toast.error(error)
+      },
+    )
+  }
+
+  void readMode()
+
   const current = Math.max(
     0,
     settings.findIndex((setting) => settingID(setting) === props.current),
@@ -413,7 +433,7 @@ export function DialogConfig(props: { current?: string; linked?: () => boolean }
       const next = modes[(modes.indexOf(current) + direction + modes.length) % modes.length]
       setSaving(true)
       await client.api.config.update({ permission_mode: next })
-        .then(() => setMode(next), toast.error)
+        .then(readMode, toast.error)
         .finally(() => setSaving(false))
       return
     }
