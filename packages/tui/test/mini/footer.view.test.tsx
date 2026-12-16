@@ -3032,3 +3032,93 @@ test("model picker leaves out a footer whose written-out text does not fit", asy
     app.cleanup()
   }
 })
+
+// Opens the full model picker of a footer that holds `providers`, searches for "Model" so the rows list together, and
+// returns the frame once the plain control's row shows its provider.
+async function searchedPicker(providers: RunProvider[], control: string) {
+  const app = await renderFooter({
+    width: 100,
+    height: 24,
+    providers,
+    currentModel: { providerID: "acme", modelID: "m2" },
+  })
+  await app.renderOnce()
+  app.mockInput.pressKey("p", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Switch model"))
+  await app.mockInput.typeText("Switch model")
+  await app.waitForFrame((frame) => frame.includes("Switch model"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Select model"))
+  await app.mockInput.typeText("Model")
+  const frame = await app.waitForFrame((text) =>
+    text.split("\n").some((row) => row.includes("Same Model") && row.includes(control)),
+  )
+  return { app, frame }
+}
+
+test("model picker measures the footer of a hostile provider name written out beside its model", async () => {
+  // The widest plain provider name that draws beside its model's name in the 100-column picker, found by drawing
+  // plain names; the row for the hostile name is one the written-out text does not fit, though its raw text does.
+  const fits = async (name: string) => {
+    const app = await renderFooter({
+      width: 100,
+      height: 24,
+      providers: [{ id: "acme", name, models: { m2: model({ id: "m2", name: "Same Model" }) } }],
+      currentModel: { providerID: "acme", modelID: "m2" },
+    })
+    try {
+      await app.renderOnce()
+      app.mockInput.pressKey("p", { ctrl: true })
+      await app.waitForFrame((frame) => frame.includes("Switch model"))
+      await app.mockInput.typeText("Switch model")
+      await app.waitForFrame((frame) => frame.includes("Switch model"))
+      app.mockInput.pressEnter()
+      await app.waitForFrame((frame) => frame.includes("Select model"))
+      await app.mockInput.typeText("Model")
+      await app.waitForFrame((frame) => frame.includes("Same Model"))
+      await app.renderOnce()
+      return app.captureCharFrame().includes(name)
+    } finally {
+      app.cleanup()
+    }
+  }
+  let limit = 98
+  while (limit > 20 && !(await fits("q".repeat(limit)))) limit--
+  expect(limit).toBeGreaterThan(20)
+  expect(await fits("q".repeat(limit + 1))).toBe(false)
+
+  // 1 column raw, 4 columns per escape written out: past the limit written out.
+  const hostile = `h${"\u001b".repeat(Math.ceil(limit / 4) + 1)}`
+  const { app, frame } = await searchedPicker(
+    [
+      { id: "hostile", name: hostile, models: { m1: model({ id: "m1", name: "Same Model Hostile" }) } },
+      { id: "acme", name: "q".repeat(limit), models: { m2: model({ id: "m2", name: "Same Model" }) } },
+    ],
+    "q".repeat(limit),
+  )
+  try {
+    // The hostile row keeps its model's name whole and has no footer; the control keeps its footer.
+    expect(frame).toContain("Same Model Hostile")
+    expect(frame).not.toContain("\\x1b")
+    expect(frame).toContain("q".repeat(limit))
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("status line draws a hostile model and provider name written out and counts its width", async () => {
+  const app = await renderFooter({
+    width: 160,
+    providers: [{ id: "hostile", name: framed, models: { m1: model({ id: "m1", name: framed }) } }],
+    currentModel: { providerID: "hostile", modelID: "m1" },
+  })
+  try {
+    await app.renderOnce()
+    const line = app.captureCharFrame().split("\n")[footerStatusline(app.renderer.root).y]!
+    expectWrittenOut(line, framedWritten)
+    // The model and the provider are each drawn once, whole, in the 160 columns.
+    expect(line.split("\\x9b")).toHaveLength(3)
+  } finally {
+    app.cleanup()
+  }
+})

@@ -1,0 +1,88 @@
+/** @jsxImportSource @opentui/solid */
+import { InputRenderable } from "@opentui/core"
+import { testRenderTimed } from "../../fixture/render"
+import { expect, test } from "bun:test"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
+import { onMount } from "solid-js"
+import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
+import { TestTuiContexts } from "../../fixture/tui-environment"
+import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+
+test("draws a category header and a footer of hostile text written out (class 9)", async () => {
+  await using tmp = await tmpdir()
+  const hostile = "a\u001b]0;pwn\u0007b‮c\u009bd​e"
+  const state = path.join(tmp.path, "state")
+  await mkdir(state, { recursive: true })
+  const config = createTuiResolvedConfig()
+  const [
+    { ConfigProvider },
+    { ThemeProvider },
+    { Keymap },
+    { DialogProvider, useDialog },
+    { DialogSelect },
+    { ToastProvider },
+  ] = await Promise.all([
+    import("../../../src/config"),
+    import("../../../src/context/theme"),
+    import("../../../src/context/keymap"),
+    import("../../../src/ui/dialog"),
+    import("../../../src/ui/dialog-select"),
+    import("../../../src/ui/toast"),
+  ])
+
+  function Fixture() {
+    const dialog = useDialog()
+    onMount(() =>
+      dialog.replace(() => (
+        <DialogSelect
+          title="Models"
+          flat
+          options={[
+            { title: "Hostile Model", category: hostile, footer: hostile, value: "h" },
+            { title: "Plain Model", category: "plainprovider", footer: "plainfooter", value: "p" },
+          ]}
+        />
+      )),
+    )
+    return null
+  }
+
+  const app = await testRenderTimed(
+    () => (
+      <TestTuiContexts directory={tmp.path} paths={{ home: tmp.path, state, worktree: tmp.path }}>
+        <ConfigProvider config={config}>
+          <Keymap.Provider>
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <ToastProvider>
+                <DialogProvider>
+                  <Fixture />
+                </DialogProvider>
+              </ToastProvider>
+            </ThemeProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  app.renderer.start()
+  try {
+    await app.waitFor(() => app.renderer.currentFocusedEditor instanceof InputRenderable)
+    // The category heads its options' rows.
+    const frame = await app.waitForFrame((text) => text.includes("plainprovider"))
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    for (const written of ["\\x1b", "\\x07", "\\u{202e}", "\\x9b", "\\u{200b}"]) expect(frame).toContain(written)
+    expect(frame).toContain("plainfooter")
+
+    // A search lists the options together, each with its category at the end of its row.
+    await app.mockInput.typeText("Model")
+    const searched = await app.waitForFrame((text) =>
+      text.split("\n").some((row) => row.includes("Plain Model") && row.includes("plainprovider")),
+    )
+    expect(searched.split("\n").join("")).not.toMatch(/\p{C}/u)
+    expect(searched).toContain("\\x1b")
+  } finally {
+    app.renderer.destroy()
+  }
+})

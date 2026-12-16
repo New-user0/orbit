@@ -4801,9 +4801,9 @@ The program-wide register of every follow-up, these gaps included, with each one
 - **Text that the person did not write: what is still open.** The terminal UI and Mini write control characters out of
   message bodies with `bodyText` or `outputText` (task `clients-ux-60`), and every sink of model, stored and provider text
   now has a drawn frame row (task `sweep-m6-a-tui-frames`, listed in How to test). Open, with no sanitizer: the markdown
-  export of a session; the prompt history search and the stash list, which draw text that the person typed or pasted;
-  and the Mini status line, which draws the provider and model names raw (`footer.width.ts`), the same latent source as
-  the Mini menu, since `ConfigTrust` withholds `providers` from an untrusted folder. The window title passes
+  export of a session; the prompt history search and the stash list, which draw text that the person typed or pasted.
+  The provider and model names, which `ConfigTrust` withholds from an untrusted folder (`providers`), pass `plain` in the
+  Mini menu, the Mini status line and the full-screen picker's category header and flattened footer. The window title passes
   `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText` when
   `clients-ux-27` lands.
 - **The `webfetch` tool and a proxy (the owner's exception, 2026-10-19, FU-M1-008).** `webfetch` asks per hop and, for a

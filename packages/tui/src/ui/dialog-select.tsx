@@ -8,6 +8,7 @@ import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import * as fuzzysort from "fuzzysort"
 import { isDeepEqual } from "remeda"
 import { useDialog, type DialogContext } from "./dialog"
+import { plain } from "@orbit/flow/plain"
 import { Locale } from "../util/locale"
 import { getScrollAcceleration } from "../util/scroll"
 import { useConfig } from "../config"
@@ -731,7 +732,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                         when={options[0]?.categoryView}
                         fallback={
                           <text fg={theme.hue.accent[200]} attributes={TextAttributes.BOLD}>
-                            {category}
+                            {plain(category)}
                           </text>
                         }
                       >
@@ -906,7 +907,7 @@ function Option(props: {
                   : (props.footerColor ?? theme.text.muted)
             }
           >
-            {props.footer}
+            {typeof props.footer === "string" ? plain(props.footer) : props.footer}
           </text>
         </box>
       </Show>
