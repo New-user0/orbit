@@ -727,6 +727,56 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
+- The fresh resolver of a local plugin (FU-M5-024 and FU-M6-022).
+  - **Registration (class 1).** The server and terminal UI register a local plugin's folder only after the trust
+    and target restriction checks pass. They drop registrations when they stop reading a plugin or dispose of its
+    sources. See `packages/core/test/plugin/fresh-resolve-trust.test.ts` (untrusted folder and trusted control),
+    `packages/core/test/plugin/fresh-resolve-remove.test.ts` (removal from config) and
+    `packages/tui/test/plugin-trust.test.ts` (withdrawal of trust). The restriction tests are "never loads a blocked
+    or unlisted local target, and loads the allowed one" in `packages/core/test/plugin/supervisor.test.ts` and
+    "a blocked project plugin directory is never imported" in `packages/tui/test/plugin-restriction.test.ts`.
+  - **Reads (classes 4, 5 and 10).** `packages/plugin/src/source.bun.ts` scans the plugin's own files and reads
+    package scripts only if their real paths lie inside registered folders. It reuses the scan of an unchanged
+    package file and records failed lookups by importer, specifier and import kind. The importer's real path must
+    still be inside a registered folder at recheck time.
+    Only names that pass `packageName` reach the child or a path join. It rejects names with a backslash, a colon
+    or an empty, `.` or `..` part. See D1-D3, "an entry edit reuses the scan of an unchanged package file" and
+    "a recorded miss stops watching when its importer leaves the registered folder" in
+    `packages/plugin/test/source.test.ts`, "a package outside the plugin folder is neither
+    scanned nor watched for" in `packages/tui/test/plugin-source.test.ts` and the name cases in
+    `packages/plugin/test/source-package.test.ts`.
+  - **Directory listings.** For each miss, the loader watches each candidate `node_modules/<name>` from the importer
+    up to the registered folder. It also watches the install target beside the nearest `package.json`, starting
+    from the importer for the plugin's own files and from the plugin entry for package files. This extra watch can
+    reach above a plugin without a manifest. Before the child runs, the loader snapshots the listings of these
+    folders and every directory under them except `.git` and nested `node_modules`. Once its watches are armed,
+    the same read checks every file and directory snapshot against the file system. If any differ, it reports
+    one change through the loader before the read succeeds or fails. The watches report later writes.
+    See "an own miss watches only the package subtree until the import disappears", "an own importer with its
+    own manifest skips the install target above the plugin", "a missing name is also watched beside the
+    package.json above a plugin folder that has none", B7 ("an entry installed on child exit loads on the next
+    read") and V0-V6 in `packages/plugin/test/source.test.ts`. X1-X6 cover both importers in
+    `packages/core/test/plugin-fresh-resolve.test.ts` (S) and `packages/tui/test/plugin-source.test.ts` (T).
+    P1 in `packages/tui/test/plugin-trust.test.ts` covers the provider after a failed static import.
+    W4 in `packages/tui/test/plugin-source.test.ts` checks that disposal stops notifications.
+  - **Child process (class 10).** `packages/plugin/src/fresh-resolve.bun.ts` starts one Bun child per pass for all
+    new misses and those whose watched listings changed. It runs `process.execPath` through `AppProcess` and
+    `CrossSpawnSpawner` with `BUN_BE_BUN=1` in the first importer's directory. It sends the requests as JSON on
+    stdin. The child uses `createRequire(importer).resolve` for `require` and `require.resolve`, and
+    `Bun.resolveSync` for imports. See the `install later` A1-A10 cases in `packages/plugin/test/source.test.ts`.
+    `--config=<os.devNull>` prevents a local `bunfig.toml` preload and `--no-env-file` disables local `.env`
+    loading. `--no-install` prevents registry requests for missing packages, as the network rule in `AGENTS.md`
+    requires. See C1-C3, D4 (local registry) and D5 (preload marker and `.env`) in `packages/plugin/test/source.test.ts`.
+  - **Answers (classes 4 and 7).** The parent accepts only an absolute path to a file inside a candidate package
+    folder, comparing both real paths. It refreshes Bun's cached listings and retries the original name and kind.
+    A miss clears only when that retry succeeds. See "nested package candidates run nearest first and stop at
+    the registered folder" in `packages/plugin/test/fresh-resolve.test.ts`, C6 in `packages/plugin/test/source.test.ts` and
+    "a local plugin finds what is added to its node_modules, and nothing outside it" in
+    `packages/core/test/plugin-fresh-resolve.test.ts` (link out, install above the folder, invalid names and malformed
+    packages, with marker files and controls).
+    If the child exceeds `RECHECK_LIMIT` (460 seconds), fails to start, exits nonzero or returns invalid output,
+    every name in that pass stays missing. The loader logs one warning with the count and reason. See C4, C5 and C7
+    in `packages/plugin/test/source.test.ts` and both C5 cases in `packages/core/test/plugin-fresh-resolve.test.ts`.
 - Shell snippets in commands: `ConfigCommandPlugin` refuses them with `UntrustedError`. Proof:
   `test/config/command-shell.test.ts`.
 - Agent, command, skill, compat skill and output style files: `ProjectTrust.supplies` for the path, `ConfigMarkdown` for
@@ -1813,15 +1863,29 @@ export`) go through `json`, and so do `orb debug agents` and `orb auth list --fo
   above it, is read by the terminal UI only once `trust.startup` says the start folder is trusted (a read that failed or
   did not decode is untrusted), and by Mini once `trustRefusal` lets it start. A custom theme replaces a built-in one of
   the same name, so a folder's theme read before trust could restyle the trust question itself. In both clients the
-  walk's root is the stricter of the client's own and the folder the server decided trust for (class 3): the terminal UI
-  takes that folder from `trust.startup`, and Mini from the answer `trustRefusal` lets it start with, for its first draw
-  and for a refresh of the theme. The class 6 rule holds too: a name that is, or leads through a link to, a share is
-  skipped before it is listed or read, and a theme that fails costs only itself. Proof: `packages/tui/test/trust-reference.test.ts` (the three theme rows), `test/mini/theme-project.test.ts`,
-  `test/mini/frontend.trust.test.ts` (the server's folder reaches Mini), `test/plugin-discovery.test.ts` (a `.git` file
-  the server rejects) and `test/theme-share.test.ts`.
-- Plugins that the terminal UI imports in its own process: `trustedPluginDirectories` with `trust.startup`, bounded by
-  the folder the server decided trust for where that is the narrower root. Proof: `test/plugin-trust.test.ts`,
-  `test/plugin-discovery.test.ts`.
+  walk's root is the folder the server decided trust for whenever that folder holds the start folder, above or below the
+  client's own root, and the client's own walk otherwise (class 3, `projectRoot`): the terminal UI takes that folder from
+  `trust.startup`, and Mini from the answer `trustRefusal` lets it start with, for its first draw and for a refresh of the
+  theme. The class 6 rule holds too: a name that is, or leads through a link to, a share is
+  skipped before it is listed or read, and a theme that fails costs only itself. Proof: `packages/tui/test/trust-reference.test.ts` (the theme rows, "a theme in the outer .orbit of the trusted project is listed" among them), `test/mini/theme-project.test.ts`
+  (the same row for Mini), `test/mini/frontend.trust.test.ts` (the server's folder reaches Mini),
+  `test/plugin-discovery.test.ts` (a `.git` file the server rejects, and a `.git` folder it passes over) and
+  `test/theme-share.test.ts`.
+- Plugins that the terminal UI imports in its own process: `trustedPluginDirectories` with `trust.startup`, which works
+  out the project's plugin folders only once the folder is trusted, from `pluginRoot`: the folder the server decided
+  trust for whenever it holds the start folder, and the terminal UI's own walk otherwise. Discovery stays inside that
+  root. `orb plugin list` also waits for a trusted answer before looking in the project's plugin folders. A server
+  without the trust route gives no such answer. Both check `LinkShare` before listing a plugins folder or calling
+  `stat` on a link in it. The terminal UI leaves shares out of the watch list (classes 1 and 6).
+  A plugins folder or entry that leads to a share, loops, dangles or cannot be read costs only itself. The terminal UI
+  logs the path and reason once and loads the rest. The command marks the skipped path with its reason and lists the
+  rest (class 7). A missing plugins folder is silent.
+  Proof: `packages/tui/test/plugin-trust.test.ts` ("a plugin in the outer .orbit of the trusted project loads, and none
+  loads before the grant" and "links in a project plugin, before and after the grant"),
+  `packages/tui/test/plugin-discovery.test.ts` ("an unreadable plugins folder costs only itself and a missing folder
+  is silent", "a plugin link past the system's stat limit costs only itself" and "plugin discovery skips a plugins
+  folder linked to a share"), and `packages/cli/test/dump-handlers.test.ts` ("orb plugin list follows project trust"
+  and "orb plugin list skips a plugin folder link").
 - The status line command (`status_line.command`, user config): it runs with the terminal UI's own working folder, the
   folder it was started in, and programs such as `bun` or `git` read a `bunfig.toml` preload or a `core.fsmonitor` from
   there. It is also handed the folder of the session in view as `cwd` and `project_dir`, which a status line commonly
@@ -2287,7 +2351,7 @@ its gate, before the first trust task. It names every surface that M1 found over
   ```
 
 - The terminal UI imports plugins itself, so the server's gate does not apply. Filter the directories with
-  `trustedPluginDirectories(directories, trust.startup.trusted(), trust.startup.above())`
+  `trustedPluginDirectories(directories, trust.startup.trusted(), trust.startup.root())`
   (`packages/tui/src/plugin/discovery.ts`) and import nothing before the first answer.
 - The runtime's resolver passes over a link that loops as if the entry were not there, so the server and the terminal UI
   ask the same question of every local plugin folder, global or project, before they read or import an entry:
@@ -2297,9 +2361,15 @@ its gate, before the first trust task. It names every surface that M1 found over
   with a `..` in `server/package.json`'s `main`. Proof: `packages/core/test/config/plugin-source-bad-entry.test.ts` for
   the server (the looping rows and the "main climbs to" rows, server and tui) and, for the terminal UI, the "a plugin
   folder with a looping link named like a tui entry" and "a plugin folder whose package.json main climbs out with .."
-  rows of `packages/tui/test/plugin-trust.test.ts`.
-- The terminal UI's startup walk (`localPluginDirectories`) runs before any answer and stats `.git`, `.hg` and each
-  `.orbit` above the working folder. It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
+  rows of `packages/tui/test/plugin-trust.test.ts`. The bound covers what the folder supplies as a plugin, the plugin
+  folder and its entries; a helper that a loaded plugin's own code imports is resolved by the runtime wherever it lies,
+  inside the project or out, in both loaders, and nothing of the project is imported before the grant. Proof: the
+  "links in a project plugin, before and after the grant" table of `packages/tui/test/plugin-trust.test.ts`, each row
+  untrusted and trusted.
+- The terminal UI's startup walk (`localPluginDirectories`) runs before any answer and stats `.git` and `.hg` above the
+  working folder, and the user's own `.orbit` in the home directory where the walk passes it. The project's `.orbit`
+  folders are stat-ed only after the grant (`trustedPluginDirectories`), from the folder the server decided; where that
+  walk passes the home directory and the startup walk did not, its `.orbit` is stat-ed then too, as the user's own. It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
   that is a link to a share is "share", present but never stat-ed, and any other failure is one log line and an absent
   entry (class 6, 7). Proof: `packages/tui/test/plugin-discovery.test.ts`.
 - Look at what the libraries you call do by themselves: parsers, YAML tags, resolvers (classes 10 and 11).
@@ -2995,7 +3065,8 @@ one table covers every spelling.
     The VS Code diff review refuses a share or device spelling before it touches the disk and a link that leads to a
     share before it takes a real path (`packages/vscode/test/diff-review.test.ts` "a share or device spelling is refused
     before the disk is touched", whose `link-to-share` row needs the right to make links on Windows).
-    Not covered, and still a gap: the terminal UI's plugin folders, the native watcher. (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
+    The plugin discovery checks above do not cover entry files inside a plugin or the native watcher.
+    (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
     `orb flow run`.)
 
 **Review questions:**

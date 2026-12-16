@@ -3221,6 +3221,43 @@ history as before.
 
 **What to do:** Nothing. Restart older terminal UIs to have every one of them take the lock.
 
+### Pasted file URLs that name a share stay text on every platform
+
+Orbit leaves a pasted file URL in the prompt without checking the share, whether the host appears in the URL's
+authority (`file://host/share/x.png`) or in its path (`file:////host/share/x.png` or `file://localhost//host/share/x.png`).
+Local file URLs, including those with `localhost` and a local path, still work.
+
+**Affects:** Anyone who pastes image paths into the terminal UI or Mini.
+
+**What to do:** To attach an image from a share you trust, paste its UNC path directly.
+
+### Edit keybindings shows which file opened
+
+The terminal UI used to open the editor without a message. It now shows the path and says whether it created the
+file from the template or opened an existing file.
+
+**Affects:** Anyone who runs Edit keybindings.
+
+**What to do:** Nothing.
+
+### One bad value in `cli.json` drops only that setting
+
+An invalid value used to disable every setting in the file. Orbit now skips only the affected top-level setting and
+logs its name. For example, an out-of-range `attention.volume` skips `attention` and keeps your theme. You can still
+change other settings without overwriting the invalid value.
+
+Orbit also checks each top-level setting separately during migration. An invalid `attention.volume` no longer blocks
+the migration of `terminal.copy_on_select` or legacy keybindings. If a setting being migrated is invalid, Orbit
+leaves the file unchanged.
+
+When you edit a setting that Orbit skipped, it merges your change with the values on disk. If `attention.volume`
+is still out of range, changing `attention.sound` fails and leaves the file untouched. Correcting the volume keeps
+your notification and sound pack settings.
+
+**Affects:** Terminal UI and Mini users who configure `cli.json` or `ORBIT_CLI_CONFIG_CONTENT`.
+
+**What to do:** Correct the setting named in the warning to use it again.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.
@@ -5247,6 +5284,90 @@ terminal event includes the last step" and "turn usage refuses an unknown sessio
 **Affects:** SDK and HTTP callers that want a run's figures.
 
 **What to do:** Nothing.
+
+### A package added to a local plugin's `node_modules` loads without restarting Orbit
+
+The server and terminal UI now pick up a package added to a local plugin's existing `node_modules` on the next
+reload. Previously, Bun could keep the old directory listing until Orbit restarted. This also works when a newly
+installed package imports another new package, when the plugin entry is in a subfolder and when the plugin path
+goes through a link. On Windows, the path can also differ in letter case. See `packages/core/test/watch-again.test.ts`,
+`packages/core/test/plugin-fresh-resolve.test.ts` and `packages/tui/test/plugin-source.test.ts`.
+
+Orbit starts a fresh, short-lived Bun process to check whether a missing package now resolves. Bun uses the
+original importer's location and import kind. It distinguishes `require` from `import` and applies its own rules for
+the `node` condition, export patterns, arrays of targets and entries in subfolders.
+
+If the installer writes `package.json` before the entry file, the package stays missing. A plugin that handles the
+missing dependency keeps its fallback. Orbit watches the candidate package folders and their subdirectories,
+excluding `.git` and nested `node_modules`. It detects an entry even if it lands in an existing directory such as
+`lib` or `dist/a/b`. See "a read between package.json and the entry lets the next read load the package" in
+`packages/plugin/test/source.test.ts`.
+
+Orbit records the directory listings before starting the child. Once the watches are in place, the same read
+checks every file and listing it recorded against the file system. If any changed, Orbit reloads the plugin
+without waiting for another edit. This includes an entry written while the child ran, even if the first import
+failed. See X1-X6 for both importers in `packages/core/test/plugin-fresh-resolve.test.ts` (S) and
+`packages/tui/test/plugin-source.test.ts` (T), P1 in `packages/tui/test/plugin-trust.test.ts`, and V0-V6 and
+B7 ("an entry installed on child exit loads on the next read") in `packages/plugin/test/source.test.ts`.
+
+The shared `install later` tests cover Bun's choices (A1-A10) and the order in which files appear (B1-B6).
+Each runs with both a plugin file and a package as the importer in `packages/plugin/test/source.test.ts`,
+`packages/core/test/plugin-fresh-resolve.test.ts` and `packages/tui/test/plugin-source.test.ts`.
+
+A reload with no missing packages starts no child process. Editing the plugin alone starts no child if the same
+packages are missing and their watched listings are unchanged. All packages that need a recheck share one child
+per pass. If it times out after 460 seconds, fails to start, exits nonzero or returns invalid output,
+the packages in that pass stay missing. Orbit logs one warning and checks again when a watched listing changes.
+See C1-C7 in `packages/plugin/test/source.test.ts` and the two C5 cases in
+`packages/core/test/plugin-fresh-resolve.test.ts`.
+
+A package that catches a missing optional `require` or `import` keeps its module instance across successful and failed
+reloads while the dependency stays missing. Orbit watches for installs in each `node_modules` from the importing
+file up to the plugin folder, even when a subfolder such as `dist` has its own `package.json`. See "a failed read
+keeps every package module that loaded" and "a missing name is watched in every node_modules the resolver searches"
+in `packages/plugin/test/source.test.ts`.
+
+Once the name resolves, Orbit reevaluates the importing package and its dependants up to the plugin. The installed
+dependency replaces the cached fallback. See the optional import and require cases and "an install in a new nested
+node_modules replaces a fallback cached through a chain of present packages" in
+`packages/core/test/plugin-fresh-resolve.test.ts` and `packages/tui/test/plugin-source.test.ts`.
+
+This also works for a workspace package linked into `node_modules` from inside the plugin folder, whether the
+plugin or another package imports it. Editing a local helper loaded with `require` also reloads the plugin. See
+the workspace package cases and "a helper loaded with require reloads when it is edited" in
+`packages/plugin/test/source.test.ts`.
+
+Orbit checks only local plugins that pass the trust and target restriction checks. It cannot refresh a package
+installed above the plugin folder or an import from a file whose real path leads outside it. The server stops
+checking a plugin removed from the configuration. The terminal UI stops checking a project's plugins when the
+project loses trust. See `packages/core/test/plugin/fresh-resolve-trust.test.ts`,
+`packages/core/test/plugin/fresh-resolve-remove.test.ts` and `packages/tui/test/plugin-trust.test.ts`.
+
+**Affects:** people who develop a local plugin and add packages or `require`d helpers to it while Orbit runs.
+
+**What to do:** Nothing.
+
+### A project's terminal UI plugins and themes load from the folder the server trusts
+
+The terminal UI and Mini read a project's `.orbit/plugins` and `.orbit/themes` from the folder the server decided trust
+for, down to the folder they started in, whenever that folder holds the start folder. Before, they used the narrower of
+that folder and their own walk, which stops at the nearest `.git` or `.hg`: a `.git` folder that holds no repository,
+below the real one, hid the outer `.orbit`, although the server trusts the outer folder and git passes over the empty
+one. The project's plugin folders are also worked out only once the folder is trusted, at the first reload after a
+grant, so before it the terminal UI does not look at them at all. Where that walk passes the home directory, for
+example when the home directory is the repository the server names, the plugins in its `.orbit` load once trusted as
+the user's own, as they do where no empty `.git` is in the way. A server that names no folder, or one that does not
+hold the start folder, still gets the terminal UI's own walk.
+
+`orb plugin list` lists project plugins only once the server confirms trust, and leaves out plugins that lead outside
+the project. An older server without a trust route lists no project plugins. A plugin folder link that loops, dangles,
+cannot be read or leads to a share is marked skipped with its reason. The rest still load and appear in the listing.
+Previously, one looping link could stop all terminal UI plugins from loading and make `orb plugin list` fail.
+
+**Affects:** projects that keep an empty `.git` folder below their repository, terminal UI plugins or themes in the
+`.orbit` above it, and what `orb plugin list` names there.
+
+**What to do:** Nothing. Plugins and themes in the outer `.orbit` now load once the folder is trusted.
 
 ### Core session operations refuse a folder that is not trusted themselves
 
@@ -8772,12 +8893,13 @@ folder (before, it watched the whole folder, which could be a `node_modules` of 
 A configured plugin folder is watched without what its `node_modules` holds, on every platform: an install that makes
 `node_modules` is a change of the plugin, and the thousands of files it writes into it are not read or reported.
 
-A package added to a `node_modules` that already held other packages when the plugin was first loaded is heard, but Bun
-keeps what it read of that folder for the life of the process, so the plugin loads only after Orbit restarts.
+A package added to a `node_modules` that already held other packages when the plugin was first loaded is heard too, and
+the plugin loads without a restart (see "A package added to a local plugin's `node_modules` loads without restarting
+Orbit").
 
 **Affects:** people who develop a local plugin and install its packages while Orbit runs.
 
-**What to do:** After installing a package into a plugin's existing `node_modules`, restart Orbit.
+**What to do:** Nothing.
 
 ### Control characters in `orb run` output, CLI JSON dumps, prompts, error lines and log lines are written out
 

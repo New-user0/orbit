@@ -415,6 +415,21 @@ test("the end of the terminal UI waits for a history write still queued, so noth
   expect(setup.logged).toEqual([])
 })
 
+// The load is the first entry of the queue, and its repair of the file queues behind it, so an end that comes while the
+// load is still reading waits for the repair as well. Mutation: run the load outside the queue, and the end returns
+// before the load has read the file, with the repair still to write.
+test("the end of the terminal UI waits for the load and the repair it queues", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "state", "prompt-history.jsonl")
+  const line = (text: string) => JSON.stringify({ text, files: [], agents: [], pasted: [] }) + "\n"
+  const saved = Array.from({ length: 2000 }, (_, index) => line(`entry ${index} ${"x".repeat(200)}`)).join("")
+  const setup = await renderHistory(tmp.path, saved + "not json\n" + line("last"), 10_000)
+  await setup.close()
+  expect(readFileSync(file, "utf8")).not.toContain("not json")
+  expect(texts(readFileSync(file, "utf8")).at(-1)).toBe("last")
+  expect(await lockDirectoryThere(tmp.path)).toBe(false)
+})
+
 // A person who quits does not wait for a lock another terminal UI holds: one that died holding it holds it for a minute,
 // until it counts as stale. The end waits EXIT_LOCK_WAIT_MS for the lock, then ends with the prompt unsaved and says so
 // once, naming the file. The test holds the lock, with its heartbeat, through the whole end, so an end that came at all

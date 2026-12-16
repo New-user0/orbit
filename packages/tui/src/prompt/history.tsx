@@ -8,7 +8,7 @@ import { createSimpleContext } from "../context/helper"
 import { useConfig } from "../config"
 import { useLog } from "../context/log"
 import { useTuiLifecycle, useTuiPaths } from "../context/runtime"
-import { readText, writeText } from "../util/persistence"
+import { createWriteQueue, readText, writeText } from "../util/persistence"
 import { promptOffsetWidth } from "./display"
 
 export type PastedText = {
@@ -201,7 +201,8 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
     // lands before the load has read the file and the load never writes over a change. The file is shared with other
     // TUI processes, so each change holds the history lock from its read of the file to its replace of it, and applies to
     // the file as it is then: a line another process wrote since this process read the file stays (FU-M6-017).
-    let writes = load().catch(() => {})
+    const writes = createWriteQueue()
+    writes.enqueue(load)
     // The changes whose write has not landed yet, oldest first. A write fails when a reader on Windows holds the file
     // past the replace's retries; its changes stay here and the next change applies them first, so a sent prompt is
     // never lost from the file. The first failure of a run of them is logged.
@@ -221,7 +222,7 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
       },
     }
     const update = (change: (lines: string[]) => string[]) => {
-      writes = writes.then(async () => {
+      writes.enqueue(async () => {
         const failing = unsaved.length > 0
         const changes = [...unsaved, change]
         unsaved = changes
@@ -248,16 +249,11 @@ export const { use: usePromptHistory, provider: PromptHistoryProvider } = create
       const bound = setTimeout(() => {
         if (waiting) exit.abort()
       }, EXIT_LOCK_WAIT_MS)
-      await settled()
+      await writes.settled()
       clearTimeout(bound)
       if (exit.signal.aborted)
         log.warn(`Prompt history not saved at exit: another terminal UI holds the lock of ${historyPath}`)
     })
-    async function settled(): Promise<void> {
-      const current = writes
-      await current
-      if (writes !== current) return settled()
-    }
 
     // Every writer replaces the file whole, so the load reads it without the lock. Entries sent before the load finished
     // are newer than every saved one and stay after them.

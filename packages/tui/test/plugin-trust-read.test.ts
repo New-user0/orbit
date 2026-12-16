@@ -108,15 +108,15 @@ test("a project plugin that a link leads out of the project is not discovered, a
   await symlink(outside, path.join(plugins, "out"), "junction")
   await symlink(inside, path.join(plugins, "in"), "junction")
 
-  expect((await discoverPluginTargets([plugins], project)).map((item) => path.basename(item))).toEqual(["in"])
+  expect((await discoverPluginTargets([plugins], project)).targets.map((item) => path.basename(item))).toEqual(["in"])
   // Without a bound, which is the user's own directories, both are found.
-  expect((await discoverPluginTargets([plugins])).map((item) => path.basename(item))).toEqual(["in", "out"])
+  expect((await discoverPluginTargets([plugins])).targets.map((item) => path.basename(item))).toEqual(["in", "out"])
 
   // A plugins folder that is itself a link out leaves all of its plugins out.
   const linked = path.join(project, "other", ".orbit", "plugins")
   await mkdir(path.dirname(linked), { recursive: true })
   await symlink(path.join(root.path, "elsewhere"), linked, "junction")
-  expect(await discoverPluginTargets([linked], project)).toEqual([])
+  expect((await discoverPluginTargets([linked], project)).targets).toEqual([])
 })
 
 test("a node_modules folder in a plugins folder is not a plugin, and the folder beside it is", async () => {
@@ -124,5 +124,5 @@ test("a node_modules folder in a plugins folder is not a plugin, and the folder 
   const plugins = path.join(root.path, "plugins")
   await mkdir(path.join(plugins, "node_modules", "dep"), { recursive: true })
   await mkdir(path.join(plugins, "real"), { recursive: true })
-  expect((await discoverPluginTargets([plugins])).map((item) => path.basename(item))).toEqual(["real"])
+  expect((await discoverPluginTargets([plugins])).targets.map((item) => path.basename(item))).toEqual(["real"])
 })

@@ -31,6 +31,8 @@ export const plainPath = (text: string) =>
  */
 export const progress = (line: unknown) => escaped(String(line))
 
+export const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+
 /**
  * A message body, which is text a person reads in full, from a model, a tool, a stored prompt or a recap: line breaks
  * and tabs stay, so the body keeps its shape, and a carriage return alone is written out, as it would overwrite the
@@ -43,7 +45,8 @@ export const progress = (line: unknown) => escaped(String(line))
 export const body = (text: string) =>
   text
     .replace(/\r\n/g, "\n")
-    .replace(/[\0-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, escapedCharacter)
+    .replace(/[\0-\x08\x0b-\x1f\x7f-\x9f\u200b]/g, escapedCharacter)
+    .replace(BIDI_CONTROLS, escapedCharacter)
 
 /**
  * `value` as the JSON that a command prints for programs, indented by two spaces. `JSON.stringify` escapes only U+0000 to
