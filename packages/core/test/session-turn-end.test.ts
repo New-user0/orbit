@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Session } from "@orbit/core/session"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import type { SessionTurn } from "@orbit/core/session/turn"
 
@@ -31,12 +32,14 @@ describe("SessionTurnEnd", () => {
     const check = (name: string, continues: boolean): SessionTurnEnd.Check => ({
       name,
       run: () =>
-        Effect.sync(() => void asked.push(name)).pipe(Effect.as(continues ? { check: name, text: name } : undefined)),
+        Effect.sync(() => void asked.push(name)).pipe(
+          Effect.as(continues ? { check: name, text: ModelText.block("session", name) } : undefined),
+        ),
     })
 
     const result = await run([check("a", false), check("b", true), check("c", true)], turn())
 
-    expect(result).toEqual({ check: "b", text: "b" })
+    expect(result).toEqual({ check: "b", text: ModelText.orbit`b` })
     expect(asked).toEqual(["a", "b"])
   })
 
@@ -59,7 +62,7 @@ describe("SessionTurnEnd", () => {
           run: () =>
             Effect.sync(() => {
               ran = true
-              return { check: "a", text: "go" }
+              return { check: "a", text: ModelText.orbit`go` }
             }),
         },
       ],
@@ -74,12 +77,12 @@ describe("SessionTurnEnd", () => {
     const result = await run(
       [
         { name: "bad", run: () => Effect.die(new Error("boom")) },
-        { name: "good", run: () => Effect.succeed({ check: "good", text: "go" }) },
+        { name: "good", run: () => Effect.succeed({ check: "good", text: ModelText.orbit`go` }) },
       ],
       turn(),
     )
 
-    expect(result).toEqual({ check: "good", text: "go" })
+    expect(result).toEqual({ check: "good", text: ModelText.orbit`go` })
   })
 
   test("the default list holds only the structured-output check, which lets a turn without output end", async () => {

@@ -8,7 +8,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LinkShare } from "@orbit/util/link-share"
 import { Patch } from "@orbit/util/patch"
-import { block, envelope } from "@orbit/util/reminder-text"
+import { block } from "@orbit/util/reminder-text"
 import { Bus } from "../bus.js"
 import { FileAccess } from "../file-access.js"
 import { FileChangeReminder } from "../file-change-reminder.js"
@@ -26,7 +26,7 @@ import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 import { TodoReminders } from "../tool/todo-reminders.js"
 import { Token } from "../util/token.js"
 import type { SessionContext } from "./context.js"
-import { SessionEvent } from "./event.js"
+import { ModelEvents } from "./model-events.js"
 import type { SessionMessage } from "./message.js"
 import { ModelText } from "./model-text.js"
 import { ReminderText } from "./reminder-text.js"
@@ -61,14 +61,12 @@ export const SKILL_TOKENS = 5_000
 /** The most all skills together may take. */
 export const SKILLS_TOKENS = 25_000
 
-const FILE_TEXT =
-  "Before the conversation was summarized, the Read tool was called on the file named below. What follows is what Read returns for it now."
-const SKILLS_TEXT =
-  "The guidance of each skill below holds for the rest of this session, so you must go on obeying it; these skills were loaded before the summary."
+const FILE_TEXT = ModelText.orbit`Before the conversation was summarized, the Read tool was called on the file named below. What follows is what Read returns for it now.`
+const SKILLS_TEXT = ModelText.orbit`The guidance of each skill below holds for the rest of this session, so you must go on obeying it; these skills were loaded before the summary.`
 
 export interface Fixed {
   /** The agent notes, then the plan, each a rendered section. */
-  readonly sections: ReadonlyArray<string>
+  readonly sections: ReadonlyArray<ModelText.Text>
   readonly tokens: number
 }
 
@@ -139,7 +137,7 @@ export const layer = Layer.effect(
       if (text === "") return []
       return [
         ReminderText.render({
-          text: `Plan mode left a plan at ${ModelText.block("session", file, "line")}; its text follows. Continue it only where it still fits the task and has steps left.`,
+          text: ModelText.orbit`Plan mode left a plan at ${ModelText.block("session", file, "line")}; its text follows. Continue it only where it still fits the task and has steps left.`,
           data: { label: "Plan file", content: text },
         }),
       ]
@@ -235,7 +233,7 @@ export const layer = Layer.effect(
             restored: item.file === undefined ? found.restored : [...found.restored, item.file],
           }
         },
-        { used: 0, sections: [] as string[], restored: [] as Restored[] },
+        { used: 0, sections: Array<ModelText.Text>(), restored: [] as Restored[] },
       )
     })
 
@@ -243,7 +241,7 @@ export const layer = Layer.effect(
     const restore = Effect.fnUntraced(function* (
       input: Parameters<Interface["after"]>[0],
       located: FileAccess.Target,
-    ): Effect.fn.Return<{ readonly section: string; readonly file?: Restored } | undefined> {
+    ): Effect.fn.Return<{ readonly section: ModelText.Text; readonly file?: Restored } | undefined> {
       const sessionID = input.before.session.id
       const agent = input.before.agent.id
       const target = yield* FileChangeReminder.gate(
@@ -302,15 +300,17 @@ export const layer = Layer.effect(
         })
       const blocks = Array.from(used)
         .toReversed()
-        .map(([id, skill]) => block(`Skill ${skill.name} (ID ${id})`, head(id, skill.text)))
+        .map(([id, skill]) => ModelText.block("skill", block(`Skill ${skill.name} (ID ${id})`, head(id, skill.text))))
       const admitted = blocks.reduce(
         (found, item) => {
           const size = Token.estimate(item)
           return found.used + size > budget ? found : { used: found.used + size, blocks: [...found.blocks, item] }
         },
-        { used: 0, blocks: [] as string[] },
+        { used: 0, blocks: Array<ModelText.Text>() },
       )
-      return admitted.blocks.length === 0 ? [] : [[envelope(SKILLS_TEXT), ...admitted.blocks].join("\n\n")]
+      return admitted.blocks.length === 0
+        ? []
+        : [ModelText.join([ReminderText.render({ text: SKILLS_TEXT }), ...admitted.blocks], ModelText.orbit`\n\n`)]
     })
 
     const after: Interface["after"] = Effect.fnUntraced(function* (input) {
@@ -336,18 +336,20 @@ export const layer = Layer.effect(
     // The row, and then what it showed counting as read, as one step: an interruption lands before both or after both.
     const post = (
       sessionID: SessionSchema.ID,
-      sections: ReadonlyArray<string>,
+      sections: ReadonlyArray<ModelText.Text>,
       restored: ReadonlyArray<Restored>,
       lists: Record<string, unknown>,
     ) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           if (sections.length === 0 && Object.keys(lists).length === 0) return
-          yield* bus.publish(SessionEvent.Synthetic, {
-            sessionID,
-            text: sections.join("\n\n"),
-            metadata: { rehydration: { files: restored.map((file) => file.absolute), ...lists } },
-          })
+          yield* bus.publish(
+            ...ModelEvents.synthetic({
+              sessionID,
+              text: ModelText.join(sections, ModelText.orbit`\n\n`),
+              metadata: { rehydration: { files: restored.map((file) => file.absolute), ...lists } },
+            }),
+          )
           yield* Effect.forEach(
             restored,
             (file) =>
@@ -400,29 +402,30 @@ interface Restored {
 
 const pointerNote = (file: string) =>
   ReminderText.render({
-    text: `${ModelText.block("session", file, "line")} is left out of this message because it is long or not plain text. It was in the context before the summary; Read it again when you need it.`,
+    text: ModelText.orbit`${ModelText.block("session", file, "line")} is left out of this message because it is long or not plain text. It was in the context before the summary; Read it again when you need it.`,
   })
 
 // One note per background subagent, by its state. The description and the error come from the model and the child, so
 // they are put on one line, and an error of several lines goes in a data block.
 const note = (recovery: Extract<Job.Recovery, { kind: "subagent" }>, status: Job.Status, error?: string) => {
   const child = ModelText.block("session", recovery.childSessionID, "line")
-  const named = `session ${child} (agent ${ModelText.block("session", recovery.agent, "line")}, task "${ModelText.block("session", recovery.description, "line")}")`
+  const named = ModelText.orbit`session ${child} (agent ${ModelText.block("session", recovery.agent, "line")}, task "${ModelText.block("session", recovery.description, "line")}")`
   if (status === "running")
     return ReminderText.render({
-      text: `A message will bring the result of the background subagent in ${named} once it is done, and until then the Agent tool with sessionID ${child} reaches it. A second subagent for this task is NOT permitted while it runs: it would redo work already under way.`,
+      text: ModelText.orbit`A message will bring the result of the background subagent in ${named} once it is done, and until then the Agent tool with sessionID ${child} reaches it. A second subagent for this task is NOT permitted while it runs: it would redo work already under way.`,
     })
-  if (status === "cancelled") return ReminderText.render({ text: `The background subagent in ${named} was stopped.` })
-  const outcome = status === "error" ? "failed" : "finished"
+  if (status === "cancelled")
+    return ReminderText.render({ text: ModelText.orbit`The background subagent in ${named} was stopped.` })
+  const outcome = status === "error" ? ModelText.orbit`failed` : ModelText.orbit`finished`
   const problem = status === "error" && error !== undefined ? ModelText.block("session", error, "line") : undefined
   if (error !== undefined && problem !== undefined && problem !== error.trim())
     return ReminderText.render({
-      text: `The background subagent in ${named} ${outcome}, with the error below. Its result arrives as a message.`,
+      text: ModelText.orbit`The background subagent in ${named} ${outcome}, with the error below. Its result arrives as a message.`,
       data: { label: "Error", content: error },
     })
-  const detail = problem === undefined ? "" : `: ${problem}`
+  const detail = problem === undefined ? ModelText.orbit`` : ModelText.orbit`: ${problem}`
   return ReminderText.render({
-    text: `The background subagent in ${named} ${outcome}${detail}. Its result arrives as a message.`,
+    text: ModelText.orbit`The background subagent in ${named} ${outcome}${detail}. Its result arrives as a message.`,
   })
 }
 

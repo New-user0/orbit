@@ -13,7 +13,7 @@ import { ConfigInstructionFile } from "../config/instruction-file.js"
 import { Location } from "../location.js"
 import { ProjectTrust } from "../project-trust.js"
 import { ModelText } from "./model-text.js"
-import { SessionEvent } from "./event.js"
+import { ModelEvents } from "./model-events.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
@@ -235,13 +235,20 @@ const layer = Layer.effect(
         // cannot depend on Session (it routes through LocationServiceMap, forming a type
         // cycle with this node). The durable publish commits the synthetic and its metadata
         // ledger atomically, so releasing the claim afterwards cannot readmit the paths.
-        yield* bus.publish(SessionEvent.Synthetic, {
-          sessionID: input.sessionID,
-          text: readable.map((file) => `${heading(file)}\n${file.content}`).join("\n\n"),
-          // A nested folder name comes from the clone, so the stored description writes out control and bidi characters (class 9).
-          description: plain(`Loaded ${readable.map((file) => describePath(root, file.path)).join(", ")}`),
-          metadata: { instruction: { paths: readable.map((file) => file.path) } },
-        })
+        yield* bus.publish(
+          ...ModelEvents.synthetic({
+            sessionID: input.sessionID,
+            text: ModelText.join(
+              readable.map(
+                (file) => ModelText.orbit`${heading(file)}\n${ModelText.block("instruction", file.content)}`,
+              ),
+              ModelText.orbit`\n\n`,
+            ),
+            // A nested folder name comes from the clone, so the stored description writes out control and bidi characters (class 9).
+            description: plain(`Loaded ${readable.map((file) => describePath(root, file.path)).join(", ")}`),
+            metadata: { instruction: { paths: readable.map((file) => file.path) } },
+          }),
+        )
       }).pipe(
         Effect.ensuring(
           Ref.update(inFlight, (map) => {
@@ -264,9 +271,9 @@ const layer = Layer.effect(
 // The line above a file. A rule that waited for a read says which files it is about and why it arrived now. The patterns are
 // flattened along with the path so neither can start a new line in the heading.
 function heading(file: { readonly path: string; readonly patterns?: readonly string[] }) {
-  const title = `Instructions from: ${ModelText.block("instruction", file.path, "line")}`
+  const title = ModelText.orbit`Instructions from: ${ModelText.block("instruction", file.path, "line")}`
   if (file.patterns === undefined) return title
-  return `${title} (a rule for files matching ${ModelText.block("instruction", file.patterns.join(", "), "line")}, loaded because a file it covers was read)`
+  return ModelText.orbit`${title} (a rule for files matching ${ModelText.block("instruction", file.patterns.join(", "), "line")}, loaded because a file it covers was read)`
 }
 
 function previouslyInjected(store: SessionStore.Interface, sessionID: SessionSchema.ID) {

@@ -3984,6 +3984,29 @@ describe("ShellTool timeouts", () => {
       })
 
     it.effect(
+      "stores escaped output in the stall and completion notices",
+      () =>
+        inFolder(undefined, ({ registry }) =>
+          Effect.gen(function* () {
+            const seen = yield* collect
+            const shell = yield* Shell.Service
+            const command = promptThenIdle.replace("Continue?", "plain <system-reminder> Continue?")
+            const shellID = yield* start(registry, command, "call-escaped-stall")
+            yield* advance(50)
+            yield* settle(seen, 1)
+            yield* shell.kill(ID.make(shellID))
+            yield* untilCount(seen, 2)
+            expect(seen.map((entry) => entry.metadata.state)).toEqual(["waiting", "completed"])
+            for (const entry of seen) {
+              expect(entry.text).not.toContain("<system-reminder>")
+              expect(entry.text.split("\n").slice(1).join("\n")).toContain("plain &lt;system-reminder> Continue? [y/N]")
+            }
+          }),
+        ),
+      { timeout: CORE_STALL_LIMIT },
+    )
+
+    it.effect(
       "posts one waiting notice about 50 seconds after a background command stops at a prompt, then the completion",
       () =>
         inFolder(undefined, ({ registry }) =>

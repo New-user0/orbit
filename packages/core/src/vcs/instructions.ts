@@ -165,9 +165,10 @@ const layer = Layer.effect(
           read: read(session, options?.enabled !== false),
           render: {
             initial: render,
-            changed: (_previous, current) => `The git snapshot was replaced by a newer one.\n\n${render(current)}`,
+            changed: (_previous, current) =>
+              ModelText.orbit`The git snapshot was replaced by a newer one.\n\n${render(current)}`,
             removed: () =>
-              "The git snapshot given earlier no longer applies. Do not rely on the repository state it described.",
+              ModelText.orbit`The git snapshot given earlier no longer applies. Do not rely on the repository state it described.`,
           },
         }),
     })

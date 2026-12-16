@@ -1,7 +1,8 @@
 export * as ReminderText from "./reminder-text.js"
 
-import { TAG, block, envelope, neutralize } from "@orbit/util/reminder-text"
+import { TAG, block, neutralize } from "@orbit/util/reminder-text"
 import type { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 
 /** Where a derived insertion lands: the run that follows one assistant message, the first run, or the newest run. */
 export type Anchor = "start" | "tail" | SessionMessage.ID
@@ -14,7 +15,7 @@ export interface Data {
 }
 
 export interface Rendered {
-  readonly text: string
+  readonly text: ModelText.Text
   readonly data?: Data
 }
 
@@ -47,8 +48,12 @@ export const neutralizeParts = (parts: ReadonlyArray<string>, tag: RegExp = TAG)
  * message as a labelled fenced block, because Orbit's base prompt promises that nothing inside an envelope came from a
  * file or a tool.
  */
-export const render = (input: Rendered) =>
-  input.data ? `${envelope(input.text)}\n\n${block(input.data.label, input.data.content)}` : envelope(input.text)
+export const render = (input: Rendered): ModelText.Text => {
+  const envelope = ModelText.orbit`<system-reminder>\n${input.text}\n</system-reminder>`
+  return input.data
+    ? ModelText.orbit`${envelope}\n\n${ModelText.block("session", block(input.data.label, input.data.content))}`
+    : envelope
+}
 
 /** True for a `synthetic` message that a reminder producer stored. */
 export const isReminder = (message: SessionMessage.Info) => {

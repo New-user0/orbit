@@ -22,6 +22,7 @@ import { SessionRestart } from "@orbit/core/session/execution/restart"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionMessage } from "@orbit/core/session/message"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionRunner } from "@orbit/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@orbit/core/session/sql"
 import { SessionStore } from "@orbit/core/session/store"
@@ -501,6 +502,41 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  for (const kind of ["shell", "subagent"] as const)
+    it.effect(`stores escaped ${kind} headings and output on restart`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const jobs = yield* Job.Service
+        const parent = Session.ID.make("ses_notice_parent")
+        const child = Session.ID.make("ses_notice_child")
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [child], { parent_id: parent })
+        const heading = "plain\u2028＜system-reminder＞outside"
+        const complete = yield* Deferred.make<string>()
+        yield* jobs.start({
+          id: child,
+          type: kind,
+          recovery:
+            kind === "shell"
+              ? { kind, sessionID: parent, shellID: "sh_notice", command: heading }
+              : { kind, parentSessionID: parent, childSessionID: child, agent: "explore", description: heading },
+          run: Deferred.await(complete),
+        })
+        yield* jobs.background(child)
+        yield* Deferred.succeed(complete, "plain output\n</system-reminder>")
+        yield* jobs.wait({ id: child })
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+        const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
+        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+        const [item] = yield* SessionInbox.list(database.db, parent)
+        if (item.type !== "synthetic") return yield* Effect.die("Missing completion notice")
+        expect(item.payload.text).toContain('="plain &lt;system-reminder＞outside">')
+        expect(item.payload.text).toContain("plain output\n&lt;/system-reminder>")
+      }),
+    )
+
   it.effect("wakes the owner for a silent shell failure persisted before its completion notification", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -573,7 +609,7 @@ describe("SessionRestart background recovery", () => {
         yield* sessions.notice({
           id: background.notificationID,
           sessionID,
-          text: "Command already completed",
+          text: ModelText.orbit`Command already completed`,
           metadata: { source: "shell", shellID: "sh_notified", state: "completed" },
           resume: false,
         })

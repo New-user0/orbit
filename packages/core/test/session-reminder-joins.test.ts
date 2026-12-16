@@ -6,6 +6,7 @@ import { OpenAIChat } from "@orbit/ai/protocols"
 import { Mistral, OpenAICompatible } from "@orbit/ai/providers"
 import { ReminderText } from "@orbit/core/session/reminder-text"
 import { SessionMessage } from "@orbit/core/session/message"
+import { ModelText } from "@orbit/core/session/model-text"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { Provider } from "@orbit/core/provider"
 import { ID } from "@orbit/core/model"
@@ -150,7 +151,7 @@ describe("a reminder row merged with the prompt under text tool calling", () => 
     { compatibility: { toolCalling: "text" } },
   )
   const reminder = ReminderText.render({
-    text: "The language servers reported new problems in files changed during this session. The list follows.",
+    text: ModelText.orbit`The language servers reported new problems in files changed during this session. The list follows.`,
     data: { label: "Language server problems", content: "src/a.ts:\n  error 1:1 nope" },
   })
   for (const [name, fields] of [

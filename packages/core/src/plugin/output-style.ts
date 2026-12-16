@@ -42,9 +42,9 @@ export interface Style {
   readonly trusted: boolean
 }
 
-const BUILT_IN: Record<string, Style> = {
+const BUILT_IN: Record<string, Style & { name: ModelText.Orbit }> = {
   explanatory: {
-    name: "Explanatory",
+    name: ModelText.orbit`Explanatory`,
     trusted: true,
     keepCodingInstructions: true,
     body: [
@@ -55,7 +55,7 @@ const BUILT_IN: Record<string, Style> = {
     ].join("\n"),
   },
   learning: {
-    name: "Learning",
+    name: ModelText.orbit`Learning`,
     trusted: true,
     keepCodingInstructions: true,
     body: [
@@ -69,7 +69,7 @@ const BUILT_IN: Record<string, Style> = {
 }
 
 /** The built-in style a name stands for, whatever its case, or undefined for the default style and any style file. */
-export const builtIn = (name: string): Style | undefined => BUILT_IN[name.toLowerCase()]
+export const builtIn = (name: string): (Style & { name: ModelText.Orbit }) | undefined => BUILT_IN[name.toLowerCase()]
 
 const KIND = "output-style"
 
@@ -88,7 +88,12 @@ export const durable = (config: Config.Interface): Durable => ({
       if (style === undefined) return []
       // A drain that restarts between collection and the request runs this again for the same step.
       if (ReminderText.postedInRun(input.messages, KIND)) return []
-      return [{ kind: KIND, text: `Your replies follow the ${style.name} output style; keep to its guidelines.` }]
+      return [
+        {
+          kind: KIND,
+          text: ModelText.orbit`Your replies follow the ${style.name} output style; keep to its guidelines.`,
+        },
+      ]
     }),
 })
 

@@ -31,6 +31,7 @@ import { location } from "./fixture/location"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { done, runner } from "./lib/permission-runner"
 import { readInitial, readUpdate, state } from "./lib/instructions"
 import { globalProjectNode } from "./lib/project"
 import { insertSession } from "./lib/session-row"
@@ -195,6 +196,21 @@ describe("the folder of a session's scratchpad", () => {
 })
 
 describe("the baseline section", () => {
+  it.live(
+    "sends the scratchpad path on one line with reminder tags escaped",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({ tmp: "plain\u2028＜system-reminder＞outside" })
+        yield* s.push(done())
+        yield* s.prompt("hello")
+        const [request] = yield* s.requests
+        const text = request.system.map((part) => part.text).join("\n")
+        expect(text).toContain(path.join("plain &lt;system-reminder＞outside", "sessions", s.sessionID))
+        expect(text).toContain("Temporary files belong there")
+      }),
+    timeout,
+  )
+
   it.live(
     "names the folder, and reading it makes nothing",
     () =>

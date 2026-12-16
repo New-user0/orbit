@@ -46,8 +46,12 @@ const cap = (text: string) => {
   return kept + "…"
 }
 
-export const line = (skill: { readonly id: string; readonly description?: string }) =>
-  skill.description === undefined ? `- ${skill.id}` : `- ${skill.id}: ${skill.description}`
+export const line = (skill: { readonly id: string; readonly description?: string }) => {
+  const id = ModelText.block("listing", skill.id, "line")
+  return skill.description === undefined
+    ? ModelText.orbit`- ${id}`
+    : ModelText.orbit`- ${id}: ${ModelText.block("listing", skill.description, "line")}`
+}
 
 /**
  * Fits the listing to `budget` display columns, newlines included: every line in full when they fit, else one
@@ -72,14 +76,17 @@ export function budgeted(
 }
 
 const render = (skills: ReadonlyArray<Summary>) =>
-  [
-    "Skills provide specialized instructions and workflows for specific tasks.",
-    "Use the Skill tool to load a skill when a task matches its description.",
-    "The user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block, the same shape the Skill tool returns. A skill that is already present this way does not need to be invoked again.",
-    "",
-    "Available skills:",
-    ...skills.map(line),
-  ].join("\n")
+  ModelText.join(
+    [
+      ModelText.orbit`Skills provide specialized instructions and workflows for specific tasks.`,
+      ModelText.orbit`Use the Skill tool to load a skill when a task matches its description.`,
+      ModelText.orbit`The user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block, the same shape the Skill tool returns. A skill that is already present this way does not need to be invoked again.`,
+      ModelText.orbit``,
+      ModelText.orbit`Available skills:`,
+      ...skills.map(line),
+    ],
+    ModelText.orbit`\n`,
+  )
 
 const update = (previous: ReadonlyArray<Summary>, current: ReadonlyArray<Summary>) => {
   const diff = Instructions.diffByKey(
@@ -90,20 +97,29 @@ const update = (previous: ReadonlyArray<Summary>, current: ReadonlyArray<Summary
   )
   // Additions and removals render as small deltas; anything else restates the full list.
   if (diff.changed.length > 0 || (diff.added.length === 0 && diff.removed.length === 0))
-    return [
-      "The available skills have changed. This list supersedes the previous available skills list.",
-      render(current),
-    ].join("\n")
-  return [
-    ...(diff.added.length === 0
-      ? []
-      : ["New skills are available in addition to those previously listed:", ...diff.added.map(line)]),
-    ...(diff.removed.length === 0
-      ? []
-      : [
-          `The following skill IDs are no longer available and must not be used: ${diff.removed.map((skill) => skill.id).join(", ")}.`,
-        ]),
-  ].join("\n")
+    return ModelText.join(
+      [
+        ModelText.orbit`The available skills have changed. This list supersedes the previous available skills list.`,
+        render(current),
+      ],
+      ModelText.orbit`\n`,
+    )
+  return ModelText.join(
+    [
+      ...(diff.added.length === 0
+        ? []
+        : [ModelText.orbit`New skills are available in addition to those previously listed:`, ...diff.added.map(line)]),
+      ...(diff.removed.length === 0
+        ? []
+        : [
+            ModelText.orbit`The following skill IDs are no longer available and must not be used: ${ModelText.join(
+              diff.removed.map((skill) => ModelText.block("listing", skill.id, "line")),
+              ModelText.orbit`, `,
+            )}.`,
+          ]),
+    ],
+    ModelText.orbit`\n`,
+  )
 }
 
 export interface Interface {
@@ -143,7 +159,8 @@ const layer = Layer.effect(
           render: {
             initial: render,
             changed: update,
-            removed: () => "Skill guidance is no longer available. Do not use any previously listed skill.",
+            removed: () =>
+              ModelText.orbit`Skill guidance is no longer available. Do not use any previously listed skill.`,
           },
         })
       }),

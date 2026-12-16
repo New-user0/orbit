@@ -481,24 +481,24 @@ const queuedNote = (origin: unknown) =>
   ReminderText.render({
     text:
       origin === "agent"
-        ? "The agent that started you added the message below after you began. It belongs to your job: the job is not complete until you have dealt with it."
-        : "The person sent the message below after your current task had begun. Act on it when that task is done, and do not drop it.",
+        ? ModelText.orbit`The agent that started you added the message below after you began. It belongs to your job: the job is not complete until you have dealt with it.`
+        : ModelText.orbit`The person sent the message below after your current task had begun. Act on it when that task is done, and do not drop it.`,
   })
 
 const agentHints = (agents: NonNullable<Extract<SessionMessage.Info, { type: "user" }>["agents"]>) =>
   [...new Set(agents.map((agent) => agent.name))].map((name) =>
     ReminderText.render({
-      text: `The person picked the agent named below with an at-mention. Start it through the ${ToolNames.tools.subagent} tool, with a brief that stands on its own.`,
+      text: ModelText.orbit`The person picked the agent named below with an at-mention. Start it through the ${ModelText.block("session", ToolNames.tools.subagent, "line")} tool, with a brief that stands on its own.`,
       data: { label: "requested agent", content: name },
     }),
   )
 
 const editorNote = (editor: NonNullable<Extract<SessionMessage.Info, { type: "user" }>["editor"]>) => {
-  const caveat = "It is background context, not a request, and may have nothing to do with the task."
+  const caveat = ModelText.orbit`It is background context, not a request, and may have nothing to do with the task.`
   const selection = editor.selection
   if (selection === undefined || selection.text === "")
     return ReminderText.render({
-      text: `Editor state: the file named below is open in the person's editor. ${caveat}`,
+      text: ModelText.orbit`Editor state: the file named below is open in the person's editor. ${caveat}`,
       data: { label: "open file", content: editor.path },
     })
   // Line endings are normalized first, so a file cuts at the same place on every platform.
@@ -511,17 +511,24 @@ const editorNote = (editor: NonNullable<Extract<SessionMessage.Info, { type: "us
       : EDITOR_SELECTION_LIMIT
   const kept = split ? text.slice(0, end) : text
   const range =
-    selection.start === selection.end ? `line ${selection.start}` : `lines ${selection.start} to ${selection.end}`
+    selection.start === selection.end
+      ? ModelText.orbit`line ${selection.start}`
+      : ModelText.orbit`lines ${selection.start} to ${selection.end}`
   const left = text.length - kept.length
   return ReminderText.render({
-    text: [
-      `Editor state: ${range} of the file named below is highlighted, and the highlighted text follows. ${caveat}`,
-      ...(split
-        ? [
-            `The selection was cut: ${left} ${left === 1 ? "character" : "characters"} at its end ${left === 1 ? "is" : "are"} not shown.`,
-          ]
-        : []),
-    ].join(" "),
+    text: ModelText.join(
+      [
+        ModelText.orbit`Editor state: ${range} of the file named below is highlighted, and the highlighted text follows. ${caveat}`,
+        ...(split
+          ? [
+              left === 1
+                ? ModelText.orbit`The selection was cut: 1 character at its end is not shown.`
+                : ModelText.orbit`The selection was cut: ${left} characters at its end are not shown.`,
+            ]
+          : []),
+      ],
+      ModelText.orbit` `,
+    ),
     data: { label: editor.path, content: kept },
   })
 }

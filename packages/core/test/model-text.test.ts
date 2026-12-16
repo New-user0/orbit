@@ -1,4 +1,9 @@
 import { expect, test } from "bun:test"
+import { Effect, Schema } from "effect"
+import { Instructions } from "@orbit/core/instructions/index"
+import { Session } from "@orbit/core/session"
+import { ModelEvents } from "@orbit/core/session/model-events"
+import type { SessionReminders } from "@orbit/core/session/reminders"
 import { IdentityPlugin } from "@orbit/core/plugin/identity"
 import { OutputStylePlugin } from "@orbit/core/plugin/output-style"
 import { ModelText } from "@orbit/core/session/model-text"
@@ -28,6 +33,38 @@ test.each(tails)("C1 joins a block ending in %j without forming a tag", (tail) =
     }
 })
 
+const literalTails: Record<string, (part: ModelText.Text) => ModelText.Orbit> = {
+  "<": (part) => ModelText.orbit`<${part}`,
+  "＜": (part) => ModelText.orbit`＜${part}`,
+  "</": (part) => ModelText.orbit`</${part}`,
+  "< ": (part) => ModelText.orbit`< ${part}`,
+  "<sys": (part) => ModelText.orbit`<sys${part}`,
+  "<system": (part) => ModelText.orbit`<system${part}`,
+  "<system-": (part) => ModelText.orbit`<system-${part}`,
+  "<SYSTEM_remind": (part) => ModelText.orbit`<SYSTEM_remind${part}`,
+  "</system-upd": (part) => ModelText.orbit`</system-upd${part}`,
+  "<\u2010": (part) => ModelText.orbit`<\u2010${part}`,
+}
+
+test.each(tails)("orbit and join close the literal tail %j", (tail) => {
+  const render = literalTails[tail]
+  const left = render(ModelText.orbit``)
+  expect<string>(left).toBe("&lt;" + tail.slice(1))
+  for (const piece of right) {
+    const block = ModelText.block("skill", piece)
+    expect<string>(render(block)).toBe("&lt;" + tail.slice(1) + piece)
+    expect(render(block)).not.toMatch(TAG)
+    expect(ModelText.join([left, block], ModelText.orbit``)).not.toMatch(TAG)
+    expect(ModelText.join([ModelText.orbit``, block], left)).not.toMatch(TAG)
+  }
+})
+
+test("orbit closes the last literal and preserves an authored envelope", () => {
+  expect<string>(ModelText.orbit`<system-reminder>${1}</system-reminder><sys`).toBe(
+    "<system-reminder>1</system-reminder>&lt;sys",
+  )
+})
+
 test.each([...tails, "< /", "<s", "<system ", "<system-rem", "<system-upd"])(
   "escapes just the bracket of the open tail %j",
   (tail) => {
@@ -45,6 +82,10 @@ test.each(["<sx", "<system-x", "<div", "a < b", "<div>", "x <y", "< before the e
 test.each(["<system-reminder>", "＜/SYSTEM_update>", "< / system‐reminder>"])("escapes the full tag %j", (tag) => {
   expect<string>(ModelText.block("skill", tag)).toBe("&lt;" + tag.slice(1))
   expect<string>(ModelText.block("config", `\nName:\r\n${tag}\n`, "line")).toBe("Name: &lt;" + tag.slice(1))
+})
+
+test("bundled preserves the core rules", () => {
+  expect<string>(ModelText.bundled(CORE_RULES)).toBe(CORE_RULES)
 })
 
 const tools = SessionSystemPrompt.GUIDANCE.map((entry) => entry.tool)
@@ -100,4 +141,39 @@ if (false) {
   // @ts-expect-error concatenation cannot create a block
   const joined: ModelText.Block = `${body}${empty}`
   void joined
+  const source = {
+    key: Instructions.Key.make("test/model-text"),
+    codec: Schema.toCodecJson(Schema.String),
+    read: Effect.succeed("value"),
+  }
+  const render = { initial: () => empty, changed: () => empty }
+  // @ts-expect-error initial instructions require model text
+  Instructions.make({ ...source, render: { ...render, initial: () => "raw" } })
+  // @ts-expect-error changed instructions require model text
+  Instructions.make({ ...source, render: { ...render, changed: () => "raw" } })
+  // @ts-expect-error removed instructions require model text
+  Instructions.make({ ...source, render: { ...render, removed: () => "raw" } })
+  // @ts-expect-error newly appearing instructions require model text
+  Instructions.make({ ...source, render: { ...render, appeared: () => "raw" } })
+  const sessionID = Session.ID.make("ses_model_text")
+  // @ts-expect-error core synthetic events require model text
+  ModelEvents.synthetic({ sessionID, text: "raw" })
+  // @ts-expect-error frozen updates require model text
+  ModelEvents.instructionsUpdated({ sessionID, delta: {}, text: "raw" })
+  // @ts-expect-error core notices require model text
+  const notice: Parameters<Session.Interface["notice"]>[0] = { sessionID, text: "raw" }
+  // @ts-expect-error durable reminders require model text
+  const entry: SessionReminders.Entry = { kind: "test", text: "raw" }
+  // @ts-expect-error derived reminders require model text
+  const insertion: SessionReminders.Insertion = { kind: "test", after: "tail", text: "raw" }
+  const raw: string = "raw"
+  // @ts-expect-error outside text cannot be interpolated directly
+  ModelText.orbit`${raw}`
+  // @ts-expect-error joining raw text cannot create model text
+  ModelText.join([raw], ModelText.orbit``)
+  // @ts-expect-error the separator must be Orbit wording
+  ModelText.join([body], raw)
+  // @ts-expect-error a template string loses the brand
+  const template: ModelText.Text = `${body}`
+  void [notice, entry, insertion, template]
 }

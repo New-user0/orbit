@@ -143,7 +143,8 @@ export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List =
     render: {
       initial: render,
       changed: update,
-      removed: () => "Code Mode tools are no longer available. Do not use any previously listed Code Mode tools.",
+      removed: () =>
+        ModelText.orbit`Code Mode tools are no longer available. Do not use any previously listed Code Mode tools.`,
     },
   })
 }

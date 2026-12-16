@@ -5154,9 +5154,13 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   without `--trust` now runs no hook and starts no stdio server. The owner has not yet said whether headless runs keep
   the reference's implicit trust for hooks.
 
-- **Envelope look-alikes are escaped at the sinks that assemble model text.** In core, outside text enters
-  request assembly as a `ModelText.Block`. Only `ModelText.block` makes one, after the last fill, join or trim of
-  that piece. It escapes the opening bracket of a `<system-reminder>` or `<system-update>` look-alike. For a name
+- **Core requires typed model text.** Instruction sources, frozen System updates, core synthetic rows and reminder
+  bodies take only `ModelText.Text`. A raw string does not compile. Outside text goes through `ModelText.block` to
+  make a `Block`. Orbit's own wording uses `Orbit`. The `orbit` template accepts only model text and numbers
+  between its literal parts. A client or installed plugin may still send a string through `session.synthetic`
+  (D3), just as a person may type a prompt.
+
+  `ModelText.block` escapes the opening bracket of a `<system-reminder>` or `<system-update>` look-alike. For a name
   or heading, `"line"` also flattens controls and line breaks. `TAG` and `DANGLING` in `@orbit/util/reminder-text`
   share the separators around the optional slash and between words, including whitespace, underscores, Unicode
   dashes and zero-width characters. Both accept mixed case and a fullwidth opening bracket.
@@ -5174,9 +5178,11 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
 
   Other sinks include agent, skill, reference and Code Mode listings, MCP instructions, direct tool descriptions
   and schema titles and descriptions, instruction files, patches, host-supplied entry values and rule headings.
-  They also include environment paths, memory instructions, the git snapshot, rehydration notes, attachments,
-  shell output, subagent replies, tool errors and checkpoint summaries and recent text. Lowering escapes synthetic
-  rows marked as shell, subagent or instruction data. Reminder envelopes and unmarked synthetic rows stay as stored.
+  The working-folder listing puts each path on one line for both `--add-dir` and `additional_directories`.
+  Job titles, plan and scratchpad paths, environment paths, memory instructions, the git snapshot, rehydration
+  notes, attachments, shell output, subagent replies, tool errors and checkpoint text also pass through blocks.
+  Lowering still escapes older synthetic rows marked as shell, subagent or instruction data. Reminder envelopes
+  and unmarked synthetic rows stay as stored.
   For a tool file, `ProviderShared.toolFile` gives the declared type precedence over the data URL's type.
   Inline text includes `text/*`, JSON and XML and their structured suffixes, JavaScript, selected script types,
   YAML and TOML. Decoding uses the declared charset, the URL's charset, a UTF-16 byte order mark or UTF-8, in that
@@ -5184,12 +5190,16 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   with the provider. Editor selections and problem reports follow the envelope as fenced data
   (`packages/vscode/test/context.test.ts` and `extension-review.test.ts`).
 
-  `packages/core/test/model-text-guard.test.ts` checks import bindings in core source for casts to the brand and
-  direct escapes outside the two defining modules. Its two exceptions must both be in use. `neutralizeContent` in
+  `packages/core/test/model-text-guard.test.ts` checks casts to the model text types, calls to `orbit` as a
+  function and uses of `bundled` without a text import. It checks that core publishes the two events through
+  `session/model-events.ts`. Its two exceptions for direct escapes must both be in use. `neutralizeContent` in
   `session/runner/to-llm-message.ts` checks tool-result parts together because adapters join them with nothing or
   a line break. `escapeImported` in `session/transfer.ts` escapes rows when storing an imported session.
   `model-text.test.ts` checks split tags and Orbit's own tails. Its typecheck rows reject raw strings for personal
-  pieces, guidance fills, attribution, styles and identity, and reject a joined string as a block.
+  pieces, guidance fills, attribution, styles, identity, instruction renders, updates, synthetic events, notices
+  and reminders. `session-working-directories.test.ts` checks the initial listing and later System updates on
+  recorded requests. `session-instructions.test.ts`, `session-shell.test.ts`, `tool-shell.test.ts`,
+  `session-execution.test.ts` and `session-runner.test.ts` check the text stored before lowering.
   In `session-reminders.test.ts`, 'joins of outside text, on the recorded request' covers agent prompts with
   an append and a style, empty guidance on root and child sessions and both replacement keys, the style heading
   and body, attribution, the configured model name (J13), the muse overlay name and guidance placement (J13b),

@@ -16,6 +16,7 @@ import { SessionInbox } from "../inbox.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { ShellResult } from "../../shell/result.js"
+import { ModelText } from "../model-text.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
 
@@ -154,12 +155,16 @@ export const layer = (options?: Options) =>
         const state = background.status === "running" ? "cancelled" : background.status
         const text =
           background.status === "running"
-            ? "Command cancelled because the server restarted"
+            ? ModelText.orbit`Command cancelled because the server restarted`
             : state === "completed"
-              ? (background.output ?? "Command completed")
+              ? background.output === undefined
+                ? ModelText.orbit`Command completed`
+                : ModelText.block("tool_result", background.output)
               : state === "error"
-                ? (background.error ?? "Command failed")
-                : "Command cancelled"
+                ? background.error === undefined
+                  ? ModelText.orbit`Command failed`
+                  : ModelText.block("tool_result", background.error)
+                : ModelText.orbit`Command cancelled`
 
         yield* sessions
           .notice({

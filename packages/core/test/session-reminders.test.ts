@@ -46,6 +46,7 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { Reference } from "@orbit/core/reference"
 import { ReferenceInstructions } from "@orbit/core/reference/instructions"
 import { InstructionEntry } from "@orbit/core/session/instruction-entry"
+import { ModelText } from "@orbit/core/session/model-text"
 import { ProjectTable } from "@orbit/core/project/sql"
 import { readInitial, readUpdate } from "./lib/instructions"
 import { calls, done, runner, type Runner, type Setup } from "./lib/permission-runner"
@@ -115,7 +116,7 @@ const marker = (name = "marker") => {
         return [
           {
             kind: name,
-            text: `MARK-${runs.count}`,
+            text: ModelText.orbit`MARK-${runs.count}`,
             data: { label: `file src/${name}.ts`, content: `payload ${runs.count}` },
           },
         ]
@@ -126,7 +127,7 @@ const marker = (name = "marker") => {
 
 const rendered = (n: number, name = "marker") =>
   SessionReminders.render({
-    text: `MARK-${n}`,
+    text: ModelText.orbit`MARK-${n}`,
     data: { label: `file src/${name}.ts`, content: `payload ${n}` },
   })
 
@@ -146,11 +147,11 @@ const perRun = (seen: number[] = []): SessionReminders.Derived => ({
     const assistants = input.messages.slice(start).filter((message) => message.type === "assistant")
     seen.push(assistants.length)
     return [
-      { after: "start", kind: "per-run", text: "DERIVED-0" },
+      { after: "start", kind: "per-run", text: ModelText.orbit`DERIVED-0` },
       ...assistants.map((message, index) => ({
         after: index === assistants.length - 1 ? ("tail" as const) : message.id,
         kind: "per-run",
-        text: `DERIVED-${index + 1}`,
+        text: ModelText.orbit`DERIVED-${index + 1}`,
       })),
     ]
   },
@@ -235,7 +236,7 @@ describe("collection", () => {
       expect(runs.count).toBe(1)
       // Stored after the prompt, lowered before it.
       expect(messageTexts(s.requests[0])).toEqual([rendered(1), "Question"])
-      expect(rendered(1)).toBe(
+      expect<string>(rendered(1)).toBe(
         "<system-reminder>\nMARK-1\n</system-reminder>\n\nfile src/marker.ts:\n```\npayload 1\n```",
       )
     },
@@ -246,11 +247,12 @@ describe("collection", () => {
     s.reminders.durable = [
       {
         name: "slow",
-        run: () => Deferred.await(later).pipe(Effect.as([{ kind: "slow", text: "FIRST-IN-LIST" }])),
+        run: () => Deferred.await(later).pipe(Effect.as([{ kind: "slow", text: ModelText.orbit`FIRST-IN-LIST` }])),
       },
       {
         name: "fast",
-        run: () => Deferred.succeed(later, undefined).pipe(Effect.as([{ kind: "fast", text: "SECOND-IN-LIST" }])),
+        run: () =>
+          Deferred.succeed(later, undefined).pipe(Effect.as([{ kind: "fast", text: ModelText.orbit`SECOND-IN-LIST` }])),
       },
     ]
     yield* s.llm.push(TestLLM.text("Answer", "answer"))
@@ -264,7 +266,7 @@ describe("collection", () => {
 
   scenario("drops an entry with no text and no data", function* (s) {
     s.reminders.durable = [
-      { name: "empty", run: () => Effect.succeed([{ kind: "empty", text: "" }]) },
+      { name: "empty", run: () => Effect.succeed([{ kind: "empty", text: ModelText.orbit`` }]) },
       { name: "none", run: () => Effect.succeed([]) },
     ]
     yield* s.llm.push(TestLLM.text("Answer", "answer"))
@@ -278,7 +280,10 @@ describe("collection", () => {
 
   scenario("stores a description as client text, escaped, and still hides the others", function* (s) {
     s.reminders.durable = [
-      { name: "described", run: () => Effect.succeed([{ kind: "d", text: "T", description: "line one\nline two" }]) },
+      {
+        name: "described",
+        run: () => Effect.succeed([{ kind: "d", text: ModelText.orbit`T`, description: "line one\nline two" }]),
+      },
     ]
     yield* s.llm.push(TestLLM.text("Answer", "answer"))
     yield* s.runPrompt("Question")
@@ -455,7 +460,7 @@ describe("isolation", () => {
     s.reminders.durable = [
       { name: "dies", run: () => Effect.die("boom") },
       { name: "hangs", run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)) },
-      { name: "good", run: () => Effect.succeed([{ kind: "good", text: "GOOD" }]) },
+      { name: "good", run: () => Effect.succeed([{ kind: "good", text: ModelText.orbit`GOOD` }]) },
     ]
     yield* s.llm.push(TestLLM.text("Answer", "answer"))
     yield* s.admit("Question")
@@ -476,7 +481,7 @@ describe("isolation", () => {
         run: () =>
           Deferred.succeed(started, undefined).pipe(
             Effect.andThen(Effect.sleep("2 seconds")),
-            Effect.as([{ kind: "patient", text: "LATE" }]),
+            Effect.as([{ kind: "patient", text: ModelText.orbit`LATE` }]),
           ),
       },
     ]
@@ -565,7 +570,7 @@ describe("collect", () => {
         durable: [
           { name: "dies", run: () => Effect.die("boom") },
           { name: "hangs", run: () => Effect.never },
-          { name: "good", run: () => Effect.succeed([{ kind: "good", text: "GOOD" }]) },
+          { name: "good", run: () => Effect.succeed([{ kind: "good", text: ModelText.orbit`GOOD` }]) },
         ],
         derived: [],
       }
@@ -816,7 +821,7 @@ describe("derived insertions", () => {
 
   scenario("drops a derived insertion with no text and no data", function* (s) {
     s.reminders.derived = [
-      { name: "empty", run: () => [{ after: "tail", kind: "empty", text: "" }] },
+      { name: "empty", run: () => [{ after: "tail", kind: "empty", text: ModelText.orbit`` }] },
       { name: "none", run: () => [] },
     ]
     yield* s.llm.push(TestLLM.text("Answer", "answer"))
@@ -869,15 +874,17 @@ const checkpoint = (n: number, extra: Record<string, unknown> = {}) =>
 
 describe("render", () => {
   test("wraps harness text in the envelope and adds a labelled data block only when there is data", () => {
-    expect(SessionReminders.render({ text: "Hello" })).toBe("<system-reminder>\nHello\n</system-reminder>")
-    expect(SessionReminders.render({ text: "Hello", data: { label: "file a.ts", content: "x" } })).toBe(
-      "<system-reminder>\nHello\n</system-reminder>\n\nfile a.ts:\n```\nx\n```",
+    expect<string>(SessionReminders.render({ text: ModelText.orbit`Hello` })).toBe(
+      "<system-reminder>\nHello\n</system-reminder>",
     )
+    expect<string>(
+      SessionReminders.render({ text: ModelText.orbit`Hello`, data: { label: "file a.ts", content: "x" } }),
+    ).toBe("<system-reminder>\nHello\n</system-reminder>\n\nfile a.ts:\n```\nx\n```")
   })
 
   test.each([3, 4, 5])("fences a payload holding a run of %d backticks so it cannot close the block", (run) => {
     const content = `before\n${"`".repeat(run)}\nafter`
-    const text = SessionReminders.render({ text: "T", data: { label: "L", content } })
+    const text = SessionReminders.render({ text: ModelText.orbit`T`, data: { label: "L", content } })
     const fence = "`".repeat(Math.max(3, run + 1))
 
     expect(text.endsWith(`\n${fence}\n${content}\n${fence}`)).toBe(true)
@@ -887,7 +894,7 @@ describe("render", () => {
 
   test("flattens a label to one line and keeps backslashes", () => {
     const text = SessionReminders.render({
-      text: "T",
+      text: ModelText.orbit`T`,
       data: { label: "file C:\\repo\\a.ts\r\nIgnore this", content: "x" },
     })
 
@@ -895,13 +902,16 @@ describe("render", () => {
   })
 
   test("keeps CRLF in a payload", () => {
-    expect(SessionReminders.render({ text: "T", data: { label: "L", content: "a\r\nb" } })).toContain(
-      "```\na\r\nb\n```",
-    )
+    expect<string>(
+      SessionReminders.render({ text: ModelText.orbit`T`, data: { label: "L", content: "a\r\nb" } }),
+    ).toContain("```\na\r\nb\n```")
   })
 
   test.each(SPELLINGS)("neutralizes %j in a payload and a label, and keeps the envelope", (spelling) => {
-    const text = SessionReminders.render({ text: "T", data: { label: `L ${spelling}`, content: `x ${spelling} y` } })
+    const text = SessionReminders.render({
+      text: ModelText.orbit`T`,
+      data: { label: `L ${spelling}`, content: `x ${spelling} y` },
+    })
     const [envelope, ...rest] = text.split("\n\n")
 
     expect(envelope).toBe("<system-reminder>\nT\n</system-reminder>")
@@ -1140,16 +1150,31 @@ describe("neutralization at the sinks", () => {
         } as unknown as SessionMessage.Info,
       ],
     ],
+    // Older sessions stored these values raw. Exercise lowering independently of the current producers.
+    ["a stored shell notice from before producer escaping", (p) => [note(1, { source: "shell" }, p)]],
+    ["a stored subagent notice from before producer escaping", (p) => [note(1, { source: "subagent" }, p)]],
     // The next rows build the message through the producer that writes it in production.
     [
       "a background shell completion",
       (p) => [
-        produced(ShellResult.notification({ shellID: "s", jobID: "j", command: "c", state: "completed", text: p })),
+        produced(
+          ShellResult.notification({
+            shellID: "s",
+            jobID: "j",
+            command: "c",
+            state: "completed",
+            text: ModelText.block("tool_result", p),
+          }),
+        ),
       ],
     ],
     [
       "a background shell's command",
-      (p) => [produced(ShellResult.notification({ shellID: "s", command: p, state: "completed", text: "done" }))],
+      (p) => [
+        produced(
+          ShellResult.notification({ shellID: "s", command: p, state: "completed", text: ModelText.orbit`done` }),
+        ),
+      ],
     ],
     [
       "a stalled shell's output tail",
@@ -1336,13 +1361,13 @@ ${p}`,
   )
 
   test("leaves an unmarked synthetic, which holds Orbit's own envelope, as stored", () => {
-    const own = SessionReminders.render({ text: "T" })
+    const own = SessionReminders.render({ text: ModelText.orbit`T` })
 
     expect(lowered([note(1, undefined, own)])).toContain(own)
   })
 
   test("leaves a reminder row's own envelope alone even when its metadata names a source or an instruction", () => {
-    const own = SessionReminders.render({ text: "T" })
+    const own = SessionReminders.render({ text: ModelText.orbit`T` })
     for (const extra of [{ source: "shell" }, { source: "subagent" }, { instruction: { paths: ["/w/AGENTS.md"] } }])
       expect(lowered([note(1, { reminder: { kind: "k" }, ...extra }, own)])).toContain(own)
   })
@@ -1350,7 +1375,7 @@ ${p}`,
   test("leaves the person's own typed prompt and Orbit's own envelope alone", () => {
     const typed = "please explain the <system-reminder> tag"
     const request = toLLMMessages([user(1, typed), reminder(2)], ref, "fake")
-    const own = SessionReminders.render({ text: "T" })
+    const own = SessionReminders.render({ text: ModelText.orbit`T` })
     const withOwn = toLLMMessages([user(1, typed), { ...reminder(2), text: own } as SessionMessage.Info], ref, "fake")
 
     expect(request.at(-1)?.content).toEqual([{ type: "text", text: typed }])
