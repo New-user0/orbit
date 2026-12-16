@@ -35,6 +35,8 @@ import { SessionMessage } from "@orbit/core/session/message"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionStore } from "@orbit/core/session/store"
 import { Session } from "@orbit/core/session"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
+import { createSession } from "./fixture/untrusted-session"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Tool } from "@orbit/core/tool"
@@ -123,6 +125,7 @@ const sessionLayer = (
       Tool.node,
       PluginHooks.node,
       ProjectTrust.node,
+      LocationServiceMap.node,
       SessionInstructions.node,
       InstructionTriggers.node,
       InstructionDiscovery.node,
@@ -571,7 +574,7 @@ describe("SessionInstructions in a project that is not trusted", () => {
       const registry = yield* Tool.Service
       const trust = yield* ProjectTrust.Service
       const instructions = yield* SessionInstructions.Service
-      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+      const sessionID = yield* sessionIn(dir)
 
       // A read through the link is outside the project, so it asks about the folder first, and the walk for instruction
       // files does not start from it: external reads are skipped.
@@ -626,7 +629,7 @@ describe("SessionInstructions in a project that is not trusted", () => {
       const session = yield* Session.Service
       const registry = yield* Tool.Service
       const trust = yield* ProjectTrust.Service
-      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+      const sessionID = yield* sessionIn(dir)
 
       yield* executeTool(registry, readCall(sessionID, "call-sub", "sub/file.txt"))
       expect(yield* synthetics(sessionID)).toHaveLength(0)
@@ -698,7 +701,7 @@ describe("SessionInstructions in a project that is not trusted", () => {
 
       const session = yield* Session.Service
       const registry = yield* Tool.Service
-      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+      const sessionID = yield* sessionIn(dir)
 
       yield* executeTool(registry, readCall(sessionID, "call-sub", "sub/file.txt"))
 
@@ -732,11 +735,11 @@ const providerText = (sessionID: Session.ID) =>
     return JSON.stringify(toLLMMessages(yield* store.context(sessionID), model))
   })
 
+// In a folder that is not trusted, the session is one an earlier release left there.
 const sessionIn = (directory: string) =>
-  Effect.gen(function* () {
-    const session = yield* Session.Service
-    return (yield* session.create({ location: Location.Ref.make({ directory: AbsolutePath.make(directory) }) })).id
-  })
+  createSession({ location: Location.Ref.make({ directory: AbsolutePath.make(directory) }) }).pipe(
+    Effect.map((created) => created.id),
+  )
 
 const excludesSub = Config.testLayer([excluding(["**/excluded/**", "**/sub/ORBIT.md"])])
 // The same harness with the settings in hand, to change them between two reads.

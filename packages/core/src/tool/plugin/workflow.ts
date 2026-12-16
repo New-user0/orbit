@@ -146,12 +146,7 @@ export const Plugin = {
                           agent: admitted.agent.id,
                           model,
                         })
-                        .pipe(
-                          Effect.mapError(
-                            (error) =>
-                              new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
-                          ),
-                        )
+                        .pipe(Effect.mapError(SubagentTool.refused(`Parent session not found: ${context.sessionID}`)))
                       yield* record(child.id, (list) => [
                         ...list,
                         {
@@ -170,11 +165,7 @@ export const Plugin = {
                           text: call.prompt,
                           metadata: { origin: "agent" },
                         })
-                        .pipe(
-                          Effect.mapError(
-                            (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
-                          ),
-                        )
+                        .pipe(Effect.mapError(SubagentTool.refused(`Failed to prompt subagent: ${child.id}`)))
                       const recovery = {
                         kind: "subagent" as const,
                         parentSessionID: context.sessionID,

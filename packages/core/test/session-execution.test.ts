@@ -570,7 +570,7 @@ describe("SessionRestart background recovery", () => {
         ])
         const background = (yield* jobs.pendingBackground)[0]
         if (!background) return yield* Effect.die("background record missing")
-        yield* sessions.synthetic({
+        yield* sessions.notice({
           id: background.notificationID,
           sessionID,
           text: "Command already completed",
@@ -1589,9 +1589,12 @@ function buildExecution(
         const execution = yield* SessionExecution.Service
         return Session.Service.of({
           ...sessions,
-          synthetic: (input) =>
+          // Recovery admits its notices of work that already ran through `notice`, which asks no trust, never through
+          // the gated `synthetic`, so a folder whose trust ended does not stop the sweep.
+          synthetic: () => Effect.die(new Error("recovery admitted a notice through the gated synthetic")),
+          notice: (input) =>
             sessions
-              .synthetic({ ...input, resume: false })
+              .notice({ ...input, resume: false })
               .pipe(Effect.tap(() => (input.resume === false ? Effect.void : execution.wake(input.sessionID)))),
         })
       }),
