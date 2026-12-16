@@ -153,25 +153,26 @@ function evict(nodes: Set<PackageFile>) {
 }
 
 function lookup(item: Bun.Import, file: string) {
-  return native(item.path, file, item.kind) ?? resolve(item.path, file, item.kind)
+  return native(item.path, file, item.kind) ?? (resolve(item.path, file) && native(item.path, file, item.kind))
 }
 
-function native(name: string, file: string, kind: Bun.ImportKind) {
+function native(requested: string, file: string, kind: Bun.ImportKind) {
   try {
-    return kind === "require-call" ? createRequire(file).resolve(name) : Bun.resolveSync(name, path.dirname(file))
+    return kind === "require-call"
+      ? createRequire(file).resolve(requested)
+      : Bun.resolveSync(requested, path.dirname(file))
   } catch {
     return undefined
   }
 }
 
-const transpilers = new Map<string, Bun.Transpiler>()
-
 function imports(file: string) {
   if (!/\.[cm]?[jt]sx?$/.test(file)) return []
   try {
-    const loader = file.endsWith("tsx") ? "tsx" : file.endsWith("jsx") ? "jsx" : /\.[cm]?ts$/.test(file) ? "ts" : "js"
-    const transpiler = transpilers.get(loader) ?? new Bun.Transpiler({ loader, target: "bun" })
-    transpilers.set(loader, transpiler)
+    const transpiler = new Bun.Transpiler({
+      loader: file.endsWith("tsx") ? "tsx" : file.endsWith("jsx") ? "jsx" : /\.[cm]?ts$/.test(file) ? "ts" : "js",
+      target: "bun",
+    })
     const source = readFileSync(file, "utf8")
     const found = transpiler.scan(source).imports
     // scan folds imports but omits require calls. Only scanImports reports them,
