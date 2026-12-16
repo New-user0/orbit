@@ -48,7 +48,7 @@ it.live(
       expect(seam).toBeDefined()
       for (const row of [
         { name: "R5", schema: anyOfChain(40), answers: [{}, {}], attempts: 2 },
-        { name: "R6", schema: backtracking, answers: [{ text: `${"a".repeat(40)}!` }], attempts: 1 },
+        { name: "R6", schema: backtracking, answers: [{ text: Array(100).fill(`${"a".repeat(40)}!`) }], attempts: 1 },
       ]) {
         const root = (yield* tmpdirScoped("orbit-session-output-")).path
         const marker = `OUTPUT-CHECK-${row.name}`
