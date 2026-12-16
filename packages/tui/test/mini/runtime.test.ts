@@ -1045,75 +1045,81 @@ describe("run interactive runtime", () => {
   })
 
   // clients-ux-20 (§2.9, §2a.1 step 7, class 9, a test gate row): a refused selection is one status line in Mini, with the
-  // server's message through `plain`. Mutation: drop the line.
-  test("shows a refused selection as one status line", async () => {
-    const server = modeServer()
-    const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch(server.handle).fetch })
-    stubCatalogLists(sdk)
-    const ui = createFooterApiFixture()
-    const lifecycle = defer<LifecycleInput>()
-    const task = runInteractiveDeferredMode(
-      {
-        host: host(),
-        sdk,
-        directory: "/tmp",
-        target: async () => ({
-          sessionID: "ses_root",
-          location: { directory: "/tmp", project: { id: "pro-1", directory: "/tmp", canonical: "/tmp" } },
+  // server's message through `plain`. The last row is a newer server's refusal whose message is not a string (class 7,
+  // redesign round 3, B8): the generic line stands for it. Mutation: drop the line; hand the message to `plain`
+  // undecoded (the last row throws, and no line is shown).
+  for (const row of [
+    { message: "marker-refused\nnext", shown: "marker-refused\\nnext" },
+    { message: 42 as unknown as string, shown: "The server refused this permission mode." },
+  ])
+    test(`shows a refused selection as one status line: a ${typeof row.message} message`, async () => {
+      const server = modeServer()
+      const sdk = Orbit.make({ baseUrl: "https://orbit.test", fetch: createFetch(server.handle).fetch })
+      stubCatalogLists(sdk)
+      const ui = createFooterApiFixture()
+      const lifecycle = defer<LifecycleInput>()
+      const task = runInteractiveDeferredMode(
+        {
+          host: host(),
+          sdk,
+          directory: "/tmp",
+          target: async () => ({
+            sessionID: "ses_root",
+            location: { directory: "/tmp", project: { id: "pro-1", directory: "/tmp", canonical: "/tmp" } },
+            agent: "build",
+            model: undefined,
+            variant: undefined,
+            resume: false,
+          }),
           agent: "build",
           model: undefined,
           variant: undefined,
-          resume: false,
-        }),
-        agent: "build",
-        model: undefined,
-        variant: undefined,
-        files: [],
-      },
-      {
-        createRuntimeLifecycle: async (input) => {
-          lifecycle.resolve(input)
-          return {
-            footer: ui.api,
-            onResize: () => () => {},
-            refreshTheme: () => {},
-            setTitle: () => {},
-            resetForReplay: () => Promise.resolve(),
-            close: () => Promise.resolve(),
-          }
+          files: [],
         },
-        streamTransport: Promise.resolve({
-          createSessionTransport: async () => ({
-            runPromptTurn: async () => {},
-            admitPromptTurn: async () => {},
-            waitForIdle: async () => {},
-            interruptActiveTurn: async () => {},
-            selectSubagent: () => {},
-            replayOnResize: async () => false,
-            close: async () => {},
+        {
+          createRuntimeLifecycle: async (input) => {
+            lifecycle.resolve(input)
+            return {
+              footer: ui.api,
+              onResize: () => () => {},
+              refreshTheme: () => {},
+              setTitle: () => {},
+              resetForReplay: () => Promise.resolve(),
+              close: () => Promise.resolve(),
+            }
+          },
+          streamTransport: Promise.resolve({
+            createSessionTransport: async () => ({
+              runPromptTurn: async () => {},
+              admitPromptTurn: async () => {},
+              waitForIdle: async () => {},
+              interruptActiveTurn: async () => {},
+              selectSubagent: () => {},
+              replayOnResize: async () => false,
+              close: async () => {},
+            }),
+            formatUnknownError: (error: unknown) => String(error),
           }),
-          formatUnknownError: (error: unknown) => String(error),
-        }),
-      },
-    )
-    const notices = () => ui.events.flatMap((event) => (event.type === "notice" ? [event.message] : []))
-    try {
-      const input = await lifecycle.promise
-      const started = Date.now()
-      while (server.gets() === 0 || !ui.events.some((event) => event.type === "stream.patch" && event.patch.permissionMode === "")) {
-        if (Date.now() - started > 10_000) throw new Error("Mini never read the mode")
-        await Bun.sleep(5)
+        },
+      )
+      const notices = () => ui.events.flatMap((event) => (event.type === "notice" ? [event.message] : []))
+      try {
+        const input = await lifecycle.promise
+        const started = Date.now()
+        while (server.gets() === 0 || !ui.events.some((event) => event.type === "stream.patch" && event.patch.permissionMode === "")) {
+          if (Date.now() - started > 10_000) throw new Error("Mini never read the mode")
+          await Bun.sleep(5)
+        }
+        server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: row.message })
+        input.onCycleMode?.()
+        while (notices().length === 0) {
+          if (Date.now() - started > 10_000) throw new Error("Mini never showed the refusal")
+          await Bun.sleep(5)
+        }
+        expect(notices()).toEqual([row.shown])
+      } finally {
+        ui.api.close()
+        await task
       }
-      server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-refused\nnext" })
-      input.onCycleMode?.()
-      while (notices().length === 0) {
-        if (Date.now() - started > 10_000) throw new Error("Mini never showed the refusal")
-        await Bun.sleep(5)
-      }
-      expect(notices()).toEqual(["marker-refused\\nnext"])
-    } finally {
-      ui.api.close()
-      await task
-    }
-  })
+    })
 })

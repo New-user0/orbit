@@ -23,6 +23,10 @@ const INDICATOR: Record<Shown, { symbol: string; label: string; short: string }>
 const full = (mode: Shown) => `${INDICATOR[mode].symbol} ${INDICATOR[mode].label} on`
 const short = (mode: Shown) => `${INDICATOR[mode].symbol} ${INDICATOR[mode].short} on`
 const HINT = "(shift+tab to cycle)"
+// A refusal's message as a server sends it, with a control sequence (class 9), and the line Orbit shows for a refusal
+// whose message it cannot read (class 7).
+const POLICY = "Refused by marker-policy \x1b]0;x\x07 here"
+const REFUSED = "The server refused this permission mode."
 
 /** Whether the frame draws a mode indicator at all, in either form. */
 const indicated = (frame: string) =>
@@ -30,6 +34,8 @@ const indicated = (frame: string) =>
 
 /** Whether the frame shows `mode` as the server confirmed it: no indicator for default, else its label. */
 const shows = (frame: string, mode: Mode) => (mode === "default" ? !indicated(frame) : frame.includes(full(mode)))
+
+type Effective = { bypass?: boolean; mode?: Mode; bypass_reason?: unknown } | "failed"
 
 async function open(input: {
   server: ModeServer
@@ -41,7 +47,11 @@ async function open(input: {
   replies?: string[]
   creates?: Array<Record<string, unknown>>
   prompts?: string[]
-  effective?: { bypass?: boolean; mode?: Mode; bypass_reason?: string } | "failed"
+  /**
+   * What `config.effective` answers about permissions, or a function that says it at each read. `bypass_reason` can be
+   * any value, as a newer server could send.
+   */
+  effective?: Effective | (() => Effective)
   refuseCreate?: Parameters<typeof sessionRoutes>[0]["refuseCreate"]
   /** The sessions the server lists; the session in view by default. */
   sessions?: string[]
@@ -76,13 +86,14 @@ async function open(input: {
     args: input.args ?? { sessionID: "ses_root" },
     fetch: async (url, request) => {
       await input.gate?.(url, request)
-      if (input.effective && url.pathname === "/api/config/effective") {
-        if (input.effective === "failed") return json({ message: "unavailable" }, { status: 503 })
+      const effective = typeof input.effective === "function" ? input.effective() : input.effective
+      if (effective && url.pathname === "/api/config/effective") {
+        if (effective === "failed") return json({ message: "unavailable" }, { status: 503 })
         return json({
           compatibility: true,
           plugins: {},
           hooks: { disabled: false, managed_only: false },
-          permissions: { ...input.effective, always: true },
+          permissions: { ...effective, always: true },
         })
       }
       return routes(url, request)
@@ -262,26 +273,31 @@ test("two fast presses end two slots on, and a refusal is shown: two presses whi
 
 // T4, the refusal rows (§5.0 row 8, §2a.1 step 7, classes 7, 9 and 13): the server refuses the selection with a typed
 // error whose message carries a control sequence. One toast shows the server's message written out, the state is read
-// again, and the ring stays where the server says. Mutation: drop the read after a refusal; draw the message raw.
+// again, and the ring stays where the server says. The last row is a newer server's refusal whose message is not a
+// string (class 7, redesign round 3, B6): the generic line stands for it, and the next press is sent. Mutation: drop the
+// read after a refusal; draw the message raw; hand the message to `plain` undecoded (the last row throws, no toast).
 for (const refusal of [
-  { status: 403 as const, tag: "PermissionModeForbiddenError", reason: "managed" },
-  { status: 400 as const, tag: "PermissionModeUnavailableError", reason: "environment" },
+  { status: 403 as const, tag: "PermissionModeForbiddenError", reason: "managed", message: POLICY, shown: "marker-policy" },
+  { status: 400 as const, tag: "PermissionModeUnavailableError", reason: "environment", message: POLICY, shown: "marker-policy" },
+  { status: 403 as const, tag: "PermissionModeForbiddenError", reason: "managed", message: 42 as never, shown: REFUSED },
 ])
-  test(`two fast presses end two slots on, and a refusal is shown: ${refusal.status} ${refusal.tag}`, async () => {
+  test(`two fast presses end two slots on, and a refusal is shown: ${refusal.status} ${refusal.tag} ${typeof refusal.message}`, async () => {
     const server = modeServer()
     await using app = await open({ server })
     await app.until((frame) => frame.includes("Build ·") && server.gets() > 0, "the first read")
     const reads = server.gets()
-    server.refuseNextSet({ ...refusal, message: "Refused by marker-policy \x1b]0;x\x07 here" })
+    server.refuseNextSet(refusal)
     await app.press()
     const frame = await app.until(
-      (frame) => frame.includes("marker-policy") && server.gets() > reads,
+      (frame) => frame.includes(refusal.shown) && server.gets() > reads,
       "the refusal toast and a fresh read",
     )
-    expect(frame).toContain("\\x1b]0;x\\x07")
-    expect(frame.split("marker-policy").length - 1).toBe(1)
+    if (refusal.message === POLICY) expect(frame).toContain("\\x1b]0;x\\x07")
+    expect(frame.split(refusal.shown).length - 1).toBe(1)
     expect(indicated(frame)).toBe(false)
     expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+    await app.press()
+    await app.until((frame) => frame.includes(full("accept-edits")), "the next press")
   })
 
 // T5 (§5.0 row 9, §2.1, class 7): a server without the mode routes (404) turns the ring off. One toast says so, a press
@@ -473,6 +489,33 @@ test("a press while the launch's selection is refused is dropped", async () => {
   await Bun.sleep(200)
   expect(server.sets()).toEqual([{ mode: "plan" }])
 })
+
+// §2a.3 step 2 for an open (class 7, redesign round 3, B7): a launch's bypass candidate that the server refuses by
+// managed policy is told once and the next candidate is sent; a newer server's message that is not a string gets the
+// generic line. Mutation: hand the message to `plain` undecoded, and the last row turns the ring off ("cannot change
+// permission modes") instead of sending plan.
+for (const row of [
+  { message: "marker-managed", shown: "marker-managed" },
+  { message: 42 as unknown as string, shown: REFUSED },
+])
+  test(`a managed refusal of the launch's bypass on open sends the next candidate: a ${typeof row.message} message`, async () => {
+    const server = modeServer()
+    server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: row.message })
+    await using app = await open({
+      server,
+      args: { sessionID: "ses_root", mode: { candidates: ["bypass", "plan"], allowBypass: true, auto: true } } as TuiInput["args"],
+    })
+    const frame = await app.until(
+      (frame) => frame.includes(row.shown) && frame.includes(full("plan")),
+      "the refusal and plan",
+    )
+    expect(frame).not.toMatch(/cannot change permission modes/i)
+    expect(frame.split(row.shown).length - 1).toBe(1)
+    expect(server.sets()).toEqual([
+      { mode: "bypass", allow_bypass: true },
+      { mode: "plan", allow_bypass: true },
+    ])
+  })
 
 // §2a.1 steps 2 to 4: every press made before the first read is applied once the state is known, as presses made then
 // would be: three presses from default end at default with two selections, the first and the last. Mutation: apply one
@@ -1058,28 +1101,35 @@ test("a home read that never answers gives up at its limit", async () => {
   never.resolve()
 }, TUI_STALL_LIMIT)
 
-// A create that fails for a reason other than the mode is not retried in default: the person sees the failure. Mutation:
-// retry every failed create in default.
-test("a create that fails for another reason is not retried in default", async () => {
-  const server = modeServer({ sessions: [] })
-  const creates: Array<Record<string, unknown>> = []
-  const prompts: string[] = []
-  await using app = await open({
-    server,
-    creates,
-    prompts,
-    args: {},
-    effective: { bypass: false },
-    refuseCreate: () => ({ status: 400, tag: "InvalidRequestError", reason: "invalid", message: "marker-invalid" }),
+// A create that fails for a reason other than the mode is not retried in default: the person sees the failure. The last
+// row's message is not a string, as a newer server could send (class 7, redesign round 3, B9): the failure names the
+// error's tag instead, or, when the tag is not a string either, both as text. Mutation: retry every failed create in
+// default; let `errorMessage` return the message or the name whatever it is (that row's toast never shows).
+for (const row of [
+  { tag: "InvalidRequestError", message: "marker-invalid", shown: "marker-invalid" },
+  { tag: "InvalidRequestError", message: 42 as unknown as string, shown: "InvalidRequestError" },
+  { tag: 7 as unknown as string, message: 42 as unknown as string, shown: "7: 42" },
+])
+  test(`a create that fails for another reason is not retried in default: a ${typeof row.tag} tag, a ${typeof row.message} message`, async () => {
+    const server = modeServer({ sessions: [] })
+    const creates: Array<Record<string, unknown>> = []
+    const prompts: string[] = []
+    await using app = await open({
+      server,
+      creates,
+      prompts,
+      args: {},
+      effective: { bypass: false },
+      refuseCreate: () => ({ status: 400, tag: row.tag, reason: "invalid", message: row.message }),
+    })
+    await app.press()
+    await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
+    await app.setup.mockInput.typeText("hello")
+    app.setup.mockInput.pressEnter()
+    await app.until((frame) => frame.includes("Creating a session failed") && frame.includes(row.shown), "the failed create")
+    expect(creates.map((body) => body.permission_mode)).toEqual(["accept-edits"])
+    expect(prompts).toEqual([])
   })
-  await app.press()
-  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
-  await app.setup.mockInput.typeText("hello")
-  app.setup.mockInput.pressEnter()
-  await app.until((frame) => frame.includes("marker-invalid"), "the failed create")
-  expect(creates.map((body) => body.permission_mode)).toEqual(["accept-edits"])
-  expect(prompts).toEqual([])
-})
 
 test("home refreshes on reconnect and when returning from a session", async () => {
   const server = modeServer()
@@ -1124,8 +1174,16 @@ for (const row of [
     expect(creates).toEqual([])
   })
 
-for (const status of [403, 400] as const)
-  test(`a refused create starts the session in default: ${status}`, async () => {
+// The last row is a newer server's refusal whose message is not a string (class 7, redesign round 3, B5): the generic line
+// stands for it and the session still starts in default. Mutation: hand the message to `plain` undecoded, and the
+// create fails with a TypeError instead.
+for (const row of [
+  { status: 403 as const, message: "marker-policy \x1b]0;x\x07", shown: "marker-policy" },
+  { status: 400 as const, message: "marker-policy \x1b]0;x\x07", shown: "marker-policy" },
+  { status: 403 as const, message: 42 as unknown as string, shown: REFUSED },
+])
+  test(`a refused create starts the session in default: ${row.status} with a ${typeof row.message} message`, async () => {
+    const status = row.status
     const server = modeServer({ sessions: [] })
     const creates: Array<Record<string, unknown>> = []
     const prompts: string[] = []
@@ -1139,7 +1197,7 @@ for (const status of [403, 400] as const)
         status,
         tag: status === 403 ? "PermissionModeForbiddenError" : "PermissionModeUnavailableError",
         reason: status === 403 ? "managed" : "environment",
-        message: "marker-policy \x1b]0;x\x07",
+        message: row.message,
       } : undefined,
     })
     await app.press()
@@ -1147,11 +1205,11 @@ for (const status of [403, 400] as const)
     await app.setup.mockInput.typeText("hello")
     app.setup.mockInput.pressEnter()
     const frame = await app.until(
-      (frame) => frame.includes("marker-policy") && server.gets() > 0 && prompts.length === 1,
+      (frame) => frame.includes(row.shown) && server.gets() > 0 && prompts.length === 1,
       "the warning and the session in default",
     )
-    expect(frame.match(/marker-policy/g)).toHaveLength(1)
-    expect(frame).toContain("marker-policy \\x1b]0;x\\x07")
+    expect(frame.split(row.shown).length - 1).toBe(1)
+    if (row.shown === "marker-policy") expect(frame).toContain("marker-policy \\x1b]0;x\\x07")
     expect(frame).not.toContain("\x1b")
     expect(indicated(frame)).toBe(false)
     expect(creates.map((body) => [body.id, body.permission_mode, body.allow_bypass])).toEqual([
@@ -1244,20 +1302,28 @@ test("a blocked bypass launch writes out the reason at home and creates in plan 
 }, TUI_STALL_LIMIT)
 
 // A server that predates bypass_reason refuses bypass without one, so the notice names no reason rather than drawing
-// "undefined". Mutation: put the parenthesised reason in whatever it holds.
-test("a bypass launch refused without a reason names none at home", async () => {
-  await using app = await open({
-    server: modeServer({ sessions: [] }),
-    args: { mode: { candidates: ["bypass", "plan"], allowBypass: true, auto: true } },
-    effective: { bypass: false },
+// "undefined". A newer server could send a reason that is not a string (class 7, redesign round 3, B1 to B3): that
+// reason is absent too, and costs only itself, so the ring still starts at the next candidate and moves on a press.
+// Mutations: put the parenthesised reason in whatever it holds; hand a reason that is not a string to `plain` (it
+// throws, and the ring stays neutral with the press lost).
+for (const reason of [undefined, 9876, { code: "managed" }, null])
+  test(`a bypass launch refused without a readable reason names none at home: ${JSON.stringify(reason) ?? "none"}`, async () => {
+    await using app = await open({
+      server: modeServer({ sessions: [] }),
+      args: { mode: { candidates: ["bypass", "plan"], allowBypass: true, auto: true } },
+      effective: { bypass: false, bypass_reason: reason },
+    })
+    const home = await app.until(
+      (frame) => frame.includes(full("plan")) && frame.includes("Bypass permissions mode"),
+      "plan and the home notice",
+    )
+    expect(home).toContain("Bypass permissions mode cannot be used here.")
+    expect(home).not.toMatch(/undefined|null|9876|\[object/)
+    await app.press()
+    await app.until((frame) => !indicated(frame), "default after plan")
+    await app.press()
+    await app.until((frame) => frame.includes(full("accept-edits")), "accept edits after default")
   })
-  const home = await app.until(
-    (frame) => frame.includes(full("plan")) && frame.includes("Bypass permissions mode"),
-    "plan and the home notice",
-  )
-  expect(home).toContain("Bypass permissions mode cannot be used here.")
-  expect(home).not.toContain("undefined")
-})
 
 // A permitted launch needs no refusal notice. Mutation: warn for every leading bypass candidate.
 test("an allowed bypass launch shows bypass at home without a notice", async () => {
@@ -1316,6 +1382,163 @@ test("a press at home leaves an existing session opened next unchanged", async (
   await Bun.sleep(200)
   expect(server.sets()).toEqual([])
 })
+
+// Redesign round 3, class A (timing): a home read can still be pending when the first prompt creates a session or the
+// person opens an existing one, and the create or the open takes the launch while it is. Each row lets the start-up
+// reads answer, then holds the home's next read (a refresh after `config.updated` or `server.connected`; the read at
+// mount is always followed by the start-up `server.connected` refresh, so the read that decides is a refresh) across
+// that moment, and then answers it. In A3 to A5 the start-up reads allow bypass and the held read is the first that
+// refuses it, as a home whose first read is still pending would see. A1 to A3: a press is held for the read, so the
+// create waits for it, and the press is replayed from the launch the home opened with (plan, so the next slot is
+// default; a refused bypass is told once and plan is next). A4 and A5: the create or the open does not wait and applies
+// the launch itself, so the late answer of a home it left gives no notice of its own. Mutations: decide from the live
+// launch, which the create clears (A1 to A3 replay from the configured default and send accept-edits; A3 shows no
+// notice); let a home that was left, or whose create took nothing from it, decide when its read answers (A4 and A5
+// show the home notice after the server's).
+const MANAGED_REFUSAL = { status: 403 as const, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" }
+const BYPASS_PLAN = { candidates: ["bypass", "plan"], allowBypass: true, auto: true } as const
+const REFUSES_BYPASS = { bypass: false, bypass_reason: "managed", mode: "default" as Mode }
+const HELD_HOME = [
+  {
+    name: "A1: a refresh after config.updated, a press and the first prompt",
+    event: "config.updated",
+    act: "press",
+    launch: PLAN_LAUNCH,
+    before: { bypass: false, mode: "default" as Mode },
+    held: { bypass: false, mode: "default" as Mode },
+    shown: "plan",
+    creates: [["default", undefined]],
+    notice: undefined,
+  },
+  {
+    name: "A2: a refresh after server.connected, a press and the first prompt",
+    event: "server.connected",
+    act: "press",
+    launch: PLAN_LAUNCH,
+    before: { bypass: false, mode: "default" as Mode },
+    held: { bypass: false, mode: "default" as Mode },
+    shown: "plan",
+    creates: [["default", undefined]],
+    notice: undefined,
+  },
+  {
+    name: "A3: the first read that refuses a bypass launch, a press and the first prompt",
+    event: "config.updated",
+    act: "press",
+    launch: BYPASS_PLAN,
+    before: { bypass: true, mode: "default" as Mode },
+    held: REFUSES_BYPASS,
+    shown: "bypass",
+    creates: [["default", true]],
+    notice: managedNotice,
+  },
+  {
+    name: "A4: the first read that refuses a bypass launch, and the first prompt without a press",
+    event: "config.updated",
+    act: "submit",
+    launch: BYPASS_PLAN,
+    before: { bypass: true, mode: "default" as Mode },
+    held: REFUSES_BYPASS,
+    shown: "bypass",
+    creates: [["bypass", true], ["plan", true]],
+    notice: "marker-managed",
+  },
+  {
+    name: "A5: the first read that refuses a bypass launch, and opening an existing session",
+    event: "config.updated",
+    act: "open",
+    launch: BYPASS_PLAN,
+    before: { bypass: true, mode: "default" as Mode },
+    held: REFUSES_BYPASS,
+    shown: "bypass",
+    creates: [],
+    notice: "marker-managed",
+  },
+] as const
+for (const row of HELD_HOME)
+  test(`a home read held across a create or an open decides from the launch the home opened with: ${row.name}`, async () => {
+    const server = modeServer({ sessions: row.act === "open" ? ["ses_root"] : [] })
+    const creates: Array<Record<string, unknown>> = []
+    const prompts: string[] = []
+    const held = Promise.withResolvers<void>()
+    let hold = false
+    let effective: Effective = row.before
+    let answered = 0
+    let reads = 0
+    let last = Date.now()
+    if (row.act === "open") server.refuseNextSet(MANAGED_REFUSAL)
+    await using app = await open({
+      server,
+      creates,
+      prompts,
+      args: { mode: row.launch },
+      effective: () => effective,
+      config: { keybinds: { "session.new": "f6", "session.list": "f7" } },
+      refuseCreate: (body) => (row.act === "submit" && body.permission_mode === "bypass" ? MANAGED_REFUSAL : undefined),
+      // Holds the next read about the folder the terminal UI runs in after the event, which is the home's: the
+      // permission context listens before the status line's policy, the compatibility switch and the plugins.
+      gate: async (url) => {
+        if (url.pathname !== "/api/config/effective") return
+        last = Date.now()
+        reads++
+        if (!hold || !decodeURIComponent(url.search).includes(location.directory)) return
+        hold = false
+        await held.promise
+        answered++
+      },
+    })
+    await app.until((frame) => frame.includes(full(row.shown)), `${row.shown} from the start-up reads`)
+    // Every start-up read has answered once none has come for a while; the held read is then the event's.
+    await app.until(() => Date.now() - last > 300, "the start-up reads to settle")
+    effective = row.held
+    hold = true
+    app.setup.events.emit({ id: "evt_hold", created: 4, type: row.event, data: {} } as never)
+    await app.until((frame) => !indicated(frame), "a neutral indicator during the read")
+    if (row.act === "open") {
+      app.setup.mockInput.pressKey("F7")
+      await app.until((frame) => frame.includes("Session ses_root"), "the session list")
+      app.setup.mockInput.pressEnter()
+      await app.until(
+        (frame) => server.sets().length === 2 && frame.includes(full("plan")) && frame.includes(row.notice ?? ""),
+        "the launch applied on open",
+      )
+    }
+    if (row.act !== "open") {
+      if (row.act === "press") await app.press()
+      await app.setup.mockInput.typeText("hello")
+      app.setup.mockInput.pressEnter()
+      await app.until((frame) => !frame.includes("Welcome back."), "navigation before the read answers")
+      if (row.act === "press") expect(creates).toEqual([])
+      if (row.act === "submit") await app.until(() => prompts.length === 1, "the create that does not wait")
+    }
+    expect(answered).toBe(0)
+    held.resolve()
+    await app.until(() => answered > 0, "the held read's answer")
+    await app.until(() => row.act === "open" || prompts.length === 1, "the prompt in the new session")
+    if (row.notice) await app.until((frame) => frame.includes(row.notice), "the notice")
+    // The terminal UI handles the held answer in the few ticks after the fixture sends it.
+    await Bun.sleep(500)
+    await app.setup.renderOnce()
+    const frame = app.setup.captureCharFrame()
+    expect(creates.map((body) => [body.permission_mode, body.allow_bypass])).toEqual(row.creates.map((item) => [...item]))
+    if (row.notice) expect(frame.split(row.notice).length - 1).toBe(1)
+    if (row.notice !== managedNotice) expect(frame).not.toContain(managedNotice)
+    expect(frame).not.toMatch(/cannot change permission modes/i)
+    if (row.act === "open")
+      expect(server.sets()).toEqual([
+        { mode: "bypass", allow_bypass: true },
+        { mode: "plan", allow_bypass: true },
+      ])
+    if (row.act !== "press") return
+    // The create took the launch, so the next home starts from the configured mode, not from what the held read left
+    // of the launch. Mutation: hand the rest of the launch on even after a create took it (A3 shows plan here).
+    const before = reads
+    app.setup.mockInput.pressKey("F6")
+    await app.until((frame) => frame.includes("Welcome back.") && reads > before, "the next home and its read")
+    await Bun.sleep(300)
+    await app.setup.renderOnce()
+    expect(indicated(app.setup.captureCharFrame())).toBe(false)
+  }, TUI_STALL_LIMIT)
 
 // §2a.1 step 1 for a subagent: a question one of the session's subagents asks owns Shift+Tab too, while it is pending.
 // Mutation: look only at the session in view's own questions.

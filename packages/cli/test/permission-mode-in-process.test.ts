@@ -981,20 +981,27 @@ for (const row of permitted)
     expect(t.seen.filter((request) => request.path === "/api/config/effective")).toHaveLength(row.mode?.allowBypass ? 1 : 0)
   })
 
-test("orb stops before opening the interface when the bypass check fails", async () => {
-  await using t = await launch()
-  interfaceArgs.length = 0
-  t.stub((request) =>
-    request.path === "/api/config/effective"
-      ? Response.json({ _tag: "InvalidRequestError", message: "marker\ncheck\x1b]0;x\x07" }, { status: 400 })
-      : undefined,
-  )
-  const done = await t.door(["--auto"])
-  expect(failure(done.result)).toContain("marker\\ncheck\\x1b]0;x\\x07")
-  expect(Exit.isFailure(done.result) && Cause.pretty(done.result.cause).split(/\r?\n/)).toHaveLength(1)
-  defaultTeardown(done.result, (code) => expect(code).toBe(1))
-  expect(interfaceArgs).toEqual([])
-})
+// The last row is a newer server's failure whose message is not a string (class 7, redesign round 3, B10): the refusal
+// line names the error's tag instead. Mutation: let `errorMessage` return the message whatever it is (the last row
+// ends in a defect, not one refusal line).
+for (const row of [
+  { message: "marker\ncheck\x1b]0;x\x07", shown: "marker\\ncheck\\x1b]0;x\\x07" },
+  { message: 42 as unknown as string, shown: "InvalidRequestError" },
+])
+  test(`orb stops before opening the interface when the bypass check fails: a ${typeof row.message} message`, async () => {
+    await using t = await launch()
+    interfaceArgs.length = 0
+    t.stub((request) =>
+      request.path === "/api/config/effective"
+        ? Response.json({ _tag: "InvalidRequestError", message: row.message }, { status: 400 })
+        : undefined,
+    )
+    const done = await t.door(["--auto"])
+    expect(failure(done.result)).toContain(row.shown)
+    expect(Exit.isFailure(done.result) && Cause.pretty(done.result.cause).split(/\r?\n/)).toHaveLength(1)
+    defaultTeardown(done.result, (code) => expect(code).toBe(1))
+    expect(interfaceArgs).toEqual([])
+  })
 
 test("orb leaves the bypass decision to an older server without permission settings", async () => {
   await using t = await launch()

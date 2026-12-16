@@ -2,7 +2,9 @@ import {
   isPermissionModeForbiddenError,
   isPermissionModeUnavailableError,
   type OrbitClient,
+  type PermissionModeForbiddenError,
   type PermissionModeState,
+  type PermissionModeUnavailableError,
 } from "@orbit/client/promise"
 import { plain } from "@orbit/flow/plain"
 import { Permission } from "@orbit/schema/permission"
@@ -34,6 +36,15 @@ export function next(state: Pick<PermissionModeState, "mode" | "available">): Pe
   return "default"
 }
 
+/**
+ * The line a refused mode shows: the server's message through `plain`. The generated client does not decode an error
+ * body, so a newer server's message that is not a string gets a line of Orbit's own (class 7).
+ */
+export function refusalMessage(error: PermissionModeForbiddenError | PermissionModeUnavailableError) {
+  const message: unknown = error.message
+  return typeof message === "string" ? plain(message) : "The server refused this permission mode."
+}
+
 export function launchMode<T>(
   request: LaunchMode,
   send: (mode: Permission.Mode | undefined, allow: true | undefined) => Promise<T>,
@@ -43,7 +54,7 @@ export function launchMode<T>(
   const candidate = request.candidates[0]
   return send(candidate, allow).catch((error: unknown) => {
     if (candidate !== "bypass" || !isPermissionModeForbiddenError(error) || error.reason !== "managed") throw error
-    notify(plain(error.message))
+    notify(refusalMessage(error))
     return send(request.candidates[1], allow)
   })
 }
@@ -95,7 +106,7 @@ export function createModeController(input: {
       if (controller.signal.aborted) return false
       if (!isPermissionModeForbiddenError(error) && !isPermissionModeUnavailableError(error)) return confirm()
       presses = 0
-      input.notify(plain(error.message))
+      input.notify(refusalMessage(error))
       refresh()
       return false
     }

@@ -9,7 +9,7 @@ import { useArgs } from "./args"
 import { useClient } from "./client"
 import { createSimpleContext } from "./helper"
 import { useLog } from "./log"
-import { createModeController, launchMode, next, type LaunchMode, type ModeState } from "../util/permission-mode"
+import { createModeController, launchMode, next, refusalMessage, type LaunchMode, type ModeState } from "../util/permission-mode"
 import { useRoute } from "./route"
 import type { useData } from "./data"
 
@@ -26,32 +26,31 @@ export function createModeState(input: {
   const [state, change] = createSignal<ModeState>("unknown")
   const notify = (message: string) => toast.show({ message, variant: "warning" })
   const controller = createModeController({ api: () => input.client.api.session.permissionMode, change, notify })
+  // The launch's request, applied once: to the first session created or opened, which takes it from here. A home keeps
+  // its own copy from when it opened, so what a create or an open takes meanwhile never changes what a pending home read
+  // decides from.
   let launch = args.mode
   const home = createMemo(on(input.home, (active) => {
     if (!active) return
-    return createHomeMode(resolveLaunch, () =>
-      input.client.api.config.effective(
-        { location: { directory: input.directory } },
-        { signal: AbortSignal.timeout(10_000) },
-      ),
-    )
+    const view = createHomeMode({
+      launch,
+      // A home read that refuses the bypass candidate hands the rest of the launch on, unless a create or an open has
+      // already taken the launch, which then applies it itself.
+      reduce: (from, to) => {
+        if (launch === from) launch = to
+      },
+      notify,
+      read: () =>
+        input.client.api.config.effective(
+          { location: { directory: input.directory } },
+          { signal: AbortSignal.timeout(10_000) },
+        ),
+    })
+    onCleanup(view.leave)
+    return view
   }))
   const creating = new Map<string, Promise<unknown>>()
   const [promptBlocked, setPromptBlocked] = createSignal<string>()
-
-  function resolveLaunch(bypass: boolean, reason?: string) {
-    if (bypass || launch?.candidates[0] !== "bypass") return launch
-    // The home read answers for this launch as its create would: the start is told once, before any prompt, and the
-    // launch goes on without the refused candidate, so a refresh, the first create and the first open neither ask for it
-    // again nor repeat the notice.
-    notify(
-      reason === "managed"
-        ? "Bypass permissions mode is turned off here by this server's settings or its organization's policy."
-        : `Bypass permissions mode cannot be used here${reason === undefined ? "" : ` (${plain(reason)})`}.`,
-    )
-    launch = { ...launch, candidates: launch.candidates.slice(1) }
-    return launch
-  }
 
   createEffect(on(input.session, (id) => {
     if (!id) return void controller.open()
@@ -108,7 +107,7 @@ export function createModeState(input: {
         const allow = request?.allowBypass || undefined
         return send(selected, allow).catch((error: unknown) => {
           if (!isPermissionModeForbiddenError(error) && !isPermissionModeUnavailableError(error)) throw error
-          notify(plain(error.message))
+          notify(refusalMessage(error))
           return send("default", allow)
         })
       }
@@ -121,32 +120,49 @@ export function createModeState(input: {
   }
 }
 
-function createHomeMode(
-  resolveLaunch: (bypass: boolean, reason?: string) => LaunchMode | undefined,
-  read: () => Promise<ConfigEffective>,
-) {
+function createHomeMode(input: {
+  launch: LaunchMode | undefined
+  reduce: (from: LaunchMode, to: LaunchMode) => void
+  notify: (message: string) => void
+  read: () => Promise<ConfigEffective>
+}) {
   const [mode, show] = createSignal<Permission.Mode | "unknown">("unknown")
+  let launch = input.launch
   let available: Permission.Mode[] = []
   let chosen: Permission.Mode | undefined
   let presses = 0
   let pending: Promise<void> | undefined
+  // Set when a create waits for this home's pending read: that read still decides from the launch after the navigation
+  // the create starts has left this home.
+  let taking = false
 
   function refresh() {
     show("unknown")
-    const result = read().catch(() => undefined).then((effective) => {
+    const result = input.read().catch(() => undefined).then((effective) => {
       if (result !== pending) return
       pending = undefined
-      const permissions = effective?.permissions
-      const configured = permissions?.mode ?? "default"
-      if (typeof permissions?.bypass !== "boolean" || !Schema.is(Permission.Mode)(configured)) {
+      const permissions = homePermissions(effective)
+      if (!permissions) {
         presses = 0
         chosen = undefined
         return
       }
-      const launch = resolveLaunch(permissions.bypass, permissions.bypass_reason)
+      if (!permissions.bypass && launch?.candidates[0] === "bypass") {
+        // The start is told once, before any prompt, and the launch goes on without the refused candidate, so a refresh,
+        // the first create and the first open neither ask for it again nor repeat the notice.
+        input.notify(
+          permissions.reason === "managed"
+            ? "Bypass permissions mode is turned off here by this server's settings or its organization's policy."
+            : `Bypass permissions mode cannot be used here${permissions.reason === undefined ? "" : ` (${plain(permissions.reason)})`}.`,
+        )
+        const rest = { ...launch, candidates: launch.candidates.slice(1) }
+        input.reduce(launch, rest)
+        launch = rest
+      }
       const allow = permissions.bypass && launch?.allowBypass
       const start =
-        launch?.candidates.find((candidate) => candidate !== "auto" && (candidate !== "bypass" || allow)) ?? configured
+        launch?.candidates.find((candidate) => candidate !== "auto" && (candidate !== "bypass" || allow)) ??
+        permissions.mode
       available = ["default", "accept-edits", "plan"]
       if (allow || (permissions.bypass && start === "bypass")) available.push("bypass")
       available.push("dont-ask")
@@ -176,16 +192,30 @@ function createHomeMode(
     mode,
     refresh,
     cycle,
+    // A home that was left holds no launch any more, unless its create waits for its read: the create or the open that
+    // took the launch applies it, so a read that answers later neither tells nor reduces it again.
+    leave() {
+      if (!taking) launch = undefined
+    },
     take() {
       if (!presses && !chosen) return
-      // Navigation can start before the read that a home press is waiting for finishes.
-      return Promise.resolve(pending).then(() => {
-        const selection = chosen
-        chosen = undefined
-        return selection
-      })
+      taking = true
+      return Promise.resolve(pending).then(() => chosen)
     },
   }
+}
+
+/**
+ * What the home ring needs from `config.effective`, read once here, as the generated client does not decode it. An
+ * answer without a known mode or a boolean `bypass` is no answer; a `bypass_reason` that is not a string names no
+ * reason, so a newer server's value costs only itself (class 7).
+ */
+function homePermissions(effective: ConfigEffective | undefined) {
+  const permissions = effective?.permissions
+  const mode = permissions?.mode ?? "default"
+  if (typeof permissions?.bypass !== "boolean" || !Schema.is(Permission.Mode)(mode)) return
+  const reason: unknown = permissions.bypass_reason
+  return { mode, bypass: permissions.bypass, reason: typeof reason === "string" ? reason : undefined }
 }
 
 export type HookPolicy = "open" | "disabled" | "managed_only" | "unknown"
