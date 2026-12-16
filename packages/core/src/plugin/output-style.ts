@@ -171,7 +171,7 @@ export const Plugin = define({
             : sections
         event.system[0] = {
           ...system,
-          text: `${base}${STYLE_HEADING}${ReminderText.oneLine(style.name)}\n${ReminderText.neutralize(style.body)}`,
+          text: `${base}${ReminderText.neutralize(`${STYLE_HEADING}${ReminderText.oneLine(style.name)}\n${style.body}`)}`,
         }
       }).pipe(Effect.catch(() => Effect.void))
 
