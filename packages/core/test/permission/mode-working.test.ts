@@ -1023,6 +1023,8 @@ describe("permissions-3a-p2: a fragment must name a place the deny covers (round
         [[wide, file], [], ["other.txt"]],
         [[file, { ...file, effect: "allow" }], [], ["plain/s.txt"]],
         [[deny("*.env")], ["x.env", ".env"], ["ls"]],
+        // A mode's rules name no place: the shell's deny-only checks skip them.
+        [[Agent.modeRule(file)], [], ["plain/s.txt", file.resource]],
         [[{ ...deny("**/.env"), origin: { source: "config", syntax: "native" } }], [".env"], ["ls"]],
       ]
       const mismatches: string[] = []
@@ -1063,6 +1065,30 @@ describe("permissions-3a-p2: a fragment must name a place the deny covers (round
         stage: "managed",
         message: expect.stringContaining(`"plain/s.txt", which the Read deny rule "${file.resource}" covers`),
       })
+    }),
+  )
+
+  // The fragment named is the one whose candidate decided, not the first: an allow lifts the first fragment's deny at
+  // the floor, and a managed deny of only the second fragment refuses it.
+  it.effect("names the fragment whose candidate the deciding rule refused", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const permission = yield* Permission.Service
+      const policy = yield* ManagedPolicy.Service
+      const other = deny(path.join(root, "repo/other.txt").replaceAll("\\", "/"))
+      const input = probe("plain/s.txt", "other.txt")
+      yield* setup([file, { ...file, effect: "allow" }, other])
+      const floor = yield* permission.check(input)
+      yield* setup([file, { ...file, effect: "allow" }])
+      yield* policy.set("file", { statements: [], rules: [other] })
+      const managed = yield* permission.check(input)
+      // Only a named check carries the reason: the same file checked without `named` keeps its wording.
+      const unnamed = yield* permission.check({ ...probe(other.resource), named: undefined })
+      yield* policy.set("file", { statements: [], rules: [] })
+      const reason = `"other.txt", which the Read deny rule "${other.resource}" covers`
+      expect(floor).toMatchObject({ effect: "deny", stage: "floor", message: expect.stringContaining(reason) })
+      expect(managed).toMatchObject({ effect: "deny", stage: "managed", message: expect.stringContaining(reason) })
+      expect(unnamed).toEqual({ effect: "deny", stage: "managed", rule: other })
     }),
   )
 })
