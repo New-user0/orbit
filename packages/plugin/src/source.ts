@@ -33,7 +33,9 @@ export function createPluginSources(watch: (file: string) => Promise<void>, warn
       const track = (file: string, directory = false, seen?: string) => {
         const tracked = files.get(file)
         if (tracked) {
-          if (seen !== undefined) tracked.digest = seen
+          // Two misses can snapshot one folder before and after a child ran. Keep a digest no folder has, so the next
+          // read looks again for the miss whose snapshot is older.
+          if (seen !== undefined && seen !== tracked.digest) tracked.digest = "changed during the read"
           return
         }
         files.set(file, { digest: seen ?? digest(file, directory), directory })

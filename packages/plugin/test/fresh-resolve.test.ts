@@ -55,4 +55,17 @@ describe("the registered folder of a local plugin", () => {
     for (const name of ["..", "dep\\..\\..\\..\\evil", "@scope/../../../evil"])
       expect(packageFolders(name, file)).toEqual([])
   })
+
+  // A registered folder can be the root of the file system: the walk ends there instead of asking for the root's parent,
+  // which is the root again.
+  test("a folder registered at the root of the file system ends the walk at the root", async () => {
+    await using where = await layout()
+    const top = path.parse(where.plugin).root
+    const real = register(top)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    const candidates = packageFolders("dep", path.join(where.plugin, "index.ts"))
+    expect(candidates[0]).toBe(path.join(where.plugin, "node_modules", "dep"))
+    expect(candidates.at(-1)).toBe(path.join(top, "node_modules", "dep"))
+    expect(candidates).toHaveLength(path.relative(top, where.plugin).split(path.sep).length + 1)
+  })
 })

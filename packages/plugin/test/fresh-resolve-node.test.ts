@@ -15,6 +15,6 @@ test("the Node side rescues no importer", () => {
 test("the Node side starts no recheck child", async () => {
   expect(
     await recheck([{ specifier: "dep", importer: import.meta.path, kind: "require-call" }], { warn: () => {} }),
-  ).toEqual([])
+  ).toStrictEqual([])
   expect(starts()).toBe(0)
 })

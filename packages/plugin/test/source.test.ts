@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { realpathSync } from "node:fs"
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -12,6 +12,7 @@ import {
   packageFolders,
   RECHECK_LIMIT,
   recheck,
+  refresh,
   register,
   rescues,
   starts,
@@ -531,21 +532,303 @@ describe("the scan of a plugin's graph", () => {
     expect(warnings).toEqual([])
   })
 
+  // The parent's own preload (through BUN_OPTIONS, which the child inherits) reports the environment the child ran with:
+  // the folder's .env never reaches it, and it runs as Bun even when Orbit is a compiled binary (class 10).
   test("D5 the child ignores local preloads and environment files", async () => {
     await using where = await plugins("plugin")
     const marker = path.join(where.root, "marker")
+    const seen = path.join(where.root, "seen.json")
     await layout(path.join(where.root, "plugin"), {
       "index.ts": fallback("dep"),
       "bunfig.toml": 'preload = ["./evil.ts"]',
       "evil.ts": `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran")`,
       ".env": "PLUGIN_TEST=local",
+      "probe.ts": `import { writeFileSync } from "node:fs"
+        writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ env: process.env.PLUGIN_TEST ?? null, bun: process.env.BUN_BE_BUN ?? null }))`,
     })
     const sources = createPluginSources(async () => {}, unexpectedWarning)
     using _sources = { [Symbol.dispose]: sources.dispose }
     const before = starts()
-    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "fallback" })
+    const read = () => Effect.promise(() => sources.read(where.entries[0]!))
+    expect((await Effect.runPromise(withEnv({ BUN_OPTIONS: "--preload=./probe.ts" }, read))).module).toMatchObject({
+      default: "fallback",
+    })
     expect(starts()).toBe(before + 1)
     expect(await Bun.file(marker).exists()).toBe(false)
+    expect(await Bun.file(seen).json()).toEqual({ env: null, bun: "1" })
+  })
+
+  // A preload the parent hands the child through BUN_OPTIONS replaces what the child prints, so each row gives recheck
+  // an answer a real child could give only by accident. An answer counts only as an absolute path of a file, and a
+  // pass whose output does not decode to one answer per miss, or that exits non-zero, leaves every miss missing with one
+  // warning (class 7).
+  test.each([
+    { name: "an absolute file", answer: (file: string) => file, found: true },
+    { name: "a relative path", answer: () => path.relative(process.cwd(), path.join(import.meta.dir, "../package.json")) },
+    { name: "a folder", answer: (file: string) => path.dirname(file) },
+    { name: "a file that is not there", answer: (file: string) => `${file}.gone` },
+    { name: "too few answers", answer: undefined, warned: true },
+    { name: "a non-zero exit", answer: (file: string) => file, exit: true, warned: true },
+  ])("recheck takes $name only as the child's answer allows", async (row) => {
+    await using where = await plugins("a")
+    const importer = fileURLToPath(where.entries[0]!)
+    const folder = path.dirname(importer)
+    await layout(folder, install)
+    const file = path.join(folder, "node_modules/dep/index.js")
+    await layout(folder, {
+      "forge.ts": `const log = console.log
+        console.log = () => log(${JSON.stringify(JSON.stringify(row.answer ? [row.answer(file)] : []))})
+        ${row.exit ? "process.exitCode = 1" : ""}`,
+    })
+    const warnings: unknown[] = []
+    const answers = await Effect.runPromise(
+      withEnv({ BUN_OPTIONS: "--preload=./forge.ts" }, () =>
+        Effect.promise(() =>
+          recheck([{ specifier: "dep", importer, kind: "dynamic-import" }], {
+            warn: (message, fields) => warnings.push({ message, fields }),
+          }),
+        ),
+      ),
+    )
+    expect(answers).toEqual([row.found ? file : undefined])
+    expect(answers).toHaveLength(1)
+    expect(warnings).toEqual(
+      row.warned ? [{ message: expect.any(String), fields: { count: 1, reason: "nonzero exit or invalid response" } }] : [],
+    )
+  })
+
+  // A child's answer is used only when it is a file inside a package folder of the miss, by its real path (class 4).
+  test("refresh takes an answer only inside a package folder of the miss", async () => {
+    await using where = await plugins("a", "outside")
+    const folder = path.join(where.root, "a")
+    const importer = path.join(folder, "index.ts")
+    await layout(folder, install)
+    await layout(where.root, { "outside/node_modules/dep/index.js": 'export default "outside"' })
+    const real = register(folder)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    const miss = { specifier: "dep", importer, kind: "dynamic-import" as const }
+    expect(refresh(miss, path.join(where.root, "outside/node_modules/dep/index.js"))).toBe(false)
+    expect(refresh(miss, path.join(folder, "node_modules/dep/index.js"))).toBe(true)
+  })
+
+  // The child's answer opens the folder listings to the parent's own resolver, and only the parent's own answer resolves
+  // a miss: a file of the package that the import does not reach leaves the miss recorded, so it is asked about again.
+  test("an answer the parent's resolver does not reach keeps the miss", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const entry = where.entries[0]!
+    await layout(folder, { "index.ts": fallback("opt"), "node_modules/other/index.js": "export {}" })
+    const real = register(folder)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    const graph: PackageGraph = { files: new Map(), misses: new Map() }
+    const read = async () => (await (await prepareSource(entry, () => {}, graph, () => {})).load()) as { default: string }
+    expect((await read()).default).toBe("fallback")
+    const required = path.join(folder, "node_modules/opt/r.cjs")
+    await layout(folder, {
+      "node_modules/opt/package.json": '{"exports":{"require":"./r.cjs"}}',
+      "node_modules/opt/r.cjs": 'module.exports = "installed"',
+      "forge.ts": `const log = console.log
+        console.log = () => log(${JSON.stringify(JSON.stringify([required]))})`,
+    })
+    const second = await Effect.runPromise(
+      withEnv({ BUN_OPTIONS: "--preload=./forge.ts" }, () => Effect.promise(read)),
+    )
+    expect(second.default).toBe("fallback")
+    expect([...graph.misses.values()].map((miss) => miss.specifier)).toEqual(["opt"])
+  })
+
+  // Only the packages inside the plugin's folder are scanned: a package Bun finds above it loads, and nothing of it is
+  // read for the graph (class 4).
+  test("a package found above the plugin folder loads but is never scanned", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    await layout(where.root, {
+      "node_modules/up/package.json": manifest,
+      "node_modules/up/index.js": fallback("dep"),
+    })
+    await layout(folder, { "index.ts": 'export { default } from "up"' })
+    const real = register(folder)!
+    using _registered = { [Symbol.dispose]: () => unregister(real) }
+    const graph: PackageGraph = { files: new Map(), misses: new Map() }
+    const prepared = await prepareSource(where.entries[0]!, () => {}, graph, unexpectedWarning)
+    expect(await prepared.load()).toMatchObject({ default: "fallback" })
+    expect([...graph.files.keys()]).toEqual([])
+    expect(graph.misses.size).toBe(0)
+  })
+
+  // Bun can keep naming a package file after it was deleted, from what it read of the folder before. The scan skips a
+  // file that is not there and leaves the import to the loader, which still holds the module it evaluated.
+  test("a package file Bun still names after it was deleted is left to the loader", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    await layout(folder, {
+      "index.ts": 'export { default } from "kept"',
+      "node_modules/kept/package.json": manifest,
+      "node_modules/kept/index.js": 'export default "kept"',
+    })
+    const first = createPluginSources(async () => {}, unexpectedWarning)
+    using _first = { [Symbol.dispose]: first.dispose }
+    expect((await first.read(where.entries[0]!)).module).toMatchObject({ default: "kept" })
+    await rm(path.join(folder, "node_modules/kept/index.js"))
+    expect(Bun.resolveSync("kept", folder)).toBe(path.join(folder, "node_modules/kept/index.js"))
+    const second = createPluginSources(async () => {}, unexpectedWarning)
+    using _second = { [Symbol.dispose]: second.dispose }
+    expect((await second.read(where.entries[0]!)).module).toMatchObject({ default: "kept" })
+  })
+
+  // A miss the child answered in one pass is not asked about again in the same read, even when the package that missed it
+  // changed while the child ran and is scanned again. The forced moment: a preload rewrites the package at the child's
+  // exit, after it answered.
+  test("a miss checked in a read is not checked again when its package changes during the read", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const lib = path.join(folder, "node_modules/lib/index.js")
+    const source = 'export default { one: await import("one").then((m) => m.default, () => "fallback"), two: await import("two").then((m) => m.default, () => "fallback") }'
+    await layout(folder, {
+      "index.ts": 'export { default } from "lib"',
+      "node_modules/lib/package.json": manifest,
+      "node_modules/lib/index.js": source,
+      "node_modules/lib/touch.ts": `import { writeFileSync } from "node:fs"
+        process.on("exit", () => writeFileSync(${JSON.stringify(lib)}, ${JSON.stringify(`${source}\n// changed`)}))`,
+    })
+    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: { one: "fallback", two: "fallback" } })
+    await layout(folder, {
+      "node_modules/one/package.json": manifest,
+      "node_modules/one/index.js": 'export default "installed"',
+      "node_modules/two/package.json": manifest,
+    })
+    const before = starts()
+    const second = await Effect.runPromise(
+      withEnv({ BUN_OPTIONS: "--preload=./touch.ts" }, () => Effect.promise(() => sources.read(where.entries[0]!))),
+    )
+    expect(second.module).toMatchObject({ default: { one: "installed", two: "fallback" } })
+    expect(starts()).toBe(before + 1)
+  })
+
+  // The scan reads the imports the loader can evaluate: a dynamic import in code that never runs is not a miss. The
+  // second scan, which finds require calls, keeps only those.
+  test("an import in code that never runs starts no child", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    await layout(folder, {
+      "index.ts": 'if (false) await import("never-there")\nexport default "a"',
+      "node_modules/other/index.js": "export {}",
+    })
+    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    const before = starts()
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "a" })
+    expect(starts()).toBe(before)
+  })
+
+  // A require call is found however its name is spelled, also with an escape in the identifier, so the package it
+  // misses is asked about once it is installed.
+  test("a require spelled with an escape finds the package installed after it", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    await layout(folder, {
+      "index.ts": 'export default (() => { try { return \\u0072equire("dep").default } catch { return "fallback" } })()',
+      "node_modules/other/index.js": "export {}",
+    })
+    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "fallback" })
+    await layout(folder, install)
+    expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "installed" })
+  })
+
+  // Two misses can take their snapshots of one folder before and after a child ran: an own require of `b` recorded on an
+  // earlier read, and an import of `b` by a package the child found. The forced moment: a preload writes `b` at the exit
+  // of the first child of the read. The next read looks again, so the own require finds `b` (only `require` reaches it).
+  test("a folder two misses saw differently in one read is read again", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const b = path.join(folder, "node_modules/b")
+    const writer = path.join(where.root, "write-b.ts")
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/other/index.js": "export {}",
+      "index.ts": `const b = (() => { try { return require("b") } catch { return "fallback" } })()
+        const a = await import("a").then((m) => m.default, () => "fallback")
+        export default { a, b }`,
+    })
+    await layout(where.root, {
+      "write-b.ts": `import { mkdirSync, writeFileSync } from "node:fs"
+        process.on("exit", () => {
+          mkdirSync(${JSON.stringify(b)}, { recursive: true })
+          writeFileSync(${JSON.stringify(path.join(b, "package.json"))}, '{"exports":{"require":"./r.cjs"}}')
+          writeFileSync(${JSON.stringify(path.join(b, "r.cjs"))}, 'module.exports = "installed"')
+        })`,
+    })
+    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    const read = async () => (await sources.read(where.entries[0]!)).module
+    expect(await read()).toMatchObject({ default: { a: "fallback", b: "fallback" } })
+    await layout(folder, {
+      "node_modules/a/package.json": manifest,
+      "node_modules/a/index.js": fallback("b"),
+    })
+    const preload = `--preload=${writer.replaceAll("\\", "/")}`
+    expect(await Effect.runPromise(withEnv({ BUN_OPTIONS: preload }, () => Effect.promise(read)))).toMatchObject({
+      default: { a: "fallback", b: "fallback" },
+    })
+    expect(await read()).toMatchObject({ default: { a: "fallback", b: "installed" } })
+  })
+
+  // The same, when the miss recorded first takes the newer snapshot. The forced moment: the loader's watch of the
+  // plugin's helper, which the read sets up while it scans, writes `x` after the read decided which misses to ask about.
+  test("a folder two misses saw differently is read again whichever miss saw it first", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const helper = path.join(folder, "sub/helper.ts")
+    const x = path.join(folder, "node_modules/x")
+    let armed = false
+    const sources = createPluginSources(async (file) => {
+      if (!armed || file !== helper) return
+      armed = false
+      mkdirSync(x, { recursive: true })
+      writeFileSync(path.join(x, "package.json"), '{"exports":{"require":"./r.cjs"}}')
+      writeFileSync(path.join(x, "r.cjs"), 'module.exports = "installed"')
+    }, unexpectedWarning)
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/other/index.js": "export {}",
+      "sub/helper.ts": 'export const a = await import("x").then((m) => m.default, () => "fallback")',
+      "index.ts": `import { a } from "./sub/helper.ts"
+        const b = (() => { try { return require("x") } catch { return "fallback" } })()
+        export default { a, b }`,
+    })
+    const read = async () => (await sources.read(where.entries[0]!)).module
+    expect(await read()).toMatchObject({ default: { a: "fallback", b: "fallback" } })
+    // Only the helper's import watches sub/node_modules/x, so only that miss is asked about on the next read.
+    await mkdir(path.join(folder, "sub/node_modules/x"), { recursive: true })
+    armed = true
+    expect(await read()).toMatchObject({ default: { a: "fallback", b: "fallback" } })
+    expect(armed).toBe(false)
+    expect(await read()).toMatchObject({ default: { a: "fallback", b: "installed" } })
+  })
+
+  // Two misses that watch one folder and saw it alike leave the read as it was: a read with nothing changed returns what
+  // the last read loaded, and asks no child.
+  test("two misses that saw a folder alike leave an unchanged read as it was", async () => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/other/index.js": "export {}",
+      "index.ts": `const b = (() => { try { return require("b") } catch { return "fallback" } })()
+        export default [b, await import("b").then((m) => m.default, () => "fallback")]`,
+    })
+    const sources = createPluginSources(async () => {}, unexpectedWarning)
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    const first = await sources.read(where.entries[0]!)
+    expect(first.module).toMatchObject({ default: ["fallback", "fallback"] })
+    const before = starts()
+    expect(await sources.read(where.entries[0]!)).toBe(first)
+    expect(starts()).toBe(before)
   })
 
   const scans = (folder: string, entry: string) => {

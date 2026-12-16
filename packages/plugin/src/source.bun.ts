@@ -59,8 +59,7 @@ export async function prepareSource(
     scan(file)
   }
   const readPackage = (file: string) => {
-    if (!rescues(file)) return
-    const stat = statSync(file, { throwIfNoEntry: false })
+    const stat = rescues(file) ? statSync(file, { throwIfNoEntry: false }) : undefined
     if (!stat) return
     const stamp = `${stat.mtimeMs}:${stat.size}`
     const known = graph.files.get(file)
@@ -215,9 +214,8 @@ function imports(file: string) {
     })
     const source = readFileSync(file, "utf8")
     const found = transpiler.scan(source).imports
-    // scan folds imports but omits require calls. Only scanImports reports them,
-    // so skip the second scan when the source contains no "require".
-    if (!source.includes("require")) return found
+    // scan folds imports but omits require calls. Only scanImports reports them, also when the name is spelled with
+    // escapes, so the second scan runs for every file.
     return [...found, ...transpiler.scanImports(source).filter((item) => item.kind === "require-call")]
   } catch {
     return []

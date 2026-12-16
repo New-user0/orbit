@@ -46,6 +46,11 @@ const layouts = [
     source: required('require(require.resolve("opt")).default'),
     steps: whole({}, { "index.js": installed, "main.js": decoy }),
   },
+  {
+    name: "A11 require.resolve of require-only",
+    source: required('require(require.resolve("opt"))'),
+    steps: whole(requireOnly, cjs),
+  },
   { name: "B1 whole package", steps: whole(main, entry) },
   {
     name: "B2 manifest first",

@@ -448,6 +448,75 @@ test("a project's plugin finds a package added to its node_modules, and its fold
   expect(ended.some((items) => items.length > 0)).toBe(true)
 }, TUI_STALL_LIMIT)
 
+// The terminal UI's loader gives a recheck that fails to its plugin log as one warning, and the miss stays watched, so
+// the package installed after it loads. The forced moment: a preload the parent hands the child through BUN_OPTIONS
+// makes the first child of the plugin's folder exit non-zero (class 7).
+test("a project's plugin logs a failed recheck once and loads the package installed after it", async () => {
+  await using fixture = await project()
+  await using state = await tmpdir()
+  await using scratch = await tmpdir()
+  const plugin = path.join(fixture.path, ".orbit", "plugins", "hello")
+  const marks = path.join(fixture.path, "marks.txt")
+  const flag = path.join(scratch.path, "failed")
+  const preload = path.join(scratch.path, "fail-once.ts")
+  await Bun.write(path.join(plugin, "package.json"), '{"type":"module"}')
+  await Bun.write(path.join(plugin, "node_modules", "other", "index.js"), "export {}")
+  await Bun.write(
+    path.join(plugin, "tui.ts"),
+    [
+      'import { appendFileSync } from "node:fs"',
+      'import value from "example"',
+      "export default {",
+      '  id: "project.hello",',
+      "  setup() {",
+      `    appendFileSync(${JSON.stringify(marks)}, value + "\\n")`,
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  await Bun.write(
+    preload,
+    [
+      'import { existsSync, realpathSync, writeFileSync } from "node:fs"',
+      `if (realpathSync.native(process.cwd()) === ${JSON.stringify(realpathSync.native(plugin))} && !existsSync(${JSON.stringify(flag)})) {`,
+      `  writeFileSync(${JSON.stringify(flag)}, "")`,
+      "  process.exit(3)",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const warnings: string[] = []
+  const previous = process.env.BUN_OPTIONS
+  process.env.BUN_OPTIONS = `--preload=${preload.replaceAll("\\", "/")}`
+  try {
+    await inside(fixture.path, async () => {
+      await using setup = await createAppFixture({
+        state: state.path,
+        log: (level, message) => {
+          if (level === "warn" && message === "Plugin package recheck failed") warnings.push(message)
+        },
+      })
+      await setup.ready
+      await setup.waitForFrame((frame) => promptReady(frame))
+      await setup.waitFor(() => warnings.length > 0, { maxPasses: 200 })
+      expect(await Bun.file(flag).exists()).toBe(true)
+      expect(await fixture.marks()).toEqual([])
+
+      const example = path.join(plugin, "node_modules", "example")
+      mkdirSync(example, { recursive: true })
+      writeFileSync(path.join(example, "index.js"), 'export default "installed"')
+      writeFileSync(path.join(example, "package.json"), '{"type":"module","main":"index.js"}')
+      await setup.waitFor(async () => (await fixture.marks()).length > 0, { maxPasses: 400 })
+      expect(await fixture.marks()).toEqual(["installed"])
+    })
+  } finally {
+    if (previous === undefined) delete process.env.BUN_OPTIONS
+    else process.env.BUN_OPTIONS = previous
+  }
+  expect(warnings).toEqual(["Plugin package recheck failed"])
+}, TUI_STALL_LIMIT)
+
 // Classes 3, 4, 7 and 12: Bun's resolver passes over a link that loops as if the entry were not there, so the terminal
 // UI could import another entry of a folder that the server leaves out. Its loader asks `EntryLinks.escapes`, as the
 // server does, for every local plugin folder before it reads or imports an entry. In each row the folder `hello` keeps a
