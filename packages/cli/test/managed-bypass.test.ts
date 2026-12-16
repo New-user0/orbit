@@ -161,10 +161,11 @@ describe("orb with managed settings that turn bypass off", () => {
     expect(occurrences(result.stderr)).toBe(0)
   }, CLI_STALL_LIMIT)
 
-  // The notice is printed before the interface starts, and the interface never ends by itself, so the row stops it 5 s
-  // after it has switched to its own screen and drawn the home screen: a second notice printed in that time, as the
-  // interface settles, is read too.
-  test("the root command goes on to the terminal UI instead of being refused", async () => {
+  // The root command leaves the managed refusal to the interface, which offers only the modes the server leaves open, so
+  // it prints no notice before the interface starts. The interface never ends by itself, so the row stops it 5 s after it
+  // has switched to its own screen and drawn the home screen: a notice printed in that time, as the interface settles, is
+  // read too. Mutation: print the bypassDecision notice from the root handler again, and the count is 1.
+  test("the root command goes on to the terminal UI and leaves the managed notice to it", async () => {
     const drawn = (stdout: string) => stdout.includes("\u001b[?1049h") && stdout.includes("Ask anything")
     const seen = { drawn: false }
     const result = await orb(["--standalone", "--auto"], closed, (printed, stop) => {
@@ -173,7 +174,7 @@ describe("orb with managed settings that turn bypass off", () => {
       setTimeout(stop, 5_000)
     })
     expect(drawn(result.stdout)).toBe(true)
-    expect(occurrences(result.output)).toBe(1)
+    expect(occurrences(result.output)).toBe(0)
   }, CLI_STALL_LIMIT)
 
   // Dropping the mode is never wider than refusing: the run keeps asking, and a question nobody can answer is declined.
