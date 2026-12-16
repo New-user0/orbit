@@ -30,13 +30,9 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
         try {
           Bun.resolveSync(item.path, path.dirname(file))
         } catch {
-          // Bun may have listed the node_modules folder before the package was added to it. A package found again inside
-          // the plugin's folder is present; one that is missing is watched for.
-          const found = resolve(item.path, file)
-          if (found) {
-            rescue(found)
-            continue
-          }
+          // Bun keeps a name it looked for and missed as missing. One found again inside the plugin's folder is present
+          // from here on; one that is still missing is watched for.
+          if (resolve(item.path, file)) continue
           const target = missingPackageTarget(item.path, file)
           if (target) track(target, true)
         }
@@ -57,25 +53,6 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
         // actual failure (or optional fallback) to the native loader.
         track(path.dirname(requested), true)
       }
-    }
-  }
-  // A package the fallback found is new to Bun, and so may be what it imports: its own files are followed, and each bare
-  // name they import that Bun cannot find is looked for the same way, before the load imports any of them.
-  const rescued = new Set<string>()
-  const rescue = (file: string) => {
-    if (rescued.has(file)) return
-    rescued.add(file)
-    for (const item of imports(file)) {
-      // A package Bun finds was there before, so what it imports is left to Bun.
-      const next = (() => {
-        try {
-          const found = Bun.resolveSync(item.path, path.dirname(file))
-          return item.path.startsWith("./") || item.path.startsWith("../") ? found : undefined
-        } catch {
-          return resolve(item.path, file)
-        }
-      })()
-      if (next) rescue(next)
     }
   }
   visit(root)

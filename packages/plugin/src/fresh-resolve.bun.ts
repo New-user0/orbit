@@ -5,11 +5,12 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { resolveModule } from "@orbit/util/runtime-import"
 import { packageName } from "./source.package.js"
 
-// Bun keeps what it listed of a node_modules folder for the life of the process, so a package added to one it has already
-// looked in is not found by a later import. The plugin loaders register the folder of each local plugin once it passed its
-// trust and restriction gates, and before a load ask `resolve` for each bare name Bun cannot find. Inside a registered
-// folder the name is looked for again, and once Bun has been shown the package the import that follows finds it. An
-// importer outside every registered folder is left to Bun, so Orbit's own imports are never touched (classes 4 and 10).
+// Bun keeps what it read of a node_modules folder, and each name it looked for there and missed, for the life of the
+// process, so a package added to one it has already looked in is not found by a later import. The plugin loaders register
+// the folder of each local plugin once it passed its trust and restriction gates, and before a load ask `resolve` for each
+// bare name of the plugin's own files that Bun cannot find. Inside a registered folder the name is looked for again, and
+// once Bun has been shown the package the import that follows finds it. An importer outside every registered folder is
+// left to Bun, so Orbit's own imports are never touched (classes 4 and 10).
 
 // The real path of each registered folder, with how many registrations hold it: two loaders can read the same plugin.
 const registered = new Map<string, number>()
