@@ -630,7 +630,10 @@ function sed(words: Word[], sink: Sink) {
   sources.forEach((item) => sink("source", item))
   // The files a script of the command line names itself (`w out`, `s/a/b/w out`, `r in`). A script read from a file is not seen.
   scripts.forEach((script) => sedFiles(script.value).forEach((found) => sink(found.role, { ...script, value: found.file, glob: false, tilde: false })))
-  if (inPlace) files.forEach((item) => sink("write", item))
+  files.forEach((item) => {
+    sink("read", item)
+    if (inPlace) sink("write", item)
+  })
   return ok
 }
 
@@ -764,7 +767,8 @@ export function bash(input: BashInput): Facts {
       at = offset
     }
     const reader = readerName(inner[at] ?? "", ctx)
-    if (verdict.ok) reads(state, index, verdict.reads, guessed(reader))
+    // sed emits its own file operands even when the read-only check accepts the script.
+    if (verdict.ok && name !== "sed") reads(state, index, verdict.reads, guessed(reader))
     if (!verdict.ok && at < inner.length) operands(state, index, reader, at ? words.slice(at) : words)
     if (command.wrapper) refuse(state, index, "wrapper")
     const moved = folderChange(command.inner, ctx)

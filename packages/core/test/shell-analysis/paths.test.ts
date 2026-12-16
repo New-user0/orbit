@@ -238,11 +238,6 @@ describe("bash extraction", () => {
     ["chown u:g f", ["write /work/f"]],
     ["chgrp g f", ["write /work/f"]],
     ["dd if=/dev/zero of=img bs=1M", ["source /dev/zero", "write /work/img"]],
-    ["sed -i s/a/b/ f g", ["write /work/f", "write /work/g"]],
-    ["sed -i.bak s/a/b/ f", ["write /work/f"]],
-    ["sed --in-place -e s/a/b/ f", ["write /work/f"]],
-    ["sed -i -f s.sed f", ["source /work/s.sed", "write /work/f"]],
-    ["sed -n p f", []],
     ["timeout 5 rm x", ["remove /work/x"]],
     ["nice -n 5 mv a b", ["remove /work/a", "write /work/b"]],
     ["env A=1 rm x", ["remove /work/x"]],
@@ -329,28 +324,42 @@ describe("bash output files of read-class commands", () => {
     ["git diff --output=o", []],
     ["cat x=~/s", ["read /work/x=~/s"]],
     ["git diff --stat", []],
-    ["sed -n 'w out' f", ["write /work/out"]],
-    ["sed -n 's/a/b/w out' f", ["write /work/out"]],
-    ["sed -n -e 's/a/b/gw out' f", ["write /work/out"]],
-    ["sed --expression='/x/w out' f", ["write /work/out"]],
-    ["sed -ne 'w out' f", ["write /work/out"]],
-    ["sed -n 'p;w out' f", ["write /work/out"]],
-    ["sed -n '1,3{w out\n}' f", ["write /work/out"]],
-    ["sed -n 'W out' f", ["write /work/out"]],
-    ["sed 'r in' f", ["source /work/in"]],
-    ["sed -n 'w /dev/stdout' f", []],
-    ["sed -n 's/w out/x/p' f", []],
-    ["sed -n 'y/w/x/' f", []],
-    ["sed -n '/w out/p' f", []],
+    ["sed -i s/a/b/ f", ["read /work/f", "write /work/f"]],
+    ["sed -i s/a/b/ f g", ["read /work/f", "write /work/f", "read /work/g", "write /work/g"]],
+    ["sed -i.bak s/a/b/ f", ["read /work/f", "write /work/f"]],
+    ["sed --in-place -e s/a/b/ f", ["read /work/f", "write /work/f"]],
+    ["sed -i -f s.sed f", ["source /work/s.sed", "read /work/f", "write /work/f"]],
+    ["sed -n 'w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n 's/a/b/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n -e 's/a/b/gw out' f", ["write /work/out", "read /work/f"]],
+    ["sed --expression='/x/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -ne 'w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n 'p;w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '1,3{w out\n}' f", ["write /work/out", "read /work/f"]],
+    ["sed -n 'W out' f", ["write /work/out", "read /work/f"]],
+    ["sed 'r in' f", ["source /work/in", "read /work/f"]],
+    ["sed -n 'w /dev/stdout' f", ["read /work/f"]],
+    ["sed -n 's/w out/x/p' f", ["read /work/f"]],
+    ["sed -n 'y/w/x/' f", ["read /work/f"]],
+    ["sed -n '/w out/p' f", ["read /work/f"]],
     // GNU sed reads `[/]` as a bracket expression that holds the delimiter.
-    ["sed -n '/[/]/w ../out' f", ["write /out"]],
-    ["sed -n 's/[/]/x/w out' f", ["write /work/out"]],
-    ["sed -n '/[[:alpha:]/]/w out' f", ["write /work/out"]],
-    ["sed -n '/[]/]/w out' f", ["write /work/out"]],
-    ["sed -n '/[a]/p' f", []],
-    ["sed 'a w out' f", []],
+    ["sed -n '/[/]/w ../out' f", ["write /out", "read /work/f"]],
+    ["sed -n 's/[/]/x/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '/[[:alpha:]/]/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '/[]/]/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '/[a]/p' f", ["read /work/f"]],
+    ["sed 'a w out' f", ["read /work/f"]],
   ]
   const cells = (result: ReturnType<typeof bash>) => result.paths.files.map(cell)
+  test.each([
+    ["sed -n p f", ["read /work/f"]],
+    ["sed -n p f g", ["read /work/f", "read /work/g"]],
+  ] satisfies Case[])("%s reads its file operands exactly once without guessing", (text, expected) => {
+    const result = bash(text)
+    expect(cells(result)).toEqual(expected)
+    expect(result.paths.files.some((item) => item.guess)).toBe(false)
+    expect(reasons(result)).toEqual([])
+  })
   test.each(rows)("%s", (text, expected) => {
     const result = bash(text)
     expect(cells(result)).toEqual(expected)

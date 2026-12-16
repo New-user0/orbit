@@ -3,7 +3,7 @@ import path from "path"
 import { Effect, Layer } from "effect"
 import { stallLimit } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
-import { replace, step, token, tokenFiles, type Call } from "../lib/path-rules"
+import { native, replace, rooted, step, token, tokenFiles, type Call } from "../lib/path-rules"
 import { resultOf, rule, runner, slashed, type Runner } from "../lib/permission-runner"
 import { unreducedPaths } from "../shell-analysis/path-cases"
 
@@ -42,6 +42,7 @@ interface Row {
   readonly command: string
   /** The file the shell really reads or writes, relative to the root. */
   readonly opens: string
+  readonly marker?: string
   /** A row that writes: the note it makes, relative to the root, which the deny names. */
   readonly writes?: true
   /** Under the agent's own rules, then under the deny of what it opens outside. */
@@ -169,7 +170,7 @@ const callFor = (s: Runner, shell: string, row: Row, id: string): Call => ({
   id,
   name: shell === "bash" ? "Bash" : "PowerShell",
   input: { command: row.command, description: "climb" },
-  ...(row.writes ? { wrote: path.join(s.root, row.opens) } : { marker: token(row.opens) }),
+  ...(row.writes ? { wrote: path.join(s.root, row.opens) } : { marker: row.marker ?? token(row.opens) }),
 })
 
 // One call under the agent's own rules, then one under the deny of the place it opens outside, with the shell and every
@@ -479,11 +480,12 @@ const ROUND7_CONTROLS = (shell: string): ReadonlyArray<readonly [string, string]
 const round7 = (
   shell: string,
   commands: ReadonlyArray<string>,
-  controls: ReadonlyArray<readonly [string, string]> = ROUND7_CONTROLS(shell),
+  controls: ReadonlyArray<readonly [string, string, string?]> = ROUND7_CONTROLS(shell),
+  denyFor = (s: Runner) => rule("Read", slashed(path.join(s.root, "repo/plain/s.txt")), "deny"),
 ) =>
   Effect.gen(function* () {
     const s = yield* lifting(shell)
-    const deny = rule("Read", slashed(path.join(s.root, "repo/plain/s.txt")), "deny")
+    const deny = denyFor(s)
     const seen: unknown[] = []
     for (const [index, command] of commands.entries()) {
       const row: Row = { command, opens: "repo/plain/s.txt", expect: ["ran", "ran"] }
@@ -495,8 +497,10 @@ const round7 = (
       )
       seen.push([command, own, yield* under(s, shell, row, [deny], "bypass", `bypass-${index}`)])
     }
-    for (const [index, [command, opens]] of controls.entries())
-      seen.push([command, "control", yield* under(s, shell, { command, opens, expect: ["ran", "ran"] }, [deny], "bypass", `control-${index}`)])
+    for (const [index, [command, opens, marker]] of controls.entries()) {
+      const row: Row = { command, opens, marker, expect: ["ran", "ran"] }
+      seen.push([command, "control", yield* under(s, shell, row, [deny], "bypass", `control-${index}`)])
+    }
     expect(seen).toEqual([
       ...commands.map((command) => [command, "refused", "refused"]),
       ...controls.map(([command]) => [command, "control", "ran"]),
@@ -901,4 +905,109 @@ describe("permissions-3a-p2: the raw-fragment deny scan runs on every shell inpu
     return round7("bash", commands, commands.map((text) => [text.replace("plain/s.txt", "other.txt"), "repo/other.txt"]))
   })
   it.live("bash: mentions and controls", () => mentions("bash"))
+})
+
+describe("permissions-3a-p2: the scan matches what a fragment ends in, and probes every fragment (round 20)", () => {
+  it.live("bash: path suffixes", () =>
+    round7("bash", [
+      "cat $PWD/plain/s.txt",
+      'cat "$PWD/plain/s.txt"',
+      "cat ${PWD}/plain/s.txt",
+      'cat "$(pwd)/plain/s.txt"',
+      "cat `pwd`/plain/s.txt",
+      "cat ~+/plain/s.txt",
+      "cd plain && cat ~+/s.txt",
+      "cat ~0/plain/s.txt",
+      "cd plain; cd ..; cat ~-/s.txt",
+      "echo deep/s.txt",
+    ], [
+      ["cat $PWD/other.txt", "repo/other.txt"],
+      ["ls .", "repo", "other.txt"],
+    ]),
+  )
+  it.live("bash: glued options", () =>
+    round7("bash", ["xargs -aplain/s.txt echo", "cd plain && xargs -as.txt echo"], []),
+  )
+  it.live("bash: sed globs", () =>
+    round7("bash", [
+      "cd plain && sed -n p *",
+      "cd plain && sed p *",
+      "cd plain && sed -e p *",
+      "cd plain && sed -n -e p *",
+      "cd plain && sed -n p ./*",
+      "sed -n p ?????/*",
+      "cd plain && sed -e p ./*",
+    ], [["cd deep && sed -n p other.txt", "repo/deep/other.txt"]]),
+  )
+  it.live("bash: a glob without a file role", () => round7("bash", ["cd plain && echo *"], []))
+
+  const archive = "tar -cf - plain | tar -xOf -"
+  const folders = (shell: string) =>
+    round7(shell, [archive], [["tar -cf - deep | tar -xOf -", "repo/deep/other.txt"]], (s) =>
+      native("Read", rooted(path.join(s.root, "repo/plain")) + "/**", "deny", { source: "config" }),
+    )
+  it.live("bash: native folder deny", () => folders("bash"))
+  it.live("bash: legacy folder deny", () =>
+    round7("bash", [archive], [], (s) => rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny")),
+  )
+  for (const [label, host] of [["PowerShell", powershell], ["pwsh", pwshHost]] as const) {
+    const hostRow = host ? it.live : it.live.skip
+    hostRow(`${label} (${host ?? "no host"}): path suffixes`, () =>
+      round7(host!, [
+        "Get-Content $PWD/plain/s.txt",
+        'Get-Content "$PWD\\plain\\s.txt"',
+        "Get-Content $pwd\\plain\\s.txt",
+        'Get-Content "$(Get-Location)/plain/s.txt"',
+      ], [
+        ["Get-Content $PWD/other.txt", "repo/other.txt"],
+        ["Get-ChildItem .", "repo", "other.txt"],
+      ]),
+    )
+    ;(host && Bun.which("tar") ? it.live : it.live.skip)(`${label} (${host ?? "no host"}): native folder deny`, () =>
+      folders(host!),
+    )
+  }
+
+  it.live("bash: the isolated home and its .ssh folder", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash")
+      const home = windows ? process.env.ORBIT_TEST_HOME : process.env.ORBIT_TEST_ROOT
+      if (!home || process.env.HOME !== home) throw new Error("Expected the isolated home from script/test.ts")
+      const quoted = "'" + slashed(home).replaceAll("'", "'\\''") + "'"
+      yield* s.select("bypass")
+      const verified = yield* step(s, [
+        {
+          id: "home",
+          name: "Bash",
+          input: {
+            command: `[[ "$HOME" -ef ${quoted} && ~ -ef ${quoted} ]] && printf '%s-%s' isolated home`,
+            description: "check home",
+          },
+          marker: "isolated-home",
+        },
+      ])
+      expect(verified.home).toBe("ran")
+      const opens = `.ssh/id_rsa-${crypto.randomUUID()}`
+      const file = Bun.file(path.join(home, opens))
+      yield* Effect.acquireRelease(
+        Effect.promise(() => Bun.write(file, token(opens) + "\n")),
+        () => Effect.promise(() => file.delete()),
+      )
+      const ssh = rule("Read", "~/.ssh/**", "deny")
+      const seen: unknown[] = []
+      for (const [command, deny] of [
+        [`cat $HOME/${opens}`, ssh],
+        [`cat "$HOME/${opens}"`, ssh],
+        ["cd ~ && tar -cf - .ssh | tar -xOf -", native("Read", "~/.ssh/**", "deny", { source: "config" })],
+      ] as const) {
+        yield* replace(s, () => false, [])
+        for (const mode of ["default", "bypass"] as const) {
+          const row: Row = { command, opens, expect: ["refused", "refused"] }
+          const outcome = yield* under(s, "bash", row, [deny], mode, `home-${(yield* s.requests).length}`)
+          if (outcome !== "refused") seen.push([command, mode, outcome])
+        }
+      }
+      expect(seen).toEqual([])
+    }).pipe(Effect.scoped),
+  )
 })

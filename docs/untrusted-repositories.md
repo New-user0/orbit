@@ -5203,20 +5203,33 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
   ("permissions-3a test 14", FU-M3-335). FU-M6-022 below describes the limits of placement and fragment matching.
-- **Shell commands that name denied files (class 4, round 19).** `rawFragments` in `ShellGuard` scans every Bash and
+- **Shell commands that name denied files (class 4, rounds 19 and 20).** `rawFragments` in `ShellGuard` scans every Bash and
   PowerShell input, placed or unplaced. It cuts the raw text, unescaped text and words as `ShellWords` reads them.
   Orbit refuses a command in every mode, including bypass, if a fragment names a file under a Read or Edit deny.
   This includes commands that only print the name. The refusal identifies the fragment and the deciding rule.
   - A rule must name a place. Empty parts and parts made only of stars do not count. A tool-wide `*` names no file.
-    An absolute or home-relative fragment is checked directly.
-  - For a relative fragment, `Permission` aligns the parts after the last `..` with the end of the rule's place.
-    At least one part containing a character other than `*` or `?` must line up with a nonempty part of the place
-    that is not all stars. A wildcard part is filled as for a trailing word. A one-part pattern such as `*.env`
-    can match `x.env`. A deny of `repo/plain/s.txt` meets `s.txt`, `plain/s.txt`, `s*` and `[s].txt`.
-    A deny of `~/.ssh/**` meets `.ssh/id_rsa` but the scan alone does not refuse `id_rsa` or `ls`.
+  - `Permission` tries every suffix of each fragment after the last `..`, splitting at either `/` or `\` on every
+    platform. Anything before the separator is ignored. A deny of `repo/plain/s.txt` therefore meets
+    `$PWD/plain/s.txt`, `~+/plain/s.txt`, `D:/other/s.txt` and `deep/s.txt`. Absolute paths and home paths
+    (`~`, `~/…` or `~\…`) also get a direct check. At least one part of an aligned suffix containing a character
+    other than `*` or `?` must overlap a nonempty rule part that is not all stars. A wildcard part is filled as for
+    a trailing word. The file deny meets `s*` and `[s].txt`, and a one-part pattern such as `*.env` meets `x.env`.
+  - For a leading dash, the scan also tries values glued to option letters (`-as.txt`, `-aplain/s.txt`) or
+    following `=` or `:` (`--file=s.txt`, `-Path:s.txt`). The same suffix rule applies to those values.
+  - A folder deny covers a mention of its own folder. For trailing `**` parts the scan also aligns the folder
+    itself and checks a sample path inside it against the original deny. Both native and legacy `repo/plain/**`
+    stop `tar -cf - plain | tar -xOf -`. Ancestors such as `repo`, `.` and `..` do not name `plain`. A deny of
+    `~/.ssh/**` meets `$HOME/.ssh/id_rsa` and `.ssh`. Neither `id_rsa` nor `ls` names that folder.
   - Each candidate must be covered by the rule it came from before the usual lists decide it. A later allow in
-    that list still applies. The internal `named` probes only check denies. See the round 19 tables in
-    `packages/core/test/permission/mode-working.test.ts` and `packages/core/test/permission/shell-climb.test.ts`.
+    that list still applies. The internal `named` probes only check denies. See "checks the fragment against its
+    own deny before deciding with the whole list" in `packages/core/test/permission/mode-working.test.ts` and
+    "path suffixes", "glued options", "native folder deny", "legacy folder deny" and "the isolated home and
+    its .ssh folder" in the round 20 table in `packages/core/test/permission/shell-climb.test.ts`.
+  - `ShellGuard` also probes every glob argument of every analysed command for Read denies, from that command's
+    possible working folders. This includes `cd plain && echo *` even though `echo` has no file role. These
+    probes only add denials. See "a glob without a file role" and "sed globs" in the same round 20 table.
+    `ShellPaths` records each `sed` input file as a read and also as a write for in-place edits. See
+    `sed -n p f g` and `sed -i s/a/b/ f` in `packages/core/test/shell-analysis/paths.test.ts`.
 - **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
   reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
   Read deny and ask rules.

@@ -462,28 +462,35 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     },
     { concurrency: 8 },
   )
-  // A pattern placed from a folder is a pattern of the places it may name there, both ways, which Permission meets with
-  // each deny as a pattern (`Probe.glob`): its folder is named as FileAccess names it, and its wildcard parts follow.
+  // The coordinator's decision of 16 Dec after review round 20 includes glob arguments even without a file role.
+  const globs = [
+    ...placements.filter((item) => item.glob),
+    ...operands.flatMap(({ operand }) => {
+      if (operand.form !== "glob") return []
+      const role = WRITES.has(operand.role) ? "write" : "read"
+      return operand.bases.map((folder) => ({ role, folder, word: operand.spelled }))
+    }),
+    ...all.flatMap((level) =>
+      level.analysis.commands.flatMap((command, index) => {
+        const bases = level.analysis.paths.scopes[index]?.bases ?? [input.cwd.absolute]
+        return command.argv.slice(1).filter((word) => word.glob).flatMap((word) =>
+          bases.map((folder) => ({ role: "read", folder, word: word.value })),
+        )
+      }),
+    ),
+  ]
+  // Place each pattern both ways once per folder and role, even when the argument is also a known operand.
+  const distinctGlobs = new Map(globs.map((item) => [`${item.role}\0${item.folder}\0${item.word}`, item]))
   const patterned = yield* Effect.forEach(
-    placements.filter((item) => item.glob),
+    distinctGlobs.values(),
     (item) =>
       both(item.folder, item.word).pipe(
-        Effect.flatMap((candidates) => Effect.forEach(candidates, (candidate) => patternResource(candidate))),
+        Effect.flatMap((candidates) => Effect.forEach(candidates, patternResource)),
         Effect.map((resources) => ({ role: item.role, resources })),
       ),
     { concurrency: 8 },
   )
   const unreadPatterns = yield* Effect.forEach(input.patterns ?? [], patternResource)
-  // A wildcard operand of code Orbit places is such a pattern too, from each folder the shell may be in there: its
-  // folder alone is the place it is asked about, which no deny of a file in it meets.
-  const operandPatterns = yield* Effect.forEach(
-    operands.filter((item) => item.operand.form === "glob"),
-    (item) =>
-      Effect.forEach(item.operand.bases, (base) => both(base, item.operand.spelled)).pipe(
-        Effect.flatMap((candidates) => Effect.forEach(distinct(candidates.flat()), patternResource)),
-        Effect.map((resources) => ({ role: WRITES.has(item.operand.role) ? ("write" as const) : ("read" as const), resources })),
-      ),
-  )
   // A folder the input may change to but that is not there is one the shell never is in. Folders that reach the root of
   // a drive (`cd ..` repeated) are every folder above the working one, which the question about the root stands for.
   const rootward = (reach ?? []).some((folder) => path.parse(folder).root === folder)
@@ -520,7 +527,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   )
   const patterns: Probe[] = (["read", "write"] as const).flatMap((role) => {
     const resources = distinct(
-      [...patterned, ...operandPatterns, { role: "read" as const, resources: unreadPatterns }]
+      [...patterned, { role: "read" as const, resources: unreadPatterns }]
         .filter((item) => item.role === role)
         .flatMap((item) => item.resources),
     )

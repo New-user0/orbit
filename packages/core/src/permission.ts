@@ -261,6 +261,26 @@ function trailingParts(word: string) {
   return parts.slice(parts.lastIndexOf("..") + 1).filter((part) => part !== "" && part !== ".")
 }
 
+// The coordinator's decision of 16 Dec after review round 20 treats both separators alike on every host.
+function fragmentTails(fragment: string) {
+  const word = fragment.replaceAll("\\", "/")
+  const parts = trailingParts(word)
+  const tails = parts.map((_, index) => parts.slice(index))
+  const dashes = /^-+/.exec(word)?.[0].length
+  if (!dashes) return tails
+  const delimiter = word.search(/[:=]/)
+  if (delimiter >= 0) tails.push(trailingParts(word.slice(delimiter + 1)))
+  // Glued options share every suffix after the first separator.
+  const first = parts[0]
+  if (!first || first !== word.split("/", 1)[0]) return tails
+  const rest = parts.slice(1)
+  return tails.concat(
+    Array.from({ length: first.length - dashes }, (_, index) => first.slice(dashes + index))
+      .filter((name) => name !== "." && name !== "..")
+      .map((name) => [name, ...rest]),
+  )
+}
+
 // A shell command that changes how its program is found or loaded (a PATH, LD_*, DYLD_*, BASH_ENV, ENV or IFS assignment,
 // or an `env` option) is lifted by a saved approval only when that approval is its exact text, so a grant saved for the
 // program, or an `env *` saved earlier, does not lift the spellings matched below (class 8). Other spellings, such as a
@@ -505,18 +525,20 @@ const layer = Layer.effect(
       parts: string[],
       denial: ReturnType<typeof denials>[number],
       input: Pick<AssertInput, "glob" | "named">,
+      end = denial.place.length,
     ) =>
-      parts.flatMap((_, index) => {
+      parts.slice(0, end).flatMap((_, index) => {
         const place = denial.place
-        const keep = place.length - index - 1
-        if (keep < 1 && !(input.named && place.length === 1 && keep === 0)) return []
-        const replaced = place.slice(keep)
+        const keep = end - index - 1
+        if (keep < 1 && !(input.named && end === 1)) return []
+        const replaced = place.slice(keep, end)
         const against = parts.map((_, at) => replaced[replaced.length - (parts.length - at)])
         if (input.named && !against.some((part, at) => part && literalPart(part) && /[^*?]/.test(parts[at]!))) return []
         return [
           [
             ...place.slice(0, keep).map(denial.sample),
             ...filled(parts, against.map((part) => part && denial.pattern(part)), input.glob === true),
+            ...place.slice(end).map(denial.sample),
           ].join("/"),
         ]
       })
@@ -528,11 +550,19 @@ const layer = Layer.effect(
       if (places.length === 0) return []
       const facts = factsOf(input)
       return input.resources.flatMap((fragment) => {
-        const direct = fragment.startsWith("~") || path.isAbsolute(FSUtil.windowsPath(fragment))
-        const parts = direct ? [] : trailingParts(fragment)
+        const direct = /^~(?:[\\/]|$)/.test(fragment) || path.isAbsolute(FSUtil.windowsPath(fragment))
+        const tails = fragmentTails(fragment)
         return places.flatMap((denial) => {
-          const candidates = direct ? [fragment] : aligned(parts, denial, input)
-          return candidates.flatMap((resource) => {
+          const folder = denial.place.findLastIndex((part) => part !== "**") + 1
+          const candidates = new Set([
+            ...(direct ? [fragment] : []),
+            ...tails.flatMap((parts) => [
+              ...aligned(parts, denial, input),
+              // Test a child of the named folder against the original rule.
+              ...(folder < denial.place.length ? aligned(parts, denial, input, folder) : []),
+            ]),
+          ])
+          return [...candidates].flatMap((resource) => {
             // A different deny (especially "*") cannot turn this alignment into a match.
             const verdict = PermissionMatch.verdict(
               input.action,

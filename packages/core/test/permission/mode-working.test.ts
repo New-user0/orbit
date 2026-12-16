@@ -26,6 +26,7 @@ import { location } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { until } from "../lib/permission-mode-transform"
+import { rooted } from "../lib/path-rules"
 
 // permissions-7-p1: what the mode transform reads besides the mode. The session is in the mode the stand-in reader gives
 // (`PermissionMode.Reader` is what the mode service installs), so each row decides one thing on Permission alone: which
@@ -836,11 +837,6 @@ describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as 
     ...(glob ? { glob: true } : {}),
   })
   const slashed = (place: string) => place.replaceAll("\\", "/")
-  const rooted = (place: string) => {
-    const posix = slashed(place)
-    const drive = /^([A-Za-z]):\//.exec(posix)
-    return drive ? `//${drive[1]!.toLowerCase()}/${posix.slice(3)}` : `/${posix}`
-  }
   // A project document of another folder, so a `/x` rule is anchored there and not at the session folder.
   const document = path.join(root, "orbit-mode-working-other", "orbit.json")
   const native = (resource: string, action = "Read"): Permission.Rule => ({
@@ -998,6 +994,8 @@ describe("permissions-3a-p2: a fragment must name a place the deny covers (round
     glob: resources.some((word) => /[*?[]/.test(word)),
   })
   const deny = (resource: string): Permission.Rule => ({ action: "Read", resource, effect: "deny" })
+  const native = (resource: string): Permission.Rule => ({ ...deny(resource), origin: { source: "config", syntax: "native" } })
+  const plain = path.join(root, "repo/plain")
   const file = deny(path.join(root, "repo/plain/s.txt").replaceAll("\\", "/"))
   const ssh = path.join(root, "home/.ssh").replaceAll("\\", "/")
   const wide = deny("*")
@@ -1010,12 +1008,22 @@ describe("permissions-3a-p2: a fragment must name a place the deny covers (round
       const rows: ReadonlyArray<readonly [Permission.Ruleset, string[], string[]]> = [
         [
           [file],
-          ["s.txt", "plain/s.txt", "s*", "*.txt", "[s].txt", file.resource],
-          ["ls", "other.txt", "*", "?????", "s.txt.bak", "deep/s.txt"],
+          [
+            "s.txt", "plain/s.txt", "s*", "*.txt", "[s].txt", file.resource,
+            // The coordinator's decision of 16 Dec after review round 20 accepts the basename even in another folder.
+            "deep/s.txt", "PWD/plain/s.txt", "~+/plain/s.txt", "~0/plain/s.txt", "x\\plain\\s.txt",
+            "-aplain/s.txt", "-as.txt", "-Path:plain/s.txt", "-Path:s.txt", "--file=s.txt",
+            "D:/other/s.txt", "/other/s*", "~/other/s.txt",
+          ],
+          ["ls", "other.txt", "*", "?????", "s.txt.bak", "-a", "PWD/other.txt", "~+/other.txt"],
         ],
+        [[native(rooted(plain) + "/**")], ["plain", "x/plain", "PWD/plain"], ["ls", "other", "repo", ".", ".."]],
+        [[native(rooted(plain) + "/**/**")], ["plain"], ["repo"]],
+        [[deny(plain.replaceAll("\\", "/") + "/**")], ["plain"], ["repo"]],
         [[deny(`${ssh}/**`)], [".ssh/id_rsa", `${ssh}/id_rsa`], ["ls", "id_rsa", "a/b"]],
         [[deny(`${global.home.replaceAll("\\", "/")}/.ssh/**`)], ["~/.ssh/id_rsa"], []],
-        [[deny("~/.ssh/**")], ["~/.ssh/id_rsa"], ["id_rsa"]],
+        [[deny("~/.ssh/**")], ["~/.ssh/id_rsa", "HOME/.ssh/id_rsa", ".ssh"], ["id_rsa", "ls"]],
+        [[native("~/.ssh/**")], ["HOME/.ssh/id_rsa", ".ssh"], ["id_rsa", "ls"]],
         [[wide], [], ["ls", file.resource]],
         [[deny("**")], [], [file.resource]],
         [[deny("/**")], [], ["/repo/plain/s.txt"]],
@@ -1035,7 +1043,9 @@ describe("permissions-3a-p2: a fragment must name a place the deny covers (round
           const refused = yield* permission.denied(input)
           if (refused !== denied.includes(fragment))
             mismatches.push(`${rules.map((rule) => rule.resource).join(", ")}: ${fragment} denied=${refused}`)
-          if (!refused && (yield* permission.check(input)).effect === "ask") mismatches.push(`asked about ${fragment}`)
+          const decision = yield* permission.check(input)
+          if (decision.effect !== (denied.includes(fragment) ? "deny" : "allow"))
+            mismatches.push(`checked ${fragment}: ${decision.effect}`)
         }
       }
       expect(mismatches).toEqual([])

@@ -4660,13 +4660,21 @@ Orbit now scans every Bash and PowerShell command for file names, even when it k
 A Read or Edit deny that covers a name anywhere in the text stops the command in every mode, including bypass.
 The refusal identifies the fragment and the rule that covers it.
 
-For example, a Read deny on `repo/plain/s.txt` stops `echo plain/s.txt` and even `cat s.txt`. A deny covering
-`.env` stops `grep x --exclude=.env other.txt` even though the option excludes that file. An Edit deny on
-`repo/plain/s.txt` also stops `cat plain/s.txt`, even though it would only read the file.
+For example, a Read deny on `repo/plain/s.txt` stops `echo plain/s.txt` and even `cat s.txt`. The scan checks
+the last path component whatever comes before it, including `$PWD/plain/s.txt`, `~+/plain/s.txt` and the option
+`-aplain/s.txt`. Any path ending in the component `s.txt` matches, so this deny now also stops `echo deep/s.txt`.
 
-A folder deny on `repo/deep/**` stops `echo deep/s.txt`. The scan leaves `ls; echo hi` alone because it names
-no part of that folder. A tool-wide deny like `Edit *` names no file, so the scan alone does not block a read
-of an unrelated file. The usual checks on files a command reads or writes still apply.
+A deny covering `.env` stops `grep x --exclude=.env other.txt` even though the option excludes that file.
+An Edit deny on `repo/plain/s.txt` also stops `cat plain/s.txt`, even though it would only read the file.
+
+A folder deny on `repo/deep/**` stops `echo deep/s.txt`. Naming the folder itself also counts. For example,
+a deny on `repo/plain/**` stops `tar -cf - plain`. The scan leaves `ls .` and `ls; echo hi` alone. A tool-wide
+deny like `Edit *` names no file, so the scan alone does not block a read of an unrelated file. The usual
+checks on files a command reads or writes still apply.
+
+Orbit checks wildcard arguments against Read denies even for commands that only print names. With the
+`repo/plain/s.txt` deny, both `cd plain && echo *` and `cd plain && sed -n p *` are refused. Orbit also
+counts `sed` input files as reads, including when `sed -i` writes them back.
 
 **How to reword the command**
 
