@@ -37,7 +37,7 @@ const answered = (messages: readonly Message[], text: string) => {
   }))
 }
 
-// T3 (R5, R6, class 7): the check of a costly schema that passes its deadline (300 ms here, 10 s in the product) is
+// T3 (R5, R6, class 7): the check of a costly schema that passes its deadline (50 ms here, 10 s in the product) is
 // stopped, and the hand-in is rejected with the deadline's reason, one warning naming the Session, and its Worker
 // terminated. The rejection is an attempt: R5's model is asked again (its next request carries the rejection), and its
 // second rejection spends the second attempt; R6's only attempt is spent by the first, and nothing more is asked.
@@ -54,7 +54,9 @@ it.live(
         const marker = `OUTPUT-CHECK-${row.name}`
         const server = yield* checkServer({
           root,
-          deadline: 300,
+          // The regular expression engine gives up on `^(a+)+$` after a fixed amount of work, which a fast runner spends
+          // in under 300 ms; the deadline stays far under that, or the check ends first and the row sees a plain mismatch.
+          deadline: 50,
           scripts: {
             [marker]: row.answers.map((answer, index) => TestLLM.tool(`late-${index}`, SessionOutput.NAME, answer)),
           },
