@@ -157,13 +157,9 @@ export const layer = (options?: Options) =>
           background.status === "running"
             ? ModelText.orbit`Command cancelled because the server restarted`
             : state === "completed"
-              ? background.output === undefined
-                ? ModelText.orbit`Command completed`
-                : ModelText.block("tool_result", background.output)
+              ? ModelText.block("tool_result", background.output ?? "Command completed")
               : state === "error"
-                ? background.error === undefined
-                  ? ModelText.orbit`Command failed`
-                  : ModelText.block("tool_result", background.error)
+                ? ModelText.block("tool_result", background.error ?? "Command failed")
                 : ModelText.orbit`Command cancelled`
 
         yield* sessions

@@ -30,13 +30,9 @@ export const deliver = Effect.fnUntraced(function* (
   const recovery = input.recovery
   const text =
     input.status === "completed"
-      ? input.output === undefined
-        ? NO_TEXT
-        : ModelText.block("session", input.output)
+      ? ModelText.block("session", input.output ?? NO_TEXT)
       : input.status === "error"
-        ? input.error === undefined
-          ? ModelText.orbit`Subagent failed`
-          : ModelText.block("session", input.error)
+        ? ModelText.block("session", input.error ?? "Subagent failed")
         : ModelText.orbit`Subagent cancelled`
   yield* sessions.notice({
     ...(input.notificationID ? { id: input.notificationID } : {}),
