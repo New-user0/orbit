@@ -1243,6 +1243,22 @@ test("a blocked bypass launch writes out the reason at home and creates in plan 
   expect(creates.map((body) => [body.permission_mode, body.allow_bypass])).toEqual([["plan", true]])
 }, TUI_STALL_LIMIT)
 
+// A server that predates bypass_reason refuses bypass without one, so the notice names no reason rather than drawing
+// "undefined". Mutation: put the parenthesised reason in whatever it holds.
+test("a bypass launch refused without a reason names none at home", async () => {
+  await using app = await open({
+    server: modeServer({ sessions: [] }),
+    args: { mode: { candidates: ["bypass", "plan"], allowBypass: true, auto: true } },
+    effective: { bypass: false },
+  })
+  const home = await app.until(
+    (frame) => frame.includes(full("plan")) && frame.includes("Bypass permissions mode"),
+    "plan and the home notice",
+  )
+  expect(home).toContain("Bypass permissions mode cannot be used here.")
+  expect(home).not.toContain("undefined")
+})
+
 // A permitted launch needs no refusal notice. Mutation: warn for every leading bypass candidate.
 test("an allowed bypass launch shows bypass at home without a notice", async () => {
   await using app = await open({
