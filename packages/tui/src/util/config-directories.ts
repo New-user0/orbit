@@ -23,15 +23,15 @@ export async function localProjectDirectory(cwd: string) {
 }
 
 /**
- * The project's root for the terminal UI's own walks: the nearest folder at or above `cwd` that holds `.git` or `.hg`,
- * else `cwd`. `decided` is the folder the server decided trust for. The server accepts fewer markers than this walk does
- * (it rejects a `.git` file that names no repository), so when `decided` lies between `cwd` and that folder the walk
- * starts there instead: the terminal UI never reads further up than the server does (class 3, the stricter answer wins).
+ * The project's root for the terminal UI's own walks. `decided` is the folder the server decided trust for, and it is the
+ * root whenever it holds `cwd`: the server accepts fewer markers than the terminal UI's walk does (it rejects a `.git`
+ * file that names no repository) and passes over a `.git` folder that holds none, so the walk could stop below or above
+ * it. One folder is asked about, granted and read (class 3, D1). Otherwise, as with an older server that names no folder,
+ * the root is the nearest folder at or above `cwd` that holds `.git` or `.hg`, else `cwd`.
  */
 export async function projectRoot(cwd: string, decided?: string) {
-  const found = await localProjectDirectory(cwd)
-  if (decided === undefined || !within(decided, cwd) || !within(found, decided)) return found
-  return path.resolve(decided)
+  if (decided !== undefined && within(decided, cwd)) return path.resolve(decided)
+  return localProjectDirectory(cwd)
 }
 
 /**

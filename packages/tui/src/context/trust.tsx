@@ -239,8 +239,8 @@ export const { use: useTrust, provider: TrustProvider, context: TrustContext } =
         /** Whether the plugins in the project the terminal UI started in may load. */
         trusted: createMemo(() => startup.status()?.trusted === true),
         /**
-         * The folder the server decided the startup folder's trust for. The terminal UI finds its project's root without
-         * asking, so this bounds its walk where the server's root is the narrower one (class 3).
+         * The folder the server decided the startup folder's trust for. The project's walks start from it whenever it
+         * holds the startup folder, wherever the terminal UI's own walk would stop (class 3).
          */
         root: createMemo(() => startup.status()?.directory),
         /** Whether the first answer has come, whatever it was. */

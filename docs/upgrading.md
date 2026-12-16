@@ -5248,6 +5248,28 @@ terminal event includes the last step" and "turn usage refuses an unknown sessio
 
 **What to do:** Nothing.
 
+### A project's terminal UI plugins and themes load from the folder the server trusts
+
+The terminal UI and Mini read a project's `.orbit/plugins` and `.orbit/themes` from the folder the server decided trust
+for, down to the folder they started in, whenever that folder holds the start folder. Before, they used the narrower of
+that folder and their own walk, which stops at the nearest `.git` or `.hg`: a `.git` folder that holds no repository,
+below the real one, hid the outer `.orbit`, although the server trusts the outer folder and git passes over the empty
+one. The project's plugin folders are also worked out only once the folder is trusted, at the first reload after a
+grant, so before it the terminal UI does not look at them at all. Where that walk passes the home directory, for
+example when the home directory is the repository the server names, the plugins in its `.orbit` load once trusted as
+the user's own, as they do where no empty `.git` is in the way. A server that names no folder, or one that does not
+hold the start folder, still gets the terminal UI's own walk.
+
+`orb plugin list` lists project plugins only once the server confirms trust, and leaves out plugins that lead outside
+the project. An older server without a trust route lists no project plugins. A plugin folder link that loops, dangles,
+cannot be read or leads to a share is marked skipped with its reason. The rest still load and appear in the listing.
+Previously, one looping link could stop all terminal UI plugins from loading and make `orb plugin list` fail.
+
+**Affects:** projects that keep an empty `.git` folder below their repository, terminal UI plugins or themes in the
+`.orbit` above it, and what `orb plugin list` names there.
+
+**What to do:** Nothing. Plugins and themes in the outer `.orbit` now load once the folder is trusted.
+
 ### Core session operations refuse a folder that is not trusted themselves
 
 Core `Session` now asks whether a session's folder is trusted before each operation that starts work, reads the folder
