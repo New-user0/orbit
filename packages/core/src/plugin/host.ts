@@ -6,7 +6,7 @@ import { EventManifest } from "@orbit/schema/event-manifest"
 import type { Event } from "@orbit/schema/event"
 import { ServerConfig } from "@orbit/schema/mcp"
 import { App } from "../app.js"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { AISDK } from "../aisdk.js"
 import { Command } from "../command.js"
@@ -20,7 +20,6 @@ import { Model } from "../model.js"
 import { Mcp } from "../mcp/index.js"
 import { Session } from "../session.js"
 import { PersistentPty } from "../persistent-pty.js"
-import { ProjectTrust } from "../project-trust.js"
 import { Provider } from "../provider.js"
 import { Reference } from "../reference.js"
 import { Rpc } from "../rpc.js"
@@ -30,11 +29,9 @@ import { Tool } from "../tool.js"
 import { Workspace } from "../workspace.js"
 import { Vcs } from "../vcs.js"
 import { WebSearch } from "../websearch.js"
-import { WorkspaceTrust } from "../workspace-trust.js"
 import { Worktree } from "../worktree.js"
 import { WorktreeStrategies } from "../worktree/strategies.js"
 import { Generate } from "../generate.js"
-import { Instance } from "../instance/service.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
 import type { Interface } from "../plugin.js"
@@ -103,29 +100,6 @@ export const make = Effect.fn("PluginHost.make")(function* (
     ref.directory === location.directory && ref.workspaceID === location.workspaceID
   const response = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.map((data) => ({ location: locationInfo(), data })))
-  // A plugin drives sessions in this process without passing a server route, so its doors ask what the routes ask:
-  // whether the Location a session works in is trusted, which a plugin of a trusted folder can name in any other folder
-  // (trust-first, class 3, class 12). A session that exists is asked through the services its work runs with, its
-  // Instance where this host has one (a host built for a test may not); a Location no session works in yet through
-  // its own services.
-  const requireTrustedHere = Effect.gen(function* () {
-    const trust = yield* ProjectTrust.Service
-    if (yield* trust.trusted()) return
-    const state = yield* trust.status()
-    return yield* new WorkspaceTrust.UntrustedError({ directory: state.directory, persistent: state.persistent })
-  })
-  const requireTrusted = (ref: Location.Ref) => requireTrustedHere.pipe(Effect.provide(locations.get(ref)))
-  const instances = yield* Effect.serviceOption(Instance.Service)
-  const requireSessionTrusted = (sessionID: Session.ID) =>
-    sessions
-      .get(sessionID)
-      .pipe(
-        Effect.flatMap((info) =>
-          Option.isSome(instances)
-            ? requireTrustedHere.pipe(instances.value.provide(info))
-            : requireTrusted(info.location),
-        ),
-      )
 
   const decodeWorktree = Schema.decodeUnknownEffect(Worktree.Info)
   const decodeWorktrees = Schema.decodeUnknownEffect(Schema.Array(Worktree.ListEntry))
@@ -569,16 +543,11 @@ export const make = Effect.fn("PluginHost.make")(function* (
     },
     session: {
       hook: (name, callback, options) => hooks.register("session", name, callback, options),
+      // A plugin drives sessions in this process without passing a server route, so its session doors meet the trust
+      // gate in core `Session` itself, which decides for the folder the session works in: a plugin of a trusted folder
+      // can name any other folder (trust-first, class 3, class 12).
       create: Effect.fn(function* (input) {
         const own = Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID })
-        // A child session works in its parent's folder, whatever folder the input names.
-        const works =
-          input?.parentID !== undefined
-            ? (yield* sessions.get(input.parentID)).location
-            : input?.location === undefined
-              ? own
-              : { ...input.location, directory: yield* checkedDirectory(input.location.directory) }
-        yield* requireTrusted(works)
         return yield* sessions.create({
           id: input?.id,
           title: input?.title,
@@ -586,24 +555,25 @@ export const make = Effect.fn("PluginHost.make")(function* (
           model: input?.model,
           metadata: input?.metadata,
           permissions: input?.permissions,
-          ...(input?.parentID === undefined ? { location: works } : { parentID: input.parentID }),
+          // A child session works in its parent's folder, whatever folder the input names.
+          ...(input?.parentID !== undefined
+            ? { parentID: input.parentID }
+            : {
+                location:
+                  input?.location === undefined
+                    ? own
+                    : { ...input.location, directory: yield* checkedDirectory(input.location.directory) },
+              }),
         })
       }),
       get: (input) => sessions.get(input.sessionID),
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,
       switchModel: sessions.switchModel,
-      prompt: (input) => requireSessionTrusted(input.sessionID).pipe(Effect.andThen(() => sessions.prompt(input))),
-      generate: (input) =>
-        requireSessionTrusted(input.sessionID).pipe(
-          Effect.andThen(() => sessions.generate(input)),
-          Effect.map((text) => ({ text })),
-        ),
-      command: (input) =>
-        requireSessionTrusted(input.sessionID).pipe(
-          Effect.andThen(() => sessions.command({ ...input, command: input.name })),
-        ),
-      compact: (input) => requireSessionTrusted(input.sessionID).pipe(Effect.andThen(() => sessions.compact(input))),
+      prompt: sessions.prompt,
+      generate: (input) => sessions.generate(input).pipe(Effect.map((text) => ({ text }))),
+      command: (input) => sessions.command({ ...input, command: input.name }),
+      compact: sessions.compact,
       update: Effect.fn(function* (input) {
         yield* sessions.get(input.sessionID)
         if (input.title !== undefined) yield* sessions.rename({ sessionID: input.sessionID, title: input.title })
@@ -614,8 +584,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
       }),
       // `SessionMove` reads the destination from the session's folder and refuses one that is not trusted.
       move: sessions.move,
-      synthetic: (input) =>
-        requireSessionTrusted(input.sessionID).pipe(Effect.andThen(() => sessions.synthetic(input))),
+      synthetic: sessions.synthetic,
       interrupt: (input) =>
         sessions
           .interrupt(input.sessionID, { resume: input.resume })

@@ -1486,6 +1486,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   offered file to a file over 64 MB, where a file link can be made, so the 64 MB cut's own open is pinned),
   `test/tool-output-lowering.test.ts` (the `parts` that do not decode, a look-alike after the wrapper).
 
+- The PDF child (`packages/core/src/tool/pdf-child.ts`), a process entry that `Pdf.read` starts once per Read of a
+  PDF (class 10). Under a runtime it is started by its absolute path, found from the URL of `pdf.ts`, and under Bun with
+  the null device as its config and `--no-env-file`, so neither the `bunfig.toml` nor a `.env` file of the folder it
+  starts in is read; a compiled binary starts itself again, and `packages/cli/src/index.ts` dispatches to the child (through `packages/server/src/pdf-child.ts`)
+  right after `ProgramLookup.install()`, before anything else. It starts in the temporary folder, with
+  `ORBIT_PDF_CHILD` as its whole environment, takes the bytes on stdin and opens no file. Proof: "starts the child
+  from an absolute program in the temporary folder, with no project path" and "the child runs no preload that a
+  bunfig.toml in the temporary folder names, and loads none of its .env files" in `packages/core/test/tool-read-pdf.test.ts`, the compiled rows of
+  `packages/core/test/pdf-compiled.test.ts` (a decoy `pdf-lib` and its dependencies in the folder), "started as the PDF child, the compiled orb answers its count line and
+  the cut" in `packages/cli/test/verify-artifact.test.ts` (with a decoy `pdf-lib` in the folder), and "the cli build
+  graph bundles the PDF child, and the guard passes with it" in `packages/cli/test/verify-externals.test.ts`.
+
 **CLI and flow** (`packages/cli`, `packages/flow`):
 
 - The run store (`Store.at`, which `openStore` and the runner call for `orb flow ls`, `approve`, `cost`, `clean`,
@@ -3212,10 +3224,12 @@ runs" is a permission.
   than a user's own lower one, up to 10.
 - The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass and
   accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
-  `orbit.local.json` asks for bypass or accept-edits starts its session in default, and the same folder trusted starts
-  in the mode it names (`packages/core/test/permission/mode-trust.test.ts`, with the classification row there). A mode
-  is kept per top-level session and never copied: a fork starts in default, and a subagent session follows its top-level
-  session's mode at each check (`packages/core/test/permission/mode.test.ts`). `PermissionMode.Inputs.allowBypass` in
+  `orbit.local.json` asks for bypass or accept-edits starts no session at all, as core `Session` refuses the folder
+  before it reads a mode, and the same folder trusted starts in the mode it names
+  (`packages/core/test/permission/mode-trust.test.ts` "a clone's permission_mode never sets the mode", with the
+  classification row there). A mode is kept per top-level session and never copied: a fork starts in default, and a
+  subagent session follows its top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
+  `PermissionMode.Inputs.allowBypass` in
   `packages/core/src/permission/mode.ts` keeps the one list of how a session gets bypass and loses it; every way in
   holds only while the server's environment and policy allow bypass. It is given by the `allow_bypass` field of `POST
 /api/session` or of `POST /api/session/:sessionID/permission-mode`, and by a create whose session starts in bypass:
@@ -4151,9 +4165,9 @@ kind in turn.
   so a variable that only the child has stops `.bat` decoys and lets an `.exe` run. The entries that call it are the
   `orb` CLI (`packages/cli/src/index.ts`, which also runs the server, the terminal UI, the services and the flow
   runner), `ServerProcess.start` (`packages/server/src/process.ts`), `EmbeddedHost.create`
-  (`packages/sdk/src/internal/host.ts`) and the npm launcher `packages/cli/bin/orb.cjs`, which has the line inline
-  because the file ships alone. A new entry (a binary, a worker host, an embedding) adds its own call. A process that is
-  not one of these does not have the variable. The VS Code extension host is one, and the extension does not call it
+  (`packages/sdk/src/internal/host.ts`), the PDF child (`runIfChild` in `packages/core/src/tool/pdf-child.ts`) and the
+  npm launcher `packages/cli/bin/orb.cjs`, which has the line inline because the file ships alone. A new entry (a
+  binary, a worker host, an embedding) adds its own call. A process that is not one of these does not have the variable. The VS Code extension host is one, and the extension does not call it
   there, because the host is shared with every other extension: it finds `orb` on PATH itself and starts it by its full
   path, so there is no bare name to look up (`find` and `launch` in `packages/vscode/src/program.ts`). An application
   that embeds `@orbit/client` and starts its default service command, a bare `orb`, has to do one of the two, as the SDK
@@ -4402,6 +4416,53 @@ already guarded elsewhere.
   `packages/tui/src/context/trust.tsx`), so a key typed ahead is neither sent nor an answer to the question, which
   starts on Trust only while they are closed (`packages/tui/test/trust-first.test.ts`, 'typing ahead into Home before
   the question opens …').
+- Core `Session` holds the gate for sessions itself, so a caller that no route stands in front of (the embedded SDK
+  host's `sessions`, a plugin's session doors, the model's Agent and Workflow tools, any later in-core caller) meets the
+  refusal the routes give. `SessionTrust.requireFor` (a session's own folder, asked in its Location) and
+  `SessionTrust.requireAt` (a folder where no session works yet, by its project's canonical root) in
+  `packages/core/src/session/trust.ts` run first in each operation of `packages/core/test/session-trust.test.ts` "every
+  core session operation that starts work, reads the folder or asks a model refuses an untrusted folder" ("create, no
+  parent", "create, with a parent", "import", "fork", "prompt", "command", "skill", "synthetic", "shell", "generate",
+  "instructions", "context usage", "assist label", "assist suggestion", "recap", "compact" and "resume"), which fail
+  with `WorkspaceTrust.UntrustedError` once the folder's trust ends, while `get` and `messages`, the history reads,
+  still answer. The embedded SDK host's `sessions` meet the same refusal (`packages/sdk/test/host-session-trust.test.ts`
+  "an SDK host's core session operations refuse a folder whose trust ended, and its history still reads"), and so do a
+  plugin's session doors (`packages/core/test/plugin/host-session-trust.test.ts` "a plugin's session doors meet the core
+  gate once a session's folder is no longer trusted"). Through the real runner, a subagent and a workflow agent started
+  after a revoke end as a typed tool error (`packages/core/test/session-runner.test.ts` "a subagent started after a
+  revoke gets a typed tool error" and "a workflow agent started after a revoke gets a typed tool error").
+  `Session.notice`, which records the outcome of work that already ran (a shell command, a subagent), asks nothing, so
+  that outcome is kept: in "a background command's notice is kept when the folder's trust ends" the notice waits in the
+  inbox and no model is asked.
+- Each session route of the held-read table below checks the folder itself before core is reached and maps core's
+  refusal to `UntrustedFolderError`, so that refusal reaches it only when the folder's trust ends between the two
+  checks. `packages/server/test/trust-first.test.ts` "every session route that checks the folder or maps core's refusal
+  is in one list" reads the session handlers and sorts every one that does either. "directories" and "title" (an update
+  whose empty title asks a model for one) check the folder only at the route (FU-M6-023). "move" and "revert files"
+  check nothing at the route and map core's refusal. In "every session route answers the core gate's refusal as the
+  folder's 403" the server holds core's own trust read in each row ("create", "create a child", "import", "fork",
+  "prompt", "command", "skill", "synthetic", "shell", "compact", "generate", "recap", "assist label", "assist
+  suggestion", "instructions", "context usage", "command's prompt" and "command's subtask", the last two held at the
+  read after `Session.command`'s own). In "revoke while the gate's read is held" each answers 403 naming the folder with
+  no session stored, nothing in the inbox and no model asked; "release before the revoke (control)" releases the read
+  first. "a prompt is decided by the folder's trust when the gate reads it" holds a prompt's read the same way. A
+  session's route runs in the session's own Location (`sessionLocationMiddleware`), whatever Location the request names:
+  "a session's own folder decides its work, though the request names a trusted Location" pins that route check, not the
+  core mapping.
+- The refusal has one set of words, made in one place: `WorkspaceTrust.UntrustedError`'s own `message` is
+  `untrustedMessage` (the folder through `plain`, and how to trust it), so every edge that turns an error into text says
+  it without knowing about trust: the Agent and Workflow tool results, a subagent job's failure and the background
+  notice made from it (`packages/core/test/tool-subagent.test.ts` "a child core refused is answered with the untrusted
+  folder, or else the call site's own message"). `Command.execute` lets the error through as itself, so a command whose
+  own prompt or child is refused answers the route's 403 rather than a failed command: the
+  `packages/server/test/trust-first.test.ts` rows "command's prompt" and "command's subtask". A caller that switches a
+  session's agent or model before handing it work does it through `Session.prompt`'s `switchTo`, under the prompt's one
+  trust read, so a folder whose trust ended gets neither the switch nor the prompt
+  (`packages/core/test/session-trust-matrix.test.ts` "sweep-m6-b-trust-2 a switch that moves with a prompt" pins that a
+  switch is recorded only for what differs). "sweep-m6-b-trust-2 the refusal of a folder whose trust ended, at every
+  door and moment" runs each door ("Agent spawn", "Agent continue", "Workflow", "Agent background", "command inner
+  prompt" and "command subagent create") at each moment ("before", the call; "inside", at its own permission question;
+  "admitted", after admission and before the job's resume; and "never revoked").
 - `--trust` forces a private server and trusts for its lifetime without storing the grant (it rejects `--server`).
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and
@@ -4875,19 +4936,60 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   a name that Bun does not carry. The same row pins that a guarded `require` of a name Bun does not carry runs nothing
   from the folder on Bun 1.4.5; the check fails it all the same, so that a change in Bun cannot open that lookup.
   The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
-- **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
-  the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
-  so a PDF in a project is parsed without a prompt. Measured on the library as pinned: a page tree whose nodes list the
-  same child twice made `getPageCount` block the event loop for 3.2 s at 2,636 bytes and 88 s at 3,040 bytes (2^depth
-  leaves; a 100 ms timer never fired). Closed in `Pdf`: it walks the tree itself, iteratively, refuses a node reached
-  twice as corrupt, and does so before the library's recursive walk (`tool-read-pdf.test.ts`, depth 40, in a child
-  process with a deadline, whole and by range, with a valid deep tree as the control). Still open: the library inflates
-  object streams whole at load time and follows filter arrays, so a 1,407-byte file with `[/FlateDecode /FlateDecode]`
-  took the process from 79 MiB to 1,629 MiB peak RSS. The 32 MiB source cap bounds neither that nor any other time or
-  memory a hostile file can take, so a crafted PDF can still exhaust the memory of the server process, which every session shares. The library also interns every distinct `n g R` reference in a module-global pool that is never cleared: a 28 MiB one-page PDF with 2.5M distinct references took heapUsed from 67 MiB to 567 MiB, and it stayed there after a full GC and further reads (RSS 1.9 GiB), until the process exits. A worker that exits after each parse would free it. The reference bounds both
-  with subprocess timeouts. Parsing in a worker with a time and memory limit was deferred as a follow-up on the premise
-  that the cap was enough; these numbers say it is not, so it goes back to the owner for a new decision. The parser
-  evaluates nothing (`tool-read-pdf.test.ts` plants a script action and a marker).
+- **The PDF child has no memory cap.** Read no longer parses a PDF in the server (FU-M1-019, closed by
+  `sweep-m6-b-pdf`). `Pdf.read` (`packages/core/src/tool/pdf.ts`) starts one child per read
+  (`packages/core/src/tool/pdf-child.ts`, or the compiled binary again with `ORBIT_PDF_CHILD` set) in the temporary
+  folder, with only that variable in its environment, and gives it the bytes, never a path. It starts the child through
+  the host's own spawner, never the spawner of a Location placed on a workspace, and a host that can start no process
+  refuses the read as one whose reader could not be started. The count and the cut share one walk of the page tree,
+  down from the root through `/Kids` on a stack of its own and at most 1,000 levels deep: a root that is not a page-tree
+  node or names a parent, a node with kids but no `/Type /Pages`, and a node or page whose `/Parent` is not the node
+  that lists it are refused as corrupt. A `/Kids` entry that names a node already reached, names a missing object or is
+  no dictionary is passed over where it is read (class 7: one bad entry costs only itself). The walks use parallel
+  index stacks with no frame object, closure or map per node. The nesting check shares one stack of dictionary
+  values and the cut shares one stack of keys. Neither walk allocates an array per dictionary to enumerate its
+  children. In `tool-read-pdf.test.ts`,
+  "counting pages raises peak memory by less than 1.2 times the increase from parsing alone" checks that bound
+  for eight files. Three list one page reference followed by 300,000, 500,000 or 650,000 in-place pages.
+  The others contain 6,000,000 one-element arrays, 500,000 empty `/Pages` children, 15,000,000 numbers in
+  `/Kids`, an array of 4,000,000 numbers, or 5,000,000 references to the same page.
+  A page reads the keys it inherits from one slot per key and open level, filled from the level above as each node
+  opens, so the count costs time in its pages, not its pages times its depth: "a valid deep, wide page tree is counted
+  in time linear in its pages" counts a 999-level chain over 1,000,000 and over 600,000 in-place pages within 5 s of
+  processor time each, and its Read row is asked for a range for the 1,000,000-page file within the count's deadline.
+  The page tree's depth limit, `MAX_NESTING`, also holds for arrays and dictionaries
+  nested in place: a file with one deeper in any object is refused as corrupt by the count, so for every range too,
+  because the library's parse and its save of a cut go down nested values on the call stack (measured on
+  Windows, the smallest stack: they fail past about 13,000 levels). The cut copies the pages of the range that walk
+  found, with what they inherit, and copies each object they refer to once, and fills each nested array and dictionary,
+  in one loop, so neither a long chain of references nor deep nesting costs stack. Every value the
+  pages inherit is copied once for the whole range too, whatever its kind: a reference names its one copy, a number
+  (a few hundred bytes of text at most) stays on each page, and any other value written in place (an array, a
+  dictionary, a string, a hex string, a name, a stream, a boolean) is written once and each page names it by reference
+  ("cuts pages 1-20 with one copy of every kind of value they inherit, under each inheritable key"; "cutting pages 1-20
+  that inherit 600,000 in-place arrays grows the peak less than 2.6 times the parse's", where a copy per page grew it 20
+  times; "cutting pages 1-20 that inherit a 20 MB in-place string adds less than 10 times the source's size to the
+  parse's peak", with the hex string, name and stream rows beside it, where a copy per page added about 100 times). A
+  reference to a page of the range names its copy; every other page or page-tree node the copy meets, named by a
+  reference or written in place (a page's `/Parent`, a link, an annotation's page, an action, a form's dictionary, a
+  private entry), is written as null, so a cut holds the pages asked for and nothing of any other page. A page that
+  holds an inherited key as null takes the inherited value too, and the cut's copy of it never reads the target's own
+  references as the source's ("a page that holds an inheritable key as null inherits it, and the cut takes no other
+  page's object", one row per kind under each key, where another page's content stream had taken the value's place).
+  The child writes the count, then for a range the cut from the same parse, and exits,
+  so the library's memory and its pool of interned references go with it. The count must arrive within 10 s of the
+  start and the cut within 120 s of the count; a missed deadline, a child that ends without the line it owes and an
+  answer past the stdout bound each end the child and refuse the read with one log line, and an interrupted read ends
+  it too. Proof: the "Read parses a PDF in a child that exits after each read" rows of
+  `packages/core/test/tool-read-pdf.test.ts` (P2 to P9 and P12, the workspace and no-spawner rows, the depth row, the
+  nesting row with eight places a nested value can sit at the limit and one past it, the cut's stack row, and
+  2,000 generated page trees, some with nested values, cut for every range in a child process, and "a cut holds only the pages asked for,
+  whatever names another page", eight ways to name a page crossed with eight kinds of page object), its "a hostile PDF costs the reading process no memory" rows (five reads of a doubled-Flate file and a
+  file of 500,000 references grow the reading process's heap by less than 50 MiB, against more than 50 MiB when the
+  same files load in process), and `packages/core/test/pdf-compiled.test.ts`. Still open: the child itself is not
+  capped in memory, as the reference caps neither of its programs, so a hostile file can still take a lot of memory
+  for up to 130 s, in the child only. The parser evaluates nothing (`tool-read-pdf.test.ts` plants a script action and
+  a marker).
 - **A rejection with feedback inside Code Mode, and ACP.** The step stops its tool queue when a direct tool call fails
   with a permission correction (`session-runner.test.ts`, `mcp.test.ts`). A Code Mode program turns the same rejection
   into an error result, so the calls queued behind its `execute` call still start and can ask (task `tool-runtime-6`

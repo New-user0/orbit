@@ -687,28 +687,27 @@ export const layer = (options?: Options) =>
         }
       })
 
-      const reload = Effect.fn("Config.reload")(
-        function* () {
-          const discovered = yield* ConfigDiscovery.discover(options)
-          const nextRestrictions = managedSettings.current().restrictions
-          const next = yield* load(discovered)
-          rejected = rejecting
-          named.set("documents", naming)
-          yield* reconcile(discovered, next)
-          const compatibilityChanged = !isDeepStrictEqual(
-            applicable(sources, configs).compat,
-            applicable(discovered, next).compat,
-          )
-          // Restrictions never enter a document, so an edit that changes only them still has to be announced.
-          const restrictionsChanged = !isDeepStrictEqual(restrictions, nextRestrictions)
-          if (isDeepStrictEqual(configs, next) && !compatibilityChanged && !restrictionsChanged) return
-          sources = discovered
-          configs = next
-          restrictions = nextRestrictions
-          yield* bus.publish(Event.Updated, {})
-        },
-        (effect) => reloadLock.withPermit(effect),
-      )
+      // Reads the config again. The caller holds reloadLock.
+      const reloadHeld = Effect.fn("Config.reload")(function* () {
+        const discovered = yield* ConfigDiscovery.discover(options)
+        const nextRestrictions = managedSettings.current().restrictions
+        const next = yield* load(discovered)
+        rejected = rejecting
+        named.set("documents", naming)
+        yield* reconcile(discovered, next)
+        const compatibilityChanged = !isDeepStrictEqual(
+          applicable(sources, configs).compat,
+          applicable(discovered, next).compat,
+        )
+        // Restrictions never enter a document, so an edit that changes only them still has to be announced.
+        const restrictionsChanged = !isDeepStrictEqual(restrictions, nextRestrictions)
+        if (isDeepStrictEqual(configs, next) && !compatibilityChanged && !restrictionsChanged) return
+        sources = discovered
+        configs = next
+        restrictions = nextRestrictions
+        yield* bus.publish(Event.Updated, {})
+      })
+      const reload = () => reloadLock.withPermit(reloadHeld())
 
       // Subscribe eagerly so synchronous watch readiness isn't dropped.
       const pendingReloads = yield* PubSub.subscribe(reloads)
@@ -742,14 +741,21 @@ export const layer = (options?: Options) =>
         Effect.forkScoped({ startImmediately: true }),
       )
       // Trust changes arrive for every folder the server knows. Asking the store again about the folder this config was
-      // decided for, rather than comparing paths, settles whether it moved however it was spelled.
+      // decided for, rather than comparing paths, settles whether it moved however it was spelled. A grant or revoke
+      // through this Location reloads before it answers, so the question is asked under the reload lock and answered by
+      // a reload at once: whichever of the two comes second finds the decisions settled and reads nothing. A reload
+      // asked for later could read files written after that answer.
       yield* bus.subscribe(Trust.Event.Updated).pipe(
-        Stream.filterEffect(() =>
-          Effect.forEach([...decisions], ([root, decided]) =>
-            trust.status(root).pipe(Effect.map((state) => state.trusted !== decided)),
-          ).pipe(Effect.map((moved) => moved.includes(true))),
+        Stream.runForEach(() =>
+          reloadLock.withPermit(
+            Effect.gen(function* () {
+              const moved = yield* Effect.forEach([...decisions], ([root, decided]) =>
+                trust.status(root).pipe(Effect.map((state) => state.trusted !== decided)),
+              )
+              if (moved.includes(true)) yield* reloadHeld()
+            }),
+          ).pipe(Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause }))),
         ),
-        Stream.runForEach(() => requestReload),
         Effect.forkScoped({ startImmediately: true }),
       )
       yield* Effect.sleep("10 minutes").pipe(
