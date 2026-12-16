@@ -2724,7 +2724,7 @@ type ToolProps = {
 function GenericTool(props: ToolProps) {
   const theme = useTheme()
   const output = createMemo(() => outputText(props.output ?? "").trim())
-  const input = createMemo(() => Object.entries(props.input))
+  const input = createMemo(() => Object.entries(props.input).map(([key, value]) => [bodyText(key), value] as const))
   const [expanded, setExpanded] = createSignal(false)
   const expandable = createMemo(() => input().length > 0 || output().length > 0)
   const loading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
@@ -2747,7 +2747,7 @@ function GenericTool(props: ToolProps) {
             {([key, value]) => (
               <box flexDirection="row">
                 <text flexShrink={0} fg={theme.text.muted}>
-                  {bodyText(key)}:{" "}
+                  {key}:{" "}
                 </text>
                 <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
                   {bodyText(typeof value === "string" ? value : JSON.stringify(value, null, 2))}

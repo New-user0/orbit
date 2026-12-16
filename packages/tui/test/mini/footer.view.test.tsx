@@ -3000,3 +3000,35 @@ test("model picker draws a hostile provider name in its header and footer withou
     app.cleanup()
   }
 })
+
+test("model picker leaves out a footer whose written-out text does not fit", async () => {
+  // The provider name is 1 column raw and 97 written out, past the 100-column footer beside its model's name.
+  const wide = `h${"\u001b".repeat(24)}`
+  const app = await renderFooter({
+    width: 100,
+    height: 24,
+    providers: [
+      { id: "hostile", name: wide, models: { m1: model({ id: "m1", name: "Hostile Model" }) } },
+      { id: "acme", name: "plainprovider", models: { m2: model({ id: "m2", name: "Plain Model" }) } },
+    ],
+    currentModel: { providerID: "acme", modelID: "m2" },
+  })
+  try {
+    await app.renderOnce()
+    app.mockInput.pressKey("p", { ctrl: true })
+    await app.waitForFrame((frame) => frame.includes("Switch model"))
+    await app.mockInput.typeText("Switch model")
+    await app.waitForFrame((frame) => frame.includes("Switch model"))
+    app.mockInput.pressEnter()
+    await app.waitForFrame((frame) => frame.includes("Select model"))
+    await app.mockInput.typeText("Model")
+    const frame = await app.waitForFrame((line) =>
+      line.split("\n").some((row) => row.includes("Plain Model") && row.includes("plainprovider")),
+    )
+    // The row that fits keeps its footer; the one that does not has none, and its model is listed.
+    expect(frame).toContain("Hostile Model")
+    expect(frame).not.toContain("\\x1b\\x1b")
+  } finally {
+    app.cleanup()
+  }
+})
