@@ -1142,6 +1142,20 @@ describe("permissions-3a-p2: fragments that exist are also matched by real path 
     }),
   )
 
+  // Test gate on c05073de. A value glued to an option is looked up from every folder input Orbit cannot place can reach,
+  // here `deep`, which the loop changes to only after the option's command (no command's own folders hold it), where
+  // `lnk2` leads to `plain`. Mutation: those folders left out of the lookups (the row asks in default and runs in bypass).
+  it.live("bash a glued value from a folder only a loop changes to", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash", { ...links, "repo/deep/lnk2": "repo/plain" })
+      yield* check(
+        s, "bash", rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny"),
+        ["for x in 1 2; do xargs -alnk2/s.txt echo; cd deep; done"], "perl -pe 1 dlnk/other.txt", "repo/plain/s.txt",
+        "repo/deep/other.txt",
+      )
+    }),
+  )
+
   const posix = windows ? it.live.skip : it.live
   posix("bash link into the isolated home's .ssh folder", () =>
     Effect.gen(function* () {

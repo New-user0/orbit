@@ -143,6 +143,57 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
       expect(recorded.calls).toContain(`real ${path.join(site.project, "sub")}`)
     }),
   )
+
+  // Which words are looked up (test gate on c05073de): each word from each folder once, never a word that is still a
+  // wildcard, a value glued to an option only after its first letter, and none further than a file name's length
+  // (`NAME_MAX`) from the end of its letters. Mutations: no `seen` set (sub/x, also the end of a/sub/x, is looked up twice); the wildcard filter
+  // dropped (`p*` and `s?b/x` are looked up); a glued value from the first letter on (`-sub/x` looks up sub/x); no
+  // `NAME_MAX` bound (the glued values of 256 to 299 letters are looked up).
+  it.live("looks each word up once, never a wildcard, and a glued value only within its option's letters", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const recorded = recordedFileSystem()
+      const file = path.join(site.project, "sub", "x")
+      yield* Effect.promise(() => fs.writeFile(file, "x"))
+      const looked = (pattern: RegExp) => recorded.calls.filter((call) => call.startsWith("real ") && pattern.test(call))
+      yield* Effect.gen(function* () {
+        yield* facts("echo a/sub/x sub/x", { cwd: site.project })
+        expect(looked(/./).filter((call) => call === `real ${file}`)).toHaveLength(1)
+        recorded.calls.length = 0
+        yield* facts("echo 'p*' 's?b/x'", { cwd: site.project })
+        expect(looked(/[*?]/)).toEqual([])
+        recorded.calls.length = 0
+        yield* facts("echo -sub/x", { cwd: site.project })
+        expect(looked(/./)).not.toContain(`real ${file}`)
+        expect(looked(/./)).toContain(`real ${path.join(site.project, "ub", "x")}`)
+        recorded.calls.length = 0
+        yield* facts(`echo -${"a".repeat(300)}/x`, { cwd: site.project })
+        expect(looked(/a{256}/)).toHaveLength(1)
+        expect(looked(/(?<!a)a{255}[\\/]x$/)).toHaveLength(1)
+      }).pipe(provide(site.project, true, recorded))
+    }),
+  )
+
+  // A place a link leads to on a share is never looked up (class 6): the link's lead is the share, which is left out, so
+  // nothing asks the disk for the link's path, which would connect to the share. Making the link needs the right to make
+  // one on Windows. Mutation: links not followed (`trust.leads` dropped) makes the lookup ask for `lnk\s.txt`.
+  windows("never looks up a place a link leads to on a share", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const recorded = recordedFileSystem()
+      const made = yield* Effect.promise(() =>
+        fs.symlink("\\\\192.0.2.201\\share\\x", path.join(site.project, "lnk"), "dir").then(
+          () => true,
+          () => false,
+        ),
+      )
+      if (!made) return
+      yield* facts("echo lnk/s.txt", { cwd: site.project }).pipe(provide(site.project, true, recorded))
+      expect(recorded.calls.filter((call) => call.startsWith("real ") && call.includes(path.join(site.project, "lnk")))).toEqual([])
+      expect(sharesTouched(recorded.touched)).toEqual([])
+    }),
+    CORE_STALL_LIMIT,
+  )
 })
 
 describe("ShellGuard.facts: places", () => {
