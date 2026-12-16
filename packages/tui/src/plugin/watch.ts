@@ -98,6 +98,7 @@ export function createSourceWatcher(onChange: () => void) {
   return {
     add: (target: string) => add(target, false),
     wait: (target: string) => add(target, true),
+    changed: notify,
     dispose,
   }
 }

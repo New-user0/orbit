@@ -81,7 +81,6 @@ export const lookupsInDependencies: readonly { input: string; lookup: string; re
   ),
   ...held(
     "finds the files that a plugin Orbit loaded imports, to watch them for a reload; it reads their paths and loads nothing",
-    ["packages/plugin/src/source.bun.ts", "Bun.resolveSync(item.path, path.dirname(file))"],
     ["packages/plugin/src/source.bun.ts", "createRequire(file).resolve(requested)"],
     ["packages/plugin/src/source.bun.ts", "Bun.resolveSync(requested, path.dirname(file))"],
   ),
