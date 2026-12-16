@@ -250,7 +250,7 @@ function evaluateTemplate(
         const position = Number(value.slice(1))
         const argIndex = position - 1
         if (argIndex >= args.length) return { text: "", typed: true }
-        return { text: position === last ? args.slice(argIndex).join(" ") : args[argIndex], typed: true }
+        return { text: position === last ? args.slice(argIndex).join(" ") : (args[argIndex] ?? ""), typed: true }
       })
       if (part === end && append) fragments.push({ text: "\n\n", typed: false }, { text: input, typed: true })
       return { fragments, output: { text: outputs[part] ?? "", typed: false } }
