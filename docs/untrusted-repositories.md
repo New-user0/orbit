@@ -1880,8 +1880,15 @@ mini` checked the folder it starts in, and a session it names in another folder 
   and the dialog body), `test/component/dialog-error-details.test.tsx` the error text of the details dialog, and
   `test/mini/footer.view.test.tsx` Mini's queued-prompt picker and its form rows. Also `test/util/renderer.test.ts`
   (the escaping), `test/cli/tui/form.test.tsx`, `test/mini/entry.body.test.ts` and
-  `test/util/permission-body.test.ts`. Sinks that are routed through `bodyText` but have no frame test, and the
-  places that are still open, are listed in Known gaps.
+  `test/util/permission-body.test.ts`. One drawn row per sink, each with a plain control in the same frame (task
+  `sweep-m6-a-tui-frames`): in `test/body-sinks.test.tsx`, the token-usage tool list, the `/btw` answer, attachment names,
+  the composer subagent and terminal rows (the terminal row runs on Linux and macOS, the tab does not exist on Windows),
+  the session-deleted, plugin and titled toasts, and the model-chosen input keys of a generic tool and a Code Mode call;
+  in `test/component/dialog-listings.test.tsx`, the execute details dialog (code, output, logs and error) and the
+  timeline and fork lists; in `test/mini/footer.view.test.tsx`, the Mini subagent picker and inspector, the width of a
+  form row, and the model picker's category header and footer. `body` also writes out U+200B (`packages/util/src/plain.test.ts`),
+  because the renderer draws it into a cell where text does not wrap and the next character is lost. The places that
+  are still open are listed in Known gaps.
 - The reply of a running compaction: the streamed `session.compaction.delta` event carries `characters`, a count of the text
   characters received in the current summary request, and never the text, so no client has reply text to draw while the
   compaction runs. The summary reaches clients only on `session.compaction.ended`, where the session screen draws it
@@ -1901,8 +1908,8 @@ mini` checked the folder it starts in, and a session it names in another folder 
   (`dialog-agent-map.tsx`) and the rename prompt (`dialog-session-rename.tsx`) pass it through `plain` too. Proof: one
   row each in `test/resume-title.test.tsx`, captured from the real app at 100 and 160 columns with a trusted control
   row. The tab rail's four title sites are pinned together, not one by one, because the rail is on screen in every row.
-  The session-deleted toast, the `plugin/api.tsx` toast and the notification title (`notifications.ts`) pass `plain`
-  and have no frame test (Known gaps).
+  The session-deleted toast and the `plugin/api.tsx` toast pass `plain` (rows in `test/body-sinks.test.tsx`), and the
+  notification title (`notifications.ts`) passes it too (`test/cli/cmd/tui/notifications.test.ts`).
 - Window titles, the exit summary and the Mini splash: `terminalTitle`, `sessionEpilogue` and the splash's own filter.
   Proof: `test/util/renderer.test.ts`, `test/util/presentation.test.ts`, `test/mini/splash.test.ts`.
 - The keybindings file: `Config.read` reads `keybindings.json` from the folder that holds `cli.json`, the person's own
@@ -4720,20 +4727,14 @@ The program-wide register of every follow-up, these gaps included, with each one
   `test/config/agent.test.ts`), and `fallback_model` and `output_token_cap` the same way (the
   `output_token_cap` row in `test/config/trust.test.ts`). No command-file test pins the `model` of a command: `sanitizeCommands` is tested
   on a command record only.
-- **Text that the person did not write: sinks without a frame test, and what is still open.** The terminal UI and
-  Mini write control characters out of message bodies with `bodyText` or `outputText` (task `clients-ux-60`), and the
-  inventory lists the rows that pin that. Routed through the sanitizer but pinned by no frame test: the tool list of the
-  token-usage view (`TurnTokenToolCalls`), the details dialog of `execute` (`dialog-execute.tsx`), the timeline and
-  fork lists (`dialog-timeline.tsx`, `dialog-fork.tsx`), the `/btw` answer (`btw.tsx`), the attachment names of a user
-  message, the terminal and subagent rows of the composer (`terminals-tab.tsx`, `subagents-tab.tsx`, whose titles are
-  session titles), the Mini subagent picker and footer (`footer.subagent.tsx`), and the width checks of Mini form
-  rows. Open, with no sanitizer: the text of
-  the desktop notification that `notifications.ts` sends through `context.attention.notify`, which carries the
-  "Session failed" message (its title passes `plain`, below); the markdown export of a session; the prompt history search and the
-  stash list, which draw text that the person typed or pasted. Session titles that pass `plain` but have no frame test:
-  the session-deleted toast (`app.tsx`), the toast of `plugin/api.tsx` and the notification title (`notifications.ts`).
-  The window title passes `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText`
-  when `clients-ux-27` lands.
+- **Text that the person did not write: what is still open.** The terminal UI and Mini write control characters out of
+  message bodies with `bodyText` or `outputText` (task `clients-ux-60`), and every sink of model, stored and provider text
+  now has a drawn frame row (task `sweep-m6-a-tui-frames`, listed in How to test). Open, with no sanitizer: the markdown
+  export of a session; the prompt history search and the stash list, which draw text that the person typed or pasted;
+  and the Mini status line, which draws the provider and model names raw (`footer.width.ts`), the same latent source as
+  the Mini menu, since `ConfigTrust` withholds `providers` from an untrusted folder. The window title passes
+  `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText` when
+  `clients-ux-27` lands.
 - **The `webfetch` tool and a proxy (the owner's exception, 2026-10-19, FU-M1-008).** `webfetch` asks per hop and, for a
   request that goes direct, passes `AddressGuard.check` and connects to the checked address, as Code Mode `fetch` does.
   The proxy is the first of `https_proxy`, `HTTPS_PROXY`, `http_proxy` and `HTTP_PROXY` that holds an `http:` or `https:`
