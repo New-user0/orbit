@@ -11,6 +11,7 @@ import {
   type Info as TuiConfigInfo,
   useTuiConfig,
 } from "../src/config/v1"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { modeServer, sessionRoutes } from "./fixture/permission-mode"
@@ -233,4 +234,4 @@ for (const value of ["autoaccept", "prompt"])
     expect(await until(() => true, "a frame")).not.toContain("is no longer read")
     expect(server.sets()).toEqual([])
     expect(server.mode()).toBe("accept-edits")
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
