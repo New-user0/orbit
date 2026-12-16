@@ -3596,9 +3596,9 @@ now also carries `findings`.
 **What to do:** Approve the folder once, or add an `external_directory` allow for it. Write an allow rule for the commands you
 mean, such as `Bash printf *`. Until the follow-up that makes these asks unliftable (shell-safety-12), a broad allow rule
 (the default `* *` allow included) still lifts a statement with no command and input Orbit cannot read, because it matches
-every resource of the request. It also still lifts a target that is built when the command runs
-(`Remove-Item (Join-Path ...)`) and a read through a glob, a .NET call or a nested shell, even when a `Read` deny names
-the file: the deny meets only the files that Orbit can name before the command runs.
+every resource of the request. A Read or Edit deny still stops a command that names the file, including a literal
+path in a .NET call or a nested script. A program can still build a filename at runtime that Orbit cannot identify
+in the command text (FU-M6-024).
 
 ### A PowerShell command spelled as a path to a location cmdlet is asked about
 
@@ -4654,6 +4654,25 @@ cannot be read word by word.
 
 **What to do:** Use the local drive path, or map the share to a drive letter, which is an ordinary path to the rules.
 
+### A shell command can be refused just for mentioning a denied file
+
+Orbit now scans every Bash and PowerShell command for file names, even when it knows where the command runs.
+A Read or Edit deny that covers a name anywhere in the text stops the command in every mode, including bypass.
+The refusal identifies the fragment and the rule that covers it.
+
+For example, a Read deny on `repo/plain/s.txt` stops `echo plain/s.txt` and even `cat s.txt`. A deny covering
+`.env` stops `grep x --exclude=.env other.txt` even though the option excludes that file. An Edit deny on
+`repo/plain/s.txt` also stops `cat plain/s.txt`, even though it would only read the file.
+
+A folder deny on `repo/deep/**` stops `echo deep/s.txt`. The scan leaves `ls; echo hi` alone because it names
+no part of that folder. A tool-wide deny like `Edit *` names no file, so the scan alone does not block a read
+of an unrelated file. The usual checks on files a command reads or writes still apply.
+
+**How to reword the command**
+
+If the command only mentions a file, omit the name or use a description instead. For a search, list the files
+you want to search and leave out the exclusion that names the denied file.
+
 ### A shell word that climbs with `..` after a link is checked both ways
 
 A path in a shell command that climbs with `..`, such as `cat lnk/../secret.txt`, is now checked at two places: by its
@@ -4732,14 +4751,10 @@ decided in this order, the reference's:
    deny of a file it could match, from each folder it can be opened in or as the end of a path, and so is such a word in
    any command Orbit places (`cat s*` beside a deny of `s.txt`). A script the shell runs in itself is a file it reads,
    as in a command Orbit places: a Read deny of `go.sh` or `go.ps1` refuses `. ./go.sh`, `& .\go.ps1` and `.\go.ps1`
-   in input Orbit cannot read too (before, only `source ./go.sh` was refused there). A bash program run by its path
-   (`./go.sh`) is not read, in either. Whatever Orbit makes of such a command, every fragment of its raw text, cut at
-   every blank, quote, separator, bracket, brace, `$`, `=` and `,` and read without escapes, also meets every Read and
-   Edit deny as the end of a path, a fragment with a wildcard as a pattern, and so does every word as Orbit reads it
-   (a PowerShell escape decoded), so a file named only in an assignment
-   (`for i in 1 2; do X=s.txt; cat "$X"; cd plain; done`) is refused by a deny of `repo/plain/s.txt`. This can refuse a
-   command that never opens the denied file (`for i in 1 2; do cat s.txt; cd ..; done`, or a quoted `'[s].txt'`, which
-   is read as a wildcard there).
+   in input Orbit cannot read too (before, only `source ./go.sh` was refused there). The scan of every command also
+   checks a program named by its path (`./go.sh`), a name in an assignment
+   (`for i in 1 2; do X=s.txt; cat "$X"; cd plain; done`) and wildcard fragments such as `'[s].txt'`.
+   It checks the raw text and the words as Orbit reads them, including decoded PowerShell escapes.
    A PowerShell backtick is read as pwsh 7 reads it, outside single quotes, in a bare word and inside double quotes
    alike: `` `u{hex} `` (one to six hex digits, up to U+10FFFF) is that character, so `Get-Content s.t`u{78}t` names
    `s.txt` with or without quotes; `` `0 `a `b `e `f `n `r `t `v `` are their control characters; a backtick before any
@@ -4761,9 +4776,9 @@ decided in this order, the reference's:
    answers any question no rule wrote.
 
 This is the reference's boundary. For a command it cannot place, the reference meets denies with the whole text and its
-fragments and then asks, and bypass or an allow of the whole shell lifts that question. The two further checks of step
-1, each word placed from every folder the command can reach and the raw fragment scan, go beyond the reference and are
-best-effort: they read only the forms listed above, and a shell reads more. A spelling they miss runs when bypass, an
+fragments and then asks, and bypass or an allow of the whole shell lifts that question. Orbit also places each word
+from every folder such a command can reach and scans raw fragments in **every** command. Both checks are best-effort.
+They read only the forms listed above, and a shell reads more. A spelling they miss runs when bypass, an
 allow of the whole shell or an allow of the command's whole text lifts the question, as it does in the reference. This
 is a known gap, carried to `shell-safety-12` (FU-M6-022 in [follow-ups.md](follow-ups.md)). A deny written for the
 whole text or for one of its fragments refuses the command in every mode, and a prefix allow still leaves it asking.
@@ -4807,7 +4822,8 @@ a quoted string or a flat comma list of quoted strings, and comma arrays of thes
 `Get-Content other.txt, ('plain/s.txt') -Force` and the unary comma in `Get-Content -Path:(,'plain/s.txt') -Force`.
 If even one argument that Orbit checks for a read or write fails to reduce to literals, the whole input is now
 unplaced. This includes array elements and colon-bound values. For example, `Get-Content (('plain/s.txt'))`,
-`Get-Content @('other.txt'; 'plain/s.txt')` and `Get-Content $('plain/s.txt')` trigger the raw fragment scan.
+`Get-Content @('other.txt'; 'plain/s.txt')` and `Get-Content $('plain/s.txt')` are unplaced. The raw fragment scan
+checks `plain/s.txt` in these commands just as it does in a placed command.
 A matching deny stops the command in every mode. Otherwise, unless a rule decides the whole text, Orbit asks
 without an "always" option. Bypass and a tool-wide shell allow lift that question.
 
@@ -4824,13 +4840,15 @@ The Bash fallback also checks the value of any `--name=value` option, including 
 PowerShell also covers `findstr`, `tree` and `file`. When a native command such as `findstr.exe` or `more.com` needs
 the fallback, Orbit checks possible paths in its words and option values, including values attached to clustered
 short options (`grep -rfa x` checks `a`). A pattern that matches a path rule
-can therefore trigger a question or refusal. Programs outside both the reference and Orbit's lists can still
-read a denied file when bypass or a tool-wide shell allow lifts the question (FU-M6-024).
+can therefore trigger a question or refusal. The scan also catches literal paths in `perl -pe 1 plain/s.txt`,
+`certutil -dump plain\s.txt` on Windows and PowerShell's `[IO.File]::ReadAllText('plain/s.txt')`. A program that
+builds a name at runtime can still read a denied file if the command text does not name it and bypass or a
+tool-wide shell allow lifts the question (FU-M6-024).
 
 **Affects** anyone whose agent runs these commands under Read or Edit deny rules. A matching deny now stops the
 command even in bypass.
-A command Orbit cannot place that runs a program or cmdlet not on its lists is now asked about as the root of the drive,
-and one with a raw fragment that meets a deny is refused, where either ran before.
+A command Orbit cannot place that runs a program or cmdlet outside its lists is now asked about as the root of the drive.
+A fragment naming a denied file stops a command whether or not Orbit can place it.
 Anyone who allows the shell by prefix only (`Bash(git *)`) or by a saved approval of a prefix: such commands now ask
 each time. Under the built-in `* *` allow, an allow of `Bash`, or bypass, they run as before, unless a deny meets them or
 they reach a folder outside the project.

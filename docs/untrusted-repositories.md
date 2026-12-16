@@ -5186,9 +5186,8 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   code runs unread in the shell itself (a name off the lists, a wildcard or built target, a substitution anywhere, an
   assignment to `HOME`, `OLDPWD`, `CDPATH` or `PWD`, `cdable_vars`, `source`, `.`, `eval`, a sourced or called
   PowerShell script, a script block made from a string and a program named as it runs all leave them untold), and where
-  they cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`); whatever the parse
-  made of the input, every fragment of its raw text, and of its words as `ShellWords` reads them, meets every Read and
-  Edit deny as a trailing path too (the raw fragment scan); a word that is still a wildcard once read meets a deny of a
+  they cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`). This placement
+  check is separate from the scan of every command below. A word that is still a wildcard once read meets a deny of a
   file it could match (`AssertInput.glob`, `PermissionWitness`), in placed code too (`shell-words.test.ts`;
   `shell-climb.test.ts`, "words as the shell reads them" and "bounded only by positive accounting";
   `shell-guard.test.ts`, "keeps the folders told only
@@ -5203,8 +5202,21 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
   disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
-  ("permissions-3a test 14", FU-M3-335). The placement of an unplaced command's words from every folder it can reach,
-  and the raw fragment scan, go beyond the reference and are best-effort. FU-M6-022 below describes their limits.
+  ("permissions-3a test 14", FU-M3-335). FU-M6-022 below describes the limits of placement and fragment matching.
+- **Shell commands that name denied files (class 4, round 19).** `rawFragments` in `ShellGuard` scans every Bash and
+  PowerShell input, placed or unplaced. It cuts the raw text, unescaped text and words as `ShellWords` reads them.
+  Orbit refuses a command in every mode, including bypass, if a fragment names a file under a Read or Edit deny.
+  This includes commands that only print the name. The refusal identifies the fragment and the deciding rule.
+  - A rule must name a place. Empty parts and parts made only of stars do not count. A tool-wide `*` names no file.
+    An absolute or home-relative fragment is checked directly.
+  - For a relative fragment, `Permission` aligns the parts after the last `..` with the end of the rule's place.
+    At least one part containing a character other than `*` or `?` must line up with a nonempty part of the place
+    that is not all stars. A wildcard part is filled as for a trailing word. A one-part pattern such as `*.env`
+    can match `x.env`. A deny of `repo/plain/s.txt` meets `s.txt`, `plain/s.txt`, `s*` and `[s].txt`.
+    A deny of `~/.ssh/**` meets `.ssh/id_rsa` but the scan alone does not refuse `id_rsa` or `ls`.
+  - Each candidate must be covered by the rule it came from before the usual lists decide it. A later allow in
+    that list still applies. The internal `named` probes only check denies. See the round 19 tables in
+    `packages/core/test/permission/mode-working.test.ts` and `packages/core/test/permission/shell-climb.test.ts`.
 - **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
   reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
   Read deny and ask rules.
@@ -5216,9 +5228,9 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     as one-element arrays. Array paths still fail the read-only check.
   - If any PowerShell argument used for a read or write candidate fails to reduce, the whole input is unplaced.
     This includes array elements, colon-bound values and new names for creation or renaming. Orbit keeps literal
-    siblings and scans raw fragments for denies in every mode. Nested parentheses, separate statements in `@(...)`,
-    `$(...)`, variables and script blocks in path positions therefore trigger that scan. A block passed to
-    `Where-Object` stays outside this check. After deny checks and any rule for the whole text, the plain ask has
+    siblings. Nested parentheses, separate statements in `@(...)`, `$(...)`, variables and script blocks in path
+    positions can therefore leave the input unplaced. A block passed to `Where-Object` stays outside this placement
+    check. The fragment scan runs either way. After deny checks and any rule for the whole text, the plain ask has
     no "always" option. Bypass and a tool-wide shell allow lift it. See "round 18 unreduced Get-Content expressions",
     "round 18 unreduced cmdlet, alias and native reads", "round 18 unreduced write paths, leaves and siblings",
     "round 18 literal paths stay reduced", "round 18 non-path expressions stay out of scope", "PowerShell fallback
@@ -5247,16 +5259,16 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   - `packages/core/test/permission/shell-climb.test.ts` rounds 16 through 18 check the deny in default and bypass and
     run controls on another file. Round 18 covers "unreduced paths" and "bash: readers behind builtins and wrappers".
     "what lifts a command Orbit cannot place" checks the order of the ask and the deny.
-    A program outside both the reference and Orbit's lists can still read a denied file if bypass or a tool-wide
-    shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
+    Round 19 includes pipelines, wrappers, `perl -pe 1 plain/s.txt`, Windows `certutil -dump plain\s.txt` and
+    `[IO.File]::ReadAllText('plain/s.txt')`. A program can still open a denied file whose name it builds at runtime
+    when the text does not name it and bypass or a tool-wide shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
 - **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-022).** For such a
   command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
-  and an allow of the shell with no specifier lift that ask. Orbit keeps that order and adds two checks before the ask:
-  each word placed from every folder the input can reach, and the raw fragment scan (the entry above). Both are
-  best-effort strengthening beyond the reference, not a guarantee: they read only the forms `ShellWords` and the walk
-  model, and a shell reads more. A spelling that evades both runs when bypass, a tool-wide shell allow or an allow of
-  the command's whole text lifts the ask, as it does in the reference; under a prefix allow the command still asks, and
-  a deny written for its whole text or for one of its fragments still refuses it in every mode
+  and an allow of the shell with no specifier lift that ask. Orbit also checks each word from every folder the input
+  can reach and scans raw fragments of every command, including placed commands. Both checks are best-effort.
+  They cover only the forms that `ShellWords` and the placement code recognize. A spelling that evades both runs
+  when bypass, a tool-wide shell allow or an allow of the command's whole text lifts the ask. A prefix allow still
+  leaves the command asking. A deny of its whole text or of one of its fragments still refuses it in every mode
   (`permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed";
   `shell-climb.test.ts`, "what lifts a command Orbit cannot place"). Accepted by the owner until `shell-safety-12` (the
   rule of 2026-10-14, "What ever reference is doing"), next to FU-M3-314. Not accepted, and fixed where found: a

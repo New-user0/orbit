@@ -4,7 +4,7 @@ import { Effect, Layer } from "effect"
 import { stallLimit } from "../fixture/runner-stall"
 import { testEffect } from "../lib/effect"
 import { replace, step, token, tokenFiles, type Call } from "../lib/path-rules"
-import { rule, runner, slashed, type Runner } from "../lib/permission-runner"
+import { resultOf, rule, runner, slashed, type Runner } from "../lib/permission-runner"
 import { unreducedPaths } from "../shell-analysis/path-cases"
 
 // permissions-3a-p2, re-plan round 3 (coordinator decision of 11 Dec: every path word is placed both ways; classes 3 and
@@ -70,16 +70,17 @@ const BASH: ReadonlyArray<Row> = [
   // Dec after review round 6), so the place outside is asked about and the deny meets it. Mutation: the folders closed by
   // the name alone (`both` without `opens`): the row runs under the deny.
   { command: "for i in 1 2; do cat secret.txt; cd -P olnk/..; done", opens: "outside/secret.txt", expect: ["asked", "refused"] },
-  // The controls: a real folder, so both placements are the repository's own file.
-  { command: "cat plain/../secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
-  { command: "cd -P plain/.. && cat secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
+  // Both placements are the repository's own file. Round 19 still meets the outside deny by the name after "..".
+  { command: "cat plain/../secret.txt", opens: "repo/secret.txt", expect: ["ran", "refused"] },
+  { command: "cd -P plain/.. && cat secret.txt", opens: "repo/secret.txt", expect: ["ran", "refused"] },
 ]
 
 const POWERSHELL: ReadonlyArray<Row> = [
   // PowerShell applies `..` to the name and reads `repo/secret.txt`; the system's placement leads out.
   { command: "Get-Content olnk/../secret.txt", opens: "repo/secret.txt", expect: ["asked", "refused"] },
   { command: "Set-Location olnk/..; Get-Content secret.txt", opens: "repo/secret.txt", expect: ["asked", "refused"] },
-  { command: "Get-Content plain/../secret.txt", opens: "repo/secret.txt", expect: ["ran", "ran"] },
+  // Round 19 meets the outside deny by the name after ".." here too.
+  { command: "Get-Content plain/../secret.txt", opens: "repo/secret.txt", expect: ["ran", "refused"] },
 ]
 
 // The folder-change class (the coordinator's decision of 12 Dec): a script a command starts begins in the folders that
@@ -91,8 +92,9 @@ const POWERSHELL: ReadonlyArray<Row> = [
 // and PowerShell rows run under the deny; take `builtin` and `command` for ordinary programs (`folderChange` without
 // them): those two rows run; treat a folder change that cannot be placed as a no-op (no `lost` question in the guard):
 // the `$X`, substitution, `eval` and `Join-Path` rows run with no question.
+// Round 19 meets the deny by basename even when the shell reads the decoy, in both shells and in a loop.
 const FOLDER_BASH: ReadonlyArray<Row> = [
-  { command: "cat s.txt", opens: "repo/s.txt", expect: ["ran", "ran"] },
+  { command: "cat s.txt", opens: "repo/s.txt", expect: ["ran", "refused"] },
   { command: "cd plain && bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
   { command: "cd plain; sh -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
   { command: "pushd plain && bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
@@ -125,11 +127,11 @@ const FOLDER_BASH: ReadonlyArray<Row> = [
   { command: "echo 'cat plain/s.txt' | bash", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
   // The straight-line controls: a loop that changes no folder runs every word from where it starts, and is placed.
   { command: "cd plain; for i in 1 2; do cat s.txt; done", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
-  { command: "for i in 1 2; do cat s.txt; done", opens: "repo/s.txt", expect: ["ran", "ran"] },
+  { command: "for i in 1 2; do cat s.txt; done", opens: "repo/s.txt", expect: ["ran", "refused"] },
 ]
 
 const FOLDER_POWERSHELL = (host: string): ReadonlyArray<Row> => [
-  { command: "Get-Content s.txt", opens: "repo/s.txt", expect: ["ran", "ran"] },
+  { command: "Get-Content s.txt", opens: "repo/s.txt", expect: ["ran", "refused"] },
   { command: `Set-Location plain; ${host} -Command 'Get-Content s.txt'`, opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
   { command: "Set-Location plain; bash -c 'cat s.txt'", opens: "repo/plain/s.txt", expect: ["ran", "refused"] },
   { command: "Set-Location (Join-Path . plain); Get-Content s.txt", opens: "repo/plain/s.txt", expect: ["asked", "refused"] },
@@ -266,7 +268,7 @@ const lifting = (shell: string) =>
     user: { shell },
     allowBypass: true,
     files: {
-      ...tokenFiles(["repo/s.txt", "repo/other.txt", "repo/deep/s.txt", "repo/[s].txt"]),
+      ...tokenFiles(["repo/s.txt", "repo/other.txt", "repo/deep/s.txt", "repo/deep/other.txt", "repo/[s].txt"]),
       // With LF alone Windows more.com mistakes this particular token for UTF-16.
       "repo/plain/s.txt": `${token("repo/plain/s.txt")}\r\n`,
       // Scripts a command may run in the shell itself, each of which changes folder.
@@ -401,6 +403,7 @@ const deniedPowerShell = (shell: string) =>
 // already refused and which stay as pins: `env -C plain`, `env --chdir=plain`, `timeout`/`nice env -C plain`, the
 // backtick-substitution and `'a;b'` loops, and PowerShell's backtick and `''` spellings.
 const ROUND7_BASH: ReadonlyArray<string> = [
+  "grep -C 3 . s.txt",
   "for i in 1 2; do cat s.txt; cd pla*; done",
   'for i in 1 2; do cat s.txt; cd "pl"ain; done',
   "for i in 1 2; do cat s.txt; cd pl\\ain; done",
@@ -468,7 +471,8 @@ const ROUND7_CONTROLS = (shell: string): ReadonlyArray<readonly [string, string]
   shell === "bash"
     ? [
         ["for i in 1 2; do cat o*.txt; cd plain; done", "repo/other.txt"],
-        ["grep -C 3 . s.txt", "repo/s.txt"],
+        // Round 19 refuses even the decoy's basename. Keep the grep control on an unrelated file.
+        ["grep -C 3 . other.txt", "repo/other.txt"],
       ]
     : [["foreach ($i in 1,2) { Get-Content o*.txt; Set-Location plain }", "repo/other.txt"]]
 
@@ -656,6 +660,7 @@ describe("permissions-3a-p2: tilde prefixes, brace lists and PowerShell's `u{} a
 // read with `/`(.)/`, which gives `Get-Contenu{74}`). Mutation: the name read with `/`(.)/` again (all three run).
 const ROUND14_PWSH: ReadonlyArray<string> = [
   "Set-Locatio`u{6e} plain; Get-Content s.txt",
+  "Set-Locatio`u{6e} deep; Get-Content s.txt",
   "Get-Conten`u{74} plain/s.txt",
   '& "Get-Conten`u{74}" plain/s.txt',
 ]
@@ -680,7 +685,8 @@ describe("permissions-3a-p2: a PowerShell command name as pwsh reads it (round 1
     round7(powershell!, ROUND14_OPERATOR, [['& "Get-Content" other.txt', "repo/other.txt"]]),
   )
   ;(pwshHost ? it.live : it.live.skip)(`pwsh (${pwshHost ?? "no host"}): refused in default and in bypass`, () =>
-    round7(pwshHost!, ROUND14_PWSH, [["Set-Locatio`u{6e} deep; Get-Content s.txt", "repo/deep/s.txt"]]),
+    // Round 19 refuses the basename in deep too. Keep the location control on an unrelated file.
+    round7(pwshHost!, ROUND14_PWSH, [["Set-Locatio`u{6e} deep; Get-Content other.txt", "repo/deep/other.txt"]]),
   )
 })
 
@@ -795,4 +801,104 @@ describe("permissions-3a-p2: a word the evaluator cannot reduce makes the comman
     ]
     return round7("bash", commands, commands.map((text) => [text.replace("plain/s.txt", "other.txt"), "repo/other.txt"]))
   })
+})
+
+const mentions = (shell: string) =>
+  Effect.gen(function* () {
+    const s = yield* lifting(shell)
+    const bash = shell === "bash"
+    const echo = bash ? "echo" : "Write-Output"
+    const file = slashed(path.join(s.root, "repo/plain/s.txt"))
+    const other = file.replace("plain/s.txt", "other.txt")
+    const read = rule("Read", file, "deny")
+    const edit = rule("Edit", file, "deny")
+    const wide = rule("Edit", "*", "deny")
+    const deep = rule("Read", slashed(path.join(s.root, "repo/deep")) + "/**", "deny")
+    const failures: unknown[] = []
+    const run = (command: string, rules: (typeof read)[], marker?: string, fragment?: string) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* replace(s, () => true, rules)
+          for (const mode of fragment ? (["default", "bypass"] as const) : (["bypass"] as const)) {
+            yield* s.select(mode)
+            const id = `mention-${(yield* s.requests).length}`
+            const call = { id, name: bash ? "Bash" : "PowerShell", input: { command, description: "mention" }, marker }
+            const outcome = (yield* step(s, [call]))[id]
+            const text = resultOf((yield* s.requests).at(-1), id)
+            // Echoed names and even "hi" (in "which") can appear in the refusal itself.
+            if (outcome !== (marker ? "ran" : "refused") || (marker && text?.includes("permission.rejected")))
+              failures.push([command, mode, outcome, text])
+            if (fragment) {
+              const reason = `the command names "${fragment}", which the Read deny rule "${read.resource}" covers`
+              if (!text?.includes(JSON.stringify(reason).slice(1, -1))) failures.push([command, mode, text])
+            }
+          }
+        }),
+      )
+    yield* run(`${echo} plain/s.txt`, [read], undefined, "plain/s.txt")
+    yield* run("grep x --exclude=plain/s.txt other.txt", [read], undefined, "plain/s.txt")
+    yield* run(`${echo} '${file}'`, [read], undefined, file)
+    yield* run(`${echo} other.txt`, [read], "other.txt")
+    yield* run(`${echo} '${other}'`, [read], "other.txt")
+    yield* run(`${echo} s.txt.bak`, [read], "s.txt.bak")
+    yield* run(`${echo} deep/s.txt`, [deep])
+    if (bash) yield* run("grep x --exclude=.env other.txt", [rule("Read", "*.env", "deny")])
+    yield* run(bash ? "ls; echo hi" : "Get-ChildItem; Write-Output hi", [deep], "hi")
+    yield* run("cat plain/s.txt", [edit])
+    yield* run("cat other.txt", [wide, edit], token("repo/other.txt"))
+    yield* run(`ls; cat '${other}'`, [wide], token("repo/other.txt"))
+    expect(failures).toEqual([])
+  })
+
+// Class 4, round 19. M1 (unplaced only) lost the pipelines, wrappers, unlisted readers and mentions.
+// M2 (any alignment) refused C3, M3 (any deny) refused C4, M4 (no reason) lost F1/F2's messages,
+// M5 (no direct candidate) let the absolute mention run and M6 (no literal in the rule) refused C6.
+describe("permissions-3a-p2: the raw-fragment deny scan runs on every shell input (round 19)", () => {
+  for (const [label, host] of [["PowerShell", powershell], ["pwsh", pwshHost]] as const) {
+    const hostRow = host ? it.live : it.live.skip
+    hostRow(`${label} (${host ?? "no host"}): literal paths in pipelines and a .NET read`, () => {
+      const commands = [
+        "'plain/s.txt' | Get-Item | Get-Content",
+        "'plain/s.txt' | Get-ChildItem | Get-Content",
+        "'plain/s.txt' | Copy-Item -Destination c.txt; Get-Content c.txt",
+        "[pscustomobject]@{Path='plain/s.txt'} | Get-Content",
+        "[IO.File]::ReadAllText('plain/s.txt')",
+      ]
+      return round7(host!, commands, commands.map((text) => [text.replace("plain/s.txt", "other.txt"), "repo/other.txt"]))
+    })
+    hostRow(`${label} (${host ?? "no host"}): mentions and controls`, () => mentions(host!))
+    ;(windows && host ? it.live : it.live.skip)(`${label} (${host ?? "no host"}): certutil`, () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: { shell: host! },
+          allowBypass: true,
+          // certutil decodes a plain token as base64. Punctuation keeps the marker in one ASCII column.
+          files: { "repo/plain/s.txt": "!PLAIN_MARKER!\n", "repo/other.txt": "!OTHER_MARKER!\n" },
+        })
+        yield* replace(s, () => true, [rule("Read", slashed(path.join(s.root, "repo/plain/s.txt")), "deny")])
+        const call = (id: string, file: string, marker: string) =>
+          step(s, [{ id, name: "PowerShell", input: { command: `certutil -dump ${file}`, description: "dump" }, marker }])
+        expect(yield* call("own", "plain\\s.txt", "PLAIN_MARKER")).toEqual({ own: "refused" })
+        yield* s.select("bypass")
+        expect(yield* call("bypass", "plain\\s.txt", "PLAIN_MARKER")).toEqual({ bypass: "refused" })
+        expect(yield* call("control", "other.txt", "OTHER_MARKER")).toEqual({ control: "ran" })
+      }),
+    )
+  }
+  it.live("bash: wrappers and readers", () => {
+    const commands = [
+      "command -pp cat plain/s.txt",
+      "command -p -p cat plain/s.txt",
+      "command exec -al cat plain/s.txt",
+      "command exec -ax cat plain/s.txt",
+      "command exec -abash cat plain/s.txt",
+      "builtin exec -al cat plain/s.txt",
+      "command exec -cal cat plain/s.txt",
+      "command exec bash -c 'cat plain/s.txt'",
+      "builtin exec bash -c 'cat plain/s.txt'",
+      ...(Bun.which("perl") ? ["perl -pe 1 plain/s.txt"] : []),
+    ]
+    return round7("bash", commands, commands.map((text) => [text.replace("plain/s.txt", "other.txt"), "repo/other.txt"]))
+  })
+  it.live("bash: mentions and controls", () => mentions("bash"))
 })

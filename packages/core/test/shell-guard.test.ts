@@ -275,7 +275,9 @@ describe("ShellGuard.facts: places", () => {
         expect(Date.now() - started).toBeLessThan(3000)
         expect(found.places.map((place) => [place.status, place.why])).toEqual([["unresolved", "share"]])
         expect(found.external).toEqual([])
-        expect(found.probes).toEqual([])
+        // Round 19 scans the text even when a share has no filesystem placement.
+        expect(found.probes.filter((probe) => !probe.named)).toEqual([])
+        expect(found.probes.filter((probe) => probe.named).map((probe) => probe.action)).toEqual(["Read", "Edit"])
       }).pipe(provide(project, true))
     }),
   )
@@ -751,24 +753,23 @@ describe("ShellGuard.authorize", () => {
   // `peeled` without `builtin` and `command` and `folderChange` without them (those rows are not refused); `changes`
   // without `lost` (the top-level unreadable rows stop asking).
   const root = /^(?:[A-Za-z]:)?\/\*$/
-  // A deny of `sub/s` meets a word whose folder cannot be told (`trailing`) when the word is the deny's last parts, split
-  // as Permission splits it: at a backslash only on Windows.
+  // Round 19 meets the last parts of sub/s even in placed input. Permission splits at a backslash only on Windows.
   const subS = (input: Permission.AssertInput) =>
     input.action === "Read" &&
     input.resources.some((resource) =>
-      input.trailing
+      input.trailing || input.named
         ? ["s", "sub/s"].includes((win ? slash(resource) : resource).replace(/^(?:\.\/)+/, ""))
         : slash(resource).endsWith("sub/s"),
     )
   for (const [command, rooted, refused] of [
-    ["cat s", false, false],
+    ["cat s", false, true],
     ["cd sub && bash -c 'cat s'", false, true],
     ["cd sub; sh -c 'cat s'", false, true],
     ["builtin cd sub; cat s", false, true],
     ["command cd sub; cat s", false, true],
     ["cd sub && cmd /c type s", false, true],
     ["cd sub && bash -c 'for f in s; do cat $f; done'", false, true],
-    ["pwsh -c 'Get-Content s'", false, false],
+    ["pwsh -c 'Get-Content s'", false, true],
     ['cmd /c "cd sub & type s"', true, true],
     ["find . -exec sh -c 'cd sub; cat s' \\;", true, true],
     ["pwsh -EncodedCommand AAAA", true, false],
@@ -856,9 +857,7 @@ describe("ShellGuard.authorize", () => {
   // function, `case`, brace, `select` and dynamic-head rows are placed); `runs` that does not look through `command` and
   // `builtin` (`command bash -c` and `builtin eval` are placed).
   //
-  // The decision of 13 Dec after review round 8 adds the raw-fragment scan, which meets every fragment of unplaced input
-  // as a trailing path whatever the parse made of it, so each unplaced row that holds the word `s` is refused; the rows
-  // that the folders alone did not refuse are pinned by "places no word from a folder the input cannot reach" below.
+  // Round 19 refuses a mention of s even in the placed controls. The placement checks below exclude named probes.
   const anyShell = (input: Permission.AssertInput) => input.action === "Bash"
   const unplacedRows: ReadonlyArray<readonly [string, boolean, boolean]> = [
     // A word before a folder change in a loop body runs from the new folder on the next pass.
@@ -952,7 +951,7 @@ describe("ShellGuard.authorize", () => {
     ["env -C su* cat s", true, true],
   ]
   const placedRows: ReadonlyArray<readonly [string, boolean]> = [
-    ["cat s", false],
+    ["cat s", true],
     ["cat sub/s", true],
     ["cd sub && cat s", true],
     ["cd sub; cat s | wc -l", true],
@@ -964,15 +963,15 @@ describe("ShellGuard.authorize", () => {
     ["(cat sub/s)", true],
     ["command -v bash && cat sub/s", true],
     ["cd sub && bash -c 'cd ..; cat sub/s'", true],
-    ["find . -name s", false],
-    ["python3 x.py < s", false],
+    ["find . -name s", true],
+    ["python3 x.py < s", true],
     // Input the analysis cannot walk that changes no folder and runs nothing unread: each word is placed from the one
     // folder it can run in.
     ["for f in *; do wc -l $f; done", false],
     ['echo "$Y"; cat sub/s', true],
     // A substitution is a piece of its own, not a program named by a variable.
     ["cat <<EOF\n$(printf hello)\nEOF", false],
-    ['echo "$Y"; find . -name s', false],
+    ['echo "$Y"; find . -name s', true],
     // Test gate on db619fec: the words of a command Orbit places are not read again as words of one it cannot (mutation:
     // `scripts` for every input, `echo`'s word is met).
     ["echo /sub/s", false],
@@ -1006,7 +1005,7 @@ describe("ShellGuard.authorize", () => {
   // closed into `sub`, `cd y` taken for a folder that is not there, `-ok` taken for `-execdir`).
   const placedOnly =
     (file: string, action: "Read" | "Edit") => (input: Permission.AssertInput) =>
-      input.action === action && input.trailing !== true && input.resources.some((resource) => slash(resource).endsWith(`sub/${file}`))
+      input.action === action && !input.named && !input.trailing && input.resources.some((resource) => slash(resource).endsWith(`sub/${file}`))
   for (const [command, shell, file, action] of [
     ['echo "$Y"; . /dev/null; cat s', "sh", "s", "Read"],
     ["for i in 1 2; do cat s; cd y; done", "sh", "s", "Read"],
@@ -1139,7 +1138,7 @@ describe("ShellGuard.authorize", () => {
     // A parameter by a prefix of its name (mutation: `optionValues` taking PowerShell parameters by their whole names only,
     // `-Work` names nothing and `sub` is not reached).
     ["Get-Content s; sl other; Start-Process x -Work sub", true],
-    ["Get-Content s", false],
+    ["Get-Content s", true],
   ] as const)
     it.live(`meets a deny from every folder unread PowerShell can reach: ${command}`, () =>
       Effect.gen(function* () {
@@ -1148,12 +1147,11 @@ describe("ShellGuard.authorize", () => {
     )
   // Test gate on 08332ff8 (classes 3 and 4): a script the shell runs in itself is a file it reads, so a Read deny of it
   // refuses the command whether Orbit reads the input or not, as the analysis refuses it: bash's `.` and `source`, and
-  // PowerShell's `.`, `&` and a script named by its path. A bash program run by its path is not read, in either reading.
-  // On the head before this, unread input ran each of the `.`, `&` and path rows (the pieces lost the `.` and `&`, and
-  // the program's own word is never a word); mutation: `pieces` dropping them again for `readWords`, or no path rule.
+  // PowerShell's `.`, `&` and a script named by its path. Round 19 also refuses a Bash program named by its path.
+  // Check extraction separately so a named probe cannot mask a missing script read.
   const goScript = (input: Permission.AssertInput) =>
     input.action === "Read" && input.resources.some((resource) => /go\.(?:sh|ps1)$/.test(slash(resource)))
-  for (const [command, shell, parsed, refused] of [
+  for (const [command, shell, parsed, read] of [
     ['echo "$Y"; . ./go.sh', "bash", false, true],
     ['echo "$Y"; source ./go.sh', "bash", false, true],
     ['echo "$Y"; ./go.sh', "bash", false, false],
@@ -1170,7 +1168,9 @@ describe("ShellGuard.authorize", () => {
     (parsed ? real : it.live)(`meets a Read deny of a script the shell runs in itself${parsed ? " (parsed)" : ""}: ${command}`, () =>
       Effect.gen(function* () {
         const options = parsed ? { shell: host!, real: true } : { shell }
-        expect(Exit.isFailure(yield* run(command, goScript, options))).toBe(refused)
+        const extracted = yield* run(command, (input) => !input.named && goScript(input), options)
+        expect(Exit.isFailure(extracted)).toBe(read)
+        expect(Exit.isFailure(yield* run(command, goScript, options))).toBe(command.includes("go."))
       }),
     )
   // A file such input writes meets an Edit deny from every folder it can reach, and as a trailing path where those
@@ -1180,7 +1180,7 @@ describe("ShellGuard.authorize", () => {
   const subN = (input: Permission.AssertInput) =>
     input.action === "Edit" &&
     input.resources.some((resource) =>
-      input.trailing ? ["n", "sub/n"].includes(slash(resource)) : slash(resource).endsWith("sub/n"),
+      input.trailing || input.named ? ["n", "sub/n"].includes(slash(resource)) : slash(resource).endsWith("sub/n"),
     )
   for (const [command, refused] of [
     ["for i in 1 2; do touch n; cd sub; done", true],
@@ -1276,7 +1276,7 @@ describe("ShellGuard.authorize", () => {
       Effect.gen(function* () {
         const met = (input: Permission.AssertInput) =>
           input.action === "Read" &&
-          input.trailing === true &&
+          input.named === true &&
           (input.glob === true) === glob &&
           input.resources.some((resource) => slash(resource) === name)
         expect(Exit.isFailure(yield* run(command, met, { shell }))).toBe(true)
@@ -2549,9 +2549,9 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       yield* Effect.promise(() => fs.mkdir(path.join(project, "plain")))
       const secret = slash(path.join(yield* Effect.promise(() => fs.realpath(outside)), "secret.txt"))
       const prepared = yield* prepare(`cd plain && cat ~/x ${secret} && echo a\\ b`, project, "sh")
-      // The placed words; the raw-fragment scan (13 Dec) meets each fragment as a trailing path besides.
+      // Round 19 scans every input. Only placements count here and in the other placement checks below.
       const reads = prepared.requests
-        .filter((request) => request.action === "Read" && request.trailing !== true)
+        .filter((request) => request.action === "Read" && !request.named && request.trailing !== true)
         .flatMap((request) => request.resources.map(slash))
       expect([
         prepared.analysis.opaque !== undefined,
@@ -2576,7 +2576,7 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       })
       const prepared = yield* prepare("for i in 1 2; do cat s; cd olnk/../plain; done", project, "bash")
       const reads = prepared.requests
-        .filter((request) => request.action === "Read" && request.trailing !== true)
+        .filter((request) => request.action === "Read" && !request.named && request.trailing !== true)
         .flatMap((request) => request.resources.map((resource) => slash(path.resolve(project, resource))))
       expect(reads).toContain(slash(path.join(project, "plain", "s")))
     }),
@@ -2588,11 +2588,9 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
       const prepared = yield* prepare(`cd "$X"; echo 'cat ${secret}' | bash; cat t ~/u`, project, "bash")
       const reads = (trailing: boolean) =>
         prepared.requests
-          .filter((request) => request.action === "Read" && (request.trailing === true) === trailing)
+          .filter((request) => request.action === "Read" && !request.named && (request.trailing === true) === trailing)
           .flatMap((request) => request.resources.map(slash))
-      // The raw-fragment scan of the decision of 13 Dec meets every fragment as a trailing path, absolute and home words
-      // included, so only the placement is pinned here: the absolute word is placed where it is. That a home word is
-      // placed once and not under each folder is pinned by "place a home or absolute word once" above.
+      // The absolute word has one placement. The relative word also has a trailing probe.
       expect([reads(false).filter((resource) => resource === secret), reads(true).includes("t")]).toEqual([[secret], true])
     }),
   )
@@ -2703,7 +2701,7 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
         const prepared = yield* prepare(command, project, shell)
         const rooted = (prepared.external?.resources ?? []).some((resource) => /^(?:[A-Za-z]:)?\/\*$/.test(slash(resource)))
         const reads = prepared.requests
-          .filter((request) => request.action === "Read" && request.trailing !== true)
+          .filter((request) => request.action === "Read" && !request.named && request.trailing !== true)
           .flatMap((request) => request.resources.map((resource) => slash(path.resolve(project, resource))))
         expect([prepared.shell?.unplaced, rooted]).toEqual([true, !told])
         if (told) expect(reads).toContain(slash(path.join(project, "sub", "s")))
@@ -2733,7 +2731,7 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
         const { project } = yield* layout
         const prepared = yield* prepare(command, project, "pwsh")
         const reads = prepared.requests
-          .filter((request) => request.action === "Read" && request.trailing !== true)
+          .filter((request) => request.action === "Read" && !request.named && request.trailing !== true)
           .flatMap((request) => request.resources.map((resource) => slash(path.resolve(project, resource))))
         expect([reads.includes(slash(path.join(project, file))), reads.includes(slash(path.join(project, "sub", file)))]).toEqual([
           true,
@@ -2762,7 +2760,7 @@ describe("ShellGuard.prepare: the words of input that cannot be analysed", () =>
         const rooted = (prepared.external?.resources ?? []).some((resource) => /^(?:[A-Za-z]:)?\/\*$/.test(slash(resource)))
         const deepest = slash(path.join(cwd, ...Array.from({ length: depth }, () => "d"), "s"))
         const reads = prepared.requests
-          .filter((request) => request.action === "Read" && request.trailing !== true)
+          .filter((request) => request.action === "Read" && !request.named && request.trailing !== true)
           .flatMap((request) => request.resources.map((resource) => slash(path.resolve(cwd, resource))))
         seen.push([depth, rooted, reads.includes(deepest)])
       }
@@ -2871,23 +2869,22 @@ const random = (seed: number) => () => {
 // to it, or is a pattern that matches the file there; a trailing one names a word whose folder cannot be told, which a
 // deny of a file meets when the word's last parts are the file's (`Permission`'s `trailed`). Where the gate asks nothing
 // about the root of the drive, it holds that the folders the program can reach are told (the decision of 13 Dec after
-// review round 8: bounded only by positive accounting), so a trailing probe, which the raw-fragment scan adds to every
-// unplaced program, does not count there: each file must be placed.
+// review round 8: bounded only by positive accounting). Neither trailing nor round-19 named probes count as placements.
 const unmet =(prepared: ShellGuard.Prepared, project: string, opened: readonly string[]) => {
   const fold = (text: string) => (win ? slash(text).toLowerCase() : text)
   const reads = prepared.requests.filter((input) => input.action === "Read")
   const probed = reads
-    .filter((input) => input.trailing !== true)
+    .filter((input) => !input.named && input.trailing !== true)
     .flatMap((input) => input.resources.map((resource) => fold(path.resolve(project, resource))))
   const rooted = (prepared.external?.resources ?? []).some((resource) => /^(?:[A-Za-z]:)?\/\*$/.test(slash(resource)))
-  const trailing = rooted ? reads.filter((input) => input.trailing === true).flatMap((input) => input.resources) : []
+  const trailing = rooted ? reads.filter((input) => input.named || input.trailing === true).flatMap((input) => input.resources) : []
   const meets = (word: string, file: string) => {
     const parts = word.split("/")
     const tail = parts.slice(parts.lastIndexOf("..") + 1).filter((part) => part !== "" && part !== ".")
     return tail.length > 0 && new Bun.Glob(fold(tail.join("/"))).match(fold(slash(file).split("/").slice(-tail.length).join("/")))
   }
   const patterns = reads
-    .filter((input) => input.glob === true && input.trailing !== true)
+    .filter((input) => input.glob === true && !input.named && input.trailing !== true)
     .flatMap((input) => input.resources.map((resource) => slash(path.resolve(project, resource))))
   return opened.filter(
     (file) =>

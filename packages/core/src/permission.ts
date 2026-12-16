@@ -130,6 +130,9 @@ export const AssertInput = Schema.Struct({
   // them from a folder that cannot be told. A deny meets such a word as a trailing path: one that denies a place ending
   // in the word's parts (a deny of `repo/plain/s.txt` meets `s.txt` and `plain/s.txt`). It stays off the public Request.
   trailing: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a deny-only check of fragments from any shell command. A fragment must name a place
+  // covered by a Read or Edit deny, even if the command only mentions it. It stays off the public Request.
+  named: Schema.Boolean.pipe(Schema.optional),
   // Set by ShellGuard on a deny-only check whose resources are shell words that are still wildcards once read (`s*`),
   // which the shell matches against the disk. A deny meets such a word where it could name a file the deny names: each
   // wildcard part is filled with a name that both the word and the deny's part name (`PermissionWitness`). It stays off
@@ -357,11 +360,11 @@ export interface Check {
   readonly effect: Permission.Effect
   readonly stage: Stage
   readonly rule?: Permission.Rule
+  readonly message?: string
 }
 
 /** What one evaluation decided, the stage and rule that decided it, and, for an ask, the mode it was asked in. */
 interface Result extends Check {
-  readonly message?: string
   readonly rules: Permission.Ruleset
   readonly mode?: Permission.Mode
   /** An ask that no grant lifts: one that someone wrote held over every allow, or a managed ask binds. */
@@ -458,23 +461,7 @@ const layer = Layer.effect(
           if (parts.length === 0) return []
           return [
             filled(parts, [], input.glob === true).join("/"),
-            ...denials(input, rules).flatMap((denial) =>
-              // The word may be opened below a folder the deny names (`secret/**` meets `a/b.txt` as `secret/a/b.txt`),
-              // so each count of the place's last parts, up to the word's, is replaced in turn; the place keeps its first
-              // part. The replaced parts stand against the word's last parts.
-              parts.flatMap((_, index) => {
-                const place = denial.place
-                if (place.length <= index + 1) return []
-                const replaced = place.slice(place.length - index - 1)
-                const against = parts.map((_, at) => replaced[replaced.length - (parts.length - at)])
-                return [
-                  [
-                    ...place.slice(0, place.length - index - 1).map(denial.sample),
-                    ...filled(parts, against.map((part) => part && denial.pattern(part)), input.glob === true),
-                  ].join("/"),
-                ]
-              }),
-            ),
+            ...denials(input, rules).flatMap((denial) => aligned(parts, denial, input)),
           ]
         }),
       ),
@@ -509,8 +496,57 @@ const layer = Layer.effect(
         const literal = native && rule.resource.startsWith(PathRules.LITERAL)
         const pattern = (part: string) =>
           literal ? part.replace(/[*?[\\]/g, "\\$&") : native ? part : part.replace(/[[\\]/g, "\\$&")
-        return [{ place: deniedPlace(rule).split(/[\\/]/), sample: (part: string) => PermissionWitness.sample(pattern(part)), pattern }]
+        return [{ rule, place: deniedPlace(rule).split(/[\\/]/), sample: (part: string) => PermissionWitness.sample(pattern(part)), pattern }]
       })
+    const literalPart = (part: string) => /[^*]/.test(part)
+    // Replace each possible number of final parts. A trailing word can stand entirely under a wildcard folder.
+    // A named fragment must overlap a literal part, even for a one-part legacy pattern such as *.env.
+    const aligned = (
+      parts: string[],
+      denial: ReturnType<typeof denials>[number],
+      input: Pick<AssertInput, "glob" | "named">,
+    ) =>
+      parts.flatMap((_, index) => {
+        const place = denial.place
+        const keep = place.length - index - 1
+        if (keep < 1 && !(input.named && place.length === 1 && keep === 0)) return []
+        const replaced = place.slice(keep)
+        const against = parts.map((_, at) => replaced[replaced.length - (parts.length - at)])
+        if (input.named && !against.some((part, at) => part && literalPart(part) && /[^*?]/.test(parts[at]!))) return []
+        return [
+          [
+            ...place.slice(0, keep).map(denial.sample),
+            ...filled(parts, against.map((part) => part && denial.pattern(part)), input.glob === true),
+          ].join("/"),
+        ]
+      })
+    // Native anchors can give even a tool-wide rule a directory. Stars alone still name no place.
+    const named = (input: AssertInput, rules: Permission.Ruleset) => {
+      const places = denials(input, rules).filter(
+        (denial) => !Agent.isModeRule(denial.rule) && denial.place.some(literalPart) && !/^\*+$/.test(denial.rule.resource),
+      )
+      if (places.length === 0) return []
+      const facts = factsOf(input)
+      return input.resources.flatMap((fragment) => {
+        const direct = fragment.startsWith("~") || path.isAbsolute(FSUtil.windowsPath(fragment))
+        const parts = direct ? [] : trailingParts(fragment)
+        return places.flatMap((denial) => {
+          const candidates = direct ? [fragment] : aligned(parts, denial, input)
+          return candidates.flatMap((resource) => {
+            // A different deny (especially "*") cannot turn this alignment into a match.
+            const verdict = PermissionMatch.verdict(
+              input.action,
+              subjectsOf(input, resource),
+              leadsOf(input, resource),
+              [[denial.rule]],
+              anchors,
+              facts,
+            )
+            return verdict?.effect === "deny" ? [{ fragment, resource, rule: denial.rule }] : []
+          })
+        })
+      })
+    }
     // A word's parts with each wildcard part filled: with a name it shares with the part it stands against, or else with
     // a name of its own. A word that is no pattern keeps its parts.
     const filled = (parts: readonly string[], against: readonly (string | undefined)[], glob: boolean) =>
@@ -615,6 +651,16 @@ const layer = Layer.effect(
       )
       return inside.startsWith("..") || path.isAbsolute(inside) ? [] : [path.join(memory.folder, inside)]
     }
+    const subjectsOf = (input: Pick<AssertInput, "action" | "aliases" | "named">, resource: string) => {
+      const place = input.named ? FSUtil.windowsPath(resource.replace(/^~(?=[\\/]|$)/, () => global.home)) : resource
+      return [
+        resource,
+        ...(input.aliases?.[resource] ?? []),
+        ...(place === resource ? [] : [place]),
+        ...resolved(input.action, place),
+        ...respelled(input.action, place),
+      ]
+    }
     // What the lists of rules decide about one resource. In each list (the agent's own, each config document's, the
     // session's, the saved approvals) the last matching rule speaks, as in one list it always did, and the lists combine
     // so that no list lifts a deny or a written ask of another. The places a link leads to are decided by the lists
@@ -624,18 +670,13 @@ const layer = Layer.effect(
       folders: readonly MemoryTeam.Folder[],
       input: Pick<
         AssertInput,
-        "action" | "aliases" | "escaped" | "leads" | "shell" | "probe" | "powershell" | "mcp" | "tool" | "unplaced" | "resources"
+        "action" | "aliases" | "escaped" | "leads" | "shell" | "probe" | "named" | "powershell" | "mcp" | "tool" | "unplaced" | "resources"
       >,
       resource: string,
       lists: ReadonlyArray<Permission.Ruleset>,
     ) => {
       const facts = factsOf(input)
-      const subjects = [
-        resource,
-        ...(input.aliases?.[resource] ?? []),
-        ...resolved(input.action, resource),
-        ...respelled(input.action, resource),
-      ]
+      const subjects = subjectsOf(input, resource)
       const leads = leadsOf(input, resource)
       // The deny-only checks a shell command makes for the files it names skip a mode's rules (`probe`).
       const used = lists.map((rules) => (input.probe ? rules.filter((rule) => !Agent.isModeRule(rule)) : rules))
@@ -765,7 +806,7 @@ const layer = Layer.effect(
       folders: readonly MemoryTeam.Folder[],
       input: Pick<
         AssertInput,
-        "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "tool" | "unplaced" | "resources"
+        "action" | "aliases" | "escaped" | "leads" | "shell" | "named" | "powershell" | "mcp" | "tool" | "unplaced" | "resources"
       >,
       resource: string,
       top: Permission.Ruleset,
@@ -779,13 +820,7 @@ const layer = Layer.effect(
         memoryFolder === undefined ? rules : rules.filter((rule) => rule.effect !== "ask")
       return PermissionMatch.managedVerdict(
         input.action,
-        [
-          resource,
-          ...resolved(input.action, resource),
-          ...respelled(input.action, resource),
-          ...(memoryFolder === undefined ? [] : memorySpelled(memoryFolder, resource)),
-          ...(input.aliases?.[resource] ?? []),
-        ],
+        [...subjectsOf(input, resource), ...(memoryFolder === undefined ? [] : memorySpelled(memoryFolder, resource))],
         leadsOf(input, resource),
         reaching(written),
         anchors,
@@ -913,13 +948,21 @@ const layer = Layer.effect(
       // its top-level rules, so neither lifts the other's deny.
       const forAgent = configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])
       const layer = [...current.rules, ...forAgent]
-      // A shell word whose folder cannot be told is tried at every place a deny of its action may name for it.
-      const input =
-        given.trailing === true
+      // Keep the fragment beside each candidate while all the lists decide it, including any later allow.
+      const candidates = given.named ? named(given, [...all, ...layer]) : undefined
+      if (candidates?.length === 0) return { effect: "allow" as const, stage: "allow" as const, rules }
+      const input = candidates
+        ? { ...given, resources: candidates.map((candidate) => candidate.resource) }
+        : given.trailing === true
           ? { ...given, resources: trailed(given, [...all, ...layer]) }
           : given.glob === true
             ? { ...given, resources: patterned(given, [...all, ...layer]) }
             : given
+      const reason = (index: number, rule: Permission.Rule) => {
+        const candidate = candidates?.[index]
+        if (!candidate) return undefined
+        return `Permission denied: the command names "${plain(candidate.fragment)}", which the ${input.action} deny rule "${plain(rule.resource)}" covers. Orbit refuses a shell command that names a file under a Read or Edit deny, even one it only mentions. Reword the command if it does not open that file.`
+      }
       const folders = yield* memoryFolders(input.action)
       const each = input.resources.map((resource) =>
         decide(folders, input, resource, [...configuredRules.lists, approvals]),
@@ -927,7 +970,8 @@ const layer = Layer.effect(
       yield* reportFolded(input.action, each)
       // The floor: a deny of any list denies, and nothing after it is asked.
       const floor = each.find((rule) => rule.effect === "deny")
-      if (floor !== undefined) return { effect: "deny" as const, stage: "floor" as const, rule: floor, rules }
+      if (floor !== undefined)
+        return { effect: "deny" as const, stage: "floor" as const, rule: floor, message: reason(each.indexOf(floor), floor), rules }
       // A rule that names the whole text of a shell command Orbit cannot place decides it alone, once no deny of a
       // fragment did (the owner's rule of 14 Oct).
       const decisions = exactly(input, each)
@@ -1067,7 +1111,7 @@ const layer = Layer.effect(
           effect: "deny" as const,
           stage: "managed" as const,
           rule: refusal,
-          message: blocked,
+          message: reason(decided.indexOf(refusal), refusal) ?? blocked,
           rules: [...all, ...layer],
         }
       return yield* settle(effect, event)
@@ -1088,8 +1132,13 @@ const layer = Layer.effect(
 
     const check = Effect.fn("Permission.check")(function* (input: AssertInput) {
       if (closed) return { effect: "deny" as const, stage: "closed" as const }
-      const result = yield* evaluateInput(input, false)
-      return { effect: result.effect, stage: result.stage, ...(result.rule === undefined ? {} : { rule: result.rule }) }
+      const result: Result = yield* evaluateInput(input, false)
+      return {
+        effect: result.effect,
+        stage: result.stage,
+        ...(result.rule === undefined ? {} : { rule: result.rule }),
+        ...(input.named && result.message !== undefined ? { message: result.message } : {}),
+      }
     })
 
     // A refusal of don't-ask mode is the mode's answer to a question, not a deny of the rules.

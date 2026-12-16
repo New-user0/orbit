@@ -985,3 +985,84 @@ describe("permissions-3a-p2: a word whose folder cannot be told meets a deny as 
     }),
   )
 })
+
+describe("permissions-3a-p2: a fragment must name a place the deny covers (round 19)", () => {
+  const probe = (...resources: string[]): Permission.AssertInput => ({
+    id: Permission.ID.create(),
+    sessionID,
+    action: "Read",
+    resources,
+    traits,
+    probe: true,
+    named: true,
+    glob: resources.some((word) => /[*?[]/.test(word)),
+  })
+  const deny = (resource: string): Permission.Rule => ({ action: "Read", resource, effect: "deny" })
+  const file = deny(path.join(root, "repo/plain/s.txt").replaceAll("\\", "/"))
+  const ssh = path.join(root, "home/.ssh").replaceAll("\\", "/")
+  const wide = deny("*")
+
+  it.effect("checks the fragment against its own deny before deciding with the whole list", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const permission = yield* Permission.Service
+      const global = yield* Global.Service
+      const rows: ReadonlyArray<readonly [Permission.Ruleset, string[], string[]]> = [
+        [
+          [file],
+          ["s.txt", "plain/s.txt", "s*", "*.txt", "[s].txt", file.resource],
+          ["ls", "other.txt", "*", "?????", "s.txt.bak", "deep/s.txt"],
+        ],
+        [[deny(`${ssh}/**`)], [".ssh/id_rsa", `${ssh}/id_rsa`], ["ls", "id_rsa", "a/b"]],
+        [[deny(`${global.home.replaceAll("\\", "/")}/.ssh/**`)], ["~/.ssh/id_rsa"], []],
+        [[deny("~/.ssh/**")], ["~/.ssh/id_rsa"], ["id_rsa"]],
+        [[wide], [], ["ls", file.resource]],
+        [[deny("**")], [], [file.resource]],
+        [[deny("/**")], [], ["/repo/plain/s.txt"]],
+        [[{ ...wide, origin: { source: "config", syntax: "native" } }], [], ["ls", file.resource]],
+        [[wide, file], [], ["other.txt"]],
+        [[file, { ...file, effect: "allow" }], [], ["plain/s.txt"]],
+        [[deny("*.env")], ["x.env", ".env"], ["ls"]],
+        [[{ ...deny("**/.env"), origin: { source: "config", syntax: "native" } }], [".env"], ["ls"]],
+      ]
+      const mismatches: string[] = []
+      for (const [rules, denied, allowed] of rows) {
+        yield* setup(rules)
+        for (const fragment of [...denied, ...allowed]) {
+          const input = probe(fragment)
+          const refused = yield* permission.denied(input)
+          if (refused !== denied.includes(fragment))
+            mismatches.push(`${rules.map((rule) => rule.resource).join(", ")}: ${fragment} denied=${refused}`)
+          if (!refused && (yield* permission.check(input)).effect === "ask") mismatches.push(`asked about ${fragment}`)
+        }
+      }
+      expect(mismatches).toEqual([])
+    }),
+  )
+
+  it.effect("names the matching fragment and the deciding rule at the floor and in managed settings", () =>
+    Effect.gen(function* () {
+      state.mode = "default"
+      const permission = yield* Permission.Service
+      const policy = yield* ManagedPolicy.Service
+      const last = deny("*/plain/s.txt")
+      const input = probe("ls", "plain/s.txt")
+      yield* setup([file, last])
+      const floor = yield* permission.check(input)
+      yield* setup([])
+      yield* policy.set("file", { statements: [], rules: [file] })
+      const managed = yield* permission.check(input)
+      yield* policy.set("file", { statements: [], rules: [] })
+      expect(floor).toMatchObject({
+        effect: "deny",
+        stage: "floor",
+        message: expect.stringContaining(`"plain/s.txt", which the Read deny rule "${last.resource}" covers`),
+      })
+      expect(managed).toMatchObject({
+        effect: "deny",
+        stage: "managed",
+        message: expect.stringContaining(`"plain/s.txt", which the Read deny rule "${file.resource}" covers`),
+      })
+    }),
+  )
+})

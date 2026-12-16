@@ -46,9 +46,10 @@ export type Place = {
 
 /**
  * A deny-only check of the person's Read or Edit rules. A `trailing` one holds relative words of input whose folder cannot
- * be told, which a deny meets as a trailing path (`Permission.AssertInput.trailing`).
+ * be told, which a deny meets as a trailing path (`Permission.AssertInput.trailing`). A `named` one checks fragments
+ * of every command, even when all its words have known placements.
  */
-export type Probe = { action: "Read" | "Edit"; resources: string[]; trailing?: true; glob?: true }
+export type Probe = { action: "Read" | "Edit"; resources: string[]; trailing?: true; named?: true; glob?: true }
 
 export type Facts = {
   places: Place[]
@@ -507,16 +508,14 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
           }),
         )
       : []
-  // The raw-fragment scan (the coordinator's decision of 13 Dec after review round 8): whatever the parse made of input
-  // Orbit cannot place, every fragment of its raw text meets every deny of a file as a trailing path, a wildcard
-  // fragment as a pattern, in every mode.
-  const fragments = unplacedInput ? rawFragments(input.text) : []
+  // Round 19 checks mentions independently of the parser, including commands whose words are all placed.
+  const fragments = rawFragments(input.text)
   const swept: Probe[] = (["Read", "Edit"] as const).flatMap((action) =>
     [false, true].flatMap((glob): Probe[] => {
       const resources = fragments.filter((fragment) => /[*?[]/.test(fragment) === glob)
       return resources.length === 0
         ? []
-        : [{ action, resources, trailing: true, ...(glob ? { glob: true as const } : {}) }]
+        : [{ action, resources, named: true, ...(glob ? { glob: true as const } : {}) }]
     }),
   )
   const patterns: Probe[] = (["read", "write"] as const).flatMap((role) => {
@@ -571,6 +570,8 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     places: everything.map(({ resources: _resources, external: _external, ...place }) => place),
     external: everything.flatMap((item) => item.external),
     probes: [
+      // A mention may also be a guessed operand. Report the fragment and rule before a placement gives a generic denial.
+      ...swept,
       ...everything.flatMap((item) => {
         const actions = [...new Set(item.resources.map((entry) => entry.action))]
         return actions.map(
@@ -591,7 +592,6 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         return resources.length === 0 ? [] : [{ action, resources }]
       }),
       ...trailing,
-      ...swept,
       ...patterns,
     ],
     bare,
@@ -870,6 +870,7 @@ export const prepare = Effect.fn("ShellGuard.prepare")(function* (input: Authori
         resources: probe.resources,
         probe: true,
         ...(probe.trailing ? { trailing: true } : {}),
+        ...(probe.named ? { named: true } : {}),
         ...(probe.glob ? { glob: true } : {}),
         ...input.base,
       }),
@@ -1756,8 +1757,7 @@ const STILL_CMDLETS = new Set([
 ])
 
 /**
- * The fragments of the raw text of input Orbit cannot place, which no parse decides (the coordinator's decision of 13 Dec
- * after review round 8): the text cut at every shell metacharacter, once with quotes as cuts and once with quotes taken
+ * Every shell input is cut at shell metacharacters, once with quotes as cuts and once with quotes taken
  * out, and read without escapes, as bash reads a backslash and PowerShell a backtick (so `s\.txt`, `s"".txt`,
  * `$'s.txt'` and ``s`.txt`` are `s.txt`). The words of the text as each shell reads them (`ShellWords`) are cut the same
  * way, so a brace list is expanded and a PowerShell escape decoded before a deny meets them (`s.tx{t,}` and
