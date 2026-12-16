@@ -2747,7 +2747,7 @@ function GenericTool(props: ToolProps) {
             {([key, value]) => (
               <box flexDirection="row">
                 <text flexShrink={0} fg={theme.text.muted}>
-                  {key}:{" "}
+                  {bodyText(key)}:{" "}
                 </text>
                 <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
                   {bodyText(typeof value === "string" ? value : JSON.stringify(value, null, 2))}
@@ -3400,7 +3400,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
             {([key, value]) => (
               <box flexDirection="row">
                 <text flexShrink={0} fg={theme.text.muted}>
-                  {key}:{" "}
+                  {bodyText(key)}:{" "}
                 </text>
                 <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
                   {bodyText(typeof value === "string" ? value : JSON.stringify(value, null, 2))}

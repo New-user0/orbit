@@ -117,5 +117,7 @@ test("body keeps line breaks and tabs, writes out what plain does, and leaves em
   expect(body(evil)).toBe("\\x1b]0;pwned\\x07a\\x1b[2K\\u{202e}b\nc")
   expect(body("a\rb")).toBe("a\\x0db")
   expect(body("\u007f\u009b\u061c\u2066")).toBe("\\x7f\\x9b\\u{61c}\\u{2066}")
+  // A zero-width space draws into a cell of its own where text does not wrap, which costs the next character.
+  expect(body("a\u200bb")).toBe("a\\u{200b}b")
   expect(body("👨‍👩 ✔️ 世界")).toBe("👨‍👩 ✔️ 世界")
 })
