@@ -12,6 +12,7 @@ import { Project } from "@orbit/core/project"
 import { ProjectTable } from "@orbit/core/project/sql"
 import { AbsolutePath } from "@orbit/core/schema"
 import { InstructionState } from "@orbit/core/session/instruction-state"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionSchema } from "@orbit/core/session/schema"
 import {
@@ -34,9 +35,9 @@ const source = (name: string, read: Effect.Effect<string | Instructions.Unavaila
     codec: Schema.toCodecJson(Schema.String),
     read,
     render: {
-      initial: String,
-      changed: (_previous, current) => current,
-      removed: (previous) => `Removed ${previous}`,
+      initial: (value) => ModelText.block("instruction", String(value)),
+      changed: (_previous, current) => ModelText.block("instruction", current),
+      removed: (previous) => ModelText.block("instruction", `Removed ${previous}`),
     },
   })
 
@@ -274,7 +275,7 @@ describe("InstructionState", () => {
 
       const assembled = yield* preview(db, sessionID, instructions)
 
-      expect(assembled).toEqual({ initial: "Changed context", update: "" })
+      expect(assembled).toEqual({ initial: ModelText.orbit`Changed context`, update: "" })
       expect(yield* instructionEvents(db, sessionID)).toEqual(beforeEvents)
       expect(yield* db.select().from(InstructionBlobTable).all().pipe(Effect.orDie)).toEqual(beforeBlobs)
       expect(
@@ -314,7 +315,7 @@ describe("InstructionState", () => {
 
       const assembled = yield* preview(db, sessionID, instructions)
 
-      expect(assembled.initial).toBe("Initial context")
+      expect<string>(assembled.initial).toBe("Initial context")
       expect(assembled.update).toBe("Private update")
       expect(yield* instructionEvents(db, sessionID)).toEqual(beforeEvents)
       expect(yield* db.select().from(InstructionBlobTable).all().pipe(Effect.orDie)).toEqual(beforeBlobs)
@@ -344,8 +345,8 @@ describe("InstructionState", () => {
 
       const assembled = yield* preview(db, sessionID, instructions)
 
-      expect(assembled.initial).toContain("Initial context")
-      expect(assembled.initial).toContain("Retired context")
+      expect<string>(assembled.initial).toContain("Initial context")
+      expect<string>(assembled.initial).toContain("Retired context")
       expect(assembled.update).toContain("Changed context")
       expect(assembled.update).toContain("Removed Retired context")
     }),
@@ -393,7 +394,7 @@ describe("InstructionState", () => {
       const instructions = source("test/context", Effect.succeed("Initial context"))
 
       expect(yield* preview(db, sessionID, instructions)).toEqual({
-        initial: "Initial context",
+        initial: ModelText.orbit`Initial context`,
         update: "",
       })
       expect(yield* instructionEvents(db, sessionID)).toEqual([])
@@ -418,7 +419,7 @@ describe("InstructionState", () => {
       const beforeState = yield* db.select().from(InstructionStateTable).get().pipe(Effect.orDie)
 
       expect(yield* preview(db, sessionID, instructions)).toEqual({
-        initial: "Committed context",
+        initial: ModelText.orbit`Committed context`,
         update: "",
       })
       expect(yield* instructionEvents(db, sessionID)).toEqual(beforeEvents)

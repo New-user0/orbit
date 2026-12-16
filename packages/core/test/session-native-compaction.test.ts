@@ -20,6 +20,7 @@ import { SessionInbox } from "@orbit/core/session/inbox"
 import { InstructionState } from "@orbit/core/session/instruction-state"
 import { SessionMessage } from "@orbit/core/session/message"
 import { SessionModelRequest } from "@orbit/core/session/model-request"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionProviderContext } from "@orbit/core/session/provider-context"
 import { SessionReminders } from "@orbit/core/session/reminders"
@@ -221,7 +222,11 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     key: Instructions.Key.make("test/native"),
     codec: Schema.toCodecJson(Schema.String),
     read: Effect.succeed("Current instructions"),
-    render: { initial: String, changed: (_previous, value) => value, removed: () => "removed" },
+    render: {
+      initial: (value) => ModelText.block("instruction", String(value)),
+      changed: (_previous, value) => ModelText.block("instruction", value),
+      removed: () => ModelText.orbit`removed`,
+    },
   })
   yield* InstructionState.prepare(db, bus, instructions, sessionID)
   yield* hooks.register("session", "model.request", (event) =>

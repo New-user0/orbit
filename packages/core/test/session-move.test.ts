@@ -18,6 +18,7 @@ import { AbsolutePath, RelativePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionExecution } from "@orbit/core/session/execution"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionMove } from "@orbit/core/session/move"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunner } from "@orbit/core/session/runner/index"
@@ -334,7 +335,7 @@ describe("Session.move", () => {
           const created = yield* session.create({ id: selectedID, location: source })
           const pending = yield* session.notice({
             sessionID: created.id,
-            text: "Keep pending",
+            text: ModelText.orbit`Keep pending`,
             delivery: "queue",
             resume: false,
           })
@@ -356,7 +357,11 @@ describe("Session.move", () => {
       Effect.gen(function* () {
         const fixture = yield* sourceProbe()
         const created = yield* fixture.session.create({ location: Location.Ref.make({ directory: fixture.source }) })
-        const pending = yield* fixture.session.notice({ sessionID: created.id, text: "Keep pending", resume: false })
+        const pending = yield* fixture.session.notice({
+          sessionID: created.id,
+          text: ModelText.orbit`Keep pending`,
+          resume: false,
+        })
         const moving = yield* fixture.session
           .move({ sessionID: created.id, directory: fixture.destination })
           .pipe(Effect.forkScoped)
@@ -425,7 +430,7 @@ describe("Session.move", () => {
         const created = yield* fixture.session.create({ location: Location.Ref.make({ directory: fixture.source }) })
         const pending = yield* fixture.session.notice({
           sessionID: created.id,
-          text: "Cancel pending",
+          text: ModelText.orbit`Cancel pending`,
           resume: false,
         })
         const moving = yield* fixture.session
