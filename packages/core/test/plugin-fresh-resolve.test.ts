@@ -1,13 +1,14 @@
 import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Cause, Effect, Exit, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { PluginModule } from "@orbit/core/plugin/module"
 import { Global } from "@orbit/util/global"
 import { Npm } from "@orbit/util/npm"
 import { tempGlobalLayer } from "./fixture/global"
+import { processNativeLayer } from "./fixture/native-watcher"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
@@ -21,9 +22,8 @@ setDefaultTimeout(CORE_STALL_LIMIT)
 // watch causes (watch-again.test.ts pins that the watch hears the install). A row whose install the fallback must refuse
 // also loads a control plugin in the same modules, laid out the same way, which the fallback rescues; its marker file is
 // written only when what it refused is evaluated.
-const it = testEffect(
-  Layer.merge(AppNodeBuilder.build(Npm.node, [Global.node.replace(tempGlobalLayer)]), Watcher.testLayer),
-)
+const npm = AppNodeBuilder.build(Npm.node, [Global.node.replace(tempGlobalLayer)])
+const it = testEffect(Layer.merge(npm, Watcher.testLayer))
 
 type Layout = {
   root: string
@@ -137,6 +137,99 @@ const main = (where: Layout, id: string) =>
 const evil = (where: Layout) => ({
   [path.join(where.root, "evil", "package.json")]: JSON.stringify({ name: "evil", type: "module", main: "evil.js" }),
   [path.join(where.root, "evil", "evil.js")]: marked(where, "evil"),
+})
+
+// A package already in the plugin's node_modules can import a dependency installed later. The native watch rows write the
+// dependency in full at once after the failed load. The change the watch reports triggers the one load that must find
+// it, without an edit to the plugin.
+describe("a package in a local plugin's node_modules finds what it imports once it is installed", () => {
+  const listening = testEffect(Layer.merge(npm, Watcher.layer().pipe(Layer.provide(processNativeLayer))))
+  const installed = (folder: string, name: string, source: string) =>
+    modules(folder, {
+      [`${name}/package.json`]: JSON.stringify({ name, type: "module", main: "main.js" }),
+      [`${name}/main.js`]: source,
+    })
+  const from = (name: string) => `export { default } from "${name}"`
+
+  for (const row of [
+    { name: "a present package whose dependency is installed later loads", chain: ["dep", "dep2"] },
+    {
+      name: "a present package loads when the dependency is installed in the package's own node_modules",
+      chain: ["dep", "dep2"],
+      nested: true,
+    },
+    { name: "a dependency installed later loads through a chain of present packages", chain: ["a", "b", "c"] },
+  ])
+    listening.live(row.name, () =>
+      Effect.gen(function* () {
+        const where = yield* layout()
+        const missing = row.chain.at(-1)!
+        yield* write({ [path.join(where.plugin, "index.ts")]: from(row.chain[0]!) })
+        for (const [index, name] of row.chain.slice(0, -1).entries())
+          yield* write(installed(where.plugin, name, from(row.chain[index + 1]!)))
+        const plugins = yield* PluginModule.make()
+        expect(yield* load(plugins, where.plugin)).toContain(`Cannot find package '${missing}'`)
+        let changes = 0
+        yield* plugins.changes().pipe(
+          Stream.runForEach(() => Effect.sync(() => changes++)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        const folder = row.nested ? path.join(where.plugin, "node_modules", "dep") : where.plugin
+        yield* write(installed(folder, missing, definition("peer")))
+        while (!changes) yield* Effect.sleep("20 millis")
+        expect(yield* load(plugins, where.plugin)).toEqual({ id: "peer" })
+      }),
+    )
+
+  // The first package catches the second's failed import, so the load succeeds and its rejection cleanup never runs.
+  // The next scan must invalidate both packages for the installed dependency to replace the fallback.
+  it.live("an install replaces a fallback cached through a chain of present packages", () =>
+    Effect.gen(function* () {
+      const where = yield* layout()
+      yield* write({
+        [path.join(where.plugin, "index.ts")]: from("a"),
+        ...installed(
+          where.plugin,
+          "a",
+          'export default await import("b").then(m => m.default, () => ({ id: "fallback", async setup() {} }))',
+        ),
+        ...installed(where.plugin, "b", from("c")),
+      })
+      const plugins = yield* PluginModule.make()
+      const watcher = yield* Watcher.Test
+      expect(yield* load(plugins, where.plugin)).toEqual({ id: "fallback" })
+      const folder = path.join(where.plugin, "node_modules")
+      expect(yield* watcher.subscriptions()).toContainEqual({ type: "entries", path: folder, names: ["c"] })
+      const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+      yield* write(installed(where.plugin, "c", definition("peer")))
+      yield* watcher.emit({ type: "create", path: path.join(folder, "c") })
+      yield* Fiber.join(change)
+      expect(yield* load(plugins, where.plugin)).toEqual({ id: "peer" })
+    }),
+  )
+
+  it.live("a package above the plugin folder cannot have its missing dependency rescued", () =>
+    Effect.gen(function* () {
+      const where = yield* layout()
+      const entry = path.join(where.plugin, "index.ts")
+      yield* write({ [entry]: from("up"), ...installed(where.root, "up", from("x")) })
+      const plugins = yield* PluginModule.make()
+      const watcher = yield* Watcher.Test
+      expect(yield* load(plugins, where.plugin)).toMatch(/Cannot find package 'x'/)
+      expect(yield* watcher.subscriptions()).toEqual([{ type: "file", path: entry }])
+      yield* write(installed(where.root, "x", marked(where, "outside")))
+      yield* write({ [entry]: `${from("up")}\n// edited` })
+      expect(yield* load(plugins, where.plugin)).toMatch(/Cannot find package 'x'/)
+      expect(yield* Effect.promise(() => Bun.file(where.marker).exists())).toBe(false)
+
+      const control = (yield* layout()).plugin
+      yield* write({ [path.join(control, "index.ts")]: from("up"), ...installed(control, "up", from("x")) })
+      expect(yield* load(plugins, control)).toMatch(/Cannot find package 'x'/)
+      yield* write(installed(control, "x", marked(where, "control")))
+      expect(yield* load(plugins, control)).toEqual({ id: "control" })
+      expect(yield* Effect.promise(() => Bun.file(where.marker).text())).toBe("ran")
+    }),
+  )
 })
 
 describe("a local plugin finds what is added to its node_modules, and nothing outside it", () => {

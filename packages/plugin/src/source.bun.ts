@@ -2,61 +2,89 @@ import { createRequire } from "node:module"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { resolve } from "./fresh-resolve.bun.js"
+import { rescues, resolve } from "./fresh-resolve.bun.js"
 import { Host } from "./host.js"
 import { localSource } from "./source.js"
 import { missingPackageTarget } from "./source.package.js"
 
 let generation = Date.now()
 
+const inNodeModules = (file: string) => file.split(path.sep).includes("node_modules")
+
 export async function prepareSource(entrypoint: string, track: (file: string, directory?: boolean) => void) {
   const root = fileURLToPath(entrypoint)
-  const files = new Set<string>()
-  const visit = (file: string, search = "") => {
-    if (file !== root && file.split(path.sep).includes("node_modules")) return
-    if (search) delete require.cache[file + search]
-    if (files.has(file)) return
-    files.add(file)
-    // Bun exposes ESM here too. Delete known keys even when absent: rejected
-    // evaluations are not enumerable, but deletion still invalidates them.
-    delete require.cache[file]
-    track(file)
+  const files = new Map<string, boolean>()
+  const retry = new Set<string>()
+  // Scan the whole graph, but keep a package's identity unless Bun missed a name along its import chain.
+  // Bun exposes ESM in require.cache too, even for failed links whose keys are not enumerable.
+  const visit = (file: string, dependency: boolean, search = ""): boolean => {
+    if (dependency && !rescues(file)) return false
+    const missed = files.get(file) ?? scan(file, dependency)
+    if (dependency && !missed) return false
+    for (const key of search ? [file, file + search] : [file]) {
+      delete require.cache[key]
+      if (dependency) retry.add(key)
+    }
+    return missed
+  }
+  const scan = (file: string, dependency: boolean) => {
+    // A cycle contributes no miss while its first visit is still in progress.
+    files.set(file, false)
+    if (!dependency) track(file)
+    let missed = false
     for (const item of imports(file)) {
       const local =
         item.path.startsWith("./") || item.path.startsWith("../")
           ? new URL(item.path, pathToFileURL(file))
           : localSource(item.path, path.dirname(file))
       if (!local) {
+        let resolved
         try {
-          Bun.resolveSync(item.path, path.dirname(file))
+          resolved = Bun.resolveSync(item.path, path.dirname(file))
         } catch {
-          // Bun keeps a name it looked for and missed as missing. One found again inside the plugin's folder is present
-          // from here on; one that is still missing is watched for.
-          if (resolve(item.path, file)) continue
-          const target = missingPackageTarget(item.path, file)
-          if (target) track(target, true)
+          missed = true
+          resolved = resolve(item.path, file)
         }
+        if (!resolved) {
+          // An install can put the missing package beside its importer or hoist it to the plugin.
+          for (const importer of dependency ? [file, root] : [file]) {
+            const target = missingPackageTarget(item.path, importer)
+            if (target) track(target, true)
+          }
+          continue
+        }
+        if (!path.isAbsolute(resolved) || (!dependency && !inNodeModules(resolved))) continue
+        if (visit(resolved, true)) missed = true
         continue
       }
       const requested = fileURLToPath(local)
-      // Resolving a workspace symlink can erase its node_modules boundary.
-      if (requested.split(path.sep).includes("node_modules")) continue
+      // Resolving a workspace link can erase the node_modules part of the path.
+      const external = dependency || inNodeModules(requested)
       try {
-        visit(
+        const resolved =
           item.kind === "require-call"
             ? createRequire(file).resolve(requested)
-            : Bun.resolveSync(requested, path.dirname(file)),
-          local.search,
-        )
+            : Bun.resolveSync(requested, path.dirname(file))
+        if (visit(resolved, external || inNodeModules(resolved), local.search)) missed = true
       } catch {
         // A missing local dependency may appear on the next save. Leave its
         // actual failure (or optional fallback) to the native loader.
-        track(path.dirname(requested), true)
+        if (!external) track(path.dirname(requested), true)
       }
     }
+    files.set(file, missed)
+    return missed
   }
-  visit(root)
-  return { version: String(++generation), load: () => Host.load(entrypoint) }
+  visit(root, false)
+  return {
+    version: String(++generation),
+    load: () =>
+      Host.load(entrypoint).catch((error) => {
+        // A new nested node_modules can resolve natively on the next scan. Drop the failed links while we know them.
+        for (const key of retry) delete require.cache[key]
+        throw error
+      }),
+  }
 }
 
 // Scan dependencies only; the normal runtime loader still owns compilation,

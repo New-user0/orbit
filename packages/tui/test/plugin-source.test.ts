@@ -114,34 +114,60 @@ test("a missing package dependency reloads when it is installed", async () => {
   expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed" })
 })
 
-// Bun keeps what it read of a node_modules for the life of the process, so a package added to one it has already looked
-// in is found only by the plugin's fallback resolver (FU-M5-024). The read that fails runs first, and the install is
-// written in full before anything else runs, so the watch notice finds it complete.
-test("a missing package dependency reloads when it is installed into a node_modules that held another package", async () => {
-  let changes = 0
-  const watcher = createSourceWatcher(() => {
-    changes++
+// Bun keeps its listing of node_modules. The fallback finds a later install whether the plugin imports the missing
+// package itself (FU-M5-024) or a package already in node_modules imports it (FU-M6-022). Each row writes the install
+// in full immediately after the failed read, so the watch notice finds it complete.
+for (const row of [
+  {
+    name: "a missing package dependency reloads when it is installed into a node_modules that held another package",
+    present: "other",
+    source: "export {}",
+    missing: "example",
+  },
+  {
+    name: "a missing dependency of a present package reloads when it is installed",
+    present: "example",
+    source: 'export { default } from "example-peer"',
+    missing: "example-peer",
+  },
+]) {
+  test(row.name, async () => {
+    let changes = 0
+    const watcher = createSourceWatcher(() => {
+      changes++
+    })
+    using _watcher = { [Symbol.dispose]: watcher.dispose }
+    await using sources = await fixture(watcher.wait)
+    const entry = new URL("tui.ts", sources.url)
+    const manifest = '{"type":"module","main":"index.js"}'
+    await Bun.write(new URL(`node_modules/${row.present}/package.json`, sources.url), manifest)
+    await Bun.write(new URL(`node_modules/${row.present}/index.js`, sources.url), row.source)
+    await Bun.write(entry, 'export { default } from "example"')
+    await expect(sources.read(entry.href)).rejects.toThrow(row.missing)
+
+    const count = changes
+    const target = fileURLToPath(new URL(`node_modules/${row.missing}`, sources.url))
+    mkdirSync(target, { recursive: true })
+    writeFileSync(path.join(target, "package.json"), manifest)
+    writeFileSync(path.join(target, "index.js"), 'export default "installed"')
+    const deadline = Date.now() + 3000
+    while (changes === count && Date.now() < deadline) await Bun.sleep(10)
+    expect(changes).toBeGreaterThan(count)
+    expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed" })
   })
-  using _watcher = { [Symbol.dispose]: watcher.dispose }
-  await using sources = await fixture(watcher.wait)
-  const entry = new URL("tui.ts", sources.url)
-  await Bun.write(new URL("node_modules/other/index.js", sources.url), "export {}")
+}
+
+test("a package outside the plugin folder is neither scanned nor watched for", async () => {
+  const watched: string[] = []
+  await using sources = await fixture(async (file) => {
+    watched.push(file)
+  })
+  const entry = new URL("plugin/tui.ts", sources.url)
+  await Bun.write(new URL("node_modules/example/package.json", sources.url), '{"type":"module","main":"index.js"}')
+  await Bun.write(new URL("node_modules/example/index.js", sources.url), 'export { default } from "example-peer"')
   await Bun.write(entry, 'export { default } from "example"')
-  await expect(sources.read(entry.href)).rejects.toThrow("example")
-
-  const count = changes
-  const example = fileURLToPath(new URL("node_modules/example", sources.url))
-  mkdirSync(example, { recursive: true })
-  writeFileSync(path.join(example, "package.json"), '{"type":"module","main":"index.js"}')
-  writeFileSync(path.join(example, "index.js"), 'export default "installed"')
-  const deadline = Date.now() + 3000
-  while (Date.now() < deadline) {
-    if (changes > count) break
-    await Bun.sleep(10)
-  }
-
-  expect(changes).toBeGreaterThan(count)
-  expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed" })
+  await expect(sources.read(entry.href)).rejects.toThrow("example-peer")
+  expect(watched).toEqual([fileURLToPath(entry)])
 })
 
 // The loader names the plugin's folder, so an entry in a folder of its own (tui/index.ts) finds what is added to the

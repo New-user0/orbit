@@ -8,9 +8,9 @@ import { packageName } from "./source.package.js"
 // Bun keeps what it read of a node_modules folder, and each name it looked for there and missed, for the life of the
 // process, so a package added to one it has already looked in is not found by a later import. The plugin loaders register
 // the folder of each local plugin once it passed its trust and restriction gates, and before a load ask `resolve` for each
-// bare name of the plugin's own files that Bun cannot find. Inside a registered folder the name is looked for again, and
-// once Bun has been shown the package the import that follows finds it. An importer outside every registered folder is
-// left to Bun, so Orbit's own imports are never touched (classes 4 and 10).
+// bare name in the plugin's graph that Bun cannot find, including imports from packages in its node_modules.
+// Showing Bun the package inside a registered folder lets the following import find it. Importers outside every
+// registered folder are left to Bun, so Orbit's own imports are never touched (classes 4 and 10).
 
 // The real path of each registered folder, with how many registrations hold it: two loaders can read the same plugin.
 const registered = new Map<string, number>()
@@ -40,7 +40,7 @@ export function folders() {
  * importer and the top of its registered folder.
  */
 export function resolve(specifier: string, importer: string) {
-  if (!inside(importer)) return undefined
+  if (!rescues(importer)) return undefined
   const from = path.dirname(importer)
   const native = attempt(specifier, from)
   if (native !== undefined) return native
@@ -54,7 +54,8 @@ export function resolve(specifier: string, importer: string) {
   return attempt(specifier, from)
 }
 
-function inside(file: string) {
+/** Whether the importer's real path is inside a registered plugin folder. */
+export function rescues(file: string) {
   const real = realPath(file)
   return real !== undefined && folders().some((folder) => FSUtil.contains(folder, real))
 }
@@ -63,7 +64,7 @@ function inside(file: string) {
 // by the folder as it spells it, so the folders keep the importer's spelling. A registered folder can be the root of
 // the file system, where the walk ends at the root.
 function walk(directory: string): string[] {
-  if (!inside(directory)) return []
+  if (!rescues(directory)) return []
   const parent = path.dirname(directory)
   return [directory, ...(parent === directory ? [] : walk(parent))]
 }

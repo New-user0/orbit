@@ -6,3 +6,7 @@ export function register(_folder: string): string | undefined {
 }
 
 export function unregister(_folder: string) {}
+
+export function rescues(_file: string) {
+  return false
+}
