@@ -1,16 +1,18 @@
-import { existsSync, realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { FSUtil } from "@orbit/util/fs-util"
 import { resolveModule } from "@orbit/util/runtime-import"
 import { packageName } from "./source.package.js"
 
-// Bun keeps what it read of a node_modules folder, and each name it looked for there and missed, for the life of the
-// process, so a package added to one it has already looked in is not found by a later import. The plugin loaders register
-// the folder of each local plugin once it passed its trust and restriction gates. The plugin's own imports and
-// recorded package misses go through `resolve` when the native lookup fails.
-// Showing Bun the package inside a registered folder lets the following import find it. Importers outside every
-// registered folder are left to Bun, so Orbit's own imports are never touched (classes 4 and 10).
+// Bun keeps node_modules listings and missed names for the life of the process. The loaders register each local
+// plugin's folder once the plugin passes its trust and restriction gates. When native lookup fails, the plugin's own
+// imports and recorded package misses go through `resolve`. Importers outside every registered folder are left to
+// Bun, so Orbit's own imports are never touched (classes 4 and 10).
+//
+// If Bun sees package.json before the entry lands, the name keeps failing even after the install finishes until
+// Bun is asked for the entry by absolute path. The fallback reads the package fresh, treats it as missing while
+// the entry is absent and shows Bun the entry once it exists.
 
 // The real path of each registered folder, with how many registrations hold it: two loaders can read the same plugin.
 const registered = new Map<string, number>()
@@ -34,12 +36,13 @@ export function folders() {
 }
 
 /**
- * The file a bare specifier imported from `importer` resolves to, when Bun finds it now or once the listing of the
- * `node_modules` folder that holds it is read again. `undefined` leaves Bun's own error as it was: an importer outside
- * every registered folder, a specifier that is not a package name, or a package in no `node_modules` folder between the
- * importer and the top of its registered folder.
+ * Return Bun's answer when it finds the package, otherwise the absolute entry found by a fresh read.
+ * For a require call, `kind` selects the `require` condition instead of `import`.
+ * Return `undefined` to leave Bun's error in place when the importer is outside every registered folder,
+ * the specifier is not a package name, no node_modules between the importer and the top of its registered
+ * folder holds the package, or the entry is missing or resolves outside the package.
  */
-export function resolve(specifier: string, importer: string) {
+export function resolve(specifier: string, importer: string, kind?: Bun.ImportKind) {
   if (!rescues(importer)) return undefined
   const from = path.dirname(importer)
   const native = attempt(specifier, from)
@@ -47,14 +50,91 @@ export function resolve(specifier: string, importer: string) {
   const candidates = packageFolders(specifier, importer)
   const index = candidates.findIndex((folder) => existsSync(path.join(folder, "package.json")))
   if (index < 0) return undefined
-  // Asked for the package's package.json by its absolute path, Bun adds the package to the listing it kept.
-  attempt(path.join(candidates[index]!, "package.json"), from)
+  // A relative importer gives relative candidates, but Bun needs the entry's absolute path.
+  const folder = path.resolve(candidates[index]!)
+  const subpath = specifier.slice(packageName(specifier)!.length + 1)
+  const entry = freshEntry(folder, subpath, kind)
+  if (!entry) return undefined
+  attempt(entry, from)
+  attempt(path.join(folder, "package.json"), from)
   // Bun can also cache the absence of node_modules itself. Refresh the listings from the
   // install down to the importer so deeper imports see the new directory.
-  for (const folder of candidates.slice(0, index + 1).reverse()) {
-    attempt(path.dirname(specifier.startsWith("@") ? path.dirname(folder) : folder), from)
+  for (const candidate of candidates.slice(0, index + 1).reverse()) {
+    attempt(path.dirname(specifier.startsWith("@") ? path.dirname(candidate) : candidate), from)
   }
-  return attempt(specifier, from)
+  return entry
+}
+
+const extensions = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts", ".json"]
+
+function freshEntry(folder: string, subpath: string, kind?: Bun.ImportKind) {
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(path.join(folder, "package.json"), "utf8"))
+    if (!record(manifest)) return undefined
+    const files = entryFiles(folder, manifest, subpath, kind === "require-call" ? "require" : "import")
+    const entry = files.find((file) => statSync(file, { throwIfNoEntry: false })?.isFile())
+    if (!entry) return undefined
+    if (!FSUtil.contains(realpathSync.native(folder), realpathSync.native(entry))) return undefined
+    return entry
+  } catch {
+    return undefined
+  }
+}
+
+function entryFiles(folder: string, manifest: Record<string, unknown>, subpath: string, condition: string) {
+  if ("exports" in manifest) {
+    const file = exported(manifest.exports, subpath ? `./${subpath}` : ".", condition)
+    return file ? [path.join(folder, file)] : []
+  }
+  const main = subpath || (typeof manifest.main === "string" ? manifest.main : "")
+  if (path.isAbsolute(main)) return []
+  const base = path.join(folder, main)
+  const files = main ? [base, ...extensions.map((ext) => base + ext)] : []
+  return [...files, ...extensions.map((ext) => path.join(base, "index" + ext))]
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function exported(value: unknown, key: string, condition: string) {
+  if (!record(value) || !Object.keys(value).every((name) => name.startsWith("."))) {
+    return key === "." ? target(value, condition) : undefined
+  }
+  if (Object.hasOwn(value, key)) return target(value[key], condition)
+  const patterns = Object.keys(value)
+    .filter((pattern) => pattern.includes("*") && pattern.indexOf("*") === pattern.lastIndexOf("*"))
+    .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length)
+  for (const pattern of patterns) {
+    const prefix = pattern.indexOf("*")
+    const suffix = pattern.slice(prefix + 1)
+    if (key.length <= prefix + suffix.length) continue
+    if (!key.startsWith(pattern.slice(0, prefix)) || !key.endsWith(suffix)) continue
+    return target(value[pattern], condition, key.slice(prefix, key.length - suffix.length))
+  }
+}
+
+function target(value: unknown, condition: string, match?: string): string | undefined {
+  if (typeof value === "string") {
+    const file = match === undefined ? value : value.replaceAll("*", () => match)
+    if (!file.startsWith("./")) return undefined
+    const parts = file.slice(2).split(/[\\/]/)
+    if (parts.some((part) => part === "." || part === "..")) return undefined
+    return file
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const file = target(item, condition, match)
+      if (file) return file
+    }
+    return undefined
+  }
+  if (!record(value)) return undefined
+  for (const key of Object.keys(value)) {
+    if (key !== "bun" && key !== condition && key !== "default") continue
+    const file = target(value[key], condition, match)
+    if (file) return file
+  }
 }
 
 /** Both resolution and install watches follow these candidates, nearest first, even across package.json files. */

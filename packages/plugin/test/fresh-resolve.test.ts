@@ -18,21 +18,39 @@ import path from "node:path"
 import { register, resolve } from ${JSON.stringify(module)}
 const row = JSON.parse(process.argv[2])
 register(row.folder)
+const dir = path.dirname(realpathSync.native(row.importer))
+function native(name) {
+  try {
+    return Bun.resolveSync(name, dir)
+  } catch {
+    return null
+  }
+}
 // The first look, from the folder the import will look from.
-try {
-  Bun.resolveSync(row.specifier, path.dirname(realpathSync.native(row.importer)))
+if (native(row.specifier)) {
   console.log(JSON.stringify({ error: "found before the install" }))
   process.exit(1)
-} catch {}
-for (const [file, text] of Object.entries(row.install)) {
-  mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(file, text)
 }
-const resolved = resolve(row.specifier, row.importer)
+function write(files) {
+  for (const file of Object.keys(files)) {
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, files[file])
+  }
+}
+const check = () => resolve(row.specifier, row.importer, row.kind) ?? null
+const result = {}
+if (row.midway) {
+  write(row.midway)
+  result.midway = check()
+  native(row.specifier)
+}
+write(row.install)
+const resolved = check()
+if (row.hidden) result.visible = native(row.hidden)
 const imported = row.load
   ? await import(row.importer).then((module) => module.default, (error) => String(error))
   : undefined
-console.log(JSON.stringify({ resolved: resolved === undefined ? null : realpathSync.native(resolved), imported }))
+console.log(JSON.stringify({ ...result, resolved: resolved && realpathSync.native(resolved), imported }))
 `
 
 type Layout = {
@@ -47,6 +65,10 @@ type Row = {
   folder: (layout: Layout) => string
   importer: (layout: Layout) => string
   specifier: string
+  kind?: Bun.ImportKind
+  // A failed recheck must not reveal even this present file to Bun's cached lookup.
+  hidden?: string
+  midway?: (layout: Layout) => Record<string, string>
   install: (layout: Layout) => Record<string, string>
   // Files the layout holds before the child starts, beside those every layout holds.
   before?: (layout: Layout) => Record<string, string>
@@ -108,13 +130,22 @@ const run = async (row: Row) => {
   )
   const importerFile = row.importer(where)
   await mkdir(path.dirname(importerFile), { recursive: true })
-  await writeFile(importerFile, `export { default } from ${JSON.stringify(row.specifier)}`)
+  const specifier = JSON.stringify(row.specifier)
+  await writeFile(
+    importerFile,
+    row.kind === "require-call"
+      ? `export default require(${specifier}).default`
+      : `export { default } from ${specifier}`,
+  )
   const script = path.join(where.root, "child.ts")
   await writeFile(script, child)
   const input = JSON.stringify({
     folder: row.folder(where),
     importer: importerFile,
     specifier: row.specifier,
+    kind: row.kind,
+    hidden: row.hidden,
+    midway: row.midway?.(where),
     install: row.install(where),
     load: row.load ?? false,
   })
@@ -133,6 +164,8 @@ const run = async (row: Row) => {
   ])
   expect({ exit, stderr: exit === 0 ? "" : stderr }).toEqual({ exit: 0, stderr: "" })
   const result = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}")
+  if (row.midway) expect(result.midway).toBeNull()
+  if (row.hidden) expect(result.visible).toBeNull()
   const expected = row.resolved(where)
   expect(result.resolved).toBe(expected === null ? null : realpathSync.native(expected))
   if (row.imported instanceof RegExp) expect(String(result.imported)).toMatch(row.imported)
@@ -142,6 +175,141 @@ const run = async (row: Row) => {
 const rows = (items: Row[]) => items.filter((row) => !row.platform || row.platform === process.platform)
 
 describe("the fresh resolver of a local plugin", () => {
+  const local = {
+    folder: (where: Layout) => where.plugin,
+    importer: (where: Layout) => path.join(where.plugin, "index.ts"),
+    specifier: "dep",
+  }
+  test.each(
+    rows([
+      ...[
+        { specifier: "dep", main: "main.js" },
+        { specifier: "dep", main: "lib/main.js" },
+        { specifier: "@scope/dep", main: "main.js" },
+      ].map(
+        (item): Row => ({
+          ...local,
+          name: `${item.specifier} with ${item.main} written after package.json`,
+          specifier: item.specifier,
+          midway: (where) =>
+            dep(where.plugin, {
+              [`${item.specifier}/package.json`]: JSON.stringify({ type: "module", main: item.main }),
+            }),
+          install: (where) => dep(where.plugin, { [`${item.specifier}/${item.main}`]: 'export default "installed"' }),
+          load: true,
+          resolved: (where) => path.join(where.plugin, "node_modules", item.specifier, item.main),
+          imported: "installed",
+        }),
+      ),
+      {
+        ...local,
+        name: "the first native look already saw the half-installed package",
+        before: (where) => dep(where.plugin, { "dep/package.json": '{"type":"module","main":"main.js"}' }),
+        install: (where) => dep(where.plugin, { "dep/main.js": 'export default "installed"' }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "main.js"),
+        imported: "installed",
+      },
+      {
+        ...local,
+        name: "a half-installed package stays missing",
+        hidden: "dep/package.json",
+        midway: (where) => dep(where.plugin, { "dep/package.json": '{"type":"module","main":"main.js"}' }),
+        install: () => ({}),
+        resolved: () => null,
+      },
+      {
+        ...local,
+        name: "a main outside the package is refused",
+        install: (where) => ({
+          ...evil(where),
+          ...dep(where.plugin, { "dep/package.json": '{"main":"../../../evil/evil.js"}' }),
+        }),
+        resolved: () => null,
+      },
+      {
+        ...local,
+        name: "a pattern export matches the requested subpath",
+        specifier: "dep/sub",
+        midway: (where) =>
+          dep(where.plugin, { "dep/package.json": '{"type":"module","exports":{"./*":"./lib/*.js"}}' }),
+        install: (where) => dep(where.plugin, { "dep/lib/sub.js": 'export default "sub"' }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "lib", "sub.js"),
+        imported: "sub",
+      },
+      {
+        ...local,
+        name: "the longest pattern prefix uses nested conditions in declaration order",
+        specifier: "dep/lib/sub",
+        midway: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": JSON.stringify({
+              type: "module",
+              exports: {
+                "./*": "./other/*.js",
+                "./lib/*": { import: [{ browser: "./web/*.js" }, { default: "./*.js", bun: "./bun/*.js" }] },
+              },
+            }),
+          }),
+        install: (where) => dep(where.plugin, { "dep/sub.js": 'export default "sub"' }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "sub.js"),
+        imported: "sub",
+      },
+      {
+        ...local,
+        name: "the next active condition wins when a nested map has no active target",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": JSON.stringify({
+              type: "module",
+              exports: { ".": { bun: { browser: "./web.js" }, import: "./import.js" } },
+            }),
+            "dep/import.js": 'export default "import"',
+          }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "import.js"),
+        imported: "import",
+      },
+      {
+        ...local,
+        name: "a subpath without exports finds the folder index",
+        specifier: "dep/lib",
+        midway: (where) => dep(where.plugin, { "dep/package.json": '{"type":"module"}' }),
+        install: (where) => dep(where.plugin, { "dep/lib/index.ts": 'export default "lib"' }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "lib", "index.ts"),
+        imported: "lib",
+      },
+      {
+        ...local,
+        name: "a require call finds a require-only export",
+        kind: "require-call",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": '{"type":"module","exports":{"require":"./require.js"}}',
+            "dep/require.js": 'export default "required"',
+          }),
+        load: true,
+        resolved: (where) => path.join(where.plugin, "node_modules", "dep", "require.js"),
+        imported: "required",
+      },
+      {
+        ...local,
+        name: "an unmatched export blocks main",
+        hidden: "dep/sub",
+        install: (where) =>
+          dep(where.plugin, {
+            "dep/package.json": '{"exports":{"./sub":"./sub.js"},"main":"main.js"}',
+            "dep/main.js": 'export default "hidden"',
+            "dep/sub.js": 'export default "sub"',
+          }),
+        resolved: () => null,
+      },
+    ]),
+  )("rechecks a missing package: $name", run)
+
   test.each(
     rows([
       {

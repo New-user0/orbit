@@ -412,6 +412,36 @@ describe("the scan of a plugin's graph", () => {
   const optionalRequire = 'let id = "fallback"; try { id = require("opt").default } catch {} export default { id }'
   const optionalImport = 'const id = await import("opt").then(m => m.default, () => "fallback"); export default { id }'
 
+  test.each([
+    { name: "own file, main.js", own: true, main: "main.js" },
+    { name: "own file, lib/main.js", own: true, main: "lib/main.js" },
+    { name: "package, main.js", own: false, main: "main.js" },
+    { name: "package, lib/main.js", own: false, main: "lib/main.js" },
+  ])("a read between package.json and the entry lets the next read load the package: $name", async (row) => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const entry = where.entries[0]!
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/other/package.json": manifest,
+      "node_modules/other/index.js": "export {}",
+      ...(row.own
+        ? { "index.ts": fallback("opt") }
+        : {
+            "index.ts": 'export { default } from "lib"',
+            "node_modules/lib/package.json": manifest,
+            "node_modules/lib/index.js": fallback("opt"),
+          }),
+    })
+    expect((await sources.read(entry)).module).toMatchObject({ default: "fallback" })
+    await layout(folder, { "node_modules/opt/package.json": JSON.stringify({ type: "module", main: row.main }) })
+    expect((await sources.read(entry)).module).toMatchObject({ default: "fallback" })
+    await layout(folder, { [`node_modules/opt/${row.main}`]: 'export default "installed"' })
+    expect((await sources.read(entry)).module).toMatchObject({ default: "installed" })
+  })
+
   test("a failed read leaves a recorded miss to the recheck", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")
