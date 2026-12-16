@@ -3,6 +3,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import path from "node:path"
 import { Hash } from "@orbit/util/hash"
 import { register, unregister } from "#fresh-resolve"
+import type { PackageGraph } from "./source.bun.js"
 
 // Keep source fingerprints and import attempts together. Filesystem events
 // should reload changed local graphs, not repeat unchanged evaluations.
@@ -38,15 +39,17 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
       }
       track(fileURLToPath(entrypoint))
       const { prepareSource } = await import("#plugin-source")
+      const graph = previous?.graph ?? { files: new Map(), misses: new Map() }
       const prepared: { version: string; load: () => Promise<unknown>; dispose?: () => void } = await prepareSource(
         entrypoint,
         track,
+        graph,
       )
       if (prepared.dispose) cleanups.push(prepared.dispose)
       // Cache the attempt before evaluating it: unchanged failing modules must
       // not repeat import-time effects on every filesystem notification.
       const loaded = prepared.load().then((module) => ({ version: prepared.version, module }))
-      sources.set(entrypoint, { loaded, files })
+      sources.set(entrypoint, { loaded, files, graph })
       return loaded.finally(() => Promise.all(watching))
     },
     // Unregisters the folders no read asked for since the last prune: the plugins the config no longer names.
@@ -68,6 +71,7 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
 }
 
 type Source = {
+  graph: PackageGraph
   loaded: Promise<{ version: string; module: unknown }>
   files: Map<string, { digest: string; directory: boolean }>
 }

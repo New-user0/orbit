@@ -151,6 +151,49 @@ describe("a package in a local plugin's node_modules finds what it imports once 
     })
   const from = (name: string) => `export { default } from "${name}"`
 
+  for (const kind of ["require", "import"])
+    for (const place of ["hoisted", "nested"])
+      it.live(`optional ${kind} keeps its module until a ${place} install`, () =>
+        Effect.gen(function* () {
+          const where = yield* layout()
+          const entry = path.join(where.plugin, "index.ts")
+          const source =
+            kind === "require"
+              ? 'let id = "fallback"; try { id = require("opt").default } catch {}'
+              : 'const id = await import("opt").then(m => m.default).catch(() => "fallback")'
+          yield* write({
+            [entry]: from("a"),
+            ...installed(
+              where.plugin,
+              "a",
+              `${source}
+              export default { id: id === "fallback" ? crypto.randomUUID() : id, async setup() {} }`,
+            ),
+          })
+          const plugins = yield* PluginModule.make()
+          const watcher = yield* Watcher.Test
+          const first = yield* load(plugins, where.plugin)
+          expect(first).toEqual({ id: expect.stringMatching(/^[\da-f-]{36}$/) })
+          for (const generation of [1, 2]) {
+            const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+            yield* write({ [entry]: `${from("a")}\nexport const generation = ${generation}` })
+            yield* watcher.emit({ type: "update", path: entry })
+            yield* Fiber.join(change)
+            expect(yield* load(plugins, where.plugin)).toEqual(first)
+          }
+          const nested = place === "nested"
+          const folder = nested ? path.join(where.plugin, "node_modules", "a") : where.plugin
+          const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+          yield* write(installed(folder, "opt", 'export default "installed"'))
+          yield* watcher.emit({
+            type: "create",
+            path: path.join(folder, "node_modules", nested ? "" : "opt"),
+          })
+          yield* Fiber.join(change)
+          expect(yield* load(plugins, where.plugin)).toEqual({ id: "installed" })
+        }),
+      )
+
   for (const row of [
     { name: "a present package whose dependency is installed later loads", chain: ["dep", "dep2"] },
     {
@@ -182,31 +225,36 @@ describe("a package in a local plugin's node_modules finds what it imports once 
     )
 
   // The first package catches the second's failed import, so the load succeeds and its rejection cleanup never runs.
-  // The next scan must invalidate both packages for the installed dependency to replace the fallback.
-  it.live("an install replaces a fallback cached through a chain of present packages", () =>
-    Effect.gen(function* () {
-      const where = yield* layout()
-      yield* write({
-        [path.join(where.plugin, "index.ts")]: from("a"),
-        ...installed(
-          where.plugin,
-          "a",
-          'export default await import("b").then(m => m.default, () => ({ id: "fallback", async setup() {} }))',
-        ),
-        ...installed(where.plugin, "b", from("c")),
-      })
-      const plugins = yield* PluginModule.make()
-      const watcher = yield* Watcher.Test
-      expect(yield* load(plugins, where.plugin)).toEqual({ id: "fallback" })
-      const folder = path.join(where.plugin, "node_modules")
-      expect(yield* watcher.subscriptions()).toContainEqual({ type: "entries", path: folder, names: ["c"] })
-      const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
-      yield* write(installed(where.plugin, "c", definition("peer")))
-      yield* watcher.emit({ type: "create", path: path.join(folder, "c") })
-      yield* Fiber.join(change)
-      expect(yield* load(plugins, where.plugin)).toEqual({ id: "peer" })
-    }),
-  )
+  // A new nested node_modules can satisfy the recorded miss through Bun's native lookup.
+  for (const nested of [false, true])
+    it.live(
+      `an ${nested ? "install in a new nested node_modules" : "install"} replaces a fallback cached through a chain of present packages`,
+      () =>
+        Effect.gen(function* () {
+          const where = yield* layout()
+          yield* write({
+            [path.join(where.plugin, "index.ts")]: from("a"),
+            ...installed(
+              where.plugin,
+              "a",
+              'export default await import("b").then(m => m.default, () => ({ id: "fallback", async setup() {} }))',
+            ),
+            ...installed(where.plugin, "b", from("c")),
+          })
+          const plugins = yield* PluginModule.make()
+          const watcher = yield* Watcher.Test
+          expect(yield* load(plugins, where.plugin)).toEqual({ id: "fallback" })
+          const folder = nested ? path.join(where.plugin, "node_modules", "b") : where.plugin
+          const parent = nested ? folder : path.join(folder, "node_modules")
+          const name = nested ? "node_modules" : "c"
+          expect(yield* watcher.subscriptions()).toContainEqual({ type: "entries", path: parent, names: [name] })
+          const change = yield* plugins.changes().pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
+          yield* write(installed(folder, "c", definition("peer")))
+          yield* watcher.emit({ type: "create", path: path.join(parent, name) })
+          yield* Fiber.join(change)
+          expect(yield* load(plugins, where.plugin)).toEqual({ id: "peer" })
+        }),
+    )
 
   it.live("a package above the plugin folder cannot have its missing dependency rescued", () =>
     Effect.gen(function* () {

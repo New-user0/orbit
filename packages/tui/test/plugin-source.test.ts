@@ -157,6 +157,56 @@ for (const row of [
   })
 }
 
+for (const kind of ["require", "import"])
+  for (const place of ["hoisted", "nested"])
+    test(`optional ${kind} keeps its module until a ${place} install`, async () => {
+      await using sources = await fixture()
+      const entry = new URL("tui.ts", sources.url)
+      const folder = new URL("node_modules/a/", sources.url)
+      const manifest = '{"type":"module","main":"main.js"}'
+      const source =
+        kind === "require"
+          ? 'let id = "fallback"; try { id = require("opt").default } catch {}'
+          : 'const id = await import("opt").then(m => m.default).catch(() => "fallback")'
+      await Bun.write(new URL("package.json", sources.url), '{"type":"module"}')
+      await Bun.write(new URL("package.json", folder), manifest)
+      await Bun.write(new URL("main.js", folder), `${source}\nexport default { id }`)
+      const read = async (generation: number) => {
+        await Bun.write(entry, `export { default } from "a"; export const generation = ${generation}`)
+        const loaded = (await sources.read(entry.href)).module as { default: { id: string }; generation: number }
+        expect(loaded.generation).toBe(generation)
+        return loaded.default
+      }
+      const first = await read(0)
+      expect(first.id).toBe("fallback")
+      expect(await read(1)).toBe(first)
+      expect(await read(2)).toBe(first)
+      const target = new URL("node_modules/opt/", place === "nested" ? folder : sources.url)
+      await Bun.write(new URL("package.json", target), manifest)
+      await Bun.write(new URL("main.js", target), 'export default "installed"')
+      const next = await read(3)
+      expect(next).not.toBe(first)
+      expect(next.id).toBe("installed")
+      expect(await read(4)).toBe(next)
+    })
+
+test("an install in a new nested node_modules replaces a fallback cached through a chain of present packages", async () => {
+  await using sources = await fixture()
+  const entry = new URL("tui.ts", sources.url)
+  const install = async (name: string, source: string) => {
+    const folder = new URL(`node_modules/${name}/`, sources.url)
+    await Bun.write(new URL("package.json", folder), '{"type":"module","main":"main.js"}')
+    await Bun.write(new URL("main.js", folder), source)
+  }
+  await install("a", 'export default await import("b").then(m => m.default, () => "fallback")')
+  await install("b", 'export { default } from "c"')
+  await Bun.write(entry, 'export { default } from "a"')
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "fallback" })
+  await install("b/node_modules/c", 'export default "installed"')
+  await Bun.write(entry, 'export { default } from "a"; export const edited = true')
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed", edited: true })
+})
+
 test("a package outside the plugin folder is neither scanned nor watched for", async () => {
   const watched: string[] = []
   await using sources = await fixture(async (file) => {

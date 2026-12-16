@@ -1,4 +1,5 @@
 import { existsSync, realpathSync } from "node:fs"
+import { createRequire } from "node:module"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -7,8 +8,8 @@ import { packageName } from "./source.package.js"
 
 // Bun keeps what it read of a node_modules folder, and each name it looked for there and missed, for the life of the
 // process, so a package added to one it has already looked in is not found by a later import. The plugin loaders register
-// the folder of each local plugin once it passed its trust and restriction gates, and before a load ask `resolve` for each
-// bare name in the plugin's graph that Bun cannot find, including imports from packages in its node_modules.
+// the folder of each local plugin once it passed its trust and restriction gates. The plugin's own imports and
+// recorded package misses go through `resolve` when the native lookup fails.
 // Showing Bun the package inside a registered folder lets the following import find it. Importers outside every
 // registered folder are left to Bun, so Orbit's own imports are never touched (classes 4 and 10).
 
@@ -39,10 +40,11 @@ export function folders() {
  * every registered folder, a specifier that is not a package name, or a package in no `node_modules` folder between the
  * importer and the top of its registered folder.
  */
-export function resolve(specifier: string, importer: string) {
+export function resolve(specifier: string, importer: string, kind?: Bun.ImportKind) {
   if (!rescues(importer)) return undefined
   const from = path.dirname(importer)
-  const native = attempt(specifier, from)
+  const lookup = () => attempt(specifier, from, kind === "require-call" ? importer : undefined)
+  const native = lookup()
   if (native !== undefined) return native
   const name = packageName(specifier)
   if (name === undefined) return undefined
@@ -51,7 +53,7 @@ export function resolve(specifier: string, importer: string) {
   if (directory === undefined) return undefined
   // Asked for the package's package.json by its absolute path, Bun adds the package to the listing it kept.
   attempt(manifest(directory), directory)
-  return attempt(specifier, from)
+  return lookup()
 }
 
 /** Whether the importer's real path is inside a registered plugin folder. */
@@ -71,8 +73,9 @@ function walk(directory: string): string[] {
 
 // Bun's resolver, through the lookup the build holds for the plugins Orbit loads on purpose. A builtin module, which no
 // loader asks about, has no file and gives `undefined`.
-function attempt(specifier: string, from: string) {
+function attempt(specifier: string, from: string, importer?: string) {
   try {
+    if (importer) return createRequire(importer).resolve(specifier)
     return fileURLToPath(resolveModule(specifier, from))
   } catch {
     return undefined

@@ -1,108 +1,183 @@
 import { createRequire } from "node:module"
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { rescues, resolve } from "./fresh-resolve.bun.js"
 import { Host } from "./host.js"
 import { localSource } from "./source.js"
-import { missingPackageTarget } from "./source.package.js"
+import { missingPackageTarget, packageName } from "./source.package.js"
 
 let generation = Date.now()
 
 const inNodeModules = (file: string) => file.split(path.sep).includes("node_modules")
 
-export async function prepareSource(entrypoint: string, track: (file: string, directory?: boolean) => void) {
+type PackageFile = {
+  file: string
+  stamp: string
+  imports: Set<PackageFile>
+  parents: Set<PackageFile>
+  keys: Set<string>
+}
+
+// Bun 1.4.5 has no hook for a failed ESM import, including a failure caught by another package.
+// Keep the first scan of each package file so entry edits need only revisit unresolved names.
+export type PackageGraph = {
+  files: Map<string, PackageFile>
+  misses: Map<PackageFile, Set<Bun.Import>>
+}
+
+export async function prepareSource(
+  entrypoint: string,
+  track: (file: string, directory?: boolean) => void,
+  graph: PackageGraph,
+) {
   const root = fileURLToPath(entrypoint)
-  const files = new Map<string, boolean>()
-  const retry = new Set<string>()
-  // Scan the whole graph, but keep a package's identity unless Bun missed a name along its import chain.
-  // Bun exposes ESM in require.cache too, even for failed links whose keys are not enumerable.
-  const visit = (file: string, dependency: boolean, search = ""): boolean => {
-    if (dependency && !rescues(file)) return false
-    const missed = files.get(file) ?? scan(file, dependency)
-    if (dependency && !missed) return false
-    for (const key of search ? [file, file + search] : [file]) {
-      delete require.cache[key]
-      if (dependency) retry.add(key)
-    }
-    return missed
+  const own = new Set<string>()
+  const visit = (file: string, search = "") => {
+    delete require.cache[file]
+    if (search) delete require.cache[file + search]
+    if (own.has(file)) return
+    own.add(file)
+    track(file)
+    scan(file)
   }
-  const scan = (file: string, dependency: boolean) => {
-    // A cycle contributes no miss while its first visit is still in progress.
-    files.set(file, false)
-    if (!dependency) track(file)
-    let missed = false
+  const readPackage = (file: string) => {
+    if (!rescues(file)) return
+    const stat = statSync(file, { throwIfNoEntry: false })
+    if (!stat) return
+    const stamp = `${stat.mtimeMs}:${stat.size}`
+    const known = graph.files.get(file)
+    if (known?.stamp === stamp) return known
+    const node: PackageFile = known ?? { file, stamp, imports: new Set(), parents: new Set(), keys: new Set([file]) }
+    if (known) {
+      for (const child of known.imports) child.parents.delete(known)
+      graph.misses.delete(known)
+      known.imports = new Set()
+      known.stamp = stamp
+    }
+    graph.files.set(file, node)
+    scan(file, node)
+    return node
+  }
+  const link = (node: PackageFile | undefined, parent?: PackageFile, search = "") => {
+    if (!node) return
+    if (search) node.keys.add(node.file + search)
+    if (parent) {
+      parent.imports.add(node)
+      node.parents.add(parent)
+    }
+  }
+  const scan = (file: string, parent?: PackageFile) => {
     for (const item of imports(file)) {
       const local =
         item.path.startsWith("./") || item.path.startsWith("../")
           ? new URL(item.path, pathToFileURL(file))
           : localSource(item.path, path.dirname(file))
       if (!local) {
-        let resolved
-        try {
-          resolved = Bun.resolveSync(item.path, path.dirname(file))
-        } catch {
-          missed = true
-          resolved = resolve(item.path, file)
-        }
-        if (!resolved) {
-          // An install can put the missing package beside its importer or hoist it to the plugin.
-          for (const importer of dependency ? [file, root] : [file]) {
-            const target = missingPackageTarget(item.path, importer)
-            if (target) track(target, true)
-          }
+        const resolved = lookup(item, file)
+        if (resolved) {
+          if (parent ? path.isAbsolute(resolved) : inNodeModules(resolved))
+            link(graph.files.get(resolved) ?? readPackage(resolved), parent)
           continue
         }
-        // A builtin (`node:fs`, `bun`) resolves to its name, which is no script, so its visit scans nothing.
-        if (!dependency && !inNodeModules(resolved)) continue
-        if (visit(resolved, true)) missed = true
+        if (!parent) {
+          const target = missingPackageTarget(item.path, file)
+          if (target) track(target, true)
+          continue
+        }
+        if (!packageName(item.path)) continue
+        const misses = graph.misses.get(parent) ?? new Set<Bun.Import>()
+        misses.add(item)
+        graph.misses.set(parent, misses)
         continue
       }
       const requested = fileURLToPath(local)
-      // Resolving a workspace link can erase the node_modules part of the path.
-      const external = dependency || inNodeModules(requested)
-      try {
-        const resolved =
-          item.kind === "require-call"
-            ? createRequire(file).resolve(requested)
-            : Bun.resolveSync(requested, path.dirname(file))
-        if (visit(resolved, external || inNodeModules(resolved), local.search)) missed = true
-      } catch {
-        // A missing local dependency may appear on the next save. Leave its
-        // actual failure (or optional fallback) to the native loader.
+      const external = parent || inNodeModules(requested)
+      const resolved = native(requested, file, item.kind)
+      if (!resolved) {
         if (!external) track(path.dirname(requested), true)
+        continue
+      }
+      if (external || inNodeModules(resolved)) {
+        link(graph.files.get(resolved) ?? readPackage(resolved), parent, local.search)
+        continue
+      }
+      visit(resolved, local.search)
+    }
+  }
+
+  // A newly discovered package can add misses of its own. Leave those for the next generation.
+  const changed = new Set<PackageFile>()
+  for (const [node, misses] of [...graph.misses]) {
+    if (!rescues(node.file)) {
+      graph.misses.delete(node)
+      continue
+    }
+    for (const item of misses) {
+      const resolved = lookup(item, node.file)
+      if (!resolved) continue
+      misses.delete(item)
+      changed.add(node)
+      link(readPackage(resolved), node)
+    }
+    if (!misses.size) graph.misses.delete(node)
+  }
+  for (const node of evict(changed)) readPackage(node.file)
+  visit(root)
+  for (const [node, misses] of graph.misses) {
+    for (const item of misses) {
+      for (const importer of [node.file, root]) {
+        const target = missingPackageTarget(item.path, importer)
+        if (target) track(target, true)
       }
     }
-    files.set(file, missed)
-    return missed
   }
-  visit(root, false)
   return {
     version: String(++generation),
     load: () =>
       Host.load(entrypoint).catch((error) => {
-        // A new nested node_modules can resolve natively on the next scan. Drop the failed links while we know them.
-        for (const key of retry) delete require.cache[key]
+        evict(new Set(graph.misses.keys()))
         throw error
       }),
   }
 }
 
-// Scan dependencies only; the normal runtime loader still owns compilation,
-// package resolution, import attributes, and error reporting.
+function evict(nodes: Set<PackageFile>) {
+  // Set iteration visits newly added parents once, even in a cycle. Failed ESM links have
+  // non-enumerable cache keys, so delete the spellings recorded when following each import.
+  for (const node of nodes) {
+    for (const key of node.keys) delete require.cache[key]
+    for (const parent of node.parents) nodes.add(parent)
+  }
+  return nodes
+}
+
+function lookup(item: Bun.Import, file: string) {
+  return native(item.path, file, item.kind) ?? resolve(item.path, file, item.kind)
+}
+
+function native(name: string, file: string, kind: Bun.ImportKind) {
+  try {
+    return kind === "require-call" ? createRequire(file).resolve(name) : Bun.resolveSync(name, path.dirname(file))
+  } catch {
+    return undefined
+  }
+}
+
+const transpilers = new Map<string, Bun.Transpiler>()
+
 function imports(file: string) {
   if (!/\.[cm]?[jt]sx?$/.test(file)) return []
   try {
-    const transpiler = new Bun.Transpiler({
-      loader: file.endsWith("tsx") ? "tsx" : file.endsWith("jsx") ? "jsx" : /\.[cm]?ts$/.test(file) ? "ts" : "js",
-      target: "bun",
-    })
+    const loader = file.endsWith("tsx") ? "tsx" : file.endsWith("jsx") ? "jsx" : /\.[cm]?ts$/.test(file) ? "ts" : "js"
+    const transpiler = transpilers.get(loader) ?? new Bun.Transpiler({ loader, target: "bun" })
+    transpilers.set(loader, transpiler)
     const source = readFileSync(file, "utf8")
-    // `scan` leaves require calls out, and `scanImports` reports them.
-    return [
-      ...transpiler.scan(source).imports,
-      ...transpiler.scanImports(source).filter((item) => item.kind === "require-call"),
-    ]
+    const found = transpiler.scan(source).imports
+    // scan folds imports but omits require calls. Only scanImports reports them,
+    // so skip the second scan when the source contains no "require".
+    if (!source.includes("require")) return found
+    return [...found, ...transpiler.scanImports(source).filter((item) => item.kind === "require-call")]
   } catch {
     return []
   }
