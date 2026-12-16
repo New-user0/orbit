@@ -221,7 +221,10 @@ export const mediaReference = (
   return Effect.fail(invalidRequest(`${label} accepts inline bytes, data URLs, http(s) URLs${accepted}${got}`))
 }
 
-const TEXT_FILE = /^(?:text\/.+|application\/(?:json|xml|.+\+(?:json|xml)|javascript|x-.+|yaml|toml))$/i
+// Only the x- types named here count as text. Archives and other binary x- types often decode as UTF-8,
+// and rewriting their bytes would corrupt them.
+const TEXT_FILE =
+  /^(?:text\/.+|application\/(?:json|xml|.+\+(?:json|xml)|javascript|x-(?:python|sh|shellscript|csh|javascript|typescript|yaml|toml|ndjson|perl|ruby|php|httpd-php|tcl|sql)|yaml|toml))$/i
 
 /** Resolve the tool's declared type before classifying the payload so lowering and the adapter see the same file. */
 export const toolFile = (item: { readonly uri: string; readonly mime?: string }) => {
