@@ -3,6 +3,7 @@ export * as TurnReminder from "./turn-reminder.js"
 import { Effect } from "effect"
 import type { Database } from "../database/database.js"
 import type { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 import { SessionOutput } from "./output.js"
 import { isReminder, runs } from "./reminder-text.js"
 import type { Durable } from "./reminders.js"
@@ -38,18 +39,18 @@ export const durable = (db: Database.Interface["db"]): Durable => ({
       if (runs(input.messages).at(-1)?.messages.some(isBudget)) return []
 
       const spent = yield* SessionTurn.usage(db, input.session.id, options)
-      const whole = (value: number) => `${value}`
-      const dollars = (value: number) => `$${value.toFixed(4)}`
+      const whole = (value: number) => ModelText.orbit`${value}`
+      const dollars = (value: number) => ModelText.orbit`$${ModelText.block("session", value.toFixed(4))}`
       const limits = [
         ...(options.maxSteps === undefined
           ? []
-          : [{ name: "Steps", used: spent.steps, max: options.maxSteps, show: whole }]),
+          : [{ name: ModelText.orbit`Steps`, used: spent.steps, max: options.maxSteps, show: whole }]),
         ...(options.maxCost === undefined
           ? []
-          : [{ name: "Cost", used: spent.cost, max: options.maxCost, show: dollars }]),
+          : [{ name: ModelText.orbit`Cost`, used: spent.cost, max: options.maxCost, show: dollars }]),
         ...(options.maxTokens === undefined
           ? []
-          : [{ name: "Tokens", used: spent.tokens, max: options.maxTokens, show: whole }]),
+          : [{ name: ModelText.orbit`Tokens`, used: spent.tokens, max: options.maxTokens, show: whole }]),
       ]
       const lastStep = options.maxSteps !== undefined && options.maxSteps - spent.steps <= 1
       const noOutput = !options.output
@@ -60,46 +61,46 @@ export const durable = (db: Database.Interface["db"]): Durable => ({
       // limit, the hand-in therefore has to arrive one step earlier than a plain written answer.
       const handInDue = owed && options.maxSteps !== undefined && options.maxSteps - spent.steps <= 2
       const wrapUp = lastStep || handInDue || limits.some((limit) => limit.used >= limit.max * WRAP_UP)
-      const answer = "your final answer"
+      const last = accepted
+        ? ModelText.orbit`The answer has been accepted. Close the turn with a short reply and no tool calls.`
+        : noOutput
+          ? ModelText.orbit`Tool calls made in it get no follow-up request, so the response itself must carry your final answer.`
+          : ModelText.orbit`Tool calls made in it get no follow-up request.`
       const handIn = owed
-        ? [`Hand in the final answer by calling ${SessionOutput.NAME}; a written reply does not count.`]
+        ? [
+            ModelText.orbit`Hand in the final answer by calling ${ModelText.block("session", SessionOutput.NAME, "line")}; a written reply does not count.`,
+          ]
         : []
 
       return [
         {
           kind: KIND,
-          text: [
-            "Budget of the current turn:",
-            ...limits.map(
-              (limit) =>
-                `- ${limit.name}: ${limit.show(limit.used)} of ${limit.show(limit.max)} used, ` +
-                `${limit.show(Math.max(0, limit.max - limit.used))} left.`,
-            ),
-            "These figures count what was spent before this request, " +
-              "subagents and background work such as compaction included.",
-            // Once the hand-in is accepted the answer is in: asking for it again would draw a second hand-in.
-            "When any one of these limits is reached the turn stops at once and no reply is sent" +
-              (accepted ? "." : `, so ${answer} has to come before that.`),
-            ...(wrapUp
-              ? ["A limit is nearly used up. Do not start new work" + (accepted ? "." : `; give ${answer} now.`)]
-              : []),
-            ...handIn,
-            ...(handInDue && !lastStep
-              ? [
-                  "Make that hand-in in this response: once it is accepted, one more request is needed to close the turn.",
-                ]
-              : []),
-            // After an accepted hand-in the answer is already in, and the hand-in's result asked for the turn to end.
-            ...(lastStep
-              ? [
-                  "This response is the last one of the turn. " +
-                    (accepted
-                      ? "The answer has been accepted. Close the turn with a short reply and no tool calls."
-                      : "Tool calls made in it get no follow-up request" +
-                        (noOutput ? `, so the response itself must carry ${answer}.` : ".")),
-                ]
-              : []),
-          ].join("\n"),
+          text: ModelText.join(
+            [
+              ModelText.orbit`Budget of the current turn:`,
+              ...limits.map(
+                (limit) =>
+                  ModelText.orbit`- ${limit.name}: ${limit.show(limit.used)} of ${limit.show(limit.max)} used, ${limit.show(Math.max(0, limit.max - limit.used))} left.`,
+              ),
+              ModelText.orbit`These figures count what was spent before this request, subagents and background work such as compaction included.`,
+              // Once the hand-in is accepted the answer is in: asking for it again would draw a second hand-in.
+              ModelText.orbit`When any one of these limits is reached the turn stops at once and no reply is sent${accepted ? ModelText.orbit`.` : ModelText.orbit`, so your final answer has to come before that.`}`,
+              ...(wrapUp
+                ? [
+                    ModelText.orbit`A limit is nearly used up. Do not start new work${accepted ? ModelText.orbit`.` : ModelText.orbit`; give your final answer now.`}`,
+                  ]
+                : []),
+              ...handIn,
+              ...(handInDue && !lastStep
+                ? [
+                    ModelText.orbit`Make that hand-in in this response: once it is accepted, one more request is needed to close the turn.`,
+                  ]
+                : []),
+              // After an accepted hand-in the answer is already in, and the hand-in's result asked for the turn to end.
+              ...(lastStep ? [ModelText.orbit`This response is the last one of the turn. ${last}`] : []),
+            ],
+            ModelText.orbit`\n`,
+          ),
         },
       ]
     }).pipe(

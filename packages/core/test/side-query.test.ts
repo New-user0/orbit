@@ -34,6 +34,7 @@ import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionSchema } from "@orbit/core/session/schema"
 import { SessionCallTable, SessionTable, SessionUsageTable } from "@orbit/core/session/sql"
 import { SessionCall } from "@orbit/core/session/call"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionStats } from "@orbit/core/session/stats"
 import { SessionStore } from "@orbit/core/session/store"
 import { SessionTurn } from "@orbit/core/session/turn"
@@ -117,7 +118,10 @@ const builtins = Layer.mock(InstructionBuiltIns.Service, {
         key: Instructions.Key.make("test/context"),
         codec: Schema.toCodecJson(Schema.String),
         read: Effect.succeed("Session instructions"),
-        render: { initial: String, changed: (_previous, current) => current },
+        render: {
+          initial: (value) => ModelText.block("instruction", String(value)),
+          changed: (_previous, current) => ModelText.block("instruction", current),
+        },
       }),
     ),
 })

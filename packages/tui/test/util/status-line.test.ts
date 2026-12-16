@@ -451,26 +451,39 @@ test.each([
     try {
       const by = deadline()
       const marker = (name: string) => path.join(dir, name + ".txt")
-      // A command writes its process ID once it has started (after the row's hold), and then waits for the row to
-      // release it.
-      const pid = async (name: string) =>
-        Number(
-          (
-            await Bun.file(marker(name) + ".started")
-              .text()
-              .catch(() => "")
-          ).trim(),
+      // A command writes its process ID once it has started, after the row's hold (on Windows followed by the port it
+      // listens on), and then waits for the row to release it.
+      const started = async (name: string) =>
+        (
+          await Bun.file(marker(name) + ".started")
+            .text()
+            .catch(() => "")
         )
+          .trim()
+          .split(" ")
+          .map(Number)
+      // Windows gives the ID of a process that ended to a process it starts later, which can run for minutes (tui 2/2 of
+      // run 49852953559 waited on one until its release time ran out), so there a command counts as running only while
+      // the port it opened still takes a connection: the system closes it with the process.
+      const running = async (id: number[]) =>
+        alive(id[0]) &&
+        (id[1] === undefined ||
+          (await Bun.connect({ hostname: "127.0.0.1", port: id[1], socket: { data() {} } }).then(
+            (socket) => (socket.end(), true),
+            () => false,
+          )))
       const go = path.join(dir, "go")
       const late = path.join(dir, "late.ts")
       await Bun.write(
         late,
         [
           "await Bun.sleep(Number(process.argv[5]) * 1000)",
-          "await Bun.write(process.argv[3] + '.started', String(process.pid))",
+          "const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })",
+          "await Bun.write(process.argv[3] + '.started', process.pid + ' ' + server.port)",
           `while (!(await Bun.file(process.argv[4]).exists())) await Bun.sleep(${POLL_MS})`,
           "await Bun.sleep(Number(process.argv[2]) * 1000)",
           "await Bun.write(process.argv[3], 'late')",
+          "process.exit(0)",
         ].join("\n"),
       )
       // Once released, each command writes its marker 7 s later (8 s for the control), on Linux by the shell itself, so
@@ -500,8 +513,8 @@ test.each([
       })
       // Each is stopped while it runs.
       const names = ["replaced", "closed", "gone"]
-      await until(async () => (await Promise.all(names.map(pid))).every((id) => id > 0), by)
-      const pids = await Promise.all(names.map(pid))
+      await until(async () => (await Promise.all(names.map(started))).every((id) => id[0] > 0), by)
+      const ids = await Promise.all(names.map(started))
       closed.dispose()
       setCurrent("echo after")
       line.trigger()
@@ -509,7 +522,7 @@ test.each([
       left.trigger()
       // The commands are released once the stops have ended their processes, or 10 s before the row's waits run out, so
       // a stop that never ends one still leaves the control the time to show it.
-      await until(() => pids.every((id) => !alive(id)), by - 10_000)
+      await until(async () => (await Promise.all(ids.map(running))).every((up) => !up), by - 10_000)
       await Bun.write(go, "")
       // The control is the same command with nothing stopping it, so it writes its marker. It starts after the release
       // and waits a second longer, so once its marker is there, each of them would have written its own.

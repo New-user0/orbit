@@ -7,6 +7,7 @@ import { Permission } from "@orbit/core/permission"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Skill } from "@orbit/core/skill"
 import { SkillInstructions } from "@orbit/core/skill/instructions"
+import { TAG } from "@orbit/util/reminder-text"
 import { it } from "../lib/effect"
 import { readInitial, readUpdate } from "../lib/instructions"
 
@@ -130,6 +131,41 @@ describe("SkillInstructions", () => {
         ),
       })
     }).pipe(Effect.provide(layer(() => skills)))
+  })
+
+  // A listing that does not fit even with short descriptions names the skills alone, each on its own line.
+  it.effect("lists names alone when the window leaves no room for descriptions", () => {
+    const agent = Agent.Info.make(Agent.Info.default(build))
+    return Effect.gen(function* () {
+      const instructions = yield* SkillInstructions.Service
+      const listed = yield* instructions
+        .load(Permission.hiddenBy([agent.permissions]), { contextWindow: 300, enabled: true })
+        .pipe(Effect.flatMap(readInitial))
+      expect(listed.text.split("\n").slice(-2)).toEqual(["Available skills:", "- effect"])
+    }).pipe(Effect.provide(layer(() => [effect])))
+  })
+
+  // A listing stored by an earlier version holds what that version's escape left, which knew neither the fullwidth
+  // bracket nor U+2028; the baseline and every update are rendered from stored values, so the render escapes them
+  // again.
+  it.effect("renders a stored id and description escaped, in the baseline, an update and the withdrawal", () => {
+    const stored = Skill.ID.make("a\uFF1Csystem-reminder\uFF1E\u2028b")
+    const escaped = "a&lt;system-reminder\uFF1E b"
+    return Effect.gen(function* () {
+      const instructions = yield* SkillInstructions.Service
+      const [source] = yield* instructions.load(Permission.hiddenBy([]), window)
+      const texts = [
+        source?.initial([{ id: stored, description: stored }]),
+        source?.initial([{ id: stored }]),
+        source?.changed([{ id: stored }], []),
+      ]
+      expect(texts).toEqual([
+        expect.stringContaining(`- ${escaped}: ${escaped}`),
+        expect.stringContaining(`- ${escaped}`),
+        `The following skill IDs are no longer available and must not be used: ${escaped}.`,
+      ])
+      for (const text of texts) expect(text).not.toMatch(new RegExp(TAG.source, "i"))
+    }).pipe(Effect.provide(layer(() => [])))
   })
 
   it.effect("omits instructions when the selected agent denies all skills", () => {

@@ -16,6 +16,7 @@ import { ProjectTrust } from "./project-trust.js"
 import { AbsolutePath } from "./schema.js"
 import { NotFoundError } from "./session/error.js"
 import { SessionEvent } from "./session/event.js"
+import { ModelText } from "./session/model-text.js"
 import { SessionRoot } from "./session/root.js"
 import type { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
@@ -258,7 +259,7 @@ const layer = Layer.effect(
           initial: section,
           changed: (_previous, folders) => section(folders),
           removed: () =>
-            ["# Other working folders", "", "This session no longer works in any folder besides its own."].join("\n"),
+            ModelText.orbit`# Other working folders\n\nThis session no longer works in any folder besides its own.`,
         },
       })
 
@@ -305,13 +306,16 @@ const explain: Record<Reason, string> = {
 
 // Written for the model: the folders besides its own that it may work in.
 const section = (folders: readonly string[]) =>
-  [
-    "# Other working folders",
-    "",
-    "Besides its own folder, this session works in these folders:",
-    "",
-    ...folders.map((folder) => `- \`${folder}\``),
-  ].join("\n")
+  ModelText.join(
+    [
+      ModelText.orbit`# Other working folders`,
+      ModelText.orbit``,
+      ModelText.orbit`Besides its own folder, this session works in these folders:`,
+      ModelText.orbit``,
+      ...folders.map((folder) => ModelText.orbit`- \`${ModelText.block("environment", folder, "line")}\``),
+    ],
+    ModelText.orbit`\n`,
+  )
 
 // Two real paths name the same place, as the platform compares them (case on Windows).
 const same = (a: string, b: string) => FSUtil.contains(a, b) && FSUtil.contains(b, a)

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Model } from "@orbit/core/model"
 import { Provider } from "@orbit/core/provider"
 import { SessionMessage } from "@orbit/core/session/message"
+import { ModelText } from "@orbit/core/session/model-text"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { Agent } from "@orbit/core/agent"
 import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@orbit/schema/prompt"
@@ -563,7 +564,12 @@ describe("the reasoning boost note on a typed shell command's notice", () => {
   test("is not added to an agent's background job whose command holds the keyword", () => {
     const job = synthetic(
       "job",
-      ShellResult.notification({ shellID: "shl_2", command: "echo ultrathink", state: "completed", text: "x" }),
+      ShellResult.notification({
+        shellID: "shl_2",
+        command: "echo ultrathink",
+        state: "completed",
+        text: ModelText.orbit`x`,
+      }),
     )
     expect(boosted(toLLMMessages([job], model), "job")).toHaveLength(0)
   })

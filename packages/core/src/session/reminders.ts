@@ -22,8 +22,9 @@ import { ReadToolFileSystem } from "../tool/read-filesystem.js"
 import { TodoReminders } from "../tool/todo-reminders.js"
 import { ContextUsageReminder } from "./context-usage-reminder.js"
 import type { SessionContext } from "./context.js"
-import { SessionEvent } from "./event.js"
+import { ModelEvents } from "./model-events.js"
 import type { SessionMessage } from "./message.js"
+import type { ModelText } from "./model-text.js"
 import { ReminderText, render } from "./reminder-text.js"
 import type { SessionRunnerModel } from "./runner/model.js"
 import { withoutReplaced, type LoweredInsertion } from "./runner/to-llm-message.js"
@@ -33,7 +34,6 @@ import { Verification } from "./verification.js"
 
 export {
   render,
-  neutralize,
   isReminder,
   epochStart,
   assistantStepsSince,
@@ -94,7 +94,7 @@ export interface Input {
 export interface Entry {
   readonly kind: string
   /** Harness text. */
-  readonly text: string
+  readonly text: ModelText.Text
   readonly data?: ReminderText.Data
   /** Short text for clients; stored escaped. Without one the row is hidden. */
   readonly description?: string
@@ -118,7 +118,7 @@ export interface Insertion {
   /** The run the reminder belongs to; `tail` is the newest run. */
   readonly after: Anchor
   readonly kind: string
-  readonly text: string
+  readonly text: ModelText.Text
   readonly data?: ReminderText.Data
 }
 
@@ -257,20 +257,16 @@ const make = (bus: Bus.Interface, lists: Lists) => {
     const entries = results.flat()
     const events = entries
       .filter((entry) => entry.text.length > 0 || entry.data !== undefined)
-      .map(
-        (entry) =>
-          [
-            SessionEvent.Synthetic,
-            {
-              sessionID: loaded.session.id,
-              text: render(entry),
-              description: entry.description === undefined ? undefined : plain(entry.description),
-              metadata: {
-                ...entry.metadata,
-                reminder: { kind: entry.kind, ...(entry.data ? { label: entry.data.label } : {}) },
-              },
-            },
-          ] as const,
+      .map((entry) =>
+        ModelEvents.synthetic({
+          sessionID: loaded.session.id,
+          text: render(entry),
+          description: entry.description === undefined ? undefined : plain(entry.description),
+          metadata: {
+            ...entry.metadata,
+            reminder: { kind: entry.kind, ...(entry.data ? { label: entry.data.label } : {}) },
+          },
+        }),
       )
     const commits = entries.flatMap((entry) => (entry.commit === undefined ? [] : [entry.commit]))
     // An interruption lands before the rows and their commits or after both, never between them.

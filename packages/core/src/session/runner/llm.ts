@@ -17,6 +17,7 @@ import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
 import { SessionContextWindow } from "../context-window.js"
 import { SessionEvent } from "../event.js"
+import { ModelEvents } from "../model-events.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionHistory } from "../history.js"
 import { SessionProviderContext } from "../provider-context.js"
@@ -48,21 +49,18 @@ import { ToolOutput } from "../../tool-output.js"
 import { FileLedger } from "../../file-ledger.js"
 import { Plugin } from "../../plugin.js"
 import { ToolNames } from "../../tool/names.js"
+import { ModelText } from "../model-text.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
 import { toLLMMessages } from "./to-llm-message.js"
 
-const CONTINUE_AFTER_SERVER_RESTART =
-  "The server restarted while you were working. Continue from where you left off without repeating completed work."
+const CONTINUE_AFTER_SERVER_RESTART = ModelText.orbit`The server restarted while you were working. Continue from where you left off without repeating completed work.`
 
-const CONTINUE_AFTER_INCOMPLETE_STREAM =
-  "The previous response was interrupted. Continue from where you left off without repeating completed content."
+const CONTINUE_AFTER_INCOMPLETE_STREAM = ModelText.orbit`The previous response was interrupted. Continue from where you left off without repeating completed content.`
 
-const RESUME_AFTER_OUTPUT_LIMIT =
-  "Your last response stopped because it reached the output limit. Resume exactly where it stopped, without repeating what you already wrote. If you were writing a tool call, issue it again in full."
+const RESUME_AFTER_OUTPUT_LIMIT = ModelText.orbit`Your last response stopped because it reached the output limit. Resume exactly where it stopped, without repeating what you already wrote. If you were writing a tool call, issue it again in full.`
 const MAX_OUTPUT_RECOVERIES = 3
 // Never sent to the model: the notice and the attempt it replaces are left out of every request.
-const ESCALATE_OUTPUT_LIMIT =
-  "The previous response reached the output cap, so the request is repeated with a larger one."
+const ESCALATE_OUTPUT_LIMIT = ModelText.orbit`The previous response reached the output cap, so the request is repeated with a larger one.`
 
 /**
  * The resume and escalation notices since the last response that ended normally (a user message, an idle marker or a
@@ -411,12 +409,14 @@ const layer = Layer.effect(
         yield* requireOutput(sessionID, current)
         return false
       }
-      yield* bus.publish(SessionEvent.Synthetic, {
-        sessionID,
-        text: continuation.text,
-        description: continuation.description === undefined ? undefined : plain(continuation.description),
-        metadata: { notice: SessionTurnEnd.NOTICE, check: continuation.check },
-      })
+      yield* bus.publish(
+        ...ModelEvents.synthetic({
+          sessionID,
+          text: continuation.text,
+          description: continuation.description === undefined ? undefined : plain(continuation.description),
+          metadata: { notice: SessionTurnEnd.NOTICE, check: continuation.check },
+        }),
+      )
       return true
     })
 
@@ -522,18 +522,22 @@ const layer = Layer.effect(
       if (limit) return { _tag: "Limit" as const, limit }
       if (capped) return { _tag: "Capped" as const }
       if (escalate && recovery.streak === 0) {
-        yield* bus.publish(SessionEvent.Synthetic, {
-          sessionID,
-          text: ESCALATE_OUTPUT_LIMIT,
-          metadata: { notice: "output-escalation", replaces: assistantMessageID },
-        })
+        yield* bus.publish(
+          ...ModelEvents.synthetic({
+            sessionID,
+            text: ESCALATE_OUTPUT_LIMIT,
+            metadata: { notice: "output-escalation", replaces: assistantMessageID },
+          }),
+        )
         return { _tag: "Escalated" as const }
       }
-      yield* bus.publish(SessionEvent.Synthetic, {
-        sessionID,
-        text: RESUME_AFTER_OUTPUT_LIMIT,
-        metadata: { notice: "output-limit" },
-      })
+      yield* bus.publish(
+        ...ModelEvents.synthetic({
+          sessionID,
+          text: RESUME_AFTER_OUTPUT_LIMIT,
+          metadata: { notice: "output-limit" },
+        }),
+      )
       return { _tag: "Resumed" as const }
     })
 
@@ -610,12 +614,14 @@ const layer = Layer.effect(
         if (overloads < FALLBACK_AFTER_OVERLOADS || current.fallback || loaded.session.parentID) return false
         const fallback = yield* context.resolveFallback(loaded.session, current.options?.fallbackModel)
         if (!fallback) return false
-        yield* bus.publish(SessionEvent.Synthetic, {
-          sessionID,
-          text: "The previous model was overloaded, so this turn continues on a different model.",
-          description: `Switched from ${plain(modelName(loaded.model.ref))} to ${plain(modelName(fallback.ref))} after repeated overloads`,
-          metadata: { notice: "fallback", model: fallback.ref, previous: loaded.model.ref },
-        })
+        yield* bus.publish(
+          ...ModelEvents.synthetic({
+            sessionID,
+            text: ModelText.orbit`The previous model was overloaded, so this turn continues on a different model.`,
+            description: `Switched from ${plain(modelName(loaded.model.ref))} to ${plain(modelName(fallback.ref))} after repeated overloads`,
+            metadata: { notice: "fallback", model: fallback.ref, previous: loaded.model.ref },
+          }),
+        )
         yield* modelTransport.close(sessionID)
         retry = yield* SessionRunnerRetry.make(bus, sessionID)
         overloads = 0
@@ -845,7 +851,7 @@ const layer = Layer.effect(
             if (limit) return yield* new StepFailedError({ error: limit })
             if (!(yield* switchToFallback(outcome, loaded, current)))
               yield* retry.wait({ decision: outcome.decision, error: outcome.error, assistantMessageID })
-            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_INCOMPLETE_STREAM })
+            yield* bus.publish(...ModelEvents.synthetic({ sessionID, text: CONTINUE_AFTER_INCOMPLETE_STREAM }))
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {
@@ -1111,12 +1117,14 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (told?.attempt === attempts) return false
-      yield* bus.publish(SessionEvent.Synthetic, {
-        sessionID,
-        text: CONTINUE_AFTER_SERVER_RESTART,
-        description: "Continuing after restart",
-        metadata: { notice: "restart", attempt: attempts },
-      })
+      yield* bus.publish(
+        ...ModelEvents.synthetic({
+          sessionID,
+          text: CONTINUE_AFTER_SERVER_RESTART,
+          description: "Continuing after restart",
+          metadata: { notice: "restart", attempt: attempts },
+        }),
+      )
       return true
     })
 

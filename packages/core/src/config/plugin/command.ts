@@ -18,6 +18,7 @@ import { ManagedPolicy } from "../../managed-policy.js"
 import { Permission } from "../../permission.js"
 import { ProjectTrust } from "../../project-trust.js"
 import { Session } from "../../session.js"
+import { ModelText } from "../../session/model-text.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { FileAccess } from "../../file-access.js"
@@ -239,23 +240,26 @@ function evaluateTemplate(
     const last = Math.max(0, ...placeholders.map((item) => Number(item.slice(1))))
     const append =
       placeholders.length === 0 && !prose.some((text) => text.includes("$ARGUMENTS")) && input.trim() !== ""
-    const end = prose.length - 1
-    const pieces = prose.map((text, part) => {
-      const expanded = text
-        .replaceAll(placeholderRegex, (_, index) => {
-          const position = Number(index)
-          const argIndex = position - 1
-          if (argIndex >= args.length) return ""
-          if (position === last) return args.slice(argIndex).join(" ")
-          return args[argIndex]
-        })
-        .replaceAll("$ARGUMENTS", () => input)
-      const piece = part === end && append ? `${expanded}\n\n${input}` : expanded
-      // Trim only the template's own edges: span output goes in exactly as the command printed it.
-      const head = part === 0 ? piece.trimStart() : piece
-      return part === end ? head.trimEnd() : head
+    const rendered = prose.flatMap((text, part) => {
+      const fragments = text.split(/(\$\d+|\$ARGUMENTS)/).map((value, index) => {
+        if (index % 2 === 0) return value
+        if (value === "$ARGUMENTS") return input
+        const position = Number(value.slice(1))
+        return position === last ? args.slice(position - 1).join(" ") : (args[position - 1] ?? "")
+      })
+      // Empty arguments can expose more template whitespace at either edge. Never trim typed text or span output.
+      const present = (value: string, index: number) => (index % 2 === 0 ? value.trim() : value) !== ""
+      const first = part === 0 ? fragments.findIndex(present) : -1
+      const final = part === prose.length - 1 ? fragments.findLastIndex(present) : fragments.length
+      const pieces = fragments.map((value, index) => {
+        if (index % 2 === 1) return value
+        const head = part === 0 && (first < 0 || index <= first) ? value.trimStart() : value
+        return ModelText.block("command", index >= final ? head.trimEnd() : head)
+      })
+      if (part < outputs.length) pieces.push(ModelText.block("command", outputs[part]))
+      return pieces
     })
-    return pieces.flatMap((piece, part) => [piece, outputs[part] ?? ""]).join("")
+    return rendered.join("") + (append ? `\n\n${input}` : "")
   })
 }
 

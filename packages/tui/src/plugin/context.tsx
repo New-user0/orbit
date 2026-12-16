@@ -311,7 +311,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     clearTimeout(pending)
     watcher.dispose()
   }
-  const sources = createPluginSources(watcher.wait)
+  const sources = createPluginSources(watcher.wait, (message, fields) => log.warn(message, fields), watcher.changed)
   onCleanup(stopWatching)
 
   // Rebuild the plugin generation as resolve → compare → swap, mirroring the
@@ -498,6 +498,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
         enabled: true,
       })
     }
+    // Every local plugin this generation keeps was read above, so the folders of the others stop being rescued (class 1).
+    sources.prune()
 
     // Compare: unchanged plugins are never touched, and a fully unchanged
     // generation is a no-op, so spurious watch events cost nothing.
@@ -811,7 +813,9 @@ async function resolvePlugin(
   // Content remains stable across the several mtimes one save may expose to
   // filesystem watchers, while the generation keeps reverted modules fresh.
   let source = local
-    ? await trace("read", { reconciliation, target: spec, entrypoint }, () => readSource(entrypoint))
+    ? await trace("read", { reconciliation, target: spec, entrypoint }, () =>
+        readSource(entrypoint, fileURLToPath(local)),
+      )
     : {
         version: entrypoint,
         module: await trace("load", { reconciliation, target: spec, entrypoint }, () => Host.load(entrypoint)),
@@ -822,7 +826,7 @@ async function resolvePlugin(
       return { status: "unchanged" as const, plugin: previous.plugin, version }
     const mod = source.module
     if (local) {
-      const observed = await readSource(entrypoint)
+      const observed = await readSource(entrypoint, fileURLToPath(local))
       // In-place saves can change the file between hashing and import. Retry
       // so setup always runs under the generation of the imported bytes.
       if (version !== observed.version) {

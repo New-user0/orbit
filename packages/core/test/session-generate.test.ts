@@ -39,6 +39,7 @@ import { SessionReminders } from "@orbit/core/session/reminders"
 import { SessionGenerate } from "@orbit/core/session/generate"
 import { InstructionState } from "@orbit/core/session/instruction-state"
 import { SessionMessage } from "@orbit/core/session/message"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionSchema } from "@orbit/core/session/schema"
@@ -126,8 +127,8 @@ const builtins = Layer.mock(InstructionBuiltIns.Service, {
         codec: Schema.toCodecJson(Schema.String),
         read: Effect.sync(() => instruction),
         render: {
-          initial: String,
-          changed: (_previous, current) => current,
+          initial: (value) => ModelText.block("instruction", String(value)),
+          changed: (_previous, current) => ModelText.block("instruction", current),
         },
       }),
     ),
