@@ -7864,6 +7864,53 @@ last change that writes the file shows it as written to disk, after the formatte
 
 **What to do:** Nothing. Send one patch per change if a refused patch named a file it had already moved or deleted.
 
+### Read parses PDFs in a separate process
+
+Read used to count and cut the pages of a PDF inside the Orbit server, so a crafted file could hold the server busy and
+leave it holding memory it never gave back. Each Read of a PDF now runs the parse in a child process that
+exits when the read is done; the server only reads the bytes. The child always runs on the machine of the Orbit server,
+also for a session whose folder is on a workspace: the bytes are read from the workspace, and parsed in a local child
+process on the server's machine. A PDF whose
+pages are not counted within 10 seconds, or whose page range is not cut within 120 seconds of the count, is refused with
+"the PDF took too long to read"; a child that stops before it answers gives "the PDF reader stopped before it
+finished", and one that cannot be started, as on a host that cannot start processes, gives "the PDF reader could not be
+started on this host". Cancelling the read ends the child.
+
+The page count and the page range now come from one walk of the page tree, down from the root, so a range can cut every
+page that was counted. The walk refuses, as not a well-formed PDF, a tree it cannot read the same way from both ends:
+a root that is not a page-tree node, or that names a parent of its own; a node or a page whose `/Parent` is not the node
+that lists it (one that is missing, names a missing object, a plain dictionary, itself, or a node outside the tree); a
+node that lists pages without being marked as a page tree (its pages used to be counted as none); and a tree more than
+1,000 levels deep. An entry of `/Kids` that names a page or node the walk has already reached, names an object the file
+does not hold, or is not a dictionary at all (a number, a name) is passed over, and the pages beside it are counted
+and cut; before, a page or node listed twice, and such an entry, made the whole file refused.
+
+The reader reuses space for dictionary values and keys, avoiding a separate list for each dictionary. In tests
+on eight PDFs, parsing and counting raised peak memory by less than 1.2 times the increase from parsing alone.
+Three files contained 300,001, 500,001 or 650,001 pages. The others contained 6,000,000 one-element arrays,
+500,000 empty page groups, 15,000,000 numbers in the page list, an array of 4,000,000 numbers, or 5,000,000
+references to the same page. A page takes what it inherits (`/Resources`, `/MediaBox`, `/CropBox`, `/Rotate`) from
+values the walk carries down as it opens each node, so the count's time grows with the pages and not with the pages
+times the tree's depth: in tests, a 30 MB file whose 1,000,000 pages hang under a chain of 999 page-tree nodes, and the
+same with 600,000 pages, are each counted in less than 5 seconds of processor time, and Read asks for a page range for
+the larger one within the count's 10 seconds.
+
+A file that holds an array or a dictionary nested in place more than
+1,000 levels deep, in any object, whether a page names it or not, is refused the same way, whole and for every range.
+Before, some of these were counted and the range then failed: a page whose parent chain climbed through 100,000 nodes
+outside the tree, and a page that held arrays nested 12,000 deep, were counted and could not be cut. A page that the
+cut copies keeps what it inherits from the nodes above it, also when it holds the key as null. A number it inherits, such as `/Rotate`, is written on each
+page; any other inherited value is written once in the cut and each page refers to it, so a value that a page-tree
+node holds once is not repeated for each page of the range. A link from it to another page of the range leads to
+that page in the cut. A link, annotation, action or other entry that names a page outside the range, or a page-tree
+node, now names nothing (null) in the cut, so a cut holds only the pages asked for; before, such an entry could bring
+the whole document into a one-page cut. A compiled `orb` starts itself again for the child, with `ORBIT_PDF_CHILD` set.
+
+**Affects:** models and scripts that read very large or malformed PDFs with Read.
+
+**What to do:** Nothing for an ordinary PDF. Ask for fewer pages when a range takes too long to cut, and repair a file
+that is refused as not well formed.
+
 ### Grep lists matching files by default, and a slow search returns what it found
 
 A Grep call that names no `outputMode` now lists the files that match, newest first, where it returned the matching

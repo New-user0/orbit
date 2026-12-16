@@ -23,6 +23,12 @@ import { ProgramLookup } from "@orbit/util/program-lookup"
 // it would look in that folder before PATH for every program it starts by name. See ProgramLookup.
 ProgramLookup.install()
 
+// A compiled binary reads a PDF by starting itself again as the PDF child (Pdf.read), which answers and exits here.
+if (process.env.ORBIT_PDF_CHILD !== undefined) {
+  const { runIfChild } = await import("@orbit/server/pdf-child")
+  await runIfChild()
+}
+
 // Every command works in the folder its process was started in. The dev scripts can only run the source from
 // packages/cli, whose bunfig.toml it needs, so they name the folder Bun runs them from (the repository root) here
 // instead. Only a source run reads it: a built binary, which has the build's constants, ignores it. It is taken out of
