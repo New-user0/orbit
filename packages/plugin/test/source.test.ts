@@ -442,6 +442,67 @@ describe("the scan of a plugin's graph", () => {
     expect((await sources.read(entry)).module).toMatchObject({ default: "installed" })
   })
 
+  // The same half-installed read in this process, for the exports forms the fresh read resolves itself: a pattern, the
+  // longest pattern prefix with a condition array, a condition whose array has no active target, and a require-only
+  // export a require call asks for. Each install also writes the file a wrong pick would load.
+  test.each<{ name: string; specifier: string; exports: unknown; files: Record<string, string>; source?: string }>([
+    {
+      name: "a pattern export",
+      specifier: "opt/sub",
+      exports: { "./*": "./lib/*.js" },
+      files: { "lib/sub.js": 'export default "installed"', "sub.js": 'export default "unpatterned"' },
+    },
+    {
+      name: "the longest pattern prefix with a condition array",
+      specifier: "opt/lib/sub",
+      exports: {
+        "./*": "./other/*.js",
+        "./lib/*": { import: [{ browser: "./web/*.js" }, { default: "./*.js", bun: "./bun/*.js" }] },
+      },
+      files: {
+        "sub.js": 'export default "installed"',
+        "other/lib/sub.js": 'export default "shorter prefix"',
+        "web/sub.js": 'export default "browser"',
+        "bun/sub.js": 'export default "later condition"',
+      },
+    },
+    {
+      name: "a condition array without an active target",
+      specifier: "opt",
+      exports: { ".": { bun: [{ browser: "./web.js" }], import: "./import.js" } },
+      files: { "import.js": 'export default "installed"', "web.js": 'export default "browser"' },
+    },
+    {
+      name: "a require-only export for a require call",
+      specifier: "opt",
+      source: 'let id = "fallback"; try { id = require("opt").default } catch {} export default id',
+      exports: { require: "./require.js" },
+      files: { "require.js": 'module.exports = { default: "installed" }' },
+    },
+  ])("a read between package.json and the entry lets the next read load the export: $name", async (row) => {
+    await using where = await plugins("a")
+    const folder = path.join(where.root, "a")
+    const entry = where.entries[0]!
+    const sources = createPluginSources(async () => {})
+    using _sources = { [Symbol.dispose]: sources.dispose }
+    await layout(folder, {
+      "package.json": '{"type":"module"}',
+      "node_modules/other/package.json": manifest,
+      "node_modules/other/index.js": "export {}",
+      "index.ts": row.source ?? fallback(row.specifier),
+    })
+    expect((await sources.read(entry)).module).toMatchObject({ default: "fallback" })
+    await layout(folder, {
+      "node_modules/opt/package.json": JSON.stringify({ type: "module", exports: row.exports }),
+    })
+    expect((await sources.read(entry)).module).toMatchObject({ default: "fallback" })
+    await layout(
+      folder,
+      Object.fromEntries(Object.entries(row.files).map(([file, text]) => [`node_modules/opt/${file}`, text])),
+    )
+    expect((await sources.read(entry)).module).toMatchObject({ default: "installed" })
+  })
+
   test("a failed read leaves a recorded miss to the recheck", async () => {
     await using where = await plugins("a")
     const folder = path.join(where.root, "a")

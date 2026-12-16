@@ -554,3 +554,204 @@ describe("the fresh resolver of a local plugin", () => {
     ]),
   )("chooses the entry from exports, main and index, and refuses a name that is not a package name: $name", run)
 })
+
+// The fresh read stands in for Bun's own lookup once Bun has kept a stale listing, so for a package that was missing
+// at the first look it must pick the file Bun picks in a process that never looked. One child lays each row out twice:
+// in the registered folder after a native miss, where `resolve` answers, and in a control folder Bun has never seen,
+// where Bun answers. A row whose stale lookup still finds the package would compare Bun with Bun, so it fails.
+const agree = `
+import { mkdirSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import path from "node:path"
+import { register, resolve } from ${JSON.stringify(module)}
+const rows = JSON.parse(process.argv[2])
+function look(specifier, folder, kind) {
+  try {
+    return kind === "require-call"
+      ? createRequire(path.join(folder, "index.js")).resolve(specifier)
+      : Bun.resolveSync(specifier, folder)
+  } catch {
+    return null
+  }
+}
+function write(folder, files) {
+  for (const file of Object.keys(files)) {
+    const at = path.join(folder, "node_modules", file)
+    mkdirSync(path.dirname(at), { recursive: true })
+    writeFileSync(at, files[file])
+  }
+}
+const relative = (folder, file) => file && path.relative(folder, file).replaceAll("\\\\", "/")
+console.log(JSON.stringify(rows.map((row) => {
+  write(row.stale, { "other/index.js": "export {}" })
+  writeFileSync(path.join(row.stale, "index.js"), "")
+  write(row.control, { "other/index.js": "export {}" })
+  register(row.stale)
+  look(row.specifier, row.stale, row.kind)
+  write(row.stale, row.files)
+  const stale = look(row.specifier, row.stale, row.kind)
+  const fresh = resolve(row.specifier, path.join(row.stale, "index.js"), row.kind) ?? null
+  write(row.control, row.files)
+  return { stale, fresh: relative(row.stale, fresh), bun: relative(row.control, look(row.specifier, row.control, row.kind)) }
+})))
+`
+
+type Agreement = {
+  name: string
+  specifier: string
+  kind?: Bun.ImportKind
+  // Files under node_modules, the package's own under `opt/`.
+  files: Record<string, string>
+  // The file both pick, under node_modules, or null when Bun finds nothing.
+  picks: string | null
+  // What Bun picks where the fresh read, which answers only from the package's folder, differs.
+  bun?: string
+}
+
+const pkg = (manifest: unknown, files: Record<string, string>) => ({
+  "opt/package.json": typeof manifest === "string" ? manifest : JSON.stringify(manifest),
+  ...Object.fromEntries(Object.entries(files).map(([file, text]) => [`opt/${file}`, text])),
+})
+
+const agreements: Agreement[] = [
+  {
+    name: "a manifest that is an array",
+    specifier: "opt",
+    files: pkg("[]", { "index.js": "" }),
+    picks: "opt/index.js",
+  },
+  { name: "a manifest that is null", specifier: "opt", files: pkg("null", { "index.js": "" }), picks: "opt/index.js" },
+  {
+    name: "a main that is not a string",
+    specifier: "opt",
+    files: pkg({ main: 5 }, { "5.js": "", "index.js": "" }),
+    picks: "opt/index.js",
+  },
+  {
+    // Bun looks for a file of the name before the package folder; the fresh read answers only from the package.
+    name: "no main, beside a file named for the package",
+    specifier: "opt",
+    files: { ...pkg({}, { "index.js": "" }), "opt.js": "" },
+    picks: "opt/index.js",
+    bun: "opt.js",
+  },
+  {
+    name: "an absolute main",
+    specifier: "opt",
+    files: pkg({ main: "/abs.js" }, { "abs.js": "", "index.js": "" }),
+    picks: "opt/index.js",
+  },
+  {
+    name: "exports mixing subpaths and conditions",
+    specifier: "opt",
+    files: pkg({ exports: { ".": "./a.js", import: "./b.js" } }, { "a.js": "", "b.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a subpath of a string export",
+    specifier: "opt/sub",
+    files: pkg({ exports: "./a.js" }, { "a.js": "", "sub.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a pattern with two stars",
+    specifier: "opt/a/1/b/*",
+    files: pkg({ exports: { "./a/*/b/*": "./x.js" } }, { "x.js": "" }),
+    picks: "opt/x.js",
+  },
+  {
+    name: "the longer of two patterns with the same prefix",
+    specifier: "opt/lib/a.js",
+    files: pkg({ exports: { "./lib/*": "./x/*", "./lib/*.js": "./y/*.js" } }, { "x/a.js": "", "y/a.js": "" }),
+    picks: "opt/y/a.js",
+  },
+  {
+    name: "a subpath no longer than the pattern",
+    specifier: "opt/lib/.js",
+    files: pkg({ exports: { "./lib/*.js": "./y/*.js" } }, { "y/.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a subpath the pattern's prefix and suffix overlap in",
+    specifier: "opt/a",
+    files: pkg({ exports: { "./a*a": "./y/*.js" } }, { "y/.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a subpath outside the pattern's prefix",
+    specifier: "opt/other/x",
+    files: pkg({ exports: { "./lib/*": "./lib/*.js" } }, { "lib/r/x.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a subpath that ends with a subpath without a star",
+    specifier: "opt/x./a",
+    files: pkg({ exports: { "./a": "./a.js" } }, { "a.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a subpath outside the pattern's suffix",
+    specifier: "opt/a/y",
+    files: pkg({ exports: { "./*/x": "./*.js" } }, { "a.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a pattern with a suffix",
+    specifier: "opt/a.js",
+    files: pkg({ exports: { "./*.js": "./dist/*.js" } }, { "dist/a.js": "", "dist/a.js.js": "" }),
+    picks: "opt/dist/a.js",
+  },
+  {
+    name: "a target without ./",
+    specifier: "opt",
+    files: pkg({ exports: "x.js" }, { "x.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a target through ..",
+    specifier: "opt",
+    files: pkg({ exports: "./a/../b.js" }, { "a/index.js": "", "b.js": "" }),
+    picks: null,
+  },
+  {
+    name: "a target through .",
+    specifier: "opt",
+    files: pkg({ exports: "./a/./b.js" }, { "a/b.js": "" }),
+    picks: null,
+  },
+]
+
+describe("the fresh read of a package missing at the first look", () => {
+  test("picks what Bun picks in a process that never looked", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "orbit-fresh-agree-"))
+    await using _root = { [Symbol.asyncDispose]: () => rm(root, { recursive: true, force: true }) }
+    const script = path.join(root, "child.ts")
+    await writeFile(script, agree)
+    const input = agreements.map((row, index) => ({
+      ...row,
+      stale: path.join(root, `stale-${index}`),
+      control: path.join(root, `control-${index}`),
+    }))
+    const proc = Bun.spawn([process.execPath, script, JSON.stringify(input)], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: STALL_LIMIT.plugin - 10_000,
+    })
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    expect({ exit, stderr: exit === 0 ? "" : stderr }).toEqual({ exit: 0, stderr: "" })
+    const results = JSON.parse(stdout.trim().split("\n").at(-1) ?? "[]")
+    expect(agreements.map((row, index) => ({ name: row.name, ...results[index] }))).toEqual(
+      agreements.map((row) => ({
+        name: row.name,
+        stale: null,
+        fresh: row.picks && `node_modules/${row.picks}`,
+        bun: `node_modules/${row.bun ?? row.picks}`.replace("node_modules/null", "") || null,
+      })),
+    )
+  })
+})

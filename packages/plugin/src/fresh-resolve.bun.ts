@@ -50,8 +50,7 @@ export function resolve(specifier: string, importer: string, kind?: Bun.ImportKi
   const candidates = packageFolders(specifier, importer)
   const index = candidates.findIndex((folder) => existsSync(path.join(folder, "package.json")))
   if (index < 0) return undefined
-  // A relative importer gives relative candidates, but Bun needs the entry's absolute path.
-  const folder = path.resolve(candidates[index]!)
+  const folder = candidates[index]!
   const subpath = specifier.slice(packageName(specifier)!.length + 1)
   const entry = freshEntry(folder, subpath, kind)
   if (!entry) return undefined
@@ -69,9 +68,14 @@ const extensions = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts"
 
 function freshEntry(folder: string, subpath: string, kind?: Bun.ImportKind) {
   try {
-    const manifest: unknown = JSON.parse(readFileSync(path.join(folder, "package.json"), "utf8"))
-    if (!record(manifest)) return undefined
-    const files = entryFiles(folder, manifest, subpath, kind === "require-call" ? "require" : "import")
+    // Bun reads a package.json that is not an object as one without fields.
+    const parsed: unknown = JSON.parse(readFileSync(path.join(folder, "package.json"), "utf8"))
+    const files = entryFiles(
+      folder,
+      record(parsed) ? parsed : {},
+      subpath,
+      kind === "require-call" ? "require" : "import",
+    )
     const entry = files.find((file) => statSync(file, { throwIfNoEntry: false })?.isFile())
     if (!entry) return undefined
     if (!FSUtil.contains(realpathSync.native(folder), realpathSync.native(entry))) return undefined
@@ -86,24 +90,28 @@ function entryFiles(folder: string, manifest: Record<string, unknown>, subpath: 
     const file = exported(manifest.exports, subpath ? `./${subpath}` : ".", condition)
     return file ? [path.join(folder, file)] : []
   }
-  const main = subpath || (typeof manifest.main === "string" ? manifest.main : "")
-  if (path.isAbsolute(main)) return []
+  // Bun passes over a main that is an absolute path, for the index. A subpath is never one: `packageName` refuses an
+  // empty part.
+  const named = typeof manifest.main === "string" && !path.isAbsolute(manifest.main) ? manifest.main : ""
+  const main = subpath || named
   const base = path.join(folder, main)
   const files = main ? [base, ...extensions.map((ext) => base + ext)] : []
   return [...files, ...extensions.map((ext) => path.join(base, "index" + ext))]
 }
 
 function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
+  return typeof value === "object" && value !== null
 }
 
 function exported(value: unknown, key: string, condition: string) {
-  if (!record(value) || !Object.keys(value).every((name) => name.startsWith("."))) {
-    return key === "." ? target(value, condition) : undefined
-  }
+  const subpaths = record(value) ? Object.keys(value).filter((name) => name.startsWith(".")) : []
+  if (!record(value) || !subpaths.length) return key === "." ? target(value, condition) : undefined
+  // Bun finds nothing in exports that mix subpaths and conditions.
+  if (subpaths.length !== Object.keys(value).length) return undefined
   if (Object.hasOwn(value, key)) return target(value[key], condition)
-  const patterns = Object.keys(value)
-    .filter((pattern) => pattern.includes("*") && pattern.indexOf("*") === pattern.lastIndexOf("*"))
+  // As Bun does, a pattern splits at its first star, and the rest of the pattern, stars included, is its suffix.
+  const patterns = subpaths
+    .filter((pattern) => pattern.includes("*"))
     .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length)
   for (const pattern of patterns) {
     const prefix = pattern.indexOf("*")

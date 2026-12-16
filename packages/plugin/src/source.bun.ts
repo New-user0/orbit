@@ -150,7 +150,9 @@ function evict(nodes: Set<PackageFile>) {
 }
 
 function lookup(item: Bun.Import, file: string) {
-  return native(item.path, file, item.kind) ?? (resolve(item.path, file) && native(item.path, file, item.kind))
+  return (
+    native(item.path, file, item.kind) ?? (resolve(item.path, file, item.kind) && native(item.path, file, item.kind))
+  )
 }
 
 function native(requested: string, file: string, kind: Bun.ImportKind) {
