@@ -1,0 +1,87 @@
+import { describe, expect, test } from "bun:test"
+import { realpathSync } from "node:fs"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { pathToFileURL } from "node:url"
+import { folders } from "../src/fresh-resolve.bun"
+import { createPluginSources } from "../src/source"
+
+// The plugin sources of a loader. They register the folder of each plugin they read with the fresh resolver
+// (FU-M5-024), and give it up when no read asks for it between two prunes or when they are disposed; a folder two sources
+// read stays registered until both have given it up. The registry is process-wide, so each row looks only at its own
+// folders.
+async function plugins(...names: string[]) {
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), "orbit-source-registry-")))
+  const entries = await Promise.all(
+    names.map(async (name) => {
+      await mkdir(path.join(root, name))
+      await writeFile(path.join(root, name, "index.ts"), `export default ${JSON.stringify(name)}`)
+      return pathToFileURL(path.join(root, name, "index.ts")).href
+    }),
+  )
+  return {
+    root,
+    entries,
+    registered: () =>
+      folders()
+        .filter((folder) => folder === root || folder.startsWith(root + path.sep))
+        .map((folder) => path.basename(folder)),
+    [Symbol.asyncDispose]: () => rm(root, { recursive: true, force: true }),
+  }
+}
+
+describe("the plugin sources register the folders they read", () => {
+  test("until the last of two sources that read a folder is disposed", async () => {
+    await using where = await plugins("a")
+    const first = createPluginSources(async () => {})
+    const second = createPluginSources(async () => {})
+    await first.read(where.entries[0]!)
+    await second.read(where.entries[0]!)
+    expect(where.registered()).toEqual(["a"])
+    first.dispose()
+    expect(where.registered()).toEqual(["a"])
+    second.dispose()
+    expect(where.registered()).toEqual([])
+  })
+
+  test("until a prune finds that no read asked for the folder since the last prune", async () => {
+    await using where = await plugins("a", "b")
+    const sources = createPluginSources(async () => {})
+    await sources.read(where.entries[0]!)
+    await sources.read(where.entries[1]!)
+    sources.prune()
+    expect(where.registered().sort()).toEqual(["a", "b"])
+    await sources.read(where.entries[0]!)
+    sources.prune()
+    expect(where.registered()).toEqual(["a"])
+    // A plugin read again after it was given up is registered again.
+    await sources.read(where.entries[1]!)
+    expect(where.registered().sort()).toEqual(["a", "b"])
+    sources.dispose()
+    expect(where.registered()).toEqual([])
+  })
+
+  test("by the folder the loader names, or the entry's folder when it names none", async () => {
+    await using where = await plugins("a", "b")
+    const sources = createPluginSources(async () => {})
+    await sources.read(where.entries[0]!)
+    await sources.read(where.entries[1]!, where.root)
+    expect(where.registered().sort()).toEqual(["a", path.basename(where.root)].sort())
+    sources.dispose()
+    expect(where.registered()).toEqual([])
+  })
+})
+
+// The scan follows a require call as it follows an import, so a helper the plugin requires is watched and read again.
+test("a helper loaded with require reloads when it is edited", async () => {
+  await using where = await plugins("a")
+  const sources = createPluginSources(async () => {})
+  using _sources = { [Symbol.dispose]: sources.dispose }
+  const helper = path.join(where.root, "a", "helper.cjs")
+  await writeFile(path.join(where.root, "a", "index.ts"), 'export default require("./helper.cjs")')
+  await writeFile(helper, 'module.exports = "before"')
+  expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "before" })
+  await writeFile(helper, 'module.exports = "after"')
+  expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "after" })
+})

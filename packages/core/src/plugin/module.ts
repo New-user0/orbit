@@ -60,6 +60,9 @@ export const make = Effect.fn("PluginModule.make")(function* () {
       options?: { readonly install?: boolean },
     ) => load(operation, sources, options),
     changes: () => Stream.fromPubSub(changes),
+    // Stops rescuing the folders of the local plugins no load read since the last prune (the fresh resolver of a local
+    // plugin): the plugins the config no longer names, or that are now blocked before their load.
+    prune: () => Effect.sync(() => sources.prune()),
   }
 })
 
@@ -117,17 +120,17 @@ const load = Effect.fn("PluginModule.load")(function* (
       : yield* npm.add(operation.target)
   // Legacy auto-discovery still admits standalone server sources. Configured
   // local plugins always arrive here as directories.
-  const entrypoints: Host.Entrypoints =
-    local && (yield* Effect.promise(() => stat(operation.target))).isFile()
-      ? { server: pathToFileURL(operation.target).href }
-      : yield* Effect.sync(() => Host.resolve(installed ?? { directory: operation.target }))
+  const file = local && (yield* Effect.promise(() => stat(operation.target))).isFile()
+  const entrypoints: Host.Entrypoints = file
+    ? { server: pathToFileURL(operation.target).href }
+    : yield* Effect.sync(() => Host.resolve(installed ?? { directory: operation.target }))
   const entrypoint = entrypoints.server
   if (!local && options?.install === false && !entrypoint) return { pending: true as const }
   if (!entrypoint) return yield* new LoadError({ message: `Plugin entrypoint not found: ${operation.target}` })
   yield* Effect.log({ msg: "loading plugin", id: operation.target, entrypoint })
   const loaded = yield* Effect.promise(() =>
     local
-      ? sources.read(entrypoint)
+      ? sources.read(entrypoint, file ? path.dirname(operation.target) : operation.target)
       : Host.load(entrypoint).then((module) => ({ module, version: installed?.revision })),
   )
   const value = (yield* Schema.decodeUnknownEffect(Module)(loaded.module).pipe(

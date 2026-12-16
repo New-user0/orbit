@@ -3,7 +3,6 @@ import path from "path"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Directory, type Entry } from "@orbit/schema/config"
-// @ts-expect-error sweep-m6-b-plugins-2 adds this module; remove the directive with the build.
 import { folders } from "@orbit/plugin/fresh-resolve.bun"
 import { Config } from "@orbit/core/config"
 import { ConfigPluginSource } from "@orbit/core/config/plugin/source"

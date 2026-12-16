@@ -5248,6 +5248,29 @@ terminal event includes the last step" and "turn usage refuses an unknown sessio
 
 **What to do:** Nothing.
 
+### A package added to a local plugin's `node_modules` loads without restarting Orbit
+
+Bun keeps what it read of a `node_modules` folder for the life of the process, so a package installed into a local
+plugin's `node_modules` that already held other packages was not found until Orbit restarted. Before it loads a local
+plugin, the server and the terminal UI now look again for each package the plugin imports that Bun cannot find, in the
+`node_modules` folders from the importing file up to the top of the plugin's folder, and the plugin loads once the
+package is there (`core/test/watch-again.test.ts`, `tui/test/plugin-source.test.ts`). The packages that the new package
+imports are found the same way, and the package's entry is the one Bun would choose for a package that was there from
+the start (`core/test/plugin-fresh-resolve.test.ts`). The folder is the plugin's own, so this also holds for a plugin
+given through a link or, on Windows, in another case, and for one whose entry is in a folder of its own.
+
+It covers only the local plugins that Orbit loads, after the trust and restriction checks, and only files whose real
+path is inside the plugin's folder: a package added above that folder, or imported from a file that a link inside the
+plugin leads out to, still needs a restart. The server stops looking in the folder of a plugin the config no longer
+names (`core/test/plugin/fresh-resolve-trust.test.ts`, `core/test/plugin/fresh-resolve-remove.test.ts`).
+
+A file of a plugin that another loads with `require` is now watched as an imported one is, so editing it reloads the
+plugin (`plugin/test/source.test.ts`).
+
+**Affects:** people who develop a local plugin and add packages or `require`d helpers to it while Orbit runs.
+
+**What to do:** Nothing.
+
 ## Agent loop
 
 Changes to how a turn runs: what a response may call, and how its failures are told apart.
@@ -8571,12 +8594,13 @@ folder (before, it watched the whole folder, which could be a `node_modules` of 
 A configured plugin folder is watched without what its `node_modules` holds, on every platform: an install that makes
 `node_modules` is a change of the plugin, and the thousands of files it writes into it are not read or reported.
 
-A package added to a `node_modules` that already held other packages when the plugin was first loaded is heard, but Bun
-keeps what it read of that folder for the life of the process, so the plugin loads only after Orbit restarts.
+A package added to a `node_modules` that already held other packages when the plugin was first loaded is heard too, and
+the plugin loads without a restart (see "A package added to a local plugin's `node_modules` loads without restarting
+Orbit").
 
 **Affects:** people who develop a local plugin and install its packages while Orbit runs.
 
-**What to do:** After installing a package into a plugin's existing `node_modules`, restart Orbit.
+**What to do:** Nothing.
 
 ### Control characters in `orb run` output, CLI JSON dumps, prompts, error lines and log lines are written out
 

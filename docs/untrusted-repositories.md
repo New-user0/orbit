@@ -727,6 +727,22 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
+- The fresh resolver of a local plugin (`packages/plugin/src/fresh-resolve.bun.ts`, FU-M5-024): Bun keeps its listing of
+  a `node_modules` folder, so before a local plugin's load the plugin sources look again for each bare name Bun cannot
+  find. A folder is registered only when a loader reads its plugin, which the server and the terminal UI do only after
+  the trust and restriction gates of `Host.load`; the server gives up the folder of a plugin the config no longer names,
+  and the sources give up theirs when disposed. It answers only for an importer whose real path is inside a registered
+  folder, walks the `node_modules` folders from the importer up to the top of that folder (each by its real path) and
+  never above it, and joins only a package name (no `.`, `..`, backslash, colon or empty part; class 5) into a path. It
+  reads no `package.json` itself: Bun is shown the package's `package.json` by its absolute path and resolves the name as
+  for a package that was there from the start, through the build's held lookup of `@orbit/util/runtime-import`. The
+  folder a missing package is watched for (`missingPackageTarget`) takes the same name check. Proof:
+  `core/test/plugin/fresh-resolve-trust.test.ts` (an untrusted folder's plugin is never registered and its marker never
+  written; the trusted control is registered while loaded), `core/test/plugin/fresh-resolve-remove.test.ts`,
+  `core/test/plugin-fresh-resolve.test.ts` (an importer through a link out, a package above the folder, a name with a
+  backslash or `..`, and three malformed packages, each with a marker and a rescued control),
+  `plugin/test/fresh-resolve.test.ts` (an importer outside every registered folder) and
+  `plugin/test/source-package.test.ts`.
 - Shell snippets in commands: `ConfigCommandPlugin` refuses them with `UntrustedError`. Proof:
   `test/config/command-shell.test.ts`.
 - Agent, command, skill, compat skill and output style files: `ProjectTrust.supplies` for the path, `ConfigMarkdown` for

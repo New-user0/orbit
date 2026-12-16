@@ -144,6 +144,22 @@ test("a missing package dependency reloads when it is installed into a node_modu
   expect((await sources.read(entry.href)).module).toMatchObject({ default: "installed" })
 })
 
+// The loader names the plugin's folder, so an entry in a folder of its own (tui/index.ts) finds what is added to the
+// node_modules beside that folder.
+test("a missing package dependency of an entry in a folder of its own reloads when it is installed", async () => {
+  await using sources = await fixture()
+  const entry = new URL("tui/index.ts", sources.url)
+  const folder = fileURLToPath(sources.url)
+  await Bun.write(new URL("package.json", sources.url), '{"type":"module"}')
+  await Bun.write(new URL("node_modules/other/index.js", sources.url), "export {}")
+  await Bun.write(entry, 'export { default } from "example"')
+  await expect(sources.read(entry.href, folder)).rejects.toThrow("example")
+
+  await Bun.write(new URL("node_modules/example/package.json", sources.url), '{"type":"module","main":"index.js"}')
+  await Bun.write(new URL("node_modules/example/index.js", sources.url), 'export default "installed"')
+  expect((await sources.read(entry.href, folder)).module).toMatchObject({ default: "installed" })
+})
+
 test("shared runtime and ordinary package identities survive plugin generations", async () => {
   await using sources = await fixture()
   const entry = new URL("tui.ts", sources.url)

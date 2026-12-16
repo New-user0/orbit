@@ -3,7 +3,6 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
 import { Context, Duration, Effect, Layer, LayerMap, Stream } from "effect"
-// @ts-expect-error sweep-m6-b-plugins-2 adds this module; remove the directive with the build.
 import { folders, resolve } from "@orbit/plugin/fresh-resolve.bun"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"

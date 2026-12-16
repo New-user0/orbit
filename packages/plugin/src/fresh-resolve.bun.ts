@@ -1,0 +1,85 @@
+import { existsSync, realpathSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { FSUtil } from "@orbit/util/fs-util"
+import { resolveModule } from "@orbit/util/runtime-import"
+import { packageName } from "./source.package.js"
+
+// Bun keeps what it listed of a node_modules folder for the life of the process, so a package added to one it has already
+// looked in is not found by a later import. The plugin loaders register the folder of each local plugin once it passed its
+// trust and restriction gates, and before a load ask `resolve` for each bare name Bun cannot find. Inside a registered
+// folder the name is looked for again, and once Bun has been shown the package the import that follows finds it. An
+// importer outside every registered folder is left to Bun, so Orbit's own imports are never touched (classes 4 and 10).
+
+// The real path of each registered folder, with how many registrations hold it: two loaders can read the same plugin.
+const registered = new Map<string, number>()
+
+/** Registers a plugin folder by its real path, which it returns; `undefined` when the folder cannot be resolved. */
+export function register(folder: string) {
+  const real = realPath(folder)
+  if (real !== undefined) registered.set(real, (registered.get(real) ?? 0) + 1)
+  return real
+}
+
+/** Drops one registration of a folder, given as the real path `register` returned. */
+export function unregister(folder: string) {
+  const count = registered.get(folder) ?? 0
+  if (count > 1) return void registered.set(folder, count - 1)
+  registered.delete(folder)
+}
+
+export function folders() {
+  return [...registered.keys()]
+}
+
+/**
+ * The file a bare specifier imported from `importer` resolves to, when Bun finds it now or once the listing of the
+ * `node_modules` folder that holds it is read again. `undefined` leaves Bun's own error as it was: an importer outside
+ * every registered folder, a specifier that is not a package name, or a package in no `node_modules` folder between the
+ * importer and the top of its registered folder.
+ */
+export function resolve(specifier: string, importer: string) {
+  if (!inside(importer)) return undefined
+  const from = path.dirname(importer)
+  const native = attempt(specifier, from)
+  if (native !== undefined) return native
+  const name = packageName(specifier)
+  if (name === undefined) return undefined
+  const manifest = (directory: string) => path.join(directory, "node_modules", name, "package.json")
+  const directory = walk(from).find((item) => existsSync(manifest(item)))
+  if (directory === undefined) return undefined
+  // Asked for the package's package.json by its absolute path, Bun adds the package to the listing it kept.
+  attempt(manifest(directory), directory)
+  return attempt(specifier, from)
+}
+
+function inside(file: string) {
+  const real = realPath(file)
+  return real !== undefined && folders().some((folder) => FSUtil.contains(folder, real))
+}
+
+// A folder and those above it, for as long as each is inside a registered folder by its real path. Bun keeps a listing
+// by the folder as it spells it, so the folders keep the importer's spelling.
+function walk(directory: string): string[] {
+  if (!inside(directory)) return []
+  const parent = path.dirname(directory)
+  return parent === directory ? [directory] : [directory, ...walk(parent)]
+}
+
+// Bun's resolver, through the lookup the build holds for the plugins Orbit loads on purpose. A builtin module, which no
+// loader asks about, has no file and gives `undefined`.
+function attempt(specifier: string, from: string) {
+  try {
+    return fileURLToPath(resolveModule(specifier, from))
+  } catch {
+    return undefined
+  }
+}
+
+function realPath(file: string) {
+  try {
+    return realpathSync.native(file)
+  } catch {
+    return undefined
+  }
+}

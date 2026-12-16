@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import path from "node:path"
 import { Hash } from "@orbit/util/hash"
+import { register, unregister } from "#fresh-resolve"
 
 // Keep source fingerprints and import attempts together. Filesystem events
 // should reload changed local graphs, not repeat unchanged evaluations.
@@ -9,8 +10,18 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
   const sources = new Map<string, Source>()
   const cleanups: Array<() => void> = []
   const watching = new Set<Promise<void>>()
+  // The plugin folders registered with the fresh resolver, by the folder as given, and those read since the last prune.
+  const folders = new Map<string, string>()
+  const read = new Set<string>()
   return {
-    read: async (entrypoint: string) => {
+    // A loader reads a plugin only once it passed the plugin's gates, so its folder is registered here. The folder is the
+    // plugin's own (where its node_modules is), or the entry's folder when the caller does not give it.
+    read: async (entrypoint: string, folder = path.dirname(fileURLToPath(entrypoint))) => {
+      read.add(folder)
+      if (!folders.has(folder)) {
+        const real = register(folder)
+        if (real !== undefined) folders.set(folder, real)
+      }
       await Promise.all(watching)
       const previous = sources.get(entrypoint)
       if (previous && [...previous.files].every(([file, item]) => item.digest === digest(file, item.directory)))
@@ -38,8 +49,19 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
       sources.set(entrypoint, { loaded, files })
       return loaded.finally(() => Promise.all(watching))
     },
+    // Unregisters the folders no read asked for since the last prune: the plugins the config no longer names.
+    prune: () => {
+      for (const [folder, real] of folders) {
+        if (read.has(folder)) continue
+        folders.delete(folder)
+        unregister(real)
+      }
+      read.clear()
+    },
     dispose: () => {
       for (const cleanup of cleanups.splice(0)) cleanup()
+      for (const real of folders.values()) unregister(real)
+      folders.clear()
       sources.clear()
     },
   }

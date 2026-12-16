@@ -336,3 +336,25 @@ describe("a local plugin finds what is added to its node_modules, and nothing ou
   ]))
     it.live(row.name, () => run(row))
 })
+
+// The folder the loader registers is the plugin's own, where its node_modules is, whichever file is its entry: a plugin
+// whose entry is in a folder of its own (server/index.ts), and a standalone source file, which registers the folder that
+// holds it.
+describe("a local plugin finds what is added to the node_modules of its own folder", () => {
+  for (const row of [
+    { name: "when its entry is in a folder of its own", entry: path.join("server", "index.ts"), target: "folder" },
+    { name: "when it is a standalone source file", entry: "index.ts", target: "file" },
+  ])
+    it.live(row.name, () =>
+      Effect.gen(function* () {
+        const where = yield* layout()
+        const entry = path.join(where.plugin, row.entry)
+        yield* write({ [entry]: 'export { default } from "dep"' })
+        const plugins = yield* PluginModule.make()
+        const target = row.target === "file" ? entry : where.plugin
+        expect(yield* load(plugins, target)).toMatch(/Cannot find package 'dep'/)
+        yield* write(main(where, row.target))
+        expect(yield* load(plugins, target)).toEqual({ id: row.target })
+      }).pipe(Effect.scoped),
+    )
+})
