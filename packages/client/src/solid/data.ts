@@ -751,6 +751,7 @@ export function createData(config: CreateDataInput) {
           }
           const adopted = Worktree.adopt(
             {
+              id: sessionID,
               projectID: info.projectID,
               directory,
             },

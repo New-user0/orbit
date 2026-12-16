@@ -33,6 +33,7 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 10, for the surfaces that start a program by a name the user or a project chose: a configured formatter, a hook
 // command run by the shell that ShellSelect resolves for hooks, and the shell tool. Windows looks in the working folder
@@ -47,7 +48,7 @@ const shells = ["pwsh", "powershell", "bash", "cmd"].filter(
 )
 
 // The test compiles its decoy program, which takes longer on a slow disk.
-const SLOW = 60_000
+const SLOW = CORE_STALL_LIMIT
 
 describe.skipIf(process.platform !== "win32")("a program started by name, with decoys in the working folder", () => {
   describe("ShellSelect", () => {

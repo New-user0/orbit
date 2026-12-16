@@ -5,7 +5,7 @@ import { Agent } from "./agent.js"
 import { Location } from "./location.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
-import { DateTimeUtcFromMillis, optional, RelativePath } from "./schema.js"
+import { AbsolutePath, DateTimeUtcFromMillis, optional, RelativePath } from "./schema.js"
 import { SessionEvent } from "./session-event.js"
 import { SessionID } from "./session-id.js"
 import { SessionMetadata } from "./session-metadata.js"
@@ -53,8 +53,23 @@ export const Info = Schema.Struct({
   location: Location.Ref,
   subpath: RelativePath.pipe(optional),
   metadata: Metadata.pipe(optional),
-  /** Evaluated after the agent's rules; the last matching rule wins. */
+  /**
+   * The session's own rules, decided as one list in which the last matching rule wins. A deny or an ask that the
+   * agent's rules or a config document wrote holds over them, and an allow here lifts only a question no rule wrote.
+   */
   permissions: Permission.Ruleset.pipe(optional),
+  /**
+   * The permission mode kept for the session. Plan is never kept here: it is the plan agent. A subagent session follows
+   * its top-level session's mode. A server that predates the field leaves it out, which reads as default.
+   */
+  permissionMode: Permission.Mode.pipe(optional),
+  /** Whether bypass has been made available to the session; policy can still refuse it. Absent reads as false. */
+  allowBypass: Schema.Boolean.pipe(optional),
+  /**
+   * Folders outside the project that this top-level session works in without the folder question, besides those its
+   * config names. A subagent works with its top-level session's list and leaves this out. Absent reads as none.
+   */
+  directories: Schema.Array(AbsolutePath).pipe(optional),
   revert: Revert.pipe(optional),
 }).annotate({ identifier: "Session.Info" })
 

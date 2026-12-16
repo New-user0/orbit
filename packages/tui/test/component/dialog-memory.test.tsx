@@ -8,6 +8,7 @@ import type { JSX } from "solid-js"
 import { tmpdir } from "../fixture/fixture"
 import { renderLocal } from "../fixture/local"
 import { json } from "../fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // The real dialog, the real client and a recording server: what the dialog asks the server for, what it starts and what it
 // draws are what is asserted. `/memory` posts a target and opens only the path the server answered (class 3); every
@@ -254,7 +255,10 @@ test("names a file below the home or the location's folder from there, and any o
 
 // A server that names its imports in a loop (a bug, or a server that is not Orbit's) still gets a dialog: the depth of an
 // import stops at the number of files. The case runs in a child process with a deadline, since a depth that followed the
-// loop would block the event loop and the runner's own timeout would never fire.
+// loop would block the event loop and the runner's own timeout would never fire. The child takes 1.9 to 3.5 s on a
+// Windows runner, but a stall of the runner's C: disk holds its start: it took 10.2 s in run 46871119125, and in run
+// 48594845986 it was killed at the 45 s deadline it then had, inside a stall of 120 s (core/test/fixture/runner-stall.ts).
+// The deadline is 10 s under the package's stall limit, which leaves room to read the killed child's output.
 test(
   "draws a listing whose imports name each other without looping",
   async () => {
@@ -263,13 +267,13 @@ test(
       stdout: "pipe",
       stderr: "pipe",
     })
-    const timer = setTimeout(() => child.kill(), 20_000)
+    const timer = setTimeout(() => child.kill(), TUI_STALL_LIMIT - 10_000)
     const output = (await new Response(child.stdout).text()) + (await new Response(child.stderr).text())
     const code = await child.exited
     clearTimeout(timer)
     expect({ code, output }).toMatchObject({ code: 0, output: expect.stringContaining("1 pass") })
   },
-  30_000,
+  TUI_STALL_LIMIT,
 )
 
 // The editor is given only a file: a file row the server answers with a folder is refused, and nothing is opened.

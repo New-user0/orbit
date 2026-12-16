@@ -11,7 +11,9 @@ import { permissionItem } from "../src/controller"
 import { startBridge, type Bridge, type DiffService, type EditorSelection } from "../src/ide-bridge"
 import { contained, disk, Review, tooLargeNotice, type Disk, type Host, type Tab } from "../src/review"
 import { runProgram } from "../../core/test/fixture/run-program"
+import { shortPath } from "../../core/test/fixture/short-name"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const cleanup: Array<() => Promise<unknown> | unknown> = []
 afterEach(async () => {
@@ -378,7 +380,7 @@ setTimeout(() => { fs.closeSync(fd); process.exit(0) }, 1500)`,
     expect(logs.filter((line) => line.includes("could not update"))).toEqual([])
     expect((await lock(bridge)).workspaceFolders).toEqual(["/work/project", "/work/slow"])
   },
-  30_000,
+  VSCODE_STALL_LIMIT,
 )
 
 // A rewrite that waits for the lock is not overtaken by one that comes after it, which would land first and then be
@@ -419,7 +421,7 @@ test("logs one line and leaves no temporary file when the lock cannot be rewritt
 
   expect(logs.filter((line) => line.includes("could not update the lock"))).toHaveLength(1)
   expect((await fs.readdir(directory)).filter((name) => name.endsWith(".tmp"))).toEqual([])
-}, 20_000)
+}, VSCODE_STALL_LIMIT)
 
 test("closes its listener when the lock folder cannot be used", async () => {
   const directory = await folder()
@@ -435,7 +437,7 @@ try { await startBridge({ directory: ${JSON.stringify(blocked)}, folders: [], id
     ],
     { stdout: "pipe" },
   )
-  const deadline = setTimeout(() => child.kill(), 5_000)
+  const deadline = setTimeout(() => child.kill(), VSCODE_STALL_LIMIT - 10_000)
   const code = await child.exited
   clearTimeout(deadline)
 
@@ -668,13 +670,7 @@ test("a diff to open that a client sends before its hello opens nothing and answ
 })
 
 describe("opens a diff the terminal UI asks for from the request's place and patch, with an Orbit title", () => {
-  const short = async () => {
-    const result = await runProgram(
-      [process.env.ComSpec ?? "cmd.exe", "/d", "/s", "/c", `"for %I in ("${world.inside}") do @echo %~sI"`],
-      { windowsVerbatimArguments: true },
-    )
-    return result.stdout.toString().trim()
-  }
+  const short = () => shortPath(world.inside) ?? ""
   const rows: Array<{ name: string; fields: () => Frame | Promise<Frame>; left: string; right: string; read?: () => string; windows?: boolean }> = [
     { name: "inside", fields: () => ({}), left: text, right: proposal, read: () => world.inside },
     {
@@ -693,7 +689,7 @@ describe("opens a diff the terminal UI asks for from the request's place and pat
     },
     {
       name: "short",
-      fields: async () => ({ place: (await short()) || world.inside }),
+      fields: () => ({ place: short() || world.inside }),
       left: text,
       right: proposal,
       read: () => world.inside,

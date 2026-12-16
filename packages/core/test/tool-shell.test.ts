@@ -51,6 +51,7 @@ import { ToolOutput } from "@orbit/core/tool-output"
 import { Tool } from "@orbit/core/tool"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
+import { createSession } from "./fixture/untrusted-session"
 import { tempGlobalLayer } from "./fixture/global"
 import { ShellSandbox } from "@orbit/core/shell/sandbox"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
@@ -64,6 +65,7 @@ import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { Expected } from "./lib/session-message"
 import { toolIdentity, executeTool, registerToolPlugin, toolDefinitions, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT, stallLimit } from "./fixture/runner-stall"
 
 type ManagedNetwork = NonNullable<ConfigManaged.Restrictions["network"]>
 
@@ -148,6 +150,8 @@ const executionNode = makeGlobalNode({
         isActive: () => Effect.succeed(false),
         resume: complete,
         wake: () => Effect.void,
+        hold: () => Effect.void,
+        release: () => Effect.void,
         interrupt: () => Effect.succeed(false),
         awaitIdle: (id) => complete(id).pipe(Effect.exit, Effect.asVoid),
       })
@@ -295,9 +299,8 @@ const progressOverflowCommand = (bytes: number, release: string) =>
 
 const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    const sessions = yield* Session.Service
     const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
-    yield* sessions.create({
+    yield* createSession({
       id: sessionID,
       title: "shell test",
       location,
@@ -874,7 +877,10 @@ describe("ShellTool conditional process substitution", () => {
               const location = yield* Location.Service
               yield* saved.add({ projectID: location.project.id, action: "Bash", resources: ["wait *"] })
               const marker = path.join(directory.active, "marker")
-              const command = '[[ -n <(printf reached > marker) ]]; wait "$!"'
+              // Bash can reap a substitution that ends at once and forget it before `wait` asks for it ("pid N is not a
+              // child of this shell", exit 127; seen once on a loaded CI runner). Its process has ended then, so the
+              // command succeeds only when the marker it wrote is there.
+              const command = '[[ -n <(printf reached > marker) ]]; wait "$!" || [[ -s marker ]]'
               const result = yield* runPermissionCommand(registry, command, marker, [reply])
               // Process substitution is beyond what Orbit analyses: the whole input is asked about first, then its
               // fragments, and "always" has nothing to save.
@@ -1079,7 +1085,7 @@ describe("ShellTool ordinary shell syntax", () => {
   // PowerShell on a runner is waited for here, not counted against the parser (test/fixture/pwsh-started.ts).
   beforeAll(async () => {
     if (pwsh) await pwshStarted(pwsh)
-  }, 150_000)
+  }, CORE_STALL_LIMIT)
   for (const portable of [false, true]) {
     // A statement that is not a pipeline of commands (an assignment, a conditional, a loop, a definition) is asked about by
     // its own text, which no saved grant for the commands inside it covers.
@@ -1119,7 +1125,7 @@ describe("ShellTool ordinary shell syntax", () => {
               }),
             pwsh ?? "pwsh",
           ),
-        { timeout: 15_000 },
+        { timeout: CORE_STALL_LIMIT },
       )
     }
     for (const command of [
@@ -1153,7 +1159,7 @@ describe("ShellTool ordinary shell syntax", () => {
             pwsh ?? "pwsh",
           ),
         // The first command pays for PowerShell's cold start, which alone can exceed the default five seconds.
-        { timeout: 20_000 },
+        { timeout: CORE_STALL_LIMIT },
       )
     }
   }
@@ -1199,9 +1205,51 @@ describe("ShellTool ordinary shell syntax", () => {
             }),
           pwsh ?? "pwsh",
         ),
-      { timeout: 15_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
+
+  // permissions-17 test 15 (§2.3, §2.5, D8, FU-M3-241): a PowerShell rule's content ignores case on every platform, in
+  // the legacy syntax (a `Bash` rule of a command that runs in PowerShell) and in the native one (a `PowerShell` rule as
+  // a config document's loader stamps it). Each row allows every command and then denies `Write-Output HELLO`, so the
+  // lower-case spelling is refused only when the deny ignores case. Control: the spelling the rule was written in. On
+  // Windows the legacy rows already fold case; the Linux job (whose image has `pwsh`) is where they fail on the base.
+  // Mutation: make PowerShell content case-sensitive (the lower-case rows then run off Windows).
+  for (const syntax of ["legacy", "native"] as const)
+    for (const command of ["Write-Output HELLO", "write-output hello"])
+      test(
+        `permissions-17 test 15: a ${syntax} PowerShell deny of Write-Output HELLO refuses ${command}`,
+        () =>
+          withScanner(
+            true,
+            (registry, directory) =>
+              Effect.gen(function* () {
+                const agents = yield* Agent.Service
+                yield* agents.transform((editor) =>
+                  editor.update(toolIdentity.agent, (agent) => {
+                    agent.permissions = [
+                      { action: "Bash", resource: "*", effect: "allow" },
+                      syntax === "legacy"
+                        ? { action: "Bash", resource: "Write-Output HELLO", effect: "deny" }
+                        : {
+                            action: "PowerShell",
+                            resource: "Write-Output HELLO",
+                            effect: "deny",
+                            origin: { source: "config", scope: "user", syntax: "native" },
+                          },
+                    ]
+                  }),
+                )
+                const denied = yield* runPermissionCommand(registry, command, path.join(directory.active, "marker"), [])
+                expect(denied.exit).toMatchObject({
+                  _tag: "Success",
+                  value: { status: "error", error: { message: expect.stringContaining("Permission denied") } },
+                })
+              }),
+            pwsh ?? "pwsh",
+          ),
+        { timeout: CORE_STALL_LIMIT },
+      )
 })
 
 describe("ShellTool", () => {
@@ -1340,7 +1388,7 @@ describe("ShellTool", () => {
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
     ),
-    { timeout: 20_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live("returns both parallel CodeMode shell results", () =>
@@ -1366,7 +1414,7 @@ describe("ShellTool", () => {
                 name: "Execute",
                 input: { code: `return await Promise.all([tools.Bash(${inputs[0]}), tools.Bash(${inputs[1]})])` },
               },
-            }).pipe(Effect.timeout("3 seconds"))
+            }).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
             expect(result.status).toBe("completed")
             expect(JSON.parse(result.output.output)).toEqual([
               { output: "one", exit: 0, truncated: false, status: "completed" },
@@ -1424,7 +1472,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   productionIt.live(
@@ -1454,7 +1502,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   productionIt.live(
@@ -1483,7 +1531,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   productionIt.live(
@@ -1507,7 +1555,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live("resolves a relative workdir from the active Location", () =>
@@ -1586,7 +1634,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -1612,7 +1660,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live("rejects a workdir that stops being a directory during approval", () =>
@@ -1672,7 +1720,7 @@ describe("ShellTool", () => {
             Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
           ),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // A client shows the folder a command runs in from the request, so the request names it as resolved here, whatever
@@ -1716,7 +1764,7 @@ describe("ShellTool", () => {
             Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
           ),
       ),
-    { timeout: 60_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -1750,7 +1798,7 @@ describe("ShellTool", () => {
             Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
           ),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live("approves an expanded external home directory", () =>
@@ -1826,7 +1874,7 @@ describe("ShellTool", () => {
             }),
           (active) => Effect.promise(() => active[Symbol.asyncDispose]().then(() => undefined)),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   it.live(
@@ -1853,7 +1901,7 @@ describe("ShellTool", () => {
             Promise.all([active[Symbol.asyncDispose](), outside[Symbol.asyncDispose]()]).then(() => undefined),
           ),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Read from the registry the model's tool list is built from, so a name built from a variable or registered by a
@@ -1911,7 +1959,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // A hook that confines a call by returning a copy of the input with the old field, or that clones the input, is not ignored.
@@ -1946,7 +1994,7 @@ describe("ShellTool", () => {
           },
           (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
         ),
-      { timeout: 15_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
 
@@ -1973,7 +2021,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   productionIt.live("offers the tool as PowerShell only when the session shell is PowerShell", () =>
@@ -2096,7 +2144,7 @@ describe("ShellTool", () => {
                 }),
               (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
             ),
-          { timeout: 30_000 },
+          { timeout: CORE_STALL_LIMIT },
         )
       }
     }
@@ -2131,7 +2179,7 @@ describe("ShellTool", () => {
           ),
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live("asks about malformed syntax in both scanner modes instead of refusing it", () =>
@@ -2225,7 +2273,7 @@ describe("ShellTool", () => {
           )
           expect(results[1]).toEqual(results[0])
         }),
-      { timeout: 15_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
 
@@ -2479,6 +2527,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
+      CORE_STALL_LIMIT,
     )
 
     // Any other shell takes the default rule: a non-zero exit is a failure.
@@ -2499,6 +2548,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
+      CORE_STALL_LIMIT,
     )
   })
 
@@ -2522,6 +2572,7 @@ describe("ShellTool", () => {
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
     ),
+    CORE_STALL_LIMIT,
   )
 
   // tool-runtime-8: a command that prints nothing returns no text of its own, so the step's empty marker names the tool,
@@ -2544,7 +2595,7 @@ describe("ShellTool", () => {
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
     ),
-    10_000,
+    CORE_STALL_LIMIT,
   )
 
   // shell-safety-6: the head that stands for output that did not fit starts at its first line that is not blank and has no
@@ -2576,7 +2627,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // shell-safety-6: output past the head limit keeps its head, not its tail.
@@ -2604,7 +2655,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // shell-safety-6: a head limit raised past the declared 30,000 characters lets output that fits the head but not the
@@ -2647,7 +2698,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // shell-safety-6: `max_lines` no longer bounds a result; `max_bytes` alone does, from the start of the output.
@@ -2675,6 +2726,7 @@ describe("ShellTool", () => {
       },
       (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
     ),
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -2705,7 +2757,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -2731,7 +2783,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live("returns the shell id for a background command", () =>
@@ -2907,7 +2959,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   const signalTest = isWindows ? it.live.skip : it.live
@@ -2937,10 +2989,10 @@ describe("ShellTool", () => {
               }),
               (info) =>
                 Effect.gen(function* () {
-                  yield* Deferred.await(ready).pipe(Effect.timeout("5 seconds"))
+                  yield* Deferred.await(ready).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
                   yield* shell.timeout(info.id, 1)
                   // Completion must reap the process, not only mark the command as timed out.
-                  expect((yield* shell.wait(info.id).pipe(Effect.timeout("10 seconds"))).status).toBe("timeout")
+                  expect((yield* shell.wait(info.id).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))).status).toBe("timeout")
                   const pid = info.pid
                   if (pid === undefined) throw new Error("Expected shell PID")
                   expect(() => process.kill(pid, 0)).toThrow()
@@ -2956,7 +3008,7 @@ describe("ShellTool", () => {
           }),
         )
       }),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   if (!isWindows) {
@@ -3083,7 +3135,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-      10_000,
+      CORE_STALL_LIMIT,
     )
   }
 
@@ -3124,7 +3176,7 @@ describe("ShellTool", () => {
             },
             (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
           ),
-        { timeout: 15_000 },
+        { timeout: CORE_STALL_LIMIT },
       )
 
   // A foreground call whose command record disappears while it waits ends through the job-error path. A client's
@@ -3157,7 +3209,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // Only Shell.create raises AppProcessError (spawn failure, missing sandbox). On Windows a missing program is an
@@ -3322,7 +3374,7 @@ describe("ShellTool", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 
@@ -3359,7 +3411,7 @@ describe("ShellTool interruption before the call waits on its job", () => {
         },
         (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
       ),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 })
 
@@ -3475,7 +3527,7 @@ describe("ShellTool timeouts", () => {
           expect(yield* pending).toEqual([])
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3491,7 +3543,7 @@ describe("ShellTool timeouts", () => {
           expect(yield* pending).toEqual([])
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3506,7 +3558,7 @@ describe("ShellTool timeouts", () => {
           yield* untilNotified(notifications, 1)
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // [config, input timeout, the budget the kill text reports]
@@ -3530,7 +3582,7 @@ describe("ShellTool timeouts", () => {
             expect(text(settled)).toContain(`Command exceeded timeout of ${expected} ms`)
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
 
@@ -3570,7 +3622,7 @@ describe("ShellTool timeouts", () => {
         }),
       ),
     ),
-    10_000,
+    CORE_STALL_LIMIT,
   )
 
   productionIt.live("advertises the built-in numbers without config, and leaves the shared input alone", () =>
@@ -3585,7 +3637,7 @@ describe("ShellTool timeouts", () => {
         }),
       ),
     ),
-    10_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live("keeps the registry schema static", () =>
@@ -3617,7 +3669,7 @@ describe("ShellTool timeouts", () => {
           }
         }),
       ),
-    { timeout: 125_000 },
+    { timeout: stallLimit(23.14) },
   )
 
   // The command outlives its 200 ms deadline, so the timer moves it, and it ends before the call looks at the move. The
@@ -3639,7 +3691,7 @@ describe("ShellTool timeouts", () => {
           expect(yield* pending).toEqual([])
         }).pipe(Effect.ensuring(Effect.sync(() => void (slow.settle = false)))),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3655,7 +3707,7 @@ describe("ShellTool timeouts", () => {
           yield* Effect.promise(() => Bun.write(release, ""))
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3663,7 +3715,7 @@ describe("ShellTool timeouts", () => {
     () =>
       inFolder(undefined, ({ registry, notifications }) =>
         Effect.gen(function* () {
-          const settled = yield* executeTool(registry, call({ command: briefThenDone(50), timeout: 20_000 }))
+          const settled = yield* executeTool(registry, call({ command: briefThenDone(50), timeout: CORE_STALL_LIMIT - 10_000 }))
           expect(settled.metadata).toMatchObject({ status: "completed", exit: 0 })
           expect(text(settled)).toBe("done")
           yield* Effect.promise(() => Bun.sleep(500))
@@ -3671,7 +3723,7 @@ describe("ShellTool timeouts", () => {
           expect(yield* pending).toEqual([])
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   slowIt.live(
@@ -3704,7 +3756,7 @@ describe("ShellTool timeouts", () => {
           expect(yield* pending).toEqual([])
         }).pipe(Effect.ensuring(Effect.sync(() => void (slow.cancel = 0)))),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3714,7 +3766,7 @@ describe("ShellTool timeouts", () => {
         Effect.gen(function* () {
           const jobs = yield* Job.Service
           const scope = yield* Scope.Scope
-          const waiting = yield* executeTool(registry, call({ command: releaseLoop(release), timeout: 20_000 })).pipe(
+          const waiting = yield* executeTool(registry, call({ command: releaseLoop(release), timeout: CORE_STALL_LIMIT - 10_000 })).pipe(
             Effect.forkIn(scope, { startImmediately: true }),
           )
           const moveWhenReady = (remaining = 3000): Effect.Effect<void, Error> =>
@@ -3736,7 +3788,7 @@ describe("ShellTool timeouts", () => {
           expect(yield* pending).toEqual([])
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3745,18 +3797,22 @@ describe("ShellTool timeouts", () => {
       inFolder({ shell_tool: { timeout: 300, max_timeout: 300 } }, ({ registry }) =>
         Effect.gen(function* () {
           const shell = yield* Shell.Service
-          const started = Date.now()
           const settled = yield* executeTool(
             registry,
             call({ command: idleCommand, timeout: 5000, run_in_background: true }),
           )
           const shellID = typeof settled.metadata?.shellID === "string" ? settled.metadata.shellID : undefined
           if (!shellID) throw new Error("Expected a shell ID")
-          expect((yield* shell.wait(ID.make(shellID)).pipe(Effect.timeout("4 seconds"))).status).toBe("timeout")
-          expect(Date.now() - started).toBeLessThan(4000)
+          const ended = yield* shell.wait(ID.make(shellID))
+          expect(ended.status).toBe("timeout")
+          // The deadline is read from the command's own times: from its start (its spawn included) to the moment the
+          // deadline ended it. The kill and the output's end come after that and are not the deadline; with them, a
+          // loaded Windows runner took 4.45 s for the whole row (run 46871119125). This span took 304 to 328 ms in 25
+          // Windows runs beside eight busy loops; uncapped, it is the requested 5 s (5011 ms).
+          expect((ended.time.completed ?? Number.POSITIVE_INFINITY) - ended.time.started).toBeLessThan(4000)
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3774,7 +3830,7 @@ describe("ShellTool timeouts", () => {
           expect(settled.metadata).toMatchObject(isWindows ? { timeout: true } : { timeout: true, error: true })
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3792,7 +3848,7 @@ describe("ShellTool timeouts", () => {
           expect(text(settled)).toContain("Command exceeded timeout of 150 ms")
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   it.live(
@@ -3826,7 +3882,7 @@ describe("ShellTool timeouts", () => {
           yield* untilNotified(notifications, 1)
         }),
       ),
-    { timeout: 30_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   // The stall watcher of a background command. The watcher sleeps on the test clock, so each test lets the real
@@ -3962,7 +4018,28 @@ describe("ShellTool timeouts", () => {
             expect(yield* jobs.pendingBackground).toEqual([])
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
+    )
+
+    // sweep-m6-b-trust-2: both notices report a command that already runs, so they go through `Session.notice`, which
+    // asks no trust, and a session in a folder that is not trusted still gets them (they wait in its inbox, as no drain
+    // starts there). Mutation: send the waiting notice through the gated `synthetic`, and none is admitted.
+    untrustedIt.effect(
+      "posts the waiting notice and the completion of a background command in a folder that is not trusted",
+      () =>
+        inFolder(undefined, ({ registry }) =>
+          Effect.gen(function* () {
+            const seen = yield* collect
+            const shell = yield* Shell.Service
+            const shellID = yield* start(registry, promptThenIdle, "call-stall-untrusted")
+            yield* advance(50)
+            yield* settle(seen, 1)
+            yield* shell.kill(ID.make(shellID))
+            yield* untilCount(seen, 2)
+            expect(seen.map((entry) => entry.metadata.state)).toEqual(["waiting", "completed"])
+          }),
+        ),
+      { timeout: CORE_STALL_LIMIT },
     )
 
     it.effect(
@@ -3980,7 +4057,7 @@ describe("ShellTool timeouts", () => {
             expect(seen.map((entry) => entry.metadata.state)).toEqual(["completed"])
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
     it.effect(
@@ -3995,7 +4072,7 @@ describe("ShellTool timeouts", () => {
             expect(seen.map((entry) => entry.metadata.state)).toEqual(["completed"])
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
     it.effect(
@@ -4022,7 +4099,7 @@ describe("ShellTool timeouts", () => {
             yield* shell.kill(ID.make(shellID))
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
     it.effect(
@@ -4048,7 +4125,7 @@ describe("ShellTool timeouts", () => {
             yield* shell.kill(ID.make(shellID))
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
     it.effect(
@@ -4075,7 +4152,7 @@ describe("ShellTool timeouts", () => {
             yield* shell.kill(ID.make(shellID))
           }),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
     slowIt.effect(
@@ -4093,7 +4170,7 @@ describe("ShellTool timeouts", () => {
             yield* shell.kill(ID.make(shellID))
           }).pipe(Effect.ensuring(Effect.sync(() => void (slow.stale = false)))),
         ),
-      { timeout: 30_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   })
 })
@@ -4345,11 +4422,11 @@ describe("ShellTool guard (PowerShell)", () => {
   const test = pwsh ? permissionIt.live : permissionIt.live.skip
   beforeAll(async () => {
     if (pwsh) await pwshStarted(pwsh)
-  }, 150_000)
+  }, CORE_STALL_LIMIT)
   // Rule matching is case-insensitive only on Windows (Orbit's wildcard), so the rows that write a rule in one case for a
   // command written in another run there.
   const windows = pwsh && isWindows ? permissionIt.live : permissionIt.live.skip
-  const options = { timeout: 30_000 }
+  const options = { timeout: CORE_STALL_LIMIT }
   const absent = (file: string) => Effect.promise(() => Bun.file(file).exists()).pipe(Effect.map((exists) => !exists))
   const ask = <E, R>(
     body: (registry: Tool.Interface, fixture: { active: string; outside: string }) => Effect.Effect<void, E, R>,
@@ -4519,7 +4596,7 @@ describe("ShellTool guard (PowerShell)", () => {
             expect(yield* absent(path.join(fixture.active, "x"))).toBe(false)
           }),
         ),
-      { timeout: 60_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   windows(
@@ -4586,7 +4663,7 @@ describe("ShellTool guard (PowerShell)", () => {
             expect(yield* Effect.promise(() => Bun.file(ran).exists())).toBe(false)
           }),
         ),
-      { timeout: 60_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   // New-PSDrive makes a drive, which can be a network share with a connection to any host: it is a command like any other,
@@ -4814,7 +4891,7 @@ describe("ShellTool: a location cmdlet spelled as a path", () => {
             }).pipe(Effect.scoped),
           pwsh ?? "powershell",
         ),
-      { timeout: 120_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 })
 

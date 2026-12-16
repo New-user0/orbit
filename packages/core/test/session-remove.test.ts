@@ -87,10 +87,12 @@ describe("Session.remove", () => {
       const temporary = yield* tmpdirScoped()
       const sessions = yield* Session.Service
       const locations = yield* LocationServiceMap.Service
-      const parent = yield* sessions.create({
-        location: Location.Ref.make({ directory: AbsolutePath.make(temporary.path) }),
-      })
+      const location = Location.Ref.make({ directory: AbsolutePath.make(temporary.path) })
+      const parent = yield* sessions.create({ location })
       const child = yield* sessions.create({ parentID: parent.id })
+      // A child is created only once its parent's folder is trusted, which is asked in that folder's Location, so the
+      // Location is unloaded again before the remove this test is about.
+      yield* locations.invalidate(location)
       closed.length = 0
       expect(Array.from(yield* RcMap.keys(locations.rcMap))).toEqual([])
 

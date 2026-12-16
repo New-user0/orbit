@@ -1169,7 +1169,7 @@ describe("neutralization at the sinks", () => {
         const sent: { text: string; metadata: Record<string, unknown> }[] = []
         Effect.runSync(
           SubagentCompletion.deliver(
-            { synthetic: (input: (typeof sent)[number]) => Effect.sync(() => void sent.push(input)) } as never,
+            { notice: (input: (typeof sent)[number]) => Effect.sync(() => void sent.push(input)) } as never,
             { completeBackground: () => Effect.void } as never,
             {
               status: "completed",

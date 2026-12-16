@@ -2,6 +2,7 @@ import type { SetSessionConfigOptionResponse } from "@agentclientprotocol/sdk"
 import { describe, expect, test } from "bun:test"
 import { alternateValue, flattenSelectOptions, requireSelectOption, selectConfigOption } from "./select-options"
 import { createAcpFixture, expectOk, initialize, newSession } from "./subprocess"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 describe("acp config option subprocess", () => {
   test('model option is listed with category "model"', async () => {
@@ -13,7 +14,7 @@ describe("acp config option subprocess", () => {
     expect(model.category).toBe("model")
     expect(model.currentValue).toBe("test/test-model")
     expect(flattenSelectOptions(model).length).toBeGreaterThanOrEqual(2)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("model switch updates currentValue", async () => {
     await using fixture = await createAcpFixture()
@@ -33,7 +34,7 @@ describe("acp config option subprocess", () => {
     )
 
     expect(selectConfigOption(updated.configOptions, "model")?.currentValue).toBe(nextModel)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test('effort option is listed with category "thought_level" when selected model supports variants', async () => {
     await using fixture = await createAcpFixture()
@@ -44,7 +45,7 @@ describe("acp config option subprocess", () => {
     expect(effort.category).toBe("thought_level")
     expect(effort.currentValue).toBe("default")
     expect(flattenSelectOptions(effort).map((option) => option.value)).toEqual(["low", "high", "default"])
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("effort survives model synchronization and can be reset to default", async () => {
     await using fixture = await createAcpFixture()
@@ -80,5 +81,5 @@ describe("acp config option subprocess", () => {
       }),
     )
     expect(selectConfigOption(reset.configOptions, "effort")?.currentValue).toBe("default")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 })

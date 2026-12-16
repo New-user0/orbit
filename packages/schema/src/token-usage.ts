@@ -16,3 +16,8 @@ export const Info = Schema.Struct({
 export function total(tokens: Info) {
   return tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
 }
+
+/** The tokens a turn's token limit (`maxTokens`, `--max-tokens`) counts: every kind but the tokens read from the cache. */
+export function counted(tokens: Info) {
+  return tokens.input + tokens.output + tokens.reasoning + tokens.cache.write
+}

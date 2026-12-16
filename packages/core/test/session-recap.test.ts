@@ -57,6 +57,7 @@ import { noMemory } from "./lib/memory"
 import { noScratchpad } from "./lib/scratchpad"
 import { noVcsSnapshot } from "./lib/vcs-snapshot"
 import { stubSnapshot } from "./lib/tool"
+import { trustedProject } from "./fixture/project-trust"
 
 const sessionID = SessionSchema.ID.make("ses_recap_test")
 const primary = LanguageModel.make({ id: "recap-primary", provider: "test", route: OpenAIChat.route })
@@ -224,6 +225,8 @@ const setup = (config?: { readonly pinned?: boolean }) =>
             Layer.succeed(SessionContext.Service, context),
             Layer.succeed(SessionReminders.Service, reminders),
             Layer.mock(Plugin.Service, { awaitActivation: Effect.void }),
+            // A recap asks first whether the session's folder is trusted.
+            trustedProject,
           ) as Layer.Layer<Instance.Services>,
         ),
     })

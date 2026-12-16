@@ -164,17 +164,13 @@ export const Plugin = define({
                   yield* subagents.background(recovery)
                   return
                 }
-                if (agent !== undefined) {
-                  const session = yield* ctx.session.get({ sessionID: input.sessionID })
-                  if (session.agent !== agent) yield* ctx.session.switchAgent({ sessionID: input.sessionID, agent })
-                }
-                if (model !== undefined) yield* ctx.session.switchModel({ sessionID: input.sessionID, model })
-                yield* ctx.session.prompt({
-                  ...input.prompt,
-                  sessionID: input.sessionID,
-                  text,
-                  delivery: input.delivery,
-                })
+                const prompt = { ...input.prompt, sessionID: input.sessionID, text, delivery: input.delivery }
+                // The agent and model the command names move with its prompt, under the prompt's own trust read in core
+                // `Session.prompt`: the template's shell asks can be open for as long as a person takes, and a folder whose
+                // trust ended meanwhile keeps the session's agent and model (trust-first, class 12).
+                yield* agent === undefined && model === undefined
+                  ? ctx.session.prompt(prompt)
+                  : sessions.prompt({ ...prompt, switchTo: { agent, model } })
               }).pipe(Effect.asVoid),
           })
         }
@@ -302,8 +298,10 @@ function runSpans(sources: readonly string[], sessionID: SessionSchema.ID, servi
               : undefined,
           // ACP titles a shell ask from the command it carries, and with no tool call it can only read it from here.
           metadata: { command: source },
-          // Deliberately no tool source: a tool grant must never upgrade a span that template text started.
-          base: { sessionID },
+          // Deliberately no tool source: a tool grant must never upgrade a span that template text started. The shell
+          // tool's traits are not a source, so a mode decides a span as it decides the shell tool's command, also when a
+          // person runs the command and no tool call stands behind it.
+          base: { sessionID, traits: { readOnly: false, requiresUserInteraction: false, mcp: false } },
         }).pipe(Effect.provideContext(services.guarded))
         return { source, args, network, settings, sandboxed, prepared }
       }).pipe(Effect.mapError(failure(source))),
@@ -324,12 +322,13 @@ function runSpans(sources: readonly string[], sessionID: SessionSchema.ID, servi
         if (sandboxed.type === "unsupported") return yield* Effect.fail(new Error(sandboxed.reason))
         if (sandboxed.type === "unwrapped") yield* ManagedNetwork.unbound(network)
         const launch = sandboxed.type === "wrapped" ? sandboxed : { command: shell, args }
-        // A snippet starts like the shell tool does: the settings' `env` over the process environment, host-local only.
+        // A snippet starts like the shell tool does: the settings' `env` over the process environment, host-local only,
+        // and pwsh's quiet defaults where neither sets them.
         return ChildProcess.make(launch.command, launch.args, {
           cwd,
           stdin: "ignore",
           extendEnv: true,
-          env: settingsEnv,
+          env: { ...ShellSelect.quiet(shell, process.env, settingsEnv), ...settingsEnv },
         })
       }).pipe(Effect.mapError(failure(source))),
     )

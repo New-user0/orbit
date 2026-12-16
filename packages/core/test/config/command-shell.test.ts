@@ -31,11 +31,13 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
 import { AppProcess } from "@orbit/util/process"
+import { CommandSummary } from "@orbit/util/command-summary"
 import { tempGlobalLayer } from "../fixture/global"
 import { emptyConfigLayer, emptyMcpLayer, testLocationLayer } from "../fixture/mcp"
 import { offlineModels } from "../fixture/models"
 import { trustedProject } from "../fixture/project-trust"
 import { tmpdirScoped } from "../fixture/tmpdir"
+import { withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { testEffect } from "../lib/effect"
 import { permissionLayer } from "../lib/permission"
 import { host } from "../plugin/host"
@@ -60,7 +62,7 @@ const processes = Layer.mock(AppProcess.Service, {
       const source = command.args.at(-1) ?? ""
       if (failing.has(source))
         return yield* new AppProcess.AppProcessError({
-          command: `${command.command} -c ${source}`,
+          command: CommandSummary.summarize(command),
           cause: new Error("spawn failed"),
         })
       return {
@@ -89,10 +91,12 @@ const permission = permissionLayer({
 })
 
 // The two priorities answer differently, as they do for a user whose configured shell is one the scanner cannot read.
+// A row may make the shell a span runs in pwsh.
+let compatShell = "sh"
 const shell = Layer.succeed(
   ShellSelect.Service,
   ShellSelect.Service.of({
-    resolve: (input) => Effect.succeed(input.priority === "compat" ? "sh" : "fish"),
+    resolve: (input) => Effect.sync(() => (input.priority === "compat" ? compatShell : "fish")),
     transform: () => Effect.die("unused shell.transform"),
     reload: () => Effect.die("unused shell.reload"),
   }),
@@ -325,6 +329,39 @@ describe("command template shell spans", () => {
     }),
   )
 
+  // PowerShell 7 sends usage data and checks for a release unless told not to; a span in pwsh gets both turned off
+  // where neither the person's environment nor the settings set them.
+  it.live("starts a span in pwsh with PowerShell's usage data off, under the person's own value", () =>
+    withoutPwshSettings(
+      Effect.gen(function* () {
+        const document = (env: Record<string, string>) =>
+          new Document({ type: "document", scope: "user", info: decode({ commands: { probe: { template: "!`Get-Date`" } }, env }) })
+        compatShell = "pwsh"
+        yield* (yield* installEntries([document({})])).execute("")
+        yield* (yield* installEntries([document({ POWERSHELL_TELEMETRY_OPTOUT: "0" })])).execute("")
+        // The span's environment goes over the process's, so a value the process holds is left out of it.
+        process.env.POWERSHELL_UPDATECHECK = "Default"
+        yield* (yield* installEntries([document({})])).execute("")
+        delete process.env.POWERSHELL_UPDATECHECK
+        compatShell = "sh"
+        yield* (yield* installEntries([document({})])).execute("")
+        expect(spawnedEnv).toEqual([
+          { POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
+          { POWERSHELL_TELEMETRY_OPTOUT: "0", POWERSHELL_UPDATECHECK: "Off" },
+          { POWERSHELL_TELEMETRY_OPTOUT: "1" },
+          {},
+        ])
+      }),
+    ).pipe(
+      Effect.ensuring(Effect.sync(() => delete process.env.POWERSHELL_UPDATECHECK)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          compatShell = "sh"
+        }),
+      ),
+    ),
+  )
+
   it.live("fails the command, without a prompt, when a span's process cannot run", () =>
     Effect.gen(function* () {
       failing.add("git status")
@@ -332,7 +369,7 @@ describe("command template shell spans", () => {
       const error = yield* probe.execute("").pipe(Effect.flip)
       expect(error).toBeInstanceOf(Command.ExecutionError)
       expect(error.message).toBe(
-        'Shell interpolation failed for "git status": Command failed: sh -c git status: spawn failed',
+        'Shell interpolation failed for "git status": Command failed: sh (2 arguments): spawn failed',
       )
       expect(probe.prompts).toEqual([])
     }),
@@ -440,7 +477,8 @@ describe("command template shell spans", () => {
   )
 
   // The wrapper's arguments tell whether the span may reach the network: bubblewrap gets --unshare-net only without it.
-  const offline = (args: readonly string[]) => args.includes("--unshare-net") || args.some((arg) => arg.includes("(deny network*)"))
+  const offline = (args: readonly string[]) =>
+    args.includes("--unshare-net") || args.some((arg) => arg.includes("(deny network*)"))
   const networkCases = [
     ["domain lists", { denied_domains: ["x.example"] }, true],
     ["an allow list, even an empty one", { allowed_domains: [] }, true],

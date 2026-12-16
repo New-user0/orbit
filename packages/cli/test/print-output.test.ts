@@ -19,6 +19,9 @@ import {
   raw,
   print,
 } from "./fixture/print-harness"
+import { CLI_STALL_LIMIT, stallLimit } from "../../core/test/fixture/runner-stall"
+import { runProgram } from "../../core/test/fixture/run-program"
+import { isolatedEnv } from "./fixture/environment"
 
 test("--output-format json prints one result object with the outcome, the steps and the tokens", async () => {
   const run = await sent(["-p", ...base, "--output-format", "json", "say ok"])
@@ -37,11 +40,13 @@ test("--output-format json prints one result object with the outcome, the steps 
   expect(result.tokens.input).toBeGreaterThan(0)
   expect(result.duration_ms).toBeGreaterThan(0)
   expect(result.sessionID).toStartWith("ses_")
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
+// The result's tokens are the turn's, which count a title request too; a titled session sends none, so the figure is the
+// step's alone (clients-ux-26 part 3).
 test("a failed step is counted in the steps and the tokens", async () => {
   await scripted([{ chunks: ["blocked"], finish: "content_filter" }], async (own, home) => {
-    const run = await print(own, home, ["say ok"])
+    const run = await print(own, home, ["--title", "Fixed title", "say ok"])
 
     const result = JSON.parse(run.stdout)
     expect(result.steps).toBe(1)
@@ -50,20 +55,24 @@ test("a failed step is counted in the steps and the tokens", async () => {
     expect(result).toMatchObject({ is_error: true, outcome: "failed", reason: "error" })
     expect(run.code).toBe(1)
   })
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
-test("the steps of a subagent are counted with the steps of the run", async () => {
+// clients-ux-26 part 3 (D11, FU-M2-076): `steps` counts the main session's steps, as --max-steps does, so the subagent's
+// response is not one of them; its spend is still in the tokens. This expected 3 steps while the client counted the
+// subagent's steps with the run's.
+test("the steps of a subagent are not the run's, and its tokens are", async () => {
   const call = { name: "Agent", input: { agent: "general", description: "child work", prompt: "answer" } }
   await scripted([{ tool: call }, "from the child", "done"], async (own, home) => {
-    const run = await print(own, home, ["say ok"])
+    // A titled session sends no title request, so the tokens are the three responses' alone.
+    const run = await print(own, home, ["--title", "Fixed title", "say ok"])
 
     expect(own.steps).toHaveLength(3)
     const result = JSON.parse(run.stdout)
     expect({ code: run.code, error: result.error }).toEqual({ code: 0, error: undefined })
-    expect(result.steps).toBe(3)
+    expect(result.steps).toBe(2)
     expect(result.tokens.input).toBe(30)
   })
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("stream-json starts with the init line, ends with the result line, and every line parses", async () => {
   const run = await sent(["-p", ...base, "--output-format", "stream-json", "say ok"])
@@ -83,7 +92,7 @@ test("stream-json starts with the init line, ends with the result line, and ever
   expect(lines.map((line) => line.type)).toContain("text")
   // Fragments are only printed when they are asked for.
   expect(lines.map((line) => line.type)).not.toContain("text_delta")
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("--include-partial-messages prints text fragments that add up to the answer", async () => {
   await scripted([{ chunks: ["Hel", "lo ", "there"] }], async (own, home) => {
@@ -95,7 +104,7 @@ test("--include-partial-messages prints text fragments that add up to the answer
     expect(deltas.map((line) => line.delta).join("")).toBe("Hello there")
     expect(lines.at(-1)).toMatchObject({ type: "result", result: "Hello there" })
   })
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("--include-partial-messages without stream-json is a usage error", async () => {
   const before = model.requests.length
@@ -105,7 +114,7 @@ test("--include-partial-messages without stream-json is a usage error", async ()
   expect(run.code).toBe(1)
   expect(run.stderr).toContain("--include-partial-messages requires --output-format stream-json")
   expect(model.requests.length).toBe(before)
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 test("--verbose outside the text format is a usage error", async () => {
   const before = model.requests.length
@@ -119,7 +128,7 @@ test("--verbose outside the text format is a usage error", async () => {
     expect(run.stderr).toContain("--verbose requires --output-format text")
   })
   expect(model.requests.length).toBe(before)
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 test("JSON in the prose of the answer is not the structured answer: the turn is pushed to hand one in, then fails", async () => {
   // A model that only ever writes prose, whatever the turn asks of it.
@@ -135,7 +144,7 @@ test("JSON in the prose of the answer is not the structured answer: the turn is 
     // One request, then the turn-end notice asks again up to the cap, for each of the two runs.
     expect(own.steps.length).toBe(18)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("five wrong hand-ins fail the run with the retry subtype, and the override changes the count", async () => {
   const wrong = handIn({ answer: 7 })
@@ -164,7 +173,7 @@ test("five wrong hand-ins fail the run with the retry subtype, and the override 
     expect(JSON.parse(two.stdout)).toMatchObject({ subtype: "error_max_structured_output_retries" })
     expect(own.steps).toHaveLength(12)
   })
-}, 240_000)
+}, stallLimit(22.01))
 
 test.each(["abc", "0", "21", "1.5"])("ORBIT_MAX_STRUCTURED_OUTPUT_RETRIES=%s is a usage error", async (value) => {
   const before = model.requests.length
@@ -180,7 +189,7 @@ test.each(["abc", "0", "21", "1.5"])("ORBIT_MAX_STRUCTURED_OUTPUT_RETRIES=%s is 
   expect(JSON.parse(result.stdout)).toMatchObject({ is_error: true })
   expect(result.stdout).toContain("ORBIT_MAX_STRUCTURED_OUTPUT_RETRIES")
   expect(model.requests.length).toBe(before)
-}, 120_000)
+}, CLI_STALL_LIMIT)
 
 test("a run whose write was rejected prints one summary on stderr and exits 0", async () => {
   // A file outside the folder of the run needs a permission that nobody can give.
@@ -202,7 +211,7 @@ test("a run whose write was rejected prints one summary on stderr and exits 0", 
     expect(result).toMatchObject({ is_error: false, outcome: "succeeded" })
     expect(result.rejected).toHaveLength(1)
   })
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("--verbose shows tool output and one usage line per step on stderr", async () => {
   const call = { name: "Read", input: { file_path: path.join(workspace, "AGENTS.md") } }
@@ -220,7 +229,7 @@ test("--verbose shows tool output and one usage line per step on stderr", async 
     expect(quiet.stderr).not.toContain("usage: ")
     expect(quiet.stderr).not.toContain(instructions)
   })
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("--verbose tool output keeps tabs and writes out the characters that act on a terminal", async () => {
   const file = path.join(workspace, "tabbed.txt")
@@ -236,7 +245,7 @@ test("--verbose tool output keeps tabs and writes out the characters that act on
   // A lone carriage return breaks the line instead of overwriting the one before it.
   expect(verbose.stderr).not.toMatch(/\[0m\\x0d/)
   expect(verbose.stderr).toMatch(/\[0m\r?\n\s*lone/)
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("a hostile tool name reaches no terminal or reader as a control character", async () => {
   const hostile = "evil\u001b]0;pwned\u0007\u009b31m x"
@@ -264,7 +273,7 @@ test("a hostile tool name reaches no terminal or reader as a control character",
   expect(text.stderr).not.toContain("\u009b")
   // The control run shows that the tool is called and printed, so the absence above is the escaping's doing.
   expect(control.stderr).toContain("plain_name")
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("-p reads a piped message, and with no message at all it fails", async () => {
   const before = model.steps.length
@@ -279,7 +288,7 @@ test("-p reads a piped message, and with no message at all it fails", async () =
   expect(noneJson.code).toBe(1)
   expect(noneJson.stdout.trim().split(/\r?\n/)).toHaveLength(1)
   expect(JSON.parse(noneJson.stdout)).toMatchObject({ type: "result", is_error: true })
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // Every flag that only a printed run uses, with a value where it takes one. A new one that is not listed in the root
 // handler runs the interface with no limit and no warning, so this list is the one to extend.
@@ -312,7 +321,7 @@ test("a flag of a printed run without -p is a usage error", async () => {
     expect(result.stderr).toContain(`${flag === "--max-turns" ? "--max-steps" : flag} can only be used with -p`)
   }
   expect(model.requests.length).toBe(before)
-}, 300_000)
+}, stallLimit(89.68))
 
 // --model and --agent are flags of the interface too, so a plain run takes them and refuses only the rest.
 test("the flags that the interface also takes are not refused without -p", async () => {
@@ -321,7 +330,7 @@ test("the flags that the interface also takes are not refused without -p", async
   expect(result.stderr).toContain("--max-steps can only be used with -p")
   expect(result.stderr).not.toContain("--model")
   expect(result.stderr).not.toContain("--agent")
-}, 60_000)
+}, CLI_STALL_LIMIT)
 
 // One hostile string per sink of `renderTool`: the inline title, the description, the block title and the block body.
 // Each tool succeeds, so the line that is drawn is the one for a finished call and not the failed line.
@@ -426,7 +435,7 @@ test.each(sinks)(
     expect(printed).not.toContain("\u0007")
     expect(printed).not.toContain("\u009b")
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 test("the list of printed-run flags covers every flag the root command refuses without -p", () => {
   const listed = new Set(printedRunFlags.map(([flag]) => flag))
@@ -434,3 +443,211 @@ test("the list of printed-run flags covers every flag the root command refuses w
   expect(PrintParamFlags).not.toContain("--model")
   expect(PrintParamFlags).not.toContain("--agent")
 })
+
+// The JSON that a command prints for programs from what the store holds: a set-title sequence, a C1 control sequence, DEL
+// and a right-to-left override, of which `JSON.stringify` writes out only the first two (class 9). The text that the
+// model sent is stored as it came, so a dump writes it out as `\uXXXX`, which `JSON.parse` reads back as the value. Each
+// dump also prints a plain value as it was, the control that shows the stored values reached it.
+const stored = "e\u001b]0;pwned\u0007\u009b31m\u007f\u202eend"
+const storedDumps: Array<{
+  command: string
+  dump: (home: string, sessionID: string) => Promise<{ code: number; stdout: string }>
+}> = [
+  {
+    command: "orb session export",
+    dump: (home, sessionID) => orb(["session", "export", sessionID, "--standalone"], undefined, home),
+  },
+  { command: "orb stats", dump: (home) => orb(["stats", "--json", "--all", "--standalone"], undefined, home) },
+  {
+    command: "orb auth export",
+    dump: async (home) => {
+      const credential = (id: string, label: string) => ({
+        id,
+        integrationID: "dump",
+        label,
+        active: false,
+        value: { type: "key", key: "k" },
+      })
+      const imported = await orb(
+        ["auth", "import", "--standalone"],
+        JSON.stringify([credential("cred_stored", stored), credential("cred_plain", "plain_name")]),
+        home,
+      )
+      expect({ code: imported.code, stderr: imported.stderr }).toEqual({
+        code: 0,
+        stderr: expect.stringContaining("Imported 2 credentials"),
+      })
+      return orb(["auth", "export", "--standalone"], undefined, home)
+    },
+  },
+]
+
+// Every string that a JSON value holds, at any depth.
+const strings = (value: unknown): string[] => {
+  if (typeof value === "string") return [value]
+  if (value === null || typeof value !== "object") return []
+  return Object.values(value).flatMap(strings)
+}
+
+test.each(storedDumps)(
+  "$command prints a hostile stored value with no control character, as JSON that parses back to it",
+  async (row) => {
+    // A session that called a tool by the hostile name, then one by a plain name, and answered with the hostile text.
+    const replies = [{ tool: { name: stored, input: {} } }, { tool: { name: "plain_name", input: {} } }, stored]
+    const output = await scripted(replies, async (own, home) => {
+      const run = await print(own, home, ["say ok"], "stream-json")
+      expect(run.code).toBe(0)
+      return row.dump(home, String(parseLines(run.stdout).at(-1)?.sessionID))
+    })
+
+    expect(output.code).toBe(0)
+    expect(output.stdout.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+    expect(strings(JSON.parse(output.stdout))).toContain(stored)
+    expect(output.stdout).toContain('"plain_name"')
+  },
+  CLI_STALL_LIMIT,
+)
+
+// The same stored values in the text that a command prints for a person: a tool's name in `orb stats --tools`, and a
+// credential's label in `orb auth list` as text and as JSON (class 9). `plain` writes the control characters out as
+// escapes, `json` as `\uXXXX`, and the plain row beside the hostile one shows the answer reached the output.
+const siblingDumps: Array<{
+  command: string
+  json: boolean
+  dump: (home: string) => Promise<{ code: number; stdout: string }>
+}> = [
+  {
+    command: "orb stats --tools",
+    json: false,
+    dump: (home) => orb(["stats", "--tools", "--all", "--standalone"], undefined, home),
+  },
+  ...[false, true].map((asJson) => ({
+    command: `orb auth list${asJson ? " --format json" : ""}`,
+    json: asJson,
+    dump: async (home: string) => {
+      const credential = (id: string, label: string) => ({
+        id,
+        integrationID: "openrouter",
+        label,
+        active: false,
+        value: { type: "key", key: "k" },
+      })
+      const imported = await orb(
+        ["auth", "import", "--standalone"],
+        JSON.stringify([credential("cred_stored", stored), credential("cred_plain", "plain_name")]),
+        home,
+      )
+      expect(imported.code).toBe(0)
+      return orb(["auth", "list", ...(asJson ? ["--format", "json"] : []), "--standalone"], undefined, home)
+    },
+  })),
+]
+
+test.each(siblingDumps)(
+  "$command prints a hostile stored value with no control character",
+  async (row) => {
+    const replies = [{ tool: { name: stored, input: {} } }, { tool: { name: "plain_name", input: {} } }, stored]
+    const output = await scripted(replies, async (own, home) => {
+      const run = await print(own, home, ["say ok"], "stream-json")
+      expect(run.code).toBe(0)
+      return row.dump(home)
+    })
+
+    expect(output.code).toBe(0)
+    expect(output.stdout.split(/\r?\n/).filter((line) => /\p{C}/u.test(line))).toEqual([])
+    expect(output.stdout).toContain("plain_name")
+    if (row.json) expect(strings(JSON.parse(output.stdout))).toContain(stored)
+    else expect(output.stdout).toContain("\\x1b]0;pwned")
+  },
+  CLI_STALL_LIMIT,
+)
+
+// sweep-m6-b-runner-3 (FU-M3-216): a schema with a `$ref`, `pattern` or `patternProperties` is checked in a Worker
+// with a 10 s deadline, off the private server's event loop; past the deadline the hand-in is rejected and counts as an
+// attempt. Each run is `orb run` killed at a deadline, because a check that never ends on the server's event loop would
+// hold the child forever.
+
+/** `orb run` against a model of its own, in the environment `orb` gives every run, killed if it never ends. */
+async function orbRun(own: { readonly model: string }, home: string, args: string[]) {
+  const command = [process.execPath, "run", "src/index.ts", "run", "--standalone", "--model", own.model, ...args]
+  const run = await runProgram(command, {
+    cwd: path.join(import.meta.dir, ".."),
+    env: isolatedEnv(home, {
+      USERPROFILE: home,
+      ORBIT_DEV_DIRECTORY: workspace,
+      ORBIT_CONFIG: undefined,
+      ORBIT_CONFIG_CONTENT: undefined,
+      OLLAMA_CONTEXT_LENGTH: undefined,
+    }),
+    deadline: CLI_STALL_LIMIT - 10_000,
+  })
+  return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() }
+}
+
+// A person with friends, who are people: a `$ref` tree, so the check runs in a Worker.
+const people = {
+  type: "object",
+  $defs: {
+    person: {
+      type: "object",
+      properties: { name: { type: "string" }, friends: { type: "array", items: { $ref: "#/$defs/person" } } },
+      required: ["name"],
+    },
+  },
+  properties: { root: { $ref: "#/$defs/person" } },
+  required: ["root"],
+}
+
+// T2, CLI half (R3): through `orb run --json-schema`, a wrong answer to a `$ref` tree is rejected with the failure the
+// validator names, the model is asked again with it, and the right answer is the run's structured output. The Worker
+// runs from the source tree here, as it does under `bun run dev`. Mutation: post an empty failure list from the Worker
+// (the wrong answer is the structured output).
+test("checks a schema with references or patterns in a Worker and gets the same answer", async () => {
+  const right = { root: { name: "Ada", friends: [{ name: "Grace" }] } }
+  await scripted([handIn({ root: { name: "Ada", friends: [{ name: 7 }] } }), handIn(right), ""], async (own, home) => {
+    const file = path.join(home, "people.json")
+    await Bun.write(file, JSON.stringify(people))
+    const run = await orbRun(own, home, ["--json-schema", file, "say ok"])
+
+    const result = JSON.parse(run.stdout)
+    expect({ code: run.code, error: result.error, structured: result.structured_output }).toEqual({
+      code: 0,
+      error: undefined,
+      structured: right,
+    })
+    expect(own.steps).toHaveLength(3)
+    const asked = JSON.stringify(own.steps[1]!.body.messages)
+    expect(asked).toContain("/root/friends/0/name: must be a string, not a number")
+  })
+}, CLI_STALL_LIMIT)
+
+// T8 (R7): the hand-in on the last step `--max-steps 1` allows is rejected at the 10 s deadline (a 40-level `anyOf`
+// chain that `{}` fails, which takes 2^40 walks to check), and the run ends with the step limit: no second request.
+// Mutation: retry past the limit (a second request is sent). Before the check had a deadline, the run never ended.
+test("a hand-in rejected by the deadline on the last allowed step ends the run at the step limit", async () => {
+  const chain = {
+    type: "object",
+    $ref: "#/$defs/level0",
+    $defs: Object.fromEntries([
+      ...Array.from({ length: 40 }, (_, index) => [
+        `level${index}`,
+        { anyOf: [{ $ref: `#/$defs/level${index + 1}` }, { $ref: `#/$defs/level${index + 1}` }] },
+      ]),
+      ["level40", { required: ["done"] }],
+    ]),
+  }
+  await scripted([handIn({}), handIn({ done: true }), ""], async (own, home) => {
+    const file = path.join(home, "chain.json")
+    await Bun.write(file, JSON.stringify(chain))
+    const run = await orbRun(own, home, ["--max-steps", "1", "--json-schema", file, "say ok"])
+
+    const result = JSON.parse(run.stdout)
+    expect({ code: run.code, subtype: result.subtype, steps: result.usage?.steps }).toEqual({
+      code: 1,
+      subtype: "error_max_steps",
+      steps: 1,
+    })
+    expect(result).not.toHaveProperty("structured_output")
+    expect(own.steps).toHaveLength(1)
+  })
+}, CLI_STALL_LIMIT)

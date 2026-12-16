@@ -21,10 +21,15 @@ export async function runOrb(
     home?: string
     /** Bun's own arguments before `run`, for example a config file. */
     bun?: string[]
+    /**
+     * Ends the run when it aborts, rejecting with its reason: a wait for a start slot ends, and a running child is killed
+     * and not waited for, as a row past its limit needs (acp-row.ts).
+     */
+    signal?: AbortSignal
   } = {},
 ) {
   await using root = options.home === undefined ? await tmpdir() : undefined
-  // Awaited here, so the folder is removed only once the child has ended.
+  // Awaited here, so the folder is removed only once the child has ended (or, at an abort, has been killed).
   return await startSlot(async () => {
     const child = Bun.spawn([process.execPath, ...(options.bun ?? []), "run", path.join(pkg, "src", "index.ts"), ...args], {
       cwd: options.cwd ?? pkg,
@@ -33,11 +38,18 @@ export async function runOrb(
       stdout: "pipe",
       stderr: "pipe",
     })
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ])
+    // `takeStartSlot` gives no slot once the signal has aborted, and nothing is awaited between it and here, so the
+    // abort cannot come before this listener.
+    const aborted = Promise.withResolvers<never>()
+    const stop = () => {
+      child.kill("SIGKILL")
+      aborted.reject(options.signal?.reason)
+    }
+    options.signal?.addEventListener("abort", stop, { once: true })
+    const [stdout, stderr, exitCode] = await Promise.race([
+      Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]),
+      aborted.promise,
+    ]).finally(() => options.signal?.removeEventListener("abort", stop))
     return { stdout, stderr, exitCode }
-  })
+  }, options.signal)
 }

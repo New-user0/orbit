@@ -24,11 +24,13 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
 import { LanguageModel, LLMClient } from "../../ai/src"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
+import { createSession } from "../../core/test/fixture/untrusted-session"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createEmbeddedRoutes } from "../src/routes"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const LIMIT = 40_000
 
@@ -174,14 +176,17 @@ const server = (options: { readonly trusted?: boolean; readonly instructions?: b
         }),
       instances,
       write,
-      /** A session started in `directory`, which is the project by default. */
+      /**
+       * A session started in `directory`, which is the project by default. In a folder that is not trusted, where core
+       * `Session` starts none, it is one an earlier release left there.
+       */
       session: (directory = project, agent = "build") =>
-        sessions.create({
+        createSession({
           id: Session.ID.create(),
           agent: Agent.ID.make(agent),
           model: model.ref,
           location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
-        }),
+        }).pipe(Effect.provide(Layer.succeedContext(context))),
       get: (id: string) =>
         Effect.promise(() => handler(new Request(`http://orbit.local/api/experimental/session/${id}/instructions`))),
       preview: previewOf,
@@ -390,6 +395,22 @@ it.live("answers an unknown session with SessionNotFoundError", () =>
   }).pipe(Effect.scoped),
 )
 
+// The preview resolves the session's agent. One that no config defines leaves nothing to preview, which the route
+// answers as an unavailable preview (503), not as a missing session or the folder's trust refusal. Mutation: answer every
+// error but a missing session with the trust refusal, and this answers 403.
+it.live("answers a session whose agent no config defines with a 503 for the preview", () =>
+  Effect.gen(function* () {
+    const s = yield* server()
+    const response = yield* s.get((yield* s.session(undefined, "gone-agent")).id)
+
+    expect(response.status).toBe(503)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      _tag: "ServiceUnavailableError",
+      service: "instruction preview",
+    })
+  }).pipe(Effect.scoped),
+)
+
 it.live("works with no provider configured and makes no request to one", () =>
   Effect.gen(function* () {
     const s = yield* server({ provider: false })
@@ -577,7 +598,11 @@ it.live("keeps the source available when a rescan cannot read a project file", (
     yield* s.write(file, "changed rules")
     const rescanned = yield* s.until(
       (yield* s.session()).id,
-      (preview) => !preview.status.available || !preview.status.files.some((item) => item.path === file),
+      // The file list and the baseline are read one after the other, so under load the list can show the rescan a moment
+      // before the baseline does: wait for what the assertions below read, not for the list alone.
+      (preview) =>
+        !preview.status.available ||
+        (!preview.status.files.some((item) => item.path === file) && preview.initial?.includes("next rules") === true),
     )
 
     expect(rescanned.status.available).toBe(true)

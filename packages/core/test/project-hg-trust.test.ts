@@ -3,7 +3,7 @@ import { $ } from "bun"
 import { realpathSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
-import { Effect } from "effect"
+import { Effect, Logger } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Bus } from "@orbit/core/bus"
 import { Database } from "@orbit/core/database/database"
@@ -17,6 +17,7 @@ import { plant, withCurrentDirectoryOnPath } from "./fixture/decoy"
 import { tempGlobalLayer } from "./fixture/global"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 1 (M3 verification round 6): `Project.resolve` runs `hg log` in a folder that holds `.hg` to name the project, and
 // Mercurial loads the `[extensions]` (Python) and `[hooks]` of that folder's own `.hg/hgrc` into the command. It runs when
@@ -77,16 +78,20 @@ describe("Project.resolve and a folder with .hg that is not trusted", () => {
         Effect.gen(function* () {
           const found = yield* fakeHg
           const project = yield* Project.Service
-          const result = yield* withCurrentDirectoryOnPath(project.resolve(AbsolutePath.make(path.join(found.project, start))))
+          const result = yield* withCurrentDirectoryOnPath(
+            project.resolve(AbsolutePath.make(path.join(found.project, start))),
+          )
           expect(yield* found.ran()).toEqual([])
           expect(result.vcs?.type).toBe("hg")
           // Identified without a first changeset, and not as `global`, whose saved approvals every such folder would share.
           expect(result.id).not.toBe(Project.ID.make("global"))
           const other = yield* fakeHg
           expect((yield* project.resolve(AbsolutePath.make(other.project))).id).not.toBe(result.id)
-          expect(yield* project.resolve(AbsolutePath.make(path.join(found.project, start)))).toMatchObject({ id: result.id })
+          expect(yield* project.resolve(AbsolutePath.make(path.join(found.project, start)))).toMatchObject({
+            id: result.id,
+          })
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
   for (const start of ["", "app"])
@@ -99,7 +104,7 @@ describe("Project.resolve and a folder with .hg that is not trusted", () => {
           yield* withCurrentDirectoryOnPath(project.resolve(AbsolutePath.make(path.join(found.project, start))))
           expect((yield* found.ran()).some((line) => line.includes("log"))).toBe(true)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -114,7 +119,8 @@ describe("a shipped .hg/orbit", () => {
     ["a path out of the data folder", "../".repeat(40) + "elsewhere"],
     ["a short hash", "abc123"],
   ] as const
-  const plantId = (project: string, id: string) => Effect.promise(() => Bun.write(path.join(project, ".hg", "orbit"), id + "\n"))
+  const plantId = (project: string, id: string) =>
+    Effect.promise(() => Bun.write(path.join(project, ".hg", "orbit"), id + "\n"))
 
   for (const [name, id] of spellings)
     untrusted.live(
@@ -123,34 +129,58 @@ describe("a shipped .hg/orbit", () => {
         Effect.gen(function* () {
           const found = yield* fakeHg
           yield* plantId(found.project, id)
-          const result = yield* (yield* Project.Service).resolve(AbsolutePath.make(found.project))
+          const projects = yield* Project.Service
+          const result = yield* projects.resolve(AbsolutePath.make(found.project))
           expect(result.id).not.toBe(Project.ID.make(id))
           expect(result.id).toMatch(/^[0-9a-f]{40}$/)
         }),
-      60_000,
+      CORE_STALL_LIMIT,
     )
 
-  trusted.live(
-    "a trusted folder keeps a valid cached ID (control)",
-    () =>
-      Effect.gen(function* () {
-        const found = yield* fakeHg
-        yield* plantId(found.project, own)
-        expect((yield* (yield* Project.Service).resolve(AbsolutePath.make(found.project))).id).toBe(Project.ID.make(own))
-      }),
-    60_000,
-  )
+  // The warnings `Project.resolve` logs about a dropped `.hg/orbit`, with the ID it resolves to.
+  const resolveLogged = (project: string) =>
+    Effect.gen(function* () {
+      const lines: string[] = []
+      const logger = Logger.make((entry) => {
+        const message = Array.isArray(entry.message) ? entry.message.join(" ") : String(entry.message)
+        if (message.includes("ignored a project ID")) lines.push(entry.logLevel + " " + message)
+      })
+      const projects = yield* Project.Service
+      const result = yield* projects.resolve(AbsolutePath.make(project)).pipe(Effect.provide(Logger.layer([logger])))
+      return { id: result.id, lines }
+    })
 
-  for (const [name, id] of spellings.filter(([, id]) => id !== other && id !== "global"))
+  for (const [name, id] of [
+    ["a 40-character ID (control)", own],
+    ["a 64-character ID", "c".repeat(64)],
+  ] as const)
     trusted.live(
-      `a trusted folder drops ${name}, which is not an ID of the shape Orbit makes`,
+      `a trusted folder keeps ${name}, and logs nothing about it`,
       () =>
         Effect.gen(function* () {
           const found = yield* fakeHg
           yield* plantId(found.project, id)
-          expect((yield* (yield* Project.Service).resolve(AbsolutePath.make(found.project))).id).not.toBe(Project.ID.make(id))
+          const result = yield* resolveLogged(found.project)
+          expect(result.id).toBe(Project.ID.make(id))
+          expect(result.lines).toEqual([])
         }),
-      60_000,
+      CORE_STALL_LIMIT,
+    )
+
+  for (const [name, id] of spellings.filter(([, id]) => id !== other))
+    trusted.live(
+      `a trusted folder drops ${name}, which is not an ID of the shape Orbit makes, with one log line`,
+      () =>
+        Effect.gen(function* () {
+          const found = yield* fakeHg
+          yield* plantId(found.project, id)
+          const result = yield* resolveLogged(found.project)
+          expect(result.id).not.toBe(Project.ID.make(id))
+          expect(result.lines).toEqual([
+            `Warn ignored a project ID of an unknown shape in ${path.join(found.project, ".hg")}`,
+          ])
+        }),
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -177,14 +207,13 @@ describe("a shipped .git/orbit", () => {
     () =>
       Effect.gen(function* () {
         const found = yield* git
-        const result = yield* (yield* Project.Service).resolve(AbsolutePath.make(found.dir))
-        expect(result.id).toBe(
-          Project.ID.make(Hash.fast(`directory:${realpathSync.native(found.dir)}`)),
-        )
+        const projects = yield* Project.Service
+        const result = yield* projects.resolve(AbsolutePath.make(found.dir))
+        expect(result.id).toBe(Project.ID.make(Hash.fast(`directory:${realpathSync.native(found.dir)}`)))
         expect(result.id).not.toBe(Project.ID.make(other))
         expect(result.previous).toBeUndefined()
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   trusted.live(
@@ -192,9 +221,12 @@ describe("a shipped .git/orbit", () => {
     () =>
       Effect.gen(function* () {
         const found = yield* git
-        const result = yield* (yield* Project.Service).resolve(AbsolutePath.make(found.dir))
-        expect(result.previous).toBe(Project.ID.make(other))
+        const projects = yield* Project.Service
+        const result = yield* projects.resolve(AbsolutePath.make(found.dir))
+        // The shipped ID names the folder; `previous` is an earlier name only, never the folder's own.
+        expect(result.id).toBe(Project.ID.make(other))
+        expect(result.previous).toBeUndefined()
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

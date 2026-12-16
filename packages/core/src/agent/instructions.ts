@@ -66,14 +66,14 @@ const update = (previous: ReadonlyArray<Summary>, current: ReadonlyArray<Summary
 
 export interface Interface {
   /**
-   * Lists the agents the given ruleset lets the Agent tool start. Callers pass the merged agent and Session
-   * permissions, and `enabled` when the request offers `Agent` or `Workflow`.
+   * Lists the agents that the step's `hidden` (`Permission.hidden`) does not leave out of what the Agent tool may
+   * start. Callers pass `enabled` when the request offers `Agent` or `Workflow`.
    *
    * Note for agents-extensibility: an agent that requires MCP servers must be listed only when each required name
    * is a case-insensitive substring of some connected server name; Agent.Info has no such field yet.
    */
   readonly load: (input: {
-    readonly permissions: Permission.Ruleset
+    readonly hidden: Permission.Hidden
     readonly enabled: boolean
     /** The running agent. A Plan-mode session may start only what Plan mode allows, so the listing leaves out the rest. */
     readonly agent?: string
@@ -97,7 +97,7 @@ const layer = Layer.effect(
                   agent.mode !== "primary" &&
                   !agent.hidden &&
                   (input.agent !== PlanMode.agent || PlanMode.allowedSubagents.has(agent.id)) &&
-                  Permission.evaluate(NAME, agent.id, input.permissions).effect !== "deny",
+                  !input.hidden(NAME, agent.id),
               )
               .toSorted((a, b) => a.id.localeCompare(b.id))
               .map((agent) => ({

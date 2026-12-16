@@ -1,8 +1,10 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Deferred, Duration, Effect, Fiber, Layer, Schedule, Schema, Stream } from "effect"
+import { sql } from "drizzle-orm"
 import { LanguageModel } from "@orbit/ai"
 import { OpenAIChat } from "@orbit/ai/protocols"
 import { TestLLM } from "@orbit/ai/testing"
+import fs from "fs/promises"
 import path from "path"
 import { Money } from "@orbit/schema/money"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -35,6 +37,8 @@ import { PluginSupervisor } from "@orbit/core/plugin/supervisor"
 import { Permission } from "@orbit/core/permission"
 import { AgentInstructions } from "@orbit/core/agent/instructions"
 import { SubagentTool } from "@orbit/core/tool/plugin/subagent"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { ShellTool } from "@orbit/core/tool/plugin/shell"
 import { Shell } from "@orbit/core/shell"
 import { ShellSelect } from "@orbit/core/shell/select"
@@ -54,6 +58,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity, toolTraits } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const childText = "child final response"
 const completedOutput = (sessionID: Session.ID) =>
@@ -72,6 +77,8 @@ const outputSessionID = (value: unknown) =>
 
 /** Runs of the fake execution that wait, by Session title, until the test settles the deferred. */
 const holds = new Map<string, Deferred.Deferred<void>>()
+/** Sessions the fake execution reports as running, as a drain this process owns would be. */
+const executing = new Set<Session.ID>()
 
 /** Reads `read` every 20 ms until `done` holds for its value. */
 const eventually = <A, E>(read: Effect.Effect<A, E>, done: (value: A) => boolean): Effect.Effect<A, E> =>
@@ -128,10 +135,12 @@ const executionNode = makeGlobalNode({
         })
       })
       return SessionExecution.Service.of({
-        active: Effect.succeed(new Set()),
-        isActive: () => Effect.succeed(false),
+        active: Effect.sync(() => new Set(executing)),
+        isActive: (sessionID) => Effect.sync(() => executing.has(sessionID)),
         resume: complete,
         wake: () => Effect.void,
+        hold: () => Effect.void,
+        release: () => Effect.void,
         interrupt: () => Effect.succeed(false),
         awaitIdle: (sessionID) => complete(sessionID).pipe(Effect.exit, Effect.asVoid),
       })
@@ -153,7 +162,17 @@ const subagentPluginSupervisor = makeLocationNode({
       yield* registerToolPlugin(WorkflowTool.Plugin, { session }, (name, callback) => hooks.register("tool", name, callback))
     }),
   ),
-  deps: [Agent.node, Config.node, Model.node, Permission.node, Session.node, Job.node, Tool.node, PluginHooks.node],
+  deps: [
+    Agent.node,
+    Config.node,
+    Model.node,
+    Permission.node,
+    Session.node,
+    Job.node,
+    Tool.node,
+    PluginHooks.node,
+    SessionRunnerModel.node,
+  ],
 })
 
 const nodes = LayerNode.group([
@@ -410,6 +429,84 @@ describe("SubagentTool", () => {
     ),
   )
 
+  // A child that names no model of its own takes the model the parent's turn is on (clients-ux-26 part 2), so a parent
+  // turn that cannot be read (here the prompt that began it no longer decodes) fails the call and starts no child, rather
+  // than guessing the Session's model. Control: the same call while the turn reads starts its child. A call whose agent
+  // names its own model, or that names one itself, never reads the turn, so it starts its child however the turn reads,
+  // and neither does a call that continues such a child or a child still running (mutation: reading the turn before the
+  // call's model is known, or before the continuation knows the child inherits, fails these). A Session that is not
+  // there has no turn to read, so asking for its fallback fails as not found.
+  it.live("fails a call whose parent's turn cannot be read, and starts no child", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const database = yield* Database.Service
+          const bus = yield* Bus.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const call = (
+            id: string,
+            input: { agent: string; model?: string; sessionID?: Session.ID; background?: boolean } = {
+              agent: "fallback",
+            },
+          ) =>
+            executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id,
+                name: SubagentTool.name,
+                input: { ...input, description: "review", prompt: "review this" },
+              },
+            })
+          yield* sessions.prompt({ sessionID: parent.id, text: "Delegate", turn: { maxSteps: 5 }, resume: false })
+          yield* SessionInbox.promote(database.db, bus, parent.id, "steer")
+
+          expect(yield* call("call-readable")).toMatchObject({ status: "completed" })
+          expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(1)
+
+          yield* database.db.run(
+            sql`update session_message set data = json_set(data, '$.turn', json('{"maxSteps":0}')) where session_id = ${parent.id} and type = 'user'`,
+          )
+          // The failure carries the decode error as its cause, so the call reports that error.
+          expect(yield* call("call-unreadable")).toEqual({
+            status: "error",
+            error: { type: "unknown", message: expect.stringContaining(`Failed to decode message`) },
+          })
+          expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(1)
+          const own = yield* call("call-own-model", { agent: "reviewer" })
+          expect(own).toMatchObject({ status: "completed" })
+          const explicit = yield* call("call-explicit-model", { agent: "fallback", model: "test/override#fast" })
+          expect(explicit).toMatchObject({ status: "completed" })
+          const children = (yield* sessions.list({ parentID: parent.id })).data
+          expect(children.map((child) => child.model?.id).toSorted()).toEqual([childModel.id, overrideModel.id, parentModel.id])
+          expect(
+            yield* call("call-continue-own", { agent: "reviewer", sessionID: outputSessionID(own.metadata) }),
+          ).toMatchObject({ status: "completed" })
+          const running = outputSessionID(explicit.metadata)
+          const jobs = yield* Job.Service
+          yield* jobs.start({ id: running, type: SubagentTool.name, run: Effect.never })
+          expect(
+            yield* call("call-continue-running", { agent: "fallback", sessionID: running, background: true }),
+          ).toMatchObject({ status: "completed" })
+          yield* jobs.cancel(running)
+          expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(3)
+          expect(yield* sessions.turnFallback(Session.ID.create()).pipe(Effect.flip)).toBeInstanceOf(
+            Session.NotFoundError,
+          )
+        }),
+      ),
+    ),
+  )
+
   it.live("prevents subagents from launching subagents by default", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -567,6 +664,70 @@ describe("SubagentTool", () => {
     ),
   )
 
+  // clients-ux-21 part 2, FU-M2-023 (class 9): the model names a child session through the Agent call's description and
+  // the agents its workflow script starts, and that title is stored on one line, with the escape that sets a terminal's
+  // title, the one that clears a line, U+009B, the right-to-left override and the line break written out. Control: a
+  // plain description is stored as it is. Mutation: publish the raw title in Session.create, and both rows fail.
+  it.live("stores a child's title the model wrote written out, from an Agent call and a workflow agent", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const titles = (description: string, index: number) =>
+            Effect.gen(function* () {
+              const agent = yield* executeTool(registry, {
+                sessionID: parent.id,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: `call-agent-title-${index}`,
+                  name: SubagentTool.name,
+                  input: { agent: "reviewer", description, prompt: "review this" },
+                },
+              })
+              expect(agent.status).toBe("completed")
+              const before = (yield* sessions.list({ parentID: parent.id })).data.map((session) => session.id)
+              const workflow = yield* executeTool(registry, {
+                sessionID: parent.id,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: `call-workflow-title-${index}`,
+                  name: WorkflowTool.name,
+                  input: {
+                    description: "titled workflow",
+                    script: `return await tools.agent(${JSON.stringify({ description, prompt: "work", agent: "reviewer" })})`,
+                  },
+                },
+              })
+              expect(workflow.status).toBe("completed")
+              const started = (yield* sessions.list({ parentID: parent.id })).data.find(
+                (session) => !before.includes(session.id),
+              )
+              return {
+                agent: (yield* sessions.get(outputSessionID(agent.metadata))).title,
+                workflow: started?.title,
+              }
+            })
+          const written = "Check \\x1b]0;owned\\x07 \\x1b[2K\\x9b the \\u{202e}build\\nnow"
+          expect(yield* titles("Check \x1b]0;owned\x07 \x1b[2K\x9b the ‮build\nnow", 0)).toEqual({
+            agent: written,
+            workflow: written,
+          })
+          expect(yield* titles("Plain review", 1)).toEqual({ agent: "Plain review", workflow: "Plain review" })
+        }),
+      ),
+    ),
+  )
+
   it.live("continues an existing child session", () =>
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -618,6 +779,51 @@ describe("SubagentTool", () => {
             ),
           ).toEqual(["review this", "continue this"])
           expect(second.content).toEqual([{ type: "text", text: completedOutput(childID) }])
+        }),
+      ),
+    ),
+  )
+
+  // An idle child on a model of its own, continued for a parent that names no model, would move to the ref the
+  // Location's default resolves to. Here no default resolves (the parent's own turn fails on that too), so the call
+  // still runs the child and leaves it on its model. Mutation: letting that resolution fail the call.
+  it.live("leaves a continued child on its model when the parent's default model does not resolve", () =>
+    Effect.acquireRelease(
+      Effect.promise(() => tmpdir()),
+      (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+    ).pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const runnerModels = yield* SessionRunnerModel.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const models = yield* Model.Service.pipe(Effect.provide(locations.get(parent.location)))
+          expect(yield* runnerModels.resolve(parent, models.available).pipe(Effect.flip)).toBeDefined()
+          const child = yield* sessions.create({
+            parentID: parent.id,
+            title: "review",
+            agent: Agent.ID.make("fallback"),
+            model: overrideModel,
+          })
+
+          const continued = yield* executeTool(registry, {
+            sessionID: parent.id,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-subagent-no-default",
+              name: SubagentTool.name,
+              input: { agent: "fallback", description: "follow up", prompt: "continue this", sessionID: child.id },
+            },
+          })
+
+          expect(continued).toMatchObject({ status: "completed" })
+          expect(outputSessionID(continued.metadata)).toBe(child.id)
+          expect((yield* sessions.get(child.id)).model).toEqual(overrideModel)
         }),
       ),
     ),
@@ -675,6 +881,145 @@ describe("SubagentTool", () => {
       ),
     ),
   )
+
+  // Continuing a child by its sessionID while it still runs only queues the prompt into its running turn, as the
+  // reference does, so a child whose agent names no model keeps the model it runs on rather than taking the one the
+  // parent's turn is on now. It runs while its subagent job does or while this process drains it. Control: an idle child
+  // starts a new run, which inherits the parent's model again. Mutations: dropping the running check moves both running
+  // cells; dropping either half of it moves that cell only.
+  const runningCells = [
+    { name: "a child whose job is running", job: true, execution: false, expected: childModel },
+    { name: "a child this process is draining", job: false, execution: true, expected: childModel },
+    { name: "an idle child (control)", job: false, execution: false, expected: parentModel },
+  ] as const
+  for (const cell of runningCells)
+    it.live(`keeps the model of a child it continues while the child runs (${cell.name})`, () =>
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      ).pipe(
+        Effect.flatMap((dir) =>
+          Effect.gen(function* () {
+            const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+            const sessions = yield* Session.Service
+            const parent = yield* sessions.create({ location, model: parentModel })
+            const child = yield* sessions.create({
+              parentID: parent.id,
+              title: "running",
+              agent: Agent.ID.make("fallback"),
+              model: childModel,
+            })
+            yield* withSubagent(parent.location)
+            const locations = yield* LocationServiceMap.Service
+            const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+            const jobs = yield* Job.Service
+            if (cell.job) yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+            if (cell.execution) executing.add(child.id)
+
+            const result = yield* executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-continue-running",
+                name: SubagentTool.name,
+                input: {
+                  agent: "fallback",
+                  description: "follow up",
+                  prompt: "continue while running",
+                  sessionID: child.id,
+                  background: true,
+                },
+              },
+            }).pipe(Effect.ensuring(Effect.sync(() => executing.delete(child.id))))
+
+            expect(result).toMatchObject({ status: "completed", metadata: { sessionID: child.id, status: "running" } })
+            expect((yield* sessions.get(child.id)).model?.id).toBe(cell.expected.id)
+            yield* jobs.cancel(child.id)
+          }),
+        ),
+      ),
+    )
+
+  // A running child keeps its model even when the continuing call names one: the prompt only joins its running turn, as
+  // the reference's follow-up carries none. A call that names another agent for it, here one that names a model, is
+  // refused and changes nothing (the admission cells under Plan mode below hold the rest of that rule). Controls: the
+  // same calls on an idle child switch it. Mutation: dropping the running check moves both running cells.
+  const runningNamedCells = [
+    {
+      name: "an explicit model, running",
+      running: true,
+      input: { agent: "fallback", model: "test/override" },
+      expected: { status: "completed", agent: "fallback", model: parentModel },
+    },
+    {
+      name: "an explicit model, idle (control)",
+      running: false,
+      input: { agent: "fallback", model: "test/override" },
+      expected: { status: "completed", agent: "fallback", model: overrideModel },
+    },
+    {
+      name: "an agent that names a model, running",
+      running: true,
+      input: { agent: "reviewer" },
+      expected: { status: "error", agent: "fallback", model: parentModel },
+    },
+    {
+      name: "an agent that names a model, idle (control)",
+      running: false,
+      input: { agent: "reviewer" },
+      expected: { status: "completed", agent: "reviewer", model: childModel },
+    },
+  ] as const
+  for (const cell of runningNamedCells)
+    it.live(`keeps the agent and model of a running child the call names others for (${cell.name})`, () =>
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir()),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      ).pipe(
+        Effect.flatMap((dir) =>
+          Effect.gen(function* () {
+            const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+            const sessions = yield* Session.Service
+            const parent = yield* sessions.create({ location, model: parentModel })
+            const child = yield* sessions.create({
+              parentID: parent.id,
+              title: "running",
+              agent: Agent.ID.make("fallback"),
+              model: parentModel,
+            })
+            yield* withSubagent(parent.location)
+            const locations = yield* LocationServiceMap.Service
+            const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+            const jobs = yield* Job.Service
+            if (cell.running) yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+
+            const result = yield* executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-continue-named",
+                name: SubagentTool.name,
+                input: {
+                  ...cell.input,
+                  description: "follow up",
+                  prompt: "continue with a model",
+                  sessionID: child.id,
+                  background: true,
+                },
+              },
+            })
+
+            expect(result.status).toBe(cell.expected.status)
+            const continued = yield* sessions.get(child.id)
+            expect(continued.agent).toBe(Agent.ID.make(cell.expected.agent))
+            expect(continued.model?.id).toBe(cell.expected.model.id)
+            yield* jobs.cancel(child.id)
+          }),
+        ),
+      ),
+    )
 
   it.live("rejects unrelated children and switches agents on continuation", () =>
     Effect.acquireRelease(
@@ -1085,7 +1430,159 @@ describe("SubagentTool in Plan mode", () => {
       }),
     ),
     // A loaded Windows host needs more than the default limit.
-    30_000,
+    CORE_STALL_LIMIT,
+  )
+
+  // clients-ux-26 part 2, classes 8 and 12 (coordinator decision of 9 Dec, after review round 5): a call that continues
+  // a running child reaches the child's own agent, so admission runs against that agent: Plan mode's limit and the
+  // Agent permission's rules. A call that names another agent is refused with a typed error naming both, before anything
+  // is checked, asked or queued, and the child is unchanged. An idle child is switched to the named agent, the one
+  // admission checked. The Workflow tool's agents take no sessionID, so a script cannot continue a child: it starts a new
+  // one. Mutations: admitting by the named agent alone (no running-agent check) lets every "mismatch" cell through, with
+  // the prompt reaching the running child on its own agent; checking the named agent before the refusal leaves the ask
+  // cell waiting on a question.
+  const build = Agent.ID.make("build")
+  const denyGeneral = {
+    permissions: [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: SubagentTool.name, resource: "general", effect: "deny" },
+    ],
+  }
+  // An ask rule for the named agent: a refusal that checked the named agent first would wait on this question.
+  const askExplore = {
+    permissions: [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: SubagentTool.name, resource: "explore", effect: "ask" },
+    ],
+  }
+  const continueCells = [
+    { name: "Plan mode, a running general child named explore", config: {}, caller: plan, child: "general", running: "job", named: "explore", expected: "mismatch" },
+    { name: "Plan mode, a general child this process drains, named explore", config: {}, caller: plan, child: "general", running: "execution", named: "explore", expected: "mismatch" },
+    { name: "Plan mode, a running general child named general", config: {}, caller: plan, child: "general", running: "job", named: "general", expected: "plan" },
+    { name: "Plan mode, a running explore child named explore (control)", config: {}, caller: plan, child: "explore", running: "job", named: "explore", expected: "queued" },
+    { name: "Plan mode, an idle general child named explore (control)", config: {}, caller: plan, child: "general", running: "none", named: "explore", expected: "switched" },
+    { name: "a deny rule for general, a running general child named explore", config: denyGeneral, caller: build, child: "general", running: "job", named: "explore", expected: "mismatch" },
+    { name: "a deny rule for general, a running general child named general", config: denyGeneral, caller: build, child: "general", running: "job", named: "general", expected: "denied" },
+    { name: "a deny rule for general, a running explore child named explore (control)", config: denyGeneral, caller: build, child: "explore", running: "job", named: "explore", expected: "queued" },
+    { name: "a deny rule for general, an idle general child named explore (control)", config: denyGeneral, caller: build, child: "general", running: "none", named: "explore", expected: "switched" },
+    { name: "an ask rule for explore, a running general child named explore, asks nothing", config: askExplore, caller: build, child: "general", running: "job", named: "explore", expected: "mismatch" },
+    { name: "the Workflow tool in Plan mode, a running general child passed by its sessionID", config: {}, caller: plan, child: "general", running: "job", named: "explore", expected: "workflow" },
+  ] as const
+  for (const cell of continueCells)
+    productionIt.live(`admits a continued child by the agent that runs it (${cell.name})`, () =>
+      inProject(cell.config, (location) =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const jobs = yield* Job.Service
+          const parent = yield* sessions.create({ location, model: parentModel, agent: cell.caller })
+          const registry = yield* activate(parent.location)
+          const child = yield* sessions.create({
+            parentID: parent.id,
+            title: "continued",
+            agent: Agent.ID.make(cell.child),
+            model: parentModel,
+          })
+          if (cell.running === "job") yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+          if (cell.running === "execution") executing.add(child.id)
+          const prompt = `continue as ${cell.named}`
+
+          const result = yield* (
+            cell.expected === "workflow"
+              ? call(registry, parent.id, cell.caller, "Workflow", {
+                  description: "continue workflow",
+                  script: `return await tools.agent({ description: "scan", prompt: "${prompt}", agent: "${cell.named}", sessionID: "${child.id}" })`,
+                })
+              : call(registry, parent.id, cell.caller, SubagentTool.name, {
+                  agent: cell.named,
+                  description: "follow up",
+                  prompt,
+                  sessionID: child.id,
+                  background: true,
+                })
+          ).pipe(Effect.ensuring(Effect.sync(() => executing.delete(child.id))))
+
+          const reached = (yield* sessions.inbox(child.id)).some(
+            (message) => message.type === "user" && message.payload.text === prompt,
+          )
+          const continued = String((yield* sessions.get(child.id)).agent)
+          yield* jobs.cancel(child.id)
+          if (cell.expected === "mismatch")
+            return expect({ result, reached, continued }).toEqual({
+              result: {
+                status: "error",
+                error: {
+                  type: "permission.rejected",
+                  message: `Session ${child.id} is still running as agent ${cell.child}, so it cannot be continued as agent ${cell.named}. Continue it as ${cell.child}, or wait until it finishes.`,
+                },
+              },
+              reached: false,
+              continued: cell.child,
+            })
+          if (cell.expected === "plan")
+            return expect({ result, reached, continued }).toEqual({
+              result: refusal("explore", cell.named),
+              reached: false,
+              continued: cell.child,
+            })
+          if (cell.expected === "denied") {
+            expect(result).toMatchObject({ status: "error", error: { type: "permission.rejected" } })
+            return expect({ reached, continued }).toEqual({ reached: false, continued: cell.child })
+          }
+          if (cell.expected === "workflow") {
+            const children = (yield* sessions.list({ parentID: parent.id })).data
+            expect(children.map((item) => String(item.agent)).toSorted()).toEqual(["explore", "general"])
+            return expect({ reached, continued }).toEqual({ reached: false, continued: cell.child })
+          }
+          expect(result).toMatchObject({ status: "completed", metadata: { sessionID: child.id, status: "running" } })
+          expect({ reached, continued }).toEqual({
+            reached: true,
+            continued: cell.expected === "switched" ? cell.named : cell.child,
+          })
+        }),
+      ),
+    )
+
+  // A child stored with no agent (one a client created under the parent) runs as the Location's default agent, so a
+  // call that continues it while it runs is refused unless it names that agent. Mutation: reading the stored agent
+  // instead of the one the runner selects admits the named agent and queues the prompt.
+  productionIt.live("admits a continued child by the agent that runs it (a running child stored with no agent, named explore)", () =>
+    inProject({}, (location) =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const jobs = yield* Job.Service
+        const parent = yield* sessions.create({ location, model: parentModel, agent: build })
+        const registry = yield* activate(parent.location)
+        const child = yield* sessions.create({ parentID: parent.id, title: "continued", model: parentModel })
+        expect(child.agent).toBeUndefined()
+        yield* jobs.start({ id: child.id, type: SubagentTool.name, run: Effect.never })
+        const prompt = "continue as explore"
+
+        const result = yield* call(registry, parent.id, build, SubagentTool.name, {
+          agent: "explore",
+          description: "follow up",
+          prompt,
+          sessionID: child.id,
+          background: true,
+        })
+
+        const reached = (yield* sessions.inbox(child.id)).some(
+          (message) => message.type === "user" && message.payload.text === prompt,
+        )
+        const agent = (yield* sessions.get(child.id)).agent
+        yield* jobs.cancel(child.id)
+        expect({ result, reached, agent }).toEqual({
+          result: {
+            status: "error",
+            error: {
+              type: "permission.rejected",
+              message: `Session ${child.id} is still running as agent build, so it cannot be continued as agent explore. Continue it as build, or wait until it finishes.`,
+            },
+          },
+          reached: false,
+          agent: undefined,
+        })
+      }),
+    ),
   )
 
   // Class 13. Every shell notice waiting in the child's inbox is withdrawn when its run ends, as the reference drops every
@@ -1158,7 +1655,7 @@ describe("SubagentTool in Plan mode", () => {
           }),
         ),
       ),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -1236,9 +1733,9 @@ describe("SubagentTool and the child's shells", () => {
       ),
     )
 
-  it.live("kills the child's shells when its run ends: a foreground run", () => childShells({ title: "done", background: false }), 30_000)
-  it.live("kills the child's shells when its run ends: a failed run", () => childShells({ title: "fail", background: false }), 30_000)
-  it.live("kills the child's shells when its run ends: a background run", () => childShells({ title: "detached", background: true }), 30_000)
+  it.live("kills the child's shells when its run ends: a foreground run", () => childShells({ title: "done", background: false }), CORE_STALL_LIMIT)
+  it.live("kills the child's shells when its run ends: a failed run", () => childShells({ title: "fail", background: false }), CORE_STALL_LIMIT)
+  it.live("kills the child's shells when its run ends: a background run", () => childShells({ title: "detached", background: true }), CORE_STALL_LIMIT)
 
   // shell-safety-6: with background tasks off, a call that still asks for a background run gets the subagent's final
   // response, as a foreground call does. Fails when the flag is read whatever the setting: the call returns `running`.
@@ -1277,7 +1774,7 @@ describe("SubagentTool and the child's shells", () => {
           }),
         ),
       ),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -1351,7 +1848,7 @@ describe("SubagentTool and the move-to-background signal", () => {
         const moved = yield* signalled({ tool: "Agent", tasks: true })
         expect(moved.result.metadata).toMatchObject({ status: "running" })
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -1362,7 +1859,7 @@ describe("SubagentTool and the move-to-background signal", () => {
         expect(kept.result.metadata).toMatchObject({ status: "completed" })
         expect(kept.result.content).toEqual([{ type: "text", text: completedOutput(kept.child.id) }])
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -1375,7 +1872,7 @@ describe("SubagentTool and the move-to-background signal", () => {
           error: { message: expect.stringContaining("moved to the background") },
         })
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -1388,7 +1885,7 @@ describe("SubagentTool and the move-to-background signal", () => {
           content: [{ type: "text", text: expect.stringContaining(childText) }],
         })
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -1455,7 +1952,7 @@ completionIt.live(
         }),
       ),
     ),
-  30_000,
+  CORE_STALL_LIMIT,
 )
 
 const shellSubagentSupervisor = makeLocationNode({
@@ -1479,6 +1976,7 @@ const shellSubagentSupervisor = makeLocationNode({
     Job.node,
     Tool.node,
     PluginHooks.node,
+    SessionRunnerModel.node,
     Environment.node,
     FileAccess.node,
     FSUtil.node,
@@ -1566,6 +2064,115 @@ describe("SubagentTool and the child's shell notifications", () => {
           }),
         ),
       ),
-    30_000,
+    CORE_STALL_LIMIT,
   )
+})
+
+// sweep-m6-b-trust-2 (class 13): the Agent and Workflow tools answer every core refusal of a child, to make, continue or
+// prompt it, with the same error. A folder whose trust ended names that folder and how to trust it; any other refusal
+// gets the call site's own message. Mutations: answer every error with the untrusted message, and the fallback rows fail;
+// or with the fallback, and the untrusted rows fail (as do the subagent and workflow rows of session-runner.test.ts).
+test("a child core refused is answered with the untrusted folder, or else the call site's own message", () => {
+  const parentID = Session.ID.make("ses_parent")
+  const untrusted = new WorkspaceTrust.UntrustedError({ directory: AbsolutePath.make("/clone"), persistent: true })
+  const missing = new Session.NotFoundError({ sessionID: parentID })
+  const sites = [
+    "Parent session not found: ses_parent",
+    "Subagent session not found: ses_child",
+    "Failed to prompt subagent: ses_child",
+  ]
+  expect(sites.flatMap((site) => [untrusted, missing].map((error) => SubagentTool.refused(site)(error)))).toEqual(
+    sites.flatMap((site) => [
+      expect.objectContaining({ message: untrustedMessage(untrusted), error: untrusted }),
+      expect.objectContaining({ message: site, error: missing }),
+    ]),
+  )
+})
+
+// sweep-m6-b-trust-2, the prompt arm of each door (class 12, class 13): a revoke that lands after a child is made or its
+// folder's trust is checked, but before its prompt, is refused by the prompt's own core gate, and the tool answers with
+// the folder that is not trusted rather than a generic failure. The revoke is forced into that window by the call's
+// progress report, which each door sends after the child is made and checked and before the prompt. Each refused row
+// leaves its child with nothing admitted; each control (never revoked) completes. The Agent tool's create arm is the
+// row revoked before the call: core refuses the child and none is made; its continue gate is the continued child's row
+// revoked before the call, which leaves the child with nothing admitted. The failure is read where the model reads it
+// and where a plugin's `tool` `execute.after` hook reads it, which gets the tool's own error before the error it carries
+// is unwrapped. Mutations: map a door's prompt failure, the Agent tool's create failure or its continue gate's failure to
+// the call site's fixed message for every error again, and the plugin reads "Failed to prompt subagent", "Parent session
+// not found" or "Subagent session not found" (the Workflow row's model-facing error loses its "not trusted" too).
+const trustIt = testEffect(
+  AppNodeBuilder.build(LayerNode.group([nodes, WorkspaceTrust.node]), [
+    ...replacements,
+    PluginSupervisor.node.replace(subagentPluginSupervisor),
+    WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+  ]),
+)
+describe("sweep-m6-b-trust-2 a revoke before a child's prompt", () => {
+  const doors = [
+    { name: "the Agent tool, a new child", tool: SubagentTool.name, continued: false, revoke: "before the prompt" },
+    { name: "the Agent tool, a continued child", tool: SubagentTool.name, continued: true, revoke: "before the prompt" },
+    { name: "the Workflow tool's agent", tool: WorkflowTool.name, continued: false, revoke: "before the prompt" },
+    { name: "the Agent tool's create arm", tool: SubagentTool.name, continued: false, revoke: "before the call" },
+    { name: "the Agent tool's continue gate", tool: SubagentTool.name, continued: true, revoke: "before the call" },
+  ] as const
+  for (const door of doors)
+    for (const revoked of [true, false])
+      trustIt.live(`${door.name} (${revoked ? `revoked ${door.revoke}` : "never revoked, control"})`, () =>
+        Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+        ).pipe(
+          Effect.flatMap((dir) =>
+            Effect.gen(function* () {
+              const trust = yield* WorkspaceTrust.Service
+              const sessions = yield* Session.Service
+              const directory = AbsolutePath.make(yield* Effect.promise(() => fs.realpath(dir.path)))
+              yield* trust.grant(directory, { persist: false, via: "test" })
+              const parent = yield* sessions.create({ location: Location.Ref.make({ directory }), model: parentModel })
+              yield* withSubagent(parent.location)
+              const locations = yield* LocationServiceMap.Service
+              const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+              const child = door.continued
+                ? yield* sessions.create({ parentID: parent.id, title: "continued", agent: Agent.ID.make("reviewer") })
+                : undefined
+              const brief = { description: "child", prompt: "work", agent: "reviewer" }
+              // What a plugin reads of the call's failure.
+              const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(parent.location)))
+              const failures: string[] = []
+              yield* hooks.register("tool", "execute.after", (event) =>
+                Effect.sync(() => {
+                  if (event.status === "error") failures.push(event.error.message)
+                }),
+              )
+              const early = revoked && door.revoke === "before the call"
+              if (early) yield* trust.revoke(directory)
+              const result = yield* executeTool(registry, {
+                sessionID: parent.id,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: "call-revoked-prompt",
+                  name: door.tool,
+                  input:
+                    door.tool === WorkflowTool.name
+                      ? { description: "flow", script: `return await tools.agent(${JSON.stringify(brief)})` }
+                      : { ...brief, ...(child === undefined ? {} : { sessionID: child.id }) },
+                },
+                progress: () => (revoked && !early ? trust.revoke(directory).pipe(Effect.asVoid) : Effect.void),
+              })
+              const children = (yield* sessions.list({ parentID: parent.id })).data
+              if (!revoked) return expect([result.status, failures]).toEqual(["completed", []])
+              expect(failures).toEqual([expect.stringContaining(untrustedMessage({ directory, persistent: true }))])
+              expect(result).toMatchObject({ status: "error", error: { message: expect.stringContaining("not trusted") } })
+              if (early && !door.continued) return expect(children).toEqual([])
+              expect(children).toHaveLength(1)
+              expect(
+                yield* Effect.forEach(children, (item) =>
+                  Effect.all([sessions.inbox(item.id), sessions.messages({ sessionID: item.id })]),
+                ),
+              ).toEqual([[[], []]])
+            }),
+          ),
+        ),
+      )
 })

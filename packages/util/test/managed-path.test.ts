@@ -7,7 +7,9 @@ describe("ManagedPath.directory", () => {
     ["linux", {}, "/etc/orbit"],
     ["freebsd", {}, "/etc/orbit"],
     ["darwin", {}, "/Library/Application Support/Orbit"],
-    ["win32", { ProgramFiles: "D:\\Apps" }, "D:\\Apps\\Orbit"],
+    // The reference names the literal folder and reads no variable for it (D1: FU-M3-020, FU-M3-021).
+    ["win32", { ProgramFiles: "D:\\Apps" }, "C:\\Program Files\\Orbit"],
+    ["win32", { ProgramFiles: "\\Apps" }, "C:\\Program Files\\Orbit"],
     ["win32", {}, "C:\\Program Files\\Orbit"],
     ["win32", { ProgramFiles: "" }, "C:\\Program Files\\Orbit"],
     ["win32", { ProgramFiles: "." }, "C:\\Program Files\\Orbit"],
@@ -19,9 +21,15 @@ describe("ManagedPath.directory", () => {
     expect(ManagedPath.directory(platform, env)).toBe(expected)
   })
 
-  test.each(["linux", "darwin", "win32"] as const)("ORBIT_MANAGED_DIR overrides %s", (platform) => {
+  test.each(["linux", "darwin"] as const)("ORBIT_MANAGED_DIR overrides %s", (platform) => {
     expect(ManagedPath.directory(platform, { ORBIT_MANAGED_DIR: "/tmp/managed", ProgramFiles: "D:\\Apps" })).toBe(
       "/tmp/managed",
+    )
+  })
+
+  test("ORBIT_MANAGED_DIR overrides win32 with a drive path", () => {
+    expect(ManagedPath.directory("win32", { ORBIT_MANAGED_DIR: "D:\\managed", ProgramFiles: "D:\\Apps" })).toBe(
+      "D:\\managed",
     )
   })
 
@@ -38,7 +46,61 @@ describe("ManagedPath.directory", () => {
 
   test("a relative override is ignored on win32", () => {
     expect(ManagedPath.directory("win32", { ORBIT_MANAGED_DIR: "managed", ProgramFiles: "D:\\Apps" })).toBe(
-      "D:\\Apps\\Orbit",
+      "C:\\Program Files\\Orbit",
+    )
+  })
+
+  // Class 4 (FU-M3-021): on Windows only a drive path names one folder. A root-relative (`\managed`, `/tmp/managed`) or
+  // drive-relative (`C:managed`) spelling is read against the working folder's drive or folder, which a repository
+  // supplies, and a share or device spelling connects before anything is decided: each is refused. The default is the
+  // literal folder, and ProgramFiles is not read, as the reference reads no variable for it (D1, FU-M3-020).
+  describe("accepts only a drive path on win32, and reads no ProgramFiles", () => {
+    const win32 = [
+      ["D:\\managed", true],
+      ["D:/managed", true],
+      ["\\managed", false],
+      ["/tmp/managed", false],
+      ["C:managed", false],
+      ["\\\\host\\share\\m", false],
+      ["//host/share/m", false],
+      ["\\\\?\\C:\\m", false],
+      ["\\\\.\\C:\\m", false],
+      [".", false],
+      ["managed", false],
+      ["", false],
+    ] as const
+    const posix = [
+      ["/tmp/managed", true],
+      ["//host/share/m", false],
+      [".", false],
+      ["managed", false],
+      ["", false],
+    ] as const
+
+    test.each(win32)("absolute on win32: %j is %p", (value, expected) => {
+      expect(ManagedPath.absolute("win32", value)).toBe(expected)
+    })
+
+    test.each(posix)("absolute on posix: %j is %p", (value, expected) => {
+      expect(ManagedPath.absolute("linux", value)).toBe(expected)
+      expect(ManagedPath.absolute("darwin", value)).toBe(expected)
+    })
+
+    test.each(win32)("directory on win32 with ORBIT_MANAGED_DIR %j (accepted: %p)", (value, accepted) => {
+      expect(ManagedPath.directory("win32", { ORBIT_MANAGED_DIR: value, ProgramFiles: "D:\\Apps" })).toBe(
+        accepted ? value : "C:\\Program Files\\Orbit",
+      )
+    })
+
+    test.each(posix)("directory on linux with ORBIT_MANAGED_DIR %j (accepted: %p)", (value, accepted) => {
+      expect(ManagedPath.directory("linux", { ORBIT_MANAGED_DIR: value })).toBe(accepted ? value : "/etc/orbit")
+    })
+
+    test.each(["D:\\Apps", "\\Apps", "E:/Programs", undefined])(
+      "directory on win32 with ProgramFiles %j is the literal folder",
+      (ProgramFiles) => {
+        expect(ManagedPath.directory("win32", { ProgramFiles })).toBe("C:\\Program Files\\Orbit")
+      },
     )
   })
 

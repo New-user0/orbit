@@ -363,7 +363,9 @@ scenario("with no measured response the total is the sum of the counted rows", f
 
 // U5, class 7: another provider's count may describe a window this model cannot replay.
 scenario("a response of another provider is not the measurement", function* (s) {
-  yield* prompt(s, "first")
+  // Only the prompt, with no response of this provider: a response that reported no usage records an estimate, which
+  // would be a measurement of its own.
+  yield* s.admit("first")
   yield* seedStep(s.bus, sessionID, {
     id: "msg_other",
     calls: [],

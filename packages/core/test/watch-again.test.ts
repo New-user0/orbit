@@ -18,8 +18,9 @@ import { tempGlobalLayer } from "./fixture/global"
 import { lateNative, processNative } from "./fixture/native-watcher"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // A watch of a folder that went away ends (test/filesystem/watcher-overlap.test.ts), so every consumer that keeps a record
 // of what it watches must forget it when its stream ends, or it never watches the folder again: an edit made after the

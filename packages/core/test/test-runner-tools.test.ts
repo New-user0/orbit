@@ -8,6 +8,7 @@ import { descendants, linuxState, pollInterval, runTests, stop } from "../../../
 import { plant } from "./fixture/decoy"
 import { runProgram } from "./fixture/run-program"
 import { tmpdir } from "./fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // The parts of tools/test that test-runner-deadline.test.ts and ci-shards.test.ts reach only through a child process or
 // not at all: the watchdog called in this process, the deadline a file's measured time extends, the arguments of a serial
@@ -92,7 +93,67 @@ describe("runTests", () => {
       expect(() => process.kill(started.pid, 0)).toThrow()
       expect(await heartbeats()).toBe(before)
     },
-    60_000,
+    CORE_STALL_LIMIT,
+  )
+
+  // A package that runs serially (`--serial`) runs every file in one process. It is held to the same deadline: the run
+  // gives each file a fresh registry, so the heartbeat names the file the process is in (docs/known-failures.md,
+  // stall-228s). Mutations: without the heartbeat the stuck file is never stopped and the run passes 40 s later;
+  // without `--isolate` the heartbeat writes one line for the whole run, and the run is stopped naming the first file.
+  test(
+    "stops a file of a serial run that blocks past the deadline, and returns 1",
+    async () => {
+      await using dir = await tmpdir()
+      const startFile = path.join(dir.path, "started")
+      await suite(dir.path, {
+        "a.test.ts": quick,
+        "stuck.test.ts": [
+          `import { test } from "bun:test"`,
+          `import { writeFileSync } from "node:fs"`,
+          `writeFileSync(${JSON.stringify(startFile)}, JSON.stringify({ pid: process.pid, at: Date.now() }))`,
+          `test("spins", () => { const end = Date.now() + 40_000; while (Date.now() < end) {} })`,
+        ].join("\n"),
+      })
+      const workers = process.env.ORBIT_TEST_WORKERS
+      delete process.env.ORBIT_TEST_WORKERS
+      const serial = testArgs(["--serial", "--only-failures"], dir.path)
+      if (workers !== undefined) process.env.ORBIT_TEST_WORKERS = workers
+      expect(serial.some((arg) => arg.startsWith("--parallel"))).toBe(false)
+      const out = captured()
+      const code = await runTests(serial, quiet({ ORBIT_TEST_FILE_DEADLINE_MS: "1000" }), dir.path, out.output)
+      const ended = Date.now()
+      expect(code).toBe(1)
+      expect(stuckLines(out.lines)).toEqual([expect.stringMatching(/^Test file stuck: test\/stuck\.test\.ts has run for/)])
+      const started = (await Bun.file(startFile).json()) as { pid: number; at: number }
+      expect(ended - started.at).toBeLessThan(20_000)
+      expect(() => process.kill(started.pid, 0)).toThrow()
+    },
+    CORE_STALL_LIMIT,
+  )
+
+  // A run in one process names no timings file, as it balances nothing. Its files still have the deadlines their
+  // measured times give them in a parallel run: the watchdog reads the platform's timings file of the folder the run
+  // starts in (docs/known-failures.md, stall-228s). Mutation: read the timings only from `--timings=`, and the file
+  // below, which waits 2.5 s past a 1 s deadline that its 2 s entry extends to 6 s, is stopped as stuck.
+  test(
+    "gives each file of a serial run the deadline its measured time extends",
+    async () => {
+      await using dir = await tmpdir()
+      await suite(
+        dir.path,
+        { "slow.test.ts": `import { test } from "bun:test"\nawait Bun.sleep(2_500)\ntest("slow", () => {})\n` },
+        { "test/slow.test.ts": 2_000 },
+      )
+      const workers = process.env.ORBIT_TEST_WORKERS
+      delete process.env.ORBIT_TEST_WORKERS
+      const serial = testArgs(["--serial", "--only-failures"], dir.path)
+      if (workers !== undefined) process.env.ORBIT_TEST_WORKERS = workers
+      expect(serial.some((arg) => arg.startsWith("--timings"))).toBe(false)
+      const out = captured()
+      const code = await runTests(serial, quiet({ ORBIT_TEST_FILE_DEADLINE_MS: "1000" }), dir.path, out.output)
+      expect({ code, stuck: stuckLines(out.lines) }).toEqual({ code: 0, stuck: [] })
+    },
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -122,7 +183,7 @@ describe("runTests", () => {
       const other = Number(await Bun.file(pidFile).text())
       expect(() => process.kill(other, 0)).toThrow()
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -160,7 +221,7 @@ describe("runTests", () => {
       const pids = await Promise.all([middleFile, deepFile].map(async (file) => Number(await Bun.file(file).text())))
       pids.forEach((pid) => expect(() => process.kill(pid, 0)).toThrow())
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -196,7 +257,7 @@ describe("runTests", () => {
       expect(found[0]).toBeGreaterThanOrEqual(1_200)
       expect(found[0]).toBeLessThan(3_500)
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -214,7 +275,7 @@ describe("runTests", () => {
       expect(code).toBe(0)
       expect(out.lines).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -229,7 +290,7 @@ describe("runTests", () => {
       expect(await runTests(args(dir.path), { ...quiet(), ORBIT_TEST_FILE_DEADLINE_MS: undefined }, dir.path, out.output)).toBe(0)
       expect(out.lines).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -247,7 +308,7 @@ describe("runTests", () => {
       expect(await runTests(standIn(dir.path, ["start"]), env, dir.path, inFile.output)).toBe(1)
       expect(stuckLines(inFile.lines)).toEqual([expect.stringMatching(/^Test file stuck: test\/a\.test\.ts has run for/)])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -279,7 +340,7 @@ describe("runTests", () => {
       expect(stdout + stderr).toContain("crash.test.ts")
       expect(stdout + stderr).not.toContain("Test file stuck")
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -312,7 +373,7 @@ describe("runTests", () => {
       expect(run.map((entry) => path.basename(entry.folder).replace(/-[^-]+$/, "-"))).toEqual(Object.values(names))
       for (const entry of run) expect(await fs.stat(entry.folder).catch(() => undefined)).toBeUndefined()
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -326,7 +387,7 @@ describe("runTests", () => {
       await suite(dir.path, { "fails.test.ts": `import { expect, test } from "bun:test"\ntest("x", () => expect(1).toBe(1))\n` })
       expect(await runTests(args(dir.path), quiet({ ORBIT_TEST_FILE_DEADLINE_MS: "5000" }), dir.path, captured().output)).toBe(0)
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test(
@@ -357,7 +418,7 @@ describe("runTests", () => {
       expect(await drive("true", "")).not.toContain("::error")
       expect(await drive(undefined, "true")).toContain("::error title=Test file stuck::test/a.test.ts")
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // The rows above call runTests in this process, so what they let through lands in the CI job's log, where a failing
@@ -374,7 +435,7 @@ describe("runTests", () => {
           "-t",
           "stops a file that blocks past the deadline|returns bun's own code when no file is stuck",
         ],
-        { cwd: path.resolve(import.meta.dir, ".."), env: quiet(), deadline: 120_000 },
+        { cwd: path.resolve(import.meta.dir, ".."), env: quiet(), deadline: CORE_STALL_LIMIT - 10_000 },
       )
       const printed = `${result.stdout}\n${result.stderr}`
       expect(result.exitCode).toBe(0)
@@ -385,7 +446,7 @@ describe("runTests", () => {
         printed.split(/\r?\n/).filter((line) => line.startsWith("Test file stuck") || line.startsWith("(fail) x")),
       ).toEqual([])
     },
-    120_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -461,7 +522,7 @@ describe("tools/test/run.ts on a stuck file", () => {
       expect(stdout).not.toContain("Test file stuck")
       expect(await fs.readdir(outer)).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })
 
@@ -529,7 +590,7 @@ describe.skipIf(process.platform === "win32")("stop and descendants", () => {
     // The ps source asks ps, which runs below this process while it lists and is gone afterwards; /proc read in this
     // process finds only processes that are still there.
     expect(descendants(process.pid, "ps").some((pid) => !running(pid))).toBe(true)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 
   // Without a named source Linux reads /proc: a listing that starts no ps names no process that is gone once it returns.
   test.skipIf(process.platform !== "linux")("reads /proc on Linux unless a source is named", () => {
@@ -551,7 +612,7 @@ describe.skipIf(process.platform === "win32")("stop and descendants", () => {
     await stop(started.child, probe)
     expect(looks.other).toBeGreaterThan(3)
     expect(running(started.other)).toBe(false)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 
   test("returns at its bound when a process it listed never goes", async () => {
     await using dir = await tmpdir()
@@ -560,7 +621,7 @@ describe.skipIf(process.platform === "win32")("stop and descendants", () => {
     await stop(started.child, (pid) => pid === started.other || running(pid), 400)
     expect(Date.now() - begun).toBeGreaterThanOrEqual(400)
     expect(Date.now() - begun).toBeLessThan(5_000)
-  }, 20_000)
+  }, CORE_STALL_LIMIT)
 })
 
 // On Linux and macOS `bun test` runs in its own process group, so a terminal's Ctrl-C and CI's SIGTERM reach only the
@@ -589,7 +650,7 @@ describe.skipIf(process.platform === "win32")("tools/test/run.ts on a signal", (
           stdout: "ignore",
           stderr: "ignore",
         })
-        const worker = await until(30_000, async () => Number(await Bun.file(pidFile).text().catch(() => "")) || undefined)
+        const worker = await until(CORE_STALL_LIMIT - 10_000, async () => Number(await Bun.file(pidFile).text().catch(() => "")) || undefined)
         const signalled = Date.now()
         child.kill(name)
         await child.exited
@@ -597,7 +658,7 @@ describe.skipIf(process.platform === "win32")("tools/test/run.ts on a signal", (
         expect(await until(10_000, () => (running(worker) ? undefined : true))).toBe(true)
         expect(Date.now() - signalled).toBeLessThan(10_000)
       },
-      60_000,
+      CORE_STALL_LIMIT,
     )
 })
 
@@ -655,18 +716,20 @@ describe("testArgs", () => {
     return result
   }
 
-  test("a serial run gets no workers, no heartbeat, no timings and does not write them", async () => {
+  test("a serial run gets no workers and no timings, and each file a fresh registry and the heartbeat", async () => {
     await using dir = await tmpdir()
     await suite(dir.path, {}, {})
-    // A parallel package asked for one worker still gives each file a fresh module registry; a --serial package does not.
+    // A parallel package asked for one worker and a --serial package both run in one process, give each file a fresh
+    // module registry, so the heartbeat it preloads writes each file's start and end, and write no timings.
     expect(withWorkers("1", () => testArgs(["--update-timings", "--only-failures"], dir.path, "linux"))).toEqual([
       "test",
       "--isolate",
+      `--preload=${heartbeat}`,
       "--only-failures",
     ])
     expect(
       withWorkers("1", () => testArgs(["--serial", "--update-timings", "--only-failures"], dir.path, "linux")),
-    ).toEqual(["test", "--only-failures"])
+    ).toEqual(["test", "--isolate", `--preload=${heartbeat}`, "--only-failures"])
   })
 
   test("a parallel run preloads the heartbeat and writes the platform's timings, made or not", async () => {
@@ -768,7 +831,7 @@ describe("tools/test/timings.ts", () => {
       ])
       expect(await folderRan()).toEqual([])
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })
 

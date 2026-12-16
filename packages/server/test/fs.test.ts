@@ -4,9 +4,12 @@ import { expect, setDefaultTimeout } from "bun:test"
 import { Effect, Schedule } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { Global } from "@orbit/util/global"
+import { ServerFetch } from "../src/fetch"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 it.live(
   "browsing parents and siblings reuses the current Location and its MCP process",
@@ -63,7 +66,7 @@ it.live(
       expect(
         yield* count.pipe(
           Effect.repeat({ while: (n) => n === 0, schedule: Schedule.spaced("25 millis") }),
-          Effect.timeout("10 seconds"),
+          Effect.timeout(SERVER_STALL_LIMIT - 10_000),
         ),
       ).toBe(1)
 
@@ -79,5 +82,71 @@ it.live(
       expect(yield* loaded).toEqual([{ directory: current }])
       expect(yield* count).toBe(1)
     }),
-  15_000,
+  SERVER_STALL_LIMIT,
 )
+
+// Class 4: a file staged in Orbit's own temporary folder needs no grant, but only while that folder is this user's own
+// and not a link. Another user can plant a link where this user's folder goes under the shared temporary folder, so a
+// write through it, or straight into where it leads, is decided by the folder it lands in. The control is the same
+// folder as a plain folder. A symlink outside Windows, a junction on Windows. Mutation: drop the `Global.ownFolder`
+// check from `fs.write` (the link row writes into the victim's folder).
+for (const link of [false, true])
+  it.live(
+    link
+      ? "a write into a temporary folder that is a link is decided by the folder it lands in"
+      : "a write into a temporary folder that is a plain folder needs no grant",
+    () =>
+      Effect.gen(function* () {
+        const root = (yield* tmpdirScoped()).path
+        const repo = path.join(root, "repo")
+        const victim = path.join(root, "victim-home")
+        const tmp = path.join(root, link ? "tmp-link" : "tmp")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(repo)
+          await fs.mkdir(victim)
+          if (link) await fs.symlink(victim, tmp, process.platform === "win32" ? "junction" : "dir")
+        })
+        const handler = yield* ServerFetch.make(
+          {
+            database: { path: ":memory:" },
+            config: { directory: path.join(root, "config") },
+            managed: { directory: path.join(root, "managed-missing") },
+            fs: { filewatcher: false },
+            models: { fetch: false },
+            trust: { implicit: false },
+          },
+          { overrides: [Global.node.replace(Global.layerWith({ tmp }))] },
+        )
+        const send = (route: string, body: string, query: Record<string, string> = {}) => {
+          const url = new URL(route, "http://orbit.local")
+          url.searchParams.set("location[directory]", repo)
+          Object.entries(query).forEach(([key, value]) => url.searchParams.set(key, value))
+          return handler(
+            new Request(url, {
+              method: "POST",
+              headers: { "content-type": route.endsWith("trust") ? "application/json" : "application/octet-stream" },
+              body,
+            }),
+          ).then(async (response) => ({
+            status: response.status,
+            refused: ((await response.json().catch(() => undefined)) as { directory?: string } | undefined)?.directory,
+          }))
+        }
+        const write = (file: string) => send("/api/experimental/fs/write", "written", { path: file })
+        const out = yield* Effect.promise(async () => ({
+          granted: (await send("/api/location/trust", JSON.stringify({ trust: true, persist: false }))).status,
+          spelled: await write(path.join(tmp, "staged.txt")),
+          led: await write(path.join(victim, "staged.txt")),
+          victim: await fs.readdir(victim),
+          staged: link ? undefined : await Bun.file(path.join(tmp, "staged.txt")).text(),
+        }))
+        expect(out).toEqual({
+          granted: 200,
+          spelled: link ? { status: 403, refused: victim } : { status: 200, refused: undefined },
+          led: { status: 403, refused: victim },
+          victim: [],
+          staged: link ? undefined : "written",
+        })
+      }),
+    SERVER_STALL_LIMIT,
+  )

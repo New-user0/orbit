@@ -2,23 +2,22 @@ import { FileAccess } from "@orbit/core/file-access"
 import { Project } from "@orbit/core/project"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
+import { SessionTrust } from "@orbit/core/session/trust"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { InvalidRequestError, UntrustedFolderError } from "@orbit/protocol/errors"
-import { plain } from "@orbit/util/plain"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Effect } from "effect"
 
 /**
  * The refusal of work in a folder that is not trusted. It names the folder, through `plain` because a clone picks its
- * own name (class 9), and says how to trust it, so every client can show it as it comes (class 13).
+ * own name (class 9), and says how to trust it with the command that names that folder, because the folder a client's
+ * shell is in need not be the refused one (class 3), so every client can show it as it comes (class 13).
  */
 export function untrustedFolder(input: { readonly directory: string; readonly persistent: boolean }) {
-  const folder = plain(input.directory)
   return new UntrustedFolderError({
     directory: AbsolutePath.make(input.directory),
     persistent: input.persistent,
-    message: input.persistent
-      ? `${folder} is not trusted. Trust it with \`orb trust\`, or start \`orb\` there and answer the question.`
-      : `${folder} is not trusted. It is a home directory or a filesystem root, which Orbit never trusts for good: start \`orb\` there to trust it until Orbit restarts.`,
+    message: untrustedMessage(input),
   })
 }
 
@@ -34,18 +33,19 @@ export const requireTrusted = Effect.fnUntraced(function* () {
 })
 
 /**
- * `requireTrusted` for a folder other than the request's own, such as where a session is created or moved to. It decides
- * for the same folder `ProjectTrust` does, the project's canonical root, without building that folder's Location: a
- * session that is created is not started yet.
+ * `requireTrusted` for a folder other than the request's own, such as where a session is created or moved to: core's
+ * `SessionTrust.requireAt`, which decides for the same folder `ProjectTrust` does, the project's canonical root, without
+ * building that folder's Location, answered as a route answers a folder that is not trusted.
  */
-export const requireTrustedAt = Effect.fnUntraced(function* (
+export const requireTrustedAt = (
   services: { readonly projects: Project.Interface; readonly trust: WorkspaceTrust.Interface },
   directory: AbsolutePath,
-) {
-  const project = yield* services.projects.resolve(directory)
-  const state = yield* services.trust.status(project.canonical)
-  if (!state.trusted) return yield* untrustedFolder(state)
-})
+) =>
+  SessionTrust.requireAt(directory).pipe(
+    Effect.provideService(Project.Service, services.projects),
+    Effect.provideService(WorkspaceTrust.Service, services.trust),
+    Effect.catchTag("WorkspaceTrust.UntrustedError", (error) => Effect.fail(untrustedFolder(error))),
+  )
 
 /**
  * A folder or file that the request names besides its Location, read once from `base`, a folder the route names (the

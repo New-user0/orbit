@@ -43,6 +43,12 @@ import type {
   SessionStatsOutput,
   SessionCreateInput,
   SessionCreateOutput,
+  SessionDirectoriesSetInput,
+  SessionDirectoriesSetOutput,
+  SessionPermissionModeGetInput,
+  SessionPermissionModeGetOutput,
+  SessionPermissionModeSetInput,
+  SessionPermissionModeSetOutput,
   SessionImportInput,
   SessionImportOutput,
   SessionExportInput,
@@ -88,6 +94,8 @@ import type {
   SessionContextOutput,
   SessionContextUsageInput,
   SessionContextUsageOutput,
+  SessionTurnUsageInput,
+  SessionTurnUsageOutput,
   SessionCostInput,
   SessionCostOutput,
   SessionDiffInput,
@@ -503,6 +511,41 @@ const EndpointSessionCreate = (raw: RawClient["server.session"]) => (input?: Ses
         location: input?.["location"],
         metadata: input?.["metadata"],
         permissions: input?.["permissions"],
+        permission_mode: input?.["permission_mode"],
+        allow_bypass: input?.["allow_bypass"],
+        directories: input?.["directories"],
+      },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointSessionDirectoriesSet = (raw: RawClient["server.session"]) => (input: SessionDirectoriesSetInput) =>
+  preserveEffect<SessionDirectoriesSetOutput>()(
+    raw["session.directories.set"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { directories: input["directories"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointSessionPermissionModeGet = (raw: RawClient["server.session"]) => (input: SessionPermissionModeGetInput) =>
+  preserveEffect<SessionPermissionModeGetOutput>()(
+    raw["session.permissionMode.get"]({ params: { sessionID: input["sessionID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointSessionPermissionModeSet = (raw: RawClient["server.session"]) => (input: SessionPermissionModeSetInput) =>
+  preserveEffect<SessionPermissionModeSetOutput>()(
+    raw["session.permissionMode.set"]({
+      params: { sessionID: input["sessionID"] },
+      payload: {
+        mode: input["mode"],
+        allow_bypass: input["allow_bypass"],
+        expected: input["expected"],
+        scope: input["scope"],
       },
     }).pipe(
       Effect.mapError(mapClientError),
@@ -723,6 +766,14 @@ const EndpointSessionContextUsage = (raw: RawClient["server.session"]) => (input
     ),
   )
 
+const EndpointSessionTurnUsage = (raw: RawClient["server.session"]) => (input: SessionTurnUsageInput) =>
+  preserveEffect<SessionTurnUsageOutput>()(
+    raw["session.turnUsage"]({ params: { sessionID: input["sessionID"] }, query: { message: input["message"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
 const EndpointSessionCost = (raw: RawClient["server.session"]) => (input: SessionCostInput) =>
   preserveEffect<SessionCostOutput>()(
     raw["session.cost"]({ params: { sessionID: input["sessionID"] } }).pipe(
@@ -927,6 +978,8 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   list: EndpointSessionList(raw),
   stats: EndpointSessionStats(raw),
   create: EndpointSessionCreate(raw),
+  directories: { set: EndpointSessionDirectoriesSet(raw) },
+  permissionMode: { get: EndpointSessionPermissionModeGet(raw), set: EndpointSessionPermissionModeSet(raw) },
   import: EndpointSessionImport(raw),
   export: EndpointSessionExport(raw),
   active: EndpointSessionActive(raw),
@@ -952,6 +1005,7 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   },
   context: EndpointSessionContext(raw),
   contextUsage: EndpointSessionContextUsage(raw),
+  turnUsage: EndpointSessionTurnUsage(raw),
   cost: EndpointSessionCost(raw),
   diff: EndpointSessionDiff(raw),
   inbox: {
@@ -1753,6 +1807,7 @@ const EndpointConfigUpdate = (raw: RawClient["server.config"]) => (input?: Confi
         shell: input?.["shell"],
         output_style: input?.["output_style"],
         language: input?.["language"],
+        permission_mode: input?.["permission_mode"],
         memory: input?.["memory"],
       },
     }).pipe(Effect.mapError(mapClientError)),

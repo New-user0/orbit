@@ -8,7 +8,8 @@ import { ServerConnection } from "../../services/server-connection"
 import { errorMessage } from "../../util/error"
 import { findResumeSession, latestSessionOf } from "../../session-target"
 import { ConfigOverlay } from "../../config-overlay"
-import { bypassDecision, printBypassNotice } from "../../util/managed-bypass"
+import type { Permission } from "@orbit/schema/permission"
+import { requested } from "../../permission-flags"
 import { mcpConfigRefusal } from "../../util/managed-mcp"
 import { trustRefusal } from "../../util/trust"
 import { directory } from "./flow/execute"
@@ -33,6 +34,9 @@ type HeadlessInput = {
   readonly settings: ReadonlyArray<string>
   readonly mcpConfig: ReadonlyArray<string>
   readonly agents: Option.Option<string>
+  readonly addDir: ReadonlyArray<string>
+  readonly appendSystemPrompt: Option.Option<string>
+  readonly appendSystemPromptFile: Option.Option<string>
   readonly message: ReadonlyArray<string>
   readonly continue: boolean
   readonly session: Option.Option<string>
@@ -55,9 +59,11 @@ type HeadlessInput = {
   readonly fallbackModel: Option.Option<string>
   readonly toolLabels: boolean
   readonly promptSuggestions: boolean
+  readonly permissionMode: Option.Option<Permission.Mode>
   readonly auto: boolean
   readonly yolo: boolean
   readonly dangerouslySkipPermissions: boolean
+  readonly allowDangerouslySkipPermissions: boolean
   readonly rewindFiles: Option.Option<string>
   /** Stop in any untrusted folder, even one that holds nothing back (`orb -p`). */
   readonly strict?: boolean
@@ -83,10 +89,19 @@ export function headlessInput(input: HeadlessInput) {
     return Effect.fail(new Error("--file needs a message when --input-format is stream-json"))
   const envelope = input.envelope || stream
   return Effect.gen(function* () {
-    const { reportRunError, runNonInteractive } = yield* Effect.promise(() => import("../../run/run"))
+    const { reportRunError, runNonInteractive, settleModes } = yield* Effect.promise(() => import("../../run/run"))
     const schemaValue = Option.getOrUndefined(input.jsonSchema)
     // Without the envelope a schema always prints the result object; with it the format picks what is printed.
     const format = schemaValue === undefined || envelope ? input.format : "result"
+    // What the overlay values say wrong about themselves (both append flags, an --add-dir spelling that cannot name a
+    // folder) is decided from the values alone, so it is reported before any file named on the line is read.
+    const misused = ConfigOverlay.usage({
+      addDir: input.addDir,
+      appendSystemPrompt: Option.getOrUndefined(input.appendSystemPrompt),
+      appendSystemPromptFile: Option.getOrUndefined(input.appendSystemPromptFile),
+      cwd: process.cwd(),
+    })
+    if (misused.error !== undefined) return reportRunError({ format, envelope }, misused.error)
     // A schema that cannot be read, or an attempts override that is not 1 to 20, is a usage error: it is reported in the
     // requested format before any session exists.
     const output =
@@ -114,12 +129,16 @@ export function headlessInput(input: HeadlessInput) {
     const attempts = output?.attempts
     // The private server inherits this process's environment, which is how --bare reaches it.
     if (input.bare) Object.assign(process.env, bareEnvironment)
-    // --settings, --mcp-config and --agents reach the private server through ORBIT_CONFIG_CONTENT_FILE, set here for the
-    // same reason.
+    // --settings, --mcp-config, --agents, --add-dir and the appended text reach the private server through
+    // ORBIT_CONFIG_CONTENT_FILE, set here for the same reason. An appended file is read here, before the trust answer,
+    // and only reaches a model after it.
     const applied = yield* ConfigOverlay.applyNamed({
       settings: input.settings,
       mcpConfig: input.mcpConfig,
       agents: Option.getOrUndefined(input.agents),
+      addDir: input.addDir,
+      appendSystemPrompt: Option.getOrUndefined(input.appendSystemPrompt),
+      appendSystemPromptFile: Option.getOrUndefined(input.appendSystemPromptFile),
       server: Option.getOrUndefined(input.server),
     }).pipe(Effect.catch((error) => Effect.succeed(error)))
     // Like every refusal before a session exists, in the format that was asked for.
@@ -147,28 +166,17 @@ export function headlessInput(input: HeadlessInput) {
           }).pipe(Effect.catch((error) => Effect.succeed(error)))
     if (resumed instanceof Error) return reportRunError({ format, envelope }, resumed.message)
     const named = resumed?.id ?? Option.getOrUndefined(input.session)
-    // The session that --continue would pick is settled here, once, in the folder the run works in (the run moves
-    // there itself, which settles a link or a trailing separator in PWD), and the run takes that ID as its target,
-    // so the session that was checked is the session that runs.
+    // The session that --continue would pick is settled here, once, in the process's own folder, which is the folder
+    // the run works in, and the run takes that ID as its target, so the session that was checked is the session that
+    // runs.
     const checked = overlay
-      ? yield* Effect.try({
-          try: () => {
-            process.chdir(directory())
-            return process.cwd()
-          },
-          catch: () => new Error(`Failed to change directory to ${directory()}`),
-        }).pipe(
-          Effect.flatMap((folder) =>
-            ConfigOverlay.refuseActive({
-              client,
-              session: named,
-              continue: input.continue,
-              fork: input.fork,
-              directory: folder,
-            }),
-          ),
-          Effect.catch((error) => Effect.succeed(error)),
-        )
+      ? yield* ConfigOverlay.refuseActive({
+          client,
+          session: named,
+          continue: input.continue,
+          fork: input.fork,
+          directory: directory(),
+        }).pipe(Effect.catch((error) => Effect.succeed(error)))
       : named
     if (checked instanceof Error) return reportRunError({ format, envelope }, checked.message)
     const session = checked ?? named
@@ -190,13 +198,6 @@ export function headlessInput(input: HeadlessInput) {
         messageID: rewind,
         report: (message, sessionID) => reportRunError({ format, envelope }, message, sessionID),
       })
-    // Before the first prompt, and in the format that was asked for, like the trust refusal above.
-    const bypass = yield* bypassDecision(
-      client,
-      directory(),
-      input.auto || input.yolo || input.dangerouslySkipPermissions,
-    )
-    printBypassNotice(bypass.notice, format, envelope)
     const mcpOnly = yield* mcpConfigRefusal(client, directory(), applied.named)
     if (mcpOnly !== undefined) return reportRunError({ format, envelope }, mcpOnly)
     yield* Effect.promise(() =>
@@ -226,9 +227,10 @@ export function headlessInput(input: HeadlessInput) {
         fallbackModel: Option.getOrUndefined(input.fallbackModel),
         labels: input.toolLabels,
         suggestions: input.promptSuggestions,
-        auto: bypass.auto,
+        // The server decides which of these it accepts, after the folder's trust was settled above.
+        mode: requested(input),
       }),
-    )
+    ).pipe(Effect.onInterrupt(() => Effect.promise(settleModes)))
   })
 }
 

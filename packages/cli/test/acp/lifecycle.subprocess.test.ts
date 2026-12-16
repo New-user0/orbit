@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test"
 import { selectConfigOption } from "./select-options"
 import { createAcpFixture, expectOk, initialize, newSession } from "./subprocess"
 import { runProgram } from "../../../core/test/fixture/run-program"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 describe("acp lifecycle subprocess", () => {
   test("stdin EOF exits cleanly", async () => {
@@ -16,7 +17,7 @@ describe("acp lifecycle subprocess", () => {
     const acp = fixture.spawn()
     await initialize(acp)
     expect(await acp.close()).toBe(0)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("an incoming message over the size limit exits with an error", async () => {
     await using fixture = await createAcpFixture()
@@ -30,7 +31,7 @@ describe("acp lifecycle subprocess", () => {
     await acp[Symbol.asyncDispose]()
     expect(code).toBe(1)
     expect(acp.stderr()).toContain("orb acp: incoming message exceeded the 32 MiB limit\n")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("close capability and close request", async () => {
     await using fixture = await createAcpFixture()
@@ -42,7 +43,7 @@ describe("acp lifecycle subprocess", () => {
     expect(
       expectOk(await acp.request<CloseSessionResponse>("session/close", { sessionId: session.sessionId })),
     ).toEqual({})
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("new session succeeds on the first request", async () => {
     await using fixture = await createAcpFixture()
@@ -50,7 +51,7 @@ describe("acp lifecycle subprocess", () => {
     await initialize(acp)
 
     expect((await newSession(acp, fixture.home)).sessionId).toStartWith("ses_")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("loadSession capability and load request return session config options", async () => {
     await using fixture = await createAcpFixture()
@@ -73,7 +74,7 @@ describe("acp lifecycle subprocess", () => {
       mcpServers: [],
     })
     expect(mismatched.error?.code).toBe(-32602)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("list request includes a live ACP-created session", async () => {
     await using fixture = await createAcpFixture()
@@ -83,7 +84,7 @@ describe("acp lifecycle subprocess", () => {
     const listed = expectOk(await acp.request<ListSessionsResponse>("session/list", { cwd: fixture.home }))
 
     expect(listed.sessions.some((item) => item.sessionId === session.sessionId)).toBe(true)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("delete capability and delete request", async () => {
     await using fixture = await createAcpFixture()
@@ -97,7 +98,7 @@ describe("acp lifecycle subprocess", () => {
     ).toEqual({})
     const listed = expectOk(await acp.request<ListSessionsResponse>("session/list", { cwd: fixture.home }))
     expect(listed.sessions.some((item) => item.sessionId === session.sessionId)).toBe(false)
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   test("resume request returns session config options", async () => {
     await using fixture = await createAcpFixture()
@@ -113,7 +114,7 @@ describe("acp lifecycle subprocess", () => {
     )
 
     expect(selectConfigOption(resumed.configOptions, "model")?.category).toBe("model")
-  }, 60_000)
+  }, CLI_STALL_LIMIT)
 
   // The private server is found with `pgrep`, which Windows lacks.
   const testOutsideWindows = process.platform === "win32" ? test.skip : test
@@ -140,6 +141,6 @@ describe("acp lifecycle subprocess", () => {
       await acp[Symbol.asyncDispose]()
       expect(acp.stderr()).toContain("orb acp: server exited unexpectedly (signal SIGKILL)")
     },
-    60_000,
+    CLI_STALL_LIMIT,
   )
 })

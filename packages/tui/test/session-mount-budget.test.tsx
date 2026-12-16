@@ -6,6 +6,7 @@ import { Global } from "@orbit/util/global"
 import type { SessionMessageInfo } from "@orbit/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 test("an expanded group spends the mounting budget that older rows used", async () => {
   await using state = await tmpdir()
@@ -132,4 +133,4 @@ test("an expanded group spends the mounting budget that older rows used", async 
     await task
     await server.stop()
   }
-}, 20000)
+}, TUI_STALL_LIMIT)

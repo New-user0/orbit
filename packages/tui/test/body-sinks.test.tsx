@@ -5,8 +5,9 @@ import { Global } from "@orbit/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { normalizePath } from "../src/util/path"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // What a model, a tool or a stored prompt can put into a message body: a set-title sequence and a right-to-left override.
 const hostile = "a\u001b]0;pwn\u0007b\u202ec"

@@ -4,8 +4,10 @@ import { Global } from "@orbit/util/global"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import { expect, test } from "bun:test"
 import { parse } from "jsonc-parser"
+import { existsSync } from "node:fs"
 import path from "path"
 import { Config } from "../src/config"
+import { sharedTranspilerCache } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
 function run<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
@@ -487,7 +489,19 @@ test("serializes migration and updates across processes", async () => {
   const updateReady = path.join(directory.path, "update-ready")
   await Bun.write(file, `{"keybinds":{"session_delete":"ctrl+d"}}`)
   const worker = path.join(import.meta.dir, "fixture/config-concurrency.ts")
+  // Both children load the config module from source. With the test's own environment each wrote into the home: Bun's
+  // transpiler cache (about 9 MB from cold) and Orbit's cache folder, under XDG_CACHE_HOME or the home's .cache, which on
+  // a Windows runner is on C:, the system disk the test folders were moved off for its stalls. There the row took 3.7 to
+  // 23 s and then past its 30 s (Windows cli 3/6 of run 47352319948). They keep their caches in the row's folder and
+  // share the run's transpiler cache.
+  const childEnv = {
+    ...process.env,
+    XDG_CACHE_HOME: path.join(directory.path, "cache"),
+    XDG_DATA_HOME: path.join(directory.path, "data"),
+    ...sharedTranspilerCache(),
+  }
   const migrate = Bun.spawn([process.execPath, worker, "migrate", directory.path, started, release, migrateReady], {
+    env: childEnv,
     stdout: "ignore",
     stderr: "pipe",
   })
@@ -495,6 +509,7 @@ test("serializes migration and updates across processes", async () => {
   try {
     await waitForFile(started, migrate)
     const update = Bun.spawn([process.execPath, worker, "update", directory.path, started, release, updateReady], {
+      env: childEnv,
       stdout: "ignore",
       stderr: "pipe",
     })
@@ -506,6 +521,8 @@ test("serializes migration and updates across processes", async () => {
       expect(await new Response(update.stderr).text()).toBe("")
       expect([migrateCode, updateCode]).toEqual([0, 0])
       expect(await Bun.file(file).json()).toEqual({ keybinds: { "session.delete": "ctrl+d" }, mouse: false })
+      // The children kept Orbit's cache folder in the row's folder, not in the home.
+      expect(existsSync(path.join(directory.path, "cache", "orbit"))).toBe(true)
     } finally {
       update.kill()
       await update.exited

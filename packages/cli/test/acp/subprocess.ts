@@ -5,6 +5,7 @@ import path from "node:path"
 import { isolatedEnv } from "../fixture/environment"
 import { removeTree } from "../../../core/test/fixture/remove-tree"
 import { startSlot } from "../fixture/start-gate"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 type JsonRpcRequest = {
   readonly jsonrpc: "2.0"
@@ -159,7 +160,7 @@ export function initialize(
   // here: one sent with `request`'s 20 s default timed out while a loaded Windows runner was still starting the process.
   return startSlot(() => {
     acp.start()
-    return acp.request<InitializeResponse>("initialize", params, 60_000).then(expectOk)
+    return acp.request<InitializeResponse>("initialize", params, CLI_STALL_LIMIT - 10_000).then(expectOk)
   })
 }
 
@@ -309,7 +310,7 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     await child.stdin.flush()
   }
 
-  const send = <T>(method: string, params?: unknown, timeoutMs = 20_000) => {
+  const send = <T>(method: string, params?: unknown, timeoutMs = CLI_STALL_LIMIT - 10_000) => {
     const id = nextID++
     const request: JsonRpcRequest =
       params === undefined ? { jsonrpc: "2.0", id, method } : { jsonrpc: "2.0", id, method, params }
@@ -335,7 +336,7 @@ function spawnAcp(input: { readonly env: Record<string, string | undefined> }): 
     request: <T>(method: string, params?: unknown, timeoutMs?: number) => send<T>(method, params, timeoutMs).response,
     send,
     notify: (method: string, params: unknown) => write({ jsonrpc: "2.0", method, params }),
-    async waitForNotification<T>(method: string, predicate: (params: T) => boolean, timeoutMs = 20_000) {
+    async waitForNotification<T>(method: string, predicate: (params: T) => boolean, timeoutMs = CLI_STALL_LIMIT - 10_000) {
       const notification = await take(
         (message) => isNotification<T>(message) && message.method === method && predicate(message.params),
         timeoutMs,

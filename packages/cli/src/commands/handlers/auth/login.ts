@@ -1,4 +1,4 @@
-import { intro, log, outro, select, spinner, text } from "@clack/prompts"
+import { intro, log, outro, select, spinner, text } from "../../../ui/clack"
 import { Effect, Option } from "effect"
 import type { FormAnswer, IntegrationInfo, OrbitClient } from "@orbit/client"
 import { Commands } from "../../commands"

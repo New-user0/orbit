@@ -3,7 +3,7 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { requireTrust } from "../../../util/trust"
-import { connect, directory, runStore } from "./execute"
+import { connect, directory, refuseShares, runStore } from "./execute"
 import { render } from "./show"
 
 export default Runtime.handler(
@@ -34,5 +34,5 @@ export default Runtime.handler(
     yield* Effect.tryPromise({ try: frame, catch: (cause) => cause }).pipe(
       Effect.ensuring(Effect.sync(() => store.close())),
     )
-  }),
+  }, refuseShares),
 )

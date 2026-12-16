@@ -38,11 +38,12 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { insertSession } from "./lib/session-row"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const probe = Agent.ID.make("probe")
 const linkType = process.platform === "win32" ? "junction" : "dir"
 const main = "ses_memory_main"
-const timeout = { timeout: 120_000 }
+const timeout = { timeout: CORE_STALL_LIMIT }
 const decodeInfo = Schema.decodeUnknownSync(Info)
 
 const layout = Effect.gen(function* () {
@@ -194,6 +195,14 @@ describe("the memory folder of the project", () => {
     ["the folder that holds every project's memory", (l: Layout) => path.join(l.data, "memory", "a.md")],
     ["a `..` out of the folder", (l: Layout) => `${l.memory}${path.sep}..${path.sep}${"b".repeat(40)}${path.sep}a.md`],
     ["the data folder", (l: Layout) => path.join(l.data, "a.md")],
+    // Outside Windows `\` is a character of a name, so `<memory>\x` is a folder beside the memory folder, which its
+    // allow, a wildcard that reads `\` as a separator, must not decide (class 4). Mutation: slash a resource outside
+    // Windows in `FileAccess` (this row allows).
+    ...(process.platform === "win32"
+      ? []
+      : ([
+          ["a folder beside it whose name is the folder's and a backslash", (l: Layout) => `${l.memory}\\x/a.md`],
+        ] as const)),
   ] as const)
     it.live(
       `asks about ${name}`,
@@ -278,6 +287,82 @@ describe("the memory folder of the project", () => {
           session: { effect: "deny", stage: "Edit" },
           lifted: allowEdit,
         })
+      }),
+    timeout,
+  )
+
+  // permissions-3a-p1: a native path rule is anchored by the Location's folders in the memory folder too, so a `~/` deny
+  // of the person's decides a memory file below the home folder, while its neighbour is still written without a question.
+  // Mutation: decide the memory folder without the folders; the `~/` rule then matches nothing and the file is allowed.
+  it.live(
+    "denies a memory file under the person's native deny anchored at the home folder",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const below = path.relative(l.root, l.memory).replaceAll("\\", "/")
+        const out = yield* Effect.gen(function* () {
+          yield* seed(l, [
+            {
+              action: "Edit",
+              resource: `~/${below}/secret.md`,
+              effect: "deny",
+              origin: { source: "config", scope: "user", document: path.join(l.config, "orbit.json"), syntax: "native" },
+            },
+          ])
+          return {
+            denied: yield* decide(path.join(l.memory, "secret.md")),
+            neighbour: yield* decide(path.join(l.memory, "other.md")),
+          }
+        }).pipe(provide(l, { home: l.root }))
+        expect(out).toEqual({ denied: { effect: "deny", stage: "Edit" }, neighbour: allowEdit })
+      }),
+    timeout,
+  )
+
+  // Each list of rules decides a memory file by its own last rule that allows or denies, and a deny of any list denies
+  // it: the session's deny holds over the agent's own allow of every edit, which decides the file in a session without
+  // that deny (the control). Mutation: take the verdict of the first list that speaks (the agent's allow then decides).
+  it.live(
+    "denies a memory file under the session's deny over the agent's own allow",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const out = yield* Effect.gen(function* () {
+          yield* seed(l, [{ action: "Edit", resource: "*", effect: "allow" }])
+          yield* insertSession({
+            id: "ses_memory_floor",
+            directory: l.project,
+            agent: probe,
+            permission: [{ action: "Edit", resource: path.join(l.memory, "*"), effect: "deny" }],
+          })
+          return {
+            agent: yield* decide(path.join(l.memory, "other.md")),
+            session: yield* decide(path.join(l.memory, "other.md"), "Edit", probe, "ses_memory_floor"),
+          }
+        }).pipe(provide(l))
+        expect(out).toEqual({ agent: allowEdit, session: { effect: "deny", stage: "Edit" } })
+      }),
+    timeout,
+  )
+
+  // The other order: a deny in the agent's list holds over a later list's allow for the memory file, since the lists
+  // decide it together. Mutation: decide a memory file by the last rule of all the lists as one (the session's allow).
+  it.live(
+    "denies a memory file under the agent's deny over the session's allow",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const out = yield* Effect.gen(function* () {
+          yield* seed(l, [{ action: "Edit", resource: path.join(l.memory, "*"), effect: "deny" }])
+          yield* insertSession({
+            id: "ses_memory_floor_allow",
+            directory: l.project,
+            agent: probe,
+            permission: [{ action: "Edit", resource: path.join(l.memory, "*"), effect: "allow" }],
+          })
+          return yield* decide(path.join(l.memory, "other.md"), "Edit", probe, "ses_memory_floor_allow")
+        }).pipe(provide(l))
+        expect(out).toEqual({ effect: "deny", stage: "Edit" })
       }),
     timeout,
   )
