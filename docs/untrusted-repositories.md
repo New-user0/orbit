@@ -1813,15 +1813,29 @@ export`) go through `json`, and so do `orb debug agents` and `orb auth list --fo
   above it, is read by the terminal UI only once `trust.startup` says the start folder is trusted (a read that failed or
   did not decode is untrusted), and by Mini once `trustRefusal` lets it start. A custom theme replaces a built-in one of
   the same name, so a folder's theme read before trust could restyle the trust question itself. In both clients the
-  walk's root is the stricter of the client's own and the folder the server decided trust for (class 3): the terminal UI
-  takes that folder from `trust.startup`, and Mini from the answer `trustRefusal` lets it start with, for its first draw
-  and for a refresh of the theme. The class 6 rule holds too: a name that is, or leads through a link to, a share is
-  skipped before it is listed or read, and a theme that fails costs only itself. Proof: `packages/tui/test/trust-reference.test.ts` (the three theme rows), `test/mini/theme-project.test.ts`,
-  `test/mini/frontend.trust.test.ts` (the server's folder reaches Mini), `test/plugin-discovery.test.ts` (a `.git` file
-  the server rejects) and `test/theme-share.test.ts`.
-- Plugins that the terminal UI imports in its own process: `trustedPluginDirectories` with `trust.startup`, bounded by
-  the folder the server decided trust for where that is the narrower root. Proof: `test/plugin-trust.test.ts`,
-  `test/plugin-discovery.test.ts`.
+  walk's root is the folder the server decided trust for whenever that folder holds the start folder, above or below the
+  client's own root, and the client's own walk otherwise (class 3, `projectRoot`): the terminal UI takes that folder from
+  `trust.startup`, and Mini from the answer `trustRefusal` lets it start with, for its first draw and for a refresh of the
+  theme. The class 6 rule holds too: a name that is, or leads through a link to, a share is
+  skipped before it is listed or read, and a theme that fails costs only itself. Proof: `packages/tui/test/trust-reference.test.ts` (the theme rows, "a theme in the outer .orbit of the trusted project is listed" among them), `test/mini/theme-project.test.ts`
+  (the same row for Mini), `test/mini/frontend.trust.test.ts` (the server's folder reaches Mini),
+  `test/plugin-discovery.test.ts` (a `.git` file the server rejects, and a `.git` folder it passes over) and
+  `test/theme-share.test.ts`.
+- Plugins that the terminal UI imports in its own process: `trustedPluginDirectories` with `trust.startup`, which works
+  out the project's plugin folders only once the folder is trusted, from `pluginRoot`: the folder the server decided
+  trust for whenever it holds the start folder, and the terminal UI's own walk otherwise. Discovery stays inside that
+  root. `orb plugin list` also waits for a trusted answer before looking in the project's plugin folders. A server
+  without the trust route gives no such answer. Both check `LinkShare` before listing a plugins folder or calling
+  `stat` on a link in it. The terminal UI leaves shares out of the watch list (classes 1 and 6).
+  A plugins folder or entry that leads to a share, loops, dangles or cannot be read costs only itself. The terminal UI
+  logs the path and reason once and loads the rest. The command marks the skipped path with its reason and lists the
+  rest (class 7). A missing plugins folder is silent.
+  Proof: `packages/tui/test/plugin-trust.test.ts` ("a plugin in the outer .orbit of the trusted project loads, and none
+  loads before the grant" and "links in a project plugin, before and after the grant"),
+  `packages/tui/test/plugin-discovery.test.ts` ("an unreadable plugins folder costs only itself and a missing folder
+  is silent", "a plugin link past the system's stat limit costs only itself" and "plugin discovery skips a plugins
+  folder linked to a share"), and `packages/cli/test/dump-handlers.test.ts` ("orb plugin list follows project trust"
+  and "orb plugin list skips a plugin folder link").
 - The status line command (`status_line.command`, user config): it runs with the terminal UI's own working folder, the
   folder it was started in, and programs such as `bun` or `git` read a `bunfig.toml` preload or a `core.fsmonitor` from
   there. It is also handed the folder of the session in view as `cwd` and `project_dir`, which a status line commonly
@@ -2280,7 +2294,7 @@ its gate, before the first trust task. It names every surface that M1 found over
   ```
 
 - The terminal UI imports plugins itself, so the server's gate does not apply. Filter the directories with
-  `trustedPluginDirectories(directories, trust.startup.trusted(), trust.startup.above())`
+  `trustedPluginDirectories(directories, trust.startup.trusted(), trust.startup.root())`
   (`packages/tui/src/plugin/discovery.ts`) and import nothing before the first answer.
 - The runtime's resolver passes over a link that loops as if the entry were not there, so the server and the terminal UI
   ask the same question of every local plugin folder, global or project, before they read or import an entry:
@@ -2290,9 +2304,15 @@ its gate, before the first trust task. It names every surface that M1 found over
   with a `..` in `server/package.json`'s `main`. Proof: `packages/core/test/config/plugin-source-bad-entry.test.ts` for
   the server (the looping rows and the "main climbs to" rows, server and tui) and, for the terminal UI, the "a plugin
   folder with a looping link named like a tui entry" and "a plugin folder whose package.json main climbs out with .."
-  rows of `packages/tui/test/plugin-trust.test.ts`.
-- The terminal UI's startup walk (`localPluginDirectories`) runs before any answer and stats `.git`, `.hg` and each
-  `.orbit` above the working folder. It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
+  rows of `packages/tui/test/plugin-trust.test.ts`. The bound covers what the folder supplies as a plugin, the plugin
+  folder and its entries; a helper that a loaded plugin's own code imports is resolved by the runtime wherever it lies,
+  inside the project or out, in both loaders, and nothing of the project is imported before the grant. Proof: the
+  "links in a project plugin, before and after the grant" table of `packages/tui/test/plugin-trust.test.ts`, each row
+  untrusted and trusted.
+- The terminal UI's startup walk (`localPluginDirectories`) runs before any answer and stats `.git` and `.hg` above the
+  working folder, and the user's own `.orbit` in the home directory where the walk passes it. The project's `.orbit`
+  folders are stat-ed only after the grant (`trustedPluginDirectories`), from the folder the server decided; where that
+  walk passes the home directory and the startup walk did not, its `.orbit` is stat-ed then too, as the user's own. It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
   that is a link to a share is "share", present but never stat-ed, and any other failure is one log line and an absent
   entry (class 6, 7). Proof: `packages/tui/test/plugin-discovery.test.ts`.
 - Look at what the libraries you call do by themselves: parsers, YAML tags, resolvers (classes 10 and 11).
@@ -2988,7 +3008,8 @@ one table covers every spelling.
     The VS Code diff review refuses a share or device spelling before it touches the disk and a link that leads to a
     share before it takes a real path (`packages/vscode/test/diff-review.test.ts` "a share or device spelling is refused
     before the disk is touched", whose `link-to-share` row needs the right to make links on Windows).
-    Not covered, and still a gap: the terminal UI's plugin folders, the native watcher. (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
+    The plugin discovery checks above do not cover entry files inside a plugin or the native watcher.
+    (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
     `orb flow run`.)
 
 **Review questions:**

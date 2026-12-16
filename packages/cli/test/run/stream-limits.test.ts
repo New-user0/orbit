@@ -543,6 +543,9 @@ const turnBound = (steps: (gate: Deferred.Deferred<void>) => TestLLM.Response[])
     queued: server.queued,
     send: (value: Record<string, unknown>) => typed.push(JSON.stringify({ type: "user", ...value }) + "\n"),
     results: () => lines.filter((line) => line.type === "result"),
+    // The driver writes its init line once its first event stream has carried an event, so a cut after it is a drop the
+    // driver reconnects from. A request that only reached the proxy can still be cut before that event.
+    connected: () => lines.some((line) => line.type === "init"),
     // The resync writes this line once it has closed every period the gap held.
     reconnected: () => lines.some((line) => line.type === "system" && line.subtype === "reconnected"),
     finish: Effect.promise(() => {
@@ -571,7 +574,7 @@ for (const scenario of ["queued", "reconnect"] as const)
           gated(gate, TestLLM.textWithUsage("answer one", "text_one", 4_000)),
           TestLLM.textWithUsage("answer two", "text_two", 8_000),
         ])
-        yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+        yield* until(Effect.sync(s.connected))
         const one = SessionMessage.ID.create()
         const two = SessionMessage.ID.create()
         const three = SessionMessage.ID.create()
@@ -647,7 +650,7 @@ for (const scenario of ["live", "reconnect"] as const)
           gated(gate, TestLLM.textWithUsage("wake answer", "text_wake", 8_000)),
           TestLLM.textWithUsage("answer two", "text_two", 2_000),
         ])
-        yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+        yield* until(Effect.sync(s.connected))
         const one = SessionMessage.ID.create()
         const two = SessionMessage.ID.create()
         const three = SessionMessage.ID.create()
@@ -718,7 +721,7 @@ it.live(
         gated(gate, TestLLM.textWithUsage("wake answer", "text_wake", 8_000)),
         TestLLM.textWithUsage("answer two", "text_two", 2_000),
       ])
-      yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+      yield* until(Effect.sync(s.connected))
       const one = SessionMessage.ID.create()
       const two = SessionMessage.ID.create()
       const three = SessionMessage.ID.create()
@@ -779,7 +782,7 @@ for (const cell of ["control, nothing reverted", "the prompt was reverted", "its
           TestLLM.textWithUsage("answer one", "text_one", 4_000),
           TestLLM.textWithUsage("answer two", "text_two", 2_000),
         ])
-        yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+        yield* until(Effect.sync(s.connected))
         const one = SessionMessage.ID.create()
         const two = SessionMessage.ID.create()
         const three = SessionMessage.ID.create()
@@ -833,7 +836,7 @@ it.live(
         TestLLM.text("and continued", "text_continued"),
         TestLLM.textWithUsage("answer two", "text_two", 2_000),
       ])
-      yield* until(Effect.sync(() => s.proxy.subscriptions >= 1))
+      yield* until(Effect.sync(s.connected))
       const one = SessionMessage.ID.create()
       const two = SessionMessage.ID.create()
       const released = Promise.withResolvers<void>()
