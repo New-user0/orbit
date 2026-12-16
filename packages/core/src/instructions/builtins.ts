@@ -47,13 +47,13 @@ export function environment(input: EnvironmentInput) {
   const platform = ShellSelect.platformName(input.platform)
   return [
     "<env>",
-    `  Working directory: ${input.directory}`,
+    `  Working directory: ${ReminderText.oneLine(input.directory)}`,
     ...(input.worktree === undefined
       ? []
       : [
-          `  Main checkout (off limits): ${input.worktree}. This directory is a linked git worktree; run commands and make edits here, not in the main checkout.`,
+          `  Main checkout (off limits): ${ReminderText.oneLine(input.worktree)}. This directory is a linked git worktree; run commands and make edits here, not in the main checkout.`,
         ]),
-    `  Workspace root folder: ${input.root}`,
+    `  Workspace root folder: ${ReminderText.oneLine(input.root)}`,
     `  Git repository: ${input.git ? "yes" : "no"}`,
     `  Platform: ${platform === input.platform ? platform : `${platform} (${input.platform})`}`,
     windows && POSIX_SHELLS.has(input.shell)

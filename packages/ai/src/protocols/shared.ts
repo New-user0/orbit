@@ -221,19 +221,22 @@ export const mediaReference = (
   return Effect.fail(invalidRequest(`${label} accepts inline bytes, data URLs, http(s) URLs${accepted}${got}`))
 }
 
-/**
- * Lift a tool-result file into a `MediaPart`. Tool files carry either a data URL, an `http(s)` URL, or raw base64 in
- * `uri`; the declared `mime` wins over any data-URL prefix so tool authors control the type the model sees.
- */
-export const toolFileMedia = (item: Tool.FileContent): MediaPart => {
+const TEXT_FILE = /^(?:text\/.+|application\/(?:json|xml|.+\+(?:json|xml)|javascript|x-.+|yaml|toml))$/i
+
+/** Resolve the tool's declared type before classifying the payload so lowering and the adapter see the same file. */
+export const toolFile = (item: { readonly uri: string; readonly mime?: string }) => {
   const parsed = Media.parseDataUrl(item.uri)
+  const mediaType = item.mime || parsed?.mediaType || "application/octet-stream"
   const asset = parsed
-    ? Media.from({ ...parsed.source, mediaType: item.mime })
-    : /^https?:\/\//.test(item.uri)
-      ? Media.url(item.uri, { mediaType: item.mime })
-      : Media.base64(item.uri, item.mime)
-  return Message.media(asset, { filename: item.name })
+    ? Media.from({ ...parsed.source, mediaType })
+    : /^https?:\/\//i.test(item.uri)
+      ? Media.url(item.uri, { mediaType })
+      : Media.base64(item.uri, mediaType)
+  return { asset, text: TEXT_FILE.test(mediaType.split(";", 1)[0].trim()) }
 }
+
+export const toolFileMedia = (item: Tool.FileContent): MediaPart =>
+  Message.media(toolFile(item).asset, { filename: item.name })
 
 export const toolResultText = (part: ToolResultPart) => {
   if (part.result.type === "text") return String(part.result.value)

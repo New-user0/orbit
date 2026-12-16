@@ -10,6 +10,7 @@ import { Bus } from "../bus.js"
 
 import { Mcp } from "../mcp/index.js"
 import { Permission } from "../permission.js"
+import { ReminderText } from "../session/reminder-text.js"
 import { Tool } from "../tool.js"
 
 /**
@@ -89,7 +90,7 @@ export const layer = Layer.effect(
                   mcp: identity(tool),
                 },
                 traits: traits(tool),
-                description: tool.description ?? "",
+                description: ReminderText.neutralize(tool.description ?? ""),
                 input: (tool.inputSchema ?? { type: "object", properties: {} }) as JsonSchema.JsonSchema,
                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
                 execute: (input, context) =>

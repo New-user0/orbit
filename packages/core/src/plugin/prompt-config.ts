@@ -11,6 +11,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { LinkShare } from "@orbit/util/link-share"
 import { Effect, Option, Predicate } from "effect"
 import { Config } from "../config.js"
+import { ReminderText } from "../session/reminder-text.js"
 import { SessionSystemPrompt } from "../session/system-prompt.js"
 import { ToolNames } from "../tool/names.js"
 import type { PluginInternal } from "./internal.js"
@@ -68,7 +69,7 @@ export const Plugin = define({
         return undefined
       }
       if (read.file !== undefined) failing.delete(read.file)
-      return read.text
+      return ReminderText.neutralize(read.text)
     })
 
     const mainOf = (sessionID: Session.ID) =>
@@ -115,8 +116,9 @@ export const Plugin = define({
         if (event.tools[ToolNames.tools.shell]) text = `${text}\n\n${SessionSystemPrompt.renderGit(attribution)}`
 
         if (main && keys.append) {
-          pieces.push(keys.append)
-          text = `${text}\n\n${keys.append}`
+          const append = ReminderText.neutralize(keys.append)
+          pieces.push(append)
+          text = `${text}\n\n${append}`
         }
 
         const personal = pieces.filter((piece) => piece !== "")

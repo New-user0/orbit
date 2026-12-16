@@ -29,8 +29,8 @@ export const oneLine = (value: string) => neutralize(value.replace(/[\p{Cc}\p{Zl
 /**
  * Neutralizes text parts that an adapter may join into one string. A provider joins tool-result parts with nothing or
  * with a line break, and the server chooses where the parts split, so a tag cut across parts is escaped when it would
- * read as a tag under either join. Each returned part is the input part with its `<` escaped. `tag` matches the `<` of
- * each tag to escape (a global pattern); it is the envelope's unless a caller escapes another tag of Orbit's.
+ * read as a tag under either join. The global pattern matches just the opening bracket, which can be fullwidth.
+ * Callers can supply a different pattern for another tag Orbit writes.
  */
 export const neutralizeParts = (parts: ReadonlyArray<string>, tag: RegExp = TAG) => {
   const marked = parts.map(() => new Set<number>())
@@ -44,7 +44,7 @@ export const neutralizeParts = (parts: ReadonlyArray<string>, tag: RegExp = TAG)
     }
   }
   return parts.map((part, index) =>
-    part.replace(/</g, (_, offset: number) => (marked[index].has(offset) ? "&lt;" : "<")),
+    part.replace(/[<\uFF1C]/g, (bracket, offset: number) => (marked[index].has(offset) ? "&lt;" : bracket)),
   )
 }
 

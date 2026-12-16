@@ -6,6 +6,7 @@ import { InstructionEntry } from "@orbit/schema/instruction-entry"
 import { Database } from "../database/database.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Instructions } from "../instructions/index.js"
+import { ReminderText } from "./reminder-text.js"
 import { SessionSchema } from "./schema.js"
 import { InstructionEntryTable } from "./sql.js"
 
@@ -83,7 +84,7 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/Instr
 const renderValue = (value: Schema.Json) => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
 
 const renderBlock = (key: Key, value: Schema.Json) =>
-  [`<context key="${key}">`, renderValue(value), "</context>"].join("\n")
+  [`<context key="${key}">`, ReminderText.neutralize(renderValue(value)), "</context>"].join("\n")
 
 // Rendering stays mechanism-neutral: the model sees session context, not how
 // it was attached. Only chronological updates and removals carry narration.

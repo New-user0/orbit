@@ -427,7 +427,7 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
   const tail = current.slice(current.length - changes.added.length)
   const placed = changes.added.every((file, index) => tail[index] === file)
   const texts = [
-    ...changes.removed.map((file) => `The instructions from ${file.path} no longer apply.`),
+    ...changes.removed.map((file) => `The instructions from ${ReminderText.oneLine(file.path)} no longer apply.`),
     ...changes.added.map((file) => `New instructions apply from:\n${render([file])}`),
     ...changes.changed.map(({ previous: old, current: after }) => {
       const replacement = `The instructions changed:\n${render([after])}`

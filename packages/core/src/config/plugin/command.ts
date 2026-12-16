@@ -18,6 +18,7 @@ import { ManagedPolicy } from "../../managed-policy.js"
 import { Permission } from "../../permission.js"
 import { ProjectTrust } from "../../project-trust.js"
 import { Session } from "../../session.js"
+import { ReminderText } from "../../session/reminder-text.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { FileAccess } from "../../file-access.js"
@@ -241,7 +242,7 @@ function evaluateTemplate(
       placeholders.length === 0 && !prose.some((text) => text.includes("$ARGUMENTS")) && input.trim() !== ""
     const end = prose.length - 1
     const pieces = prose.map((text, part) => {
-      const expanded = text
+      const expanded = ReminderText.neutralize(text)
         .replaceAll(placeholderRegex, (_, index) => {
           const position = Number(index)
           const argIndex = position - 1
@@ -251,11 +252,11 @@ function evaluateTemplate(
         })
         .replaceAll("$ARGUMENTS", () => input)
       const piece = part === end && append ? `${expanded}\n\n${input}` : expanded
-      // Trim only the template's own edges: span output goes in exactly as the command printed it.
+      // Trim only the template's edges so the whitespace in span output survives.
       const head = part === 0 ? piece.trimStart() : piece
       return part === end ? head.trimEnd() : head
     })
-    return pieces.flatMap((piece, part) => [piece, outputs[part] ?? ""]).join("")
+    return pieces.flatMap((piece, part) => [piece, ReminderText.neutralize(outputs[part] ?? "")]).join("")
   })
 }
 

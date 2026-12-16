@@ -2,6 +2,7 @@ export * as ReferenceInstructions from "./instructions.js"
 
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
+import { ReminderText } from "../session/reminder-text.js"
 import { Reference } from "../reference.js"
 import { Instructions } from "../instructions/index.js"
 
@@ -14,9 +15,11 @@ const Summary = Schema.Struct({
 const entries = (references: ReadonlyArray<typeof Summary.Type>) =>
   references.flatMap((reference) => [
     "  <reference>",
-    `    <name>${reference.name}</name>`,
-    `    <path>${reference.path}</path>`,
-    ...(reference.description === undefined ? [] : [`    <description>${reference.description}</description>`]),
+    `    <name>${ReminderText.oneLine(reference.name)}</name>`,
+    `    <path>${ReminderText.oneLine(reference.path)}</path>`,
+    ...(reference.description === undefined
+      ? []
+      : [`    <description>${ReminderText.neutralize(reference.description)}</description>`]),
     "  </reference>",
   ])
 
@@ -48,7 +51,7 @@ const update = (previous: ReadonlyArray<typeof Summary.Type>, current: ReadonlyA
     ...(diff.removed.length === 0
       ? []
       : [
-          `The following project references are no longer available and must not be used: ${diff.removed.map((reference) => reference.name).join(", ")}.`,
+          `The following project references are no longer available and must not be used: ${diff.removed.map((reference) => ReminderText.oneLine(reference.name)).join(", ")}.`,
         ]),
   ].join("\n")
 }

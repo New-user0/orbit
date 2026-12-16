@@ -7,8 +7,10 @@ import {
   type ContentPart,
   type ProviderMetadata,
 } from "@orbit/ai"
+import { ProviderShared } from "@orbit/ai/protocols/shared"
 import type { Model } from "@orbit/schema/model"
-import { Option, Schema } from "effect"
+import { plain } from "@orbit/util/plain"
+import { Option, Result, Schema } from "effect"
 import path from "path"
 import { fileURLToPath } from "url"
 import { SessionMessage } from "../message.js"
@@ -145,7 +147,8 @@ const toolCall = (tool: SessionMessage.AssistantTool, providerMetadata: Provider
 
 // Tool output is data, whatever produced it: a look-alike of an envelope tag or of the saved-result wrapper's tag in it
 // is escaped as it is lowered, so the stored row keeps the original bytes.
-const neutralizeToolText = (text: string) => ReminderText.neutralize(text).replace(ToolOutput.TAG, "&lt;")
+const escapeSavedOutput = (text: string) => text.replace(ToolOutput.TAG, "&lt;")
+const neutralizeToolText = (text: string) => escapeSavedOutput(ReminderText.neutralize(text))
 
 const neutralizeContent = <T extends { readonly type: string }>(content: ReadonlyArray<T>) => {
   // The text parts are escaped together, because an adapter joins them into one string.
@@ -163,19 +166,32 @@ const neutralizeContent = <T extends { readonly type: string }>(content: Readonl
   ) as unknown as typeof content
 }
 
-// A text file in a tool result (an MCP resource, a Code Mode copy) reaches the model as a document, so its text is data
-// too. Images, PDFs and every other type stay byte for byte.
-const TEXT_DATA_URL = /^data:((?:text\/[^;,]+|application\/json)(?:;[^;,]+)*);base64,(.*)$/is
+const CHARSET = /;\s*charset\s*=\s*"?([^";\s]+)"?/i
 
 const neutralizeFile = <F extends { uri: string; mime?: string; name?: string }>(file: F): F => {
   // A file's name reaches the model as a document title or file name, whatever the bytes are.
   const item = file.name === undefined ? file : { ...file, name: ReminderText.oneLine(file.name) }
-  const match = TEXT_DATA_URL.exec(item.uri)
-  if (!match) return item
-  const text = Buffer.from(match[2], "base64").toString("utf8")
-  const escaped = neutralizeToolText(text)
-  if (escaped === text) return item
-  return { ...item, uri: `data:${match[1]};base64,${Buffer.from(escaped, "utf8").toString("base64")}` }
+  const media = ProviderShared.toolFile(item)
+  if (!media.text || media.asset.source.type !== "base64") return item
+  const bytes = Buffer.from(media.asset.source.data, "base64")
+  const header = item.uri.startsWith("data:") ? item.uri.slice(5, item.uri.indexOf(",")) : ""
+  const charset =
+    CHARSET.exec(media.asset.mediaType)?.[1] ??
+    CHARSET.exec(header)?.[1] ??
+    (bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8")
+  const text = Result.try(() => new TextDecoder(charset as Bun.Encoding, { fatal: true }).decode(bytes))
+  if (Result.isFailure(text)) {
+    console.debug("a tool file's text does not decode, so it is sent as stored", { name: plain(item.name ?? "") })
+    return item
+  }
+  const neutralized = ReminderText.neutralize(text.success)
+  const escaped = escapeSavedOutput(neutralized)
+  if (escaped === text.success) return item
+  const mime = media.asset.mediaType.replace(CHARSET, "").trim()
+  // A saved-output escape alone keeps the original header of a UTF-8 data URL.
+  const type =
+    neutralized === text.success && charset === "utf-8" && header === `${mime};base64` ? mime : `${mime};charset=utf-8`
+  return { ...item, mime, uri: `data:${type};base64,${Buffer.from(escaped).toString("base64")}` }
 }
 
 // A wrapped provider error can carry the response body, which is data from the other end.
@@ -561,7 +577,9 @@ function toLLMMessage(
         ...(context && message.agents?.length ? agentHints(message.agents).map(note) : []),
         ...(context && message.editor ? [note(editorNote(message.editor))] : []),
         ...(boosted ? [note(ReminderText.render({ text: SessionEffort.note }))] : []),
-        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [Message.text(skill.text)])),
+        ...(message.skills ?? []).flatMap((skill) =>
+          skill.text === undefined ? [] : [Message.text(ReminderText.neutralize(skill.text))],
+        ),
         ...(message.text === "" ? [] : [Message.text(message.text)]),
         ...userAttachmentContent(message.files ?? []),
       ]
@@ -608,7 +626,7 @@ function toLLMMessage(
             ...(!lowering.minimal && !lowering.queued.has(message.id) && SessionEffort.requested(message.text)
               ? [Message.text(`${ReminderText.render({ text: SessionEffort.note })}\n\n`)]
               : []),
-            Message.text(message.text),
+            Message.text(ReminderText.neutralize(message.text)),
           ],
           metadata: message.metadata,
         }),

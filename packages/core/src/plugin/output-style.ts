@@ -169,7 +169,10 @@ export const Plugin = define({
           style.trusted && sections.startsWith(SessionSystemPrompt.INTRO)
             ? `${STYLED_INTRO}${sections.slice(SessionSystemPrompt.INTRO.length)}`
             : sections
-        event.system[0] = { ...system, text: `${base}${STYLE_HEADING}${style.name}\n${style.body}` }
+        event.system[0] = {
+          ...system,
+          text: `${base}${STYLE_HEADING}${ReminderText.oneLine(style.name)}\n${ReminderText.neutralize(style.body)}`,
+        }
       }).pipe(Effect.catch(() => Effect.void))
 
     // Compaction and generate requests carry the same system[0] as the main request, so they reuse its cached prefix.

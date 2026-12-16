@@ -7,6 +7,7 @@ import { Bus } from "../bus.js"
 import { Config } from "../config.js"
 import { Location } from "../location.js"
 import { Mcp } from "../mcp/index.js"
+import { ReminderText } from "../session/reminder-text.js"
 import PROMPT_INITIALIZE from "./command/initialize.txt"
 import PROMPT_REVIEW from "./command/review.txt"
 
@@ -84,10 +85,12 @@ export const Plugin = define({
               yield* ctx.session.prompt({
                 ...input.prompt,
                 sessionID: input.sessionID,
-                text: result.messages
-                  .map((message) => promptMessageText(message.content))
-                  .join("\n")
-                  .trim(),
+                text: ReminderText.neutralize(
+                  result.messages
+                    .map((message) => promptMessageText(message.content))
+                    .join("\n")
+                    .trim(),
+                ),
                 delivery: input.delivery,
               })
             }).pipe(Effect.asVoid),

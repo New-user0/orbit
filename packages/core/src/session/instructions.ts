@@ -262,10 +262,11 @@ const layer = Layer.effect(
 )
 
 // The line above a file. A rule that waited for a read says which files it is about and why it arrived now. The patterns are
-// the repository's, so they are flattened to one line and an envelope look-alike in them is escaped.
+// flattened along with the path so neither can start a new line in the heading.
 function heading(file: { readonly path: string; readonly patterns?: readonly string[] }) {
-  if (file.patterns === undefined) return `Instructions from: ${file.path}`
-  return `Instructions from: ${file.path} (a rule for files matching ${ReminderText.oneLine(file.patterns.join(", "))}, loaded because a file it covers was read)`
+  const title = `Instructions from: ${ReminderText.oneLine(file.path)}`
+  if (file.patterns === undefined) return title
+  return `${title} (a rule for files matching ${ReminderText.oneLine(file.patterns.join(", "))}, loaded because a file it covers was read)`
 }
 
 function previouslyInjected(store: SessionStore.Interface, sessionID: SessionSchema.ID) {
