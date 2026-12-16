@@ -26,11 +26,15 @@ import type { SessionReminders } from "@orbit/core/session/reminders"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Context, Effect, Layer, Schema, type Scope } from "effect"
+import { LLMEvent } from "@orbit/ai"
+import { TestLLM } from "@orbit/ai/testing"
+import { attach, forwardingCollector } from "./fixture/lsp-runner"
 import { runProgram } from "./fixture/run-program"
 import { shortName } from "./fixture/short-name"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { makeLayer, scenarioOn, type Scenario } from "./lib/runner"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
@@ -635,10 +639,10 @@ const alive = (pid: number) =>
     }
   })
 
-// What `read` gives once `done` holds, or after three seconds what it gives then, so a failure shows the value.
-const settled = <A>(read: () => Effect.Effect<A>, done: (value: A) => boolean) =>
+// What `read` gives once `done` holds, or after `tries` tenths of a second what it gives then, so a failure shows it.
+const settled = <A>(read: () => Effect.Effect<A>, done: (value: A) => boolean, tries = 100) =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < 30; attempt++) {
+    for (let attempt = 0; attempt < tries; attempt++) {
       const value = yield* read()
       if (done(value)) return value
       yield* Effect.sleep("100 millis")
@@ -646,109 +650,170 @@ const settled = <A>(read: () => Effect.Effect<A>, done: (value: A) => boolean) =
     return yield* read()
   })
 
-// FU-M4-138 (b), forced timing: the fake server exits on a text the test sends (EXIT), right after it publishes, so the
-// drain always comes after the exit. A dead client must not answer `current` from what it published, and the next touch
-// starts a new server, as a first touch does. Mutation: keep the client in `running` (and its `published` map).
-describe("a language server that exits", () => {
-  it.live("a server that exits right after publishing leaves no diagnostics behind", () =>
-    Effect.gen(function* () {
-      const pidFile = path.join((yield* tmpdirScoped()).path, "pid.txt")
-      const h = yield* setup([`--pid=${pidFile}`])
-      const first = Number(yield* Effect.promise(() => Bun.file(pidFile).text()))
-      const file = path.join(h.place.directory, "exit.fake")
-      yield* Effect.promise(() => Bun.write(file, "an ERROR\nEXIT\n"))
-      yield* h.lsp.diagnostics([file])
-      // The process is gone before the drain reads what it published.
-      expect(yield* settled(() => alive(first), (up) => !up)).toBe(false)
-      expect(yield* settled(() => h.lsp.current([file]), (found) => found[file] === undefined)).toEqual({})
-      const next = path.join(h.place.directory, "next.fake")
-      yield* Effect.promise(() => Bun.write(next, "an ERROR\n"))
-      const found = yield* h.lsp.diagnostics([next])
-      expect(found[next]?.map((item) => item.message)).toContain("found ERROR")
-      expect(Number(yield* Effect.promise(() => Bun.file(pidFile).text()))).not.toBe(first)
-    }), 20_000,
-  )
+// The drain rows run a prompt through the real runner (`lib/runner`, with the production reminder node): its first step
+// calls the real Write tool, the real LSP producer touches the file, and the next step's request carries what the drain
+// handed over. HINT lines are never in the inline block (it shows errors only), so a "found HINT" in the second request
+// came from the drain.
+const collector = forwardingCollector()
+const runnerIt = testEffect(makeLayer(true, collector.service))
+// On the real clock: the language server, its waits and the hooks below take real time.
+const drain = scenarioOn({ effect: runnerIt.live, live: runnerIt.live })
+const skipped = (name: string) => runnerIt.live.skip(name, () => Effect.void)
+let callNumber = 0
+const write = (s: Scenario, file: string, content: string) =>
+  Effect.gen(function* () {
+    const before = s.requests.length
+    yield* s.llm.push(
+      TestLLM.toolCalls(
+        LLMEvent.toolCall({ id: `lsp-write-${callNumber++}`, name: "Write", input: { file_path: file, content } }),
+      ),
+    )
+    yield* s.llm.push(TestLLM.text("Done", `lsp-answer-${callNumber++}`))
+    yield* s.runPrompt("Write it")
+    return JSON.stringify(s.requests.slice(before + 1))
+  })
+// One prompt that only answers, so its first request carries what the drain hands over then.
+const answer = (s: Scenario) =>
+  Effect.gen(function* () {
+    const before = s.requests.length
+    yield* s.llm.push(TestLLM.text("Done", `lsp-answer-${callNumber++}`))
+    yield* s.runPrompt("Go on")
+    return JSON.stringify(s.requests.slice(before))
+  })
+// The server is started before the prompt, so the producer checks the file inline and the publication is in before the
+// drain; a cold server would publish at a moment the test does not choose.
+const warm = (lsp: Lsp.Interface, directory: string) =>
+  Effect.gen(function* () {
+    const warmup = path.join(directory, "orbit-warmup.fake")
+    yield* Effect.promise(() => Bun.write(warmup, "fine\n"))
+    yield* lsp.diagnostics([warmup], { save: true })
+  })
 
-  it.live("control: a live server keeps what it published", () =>
-    Effect.gen(function* () {
-      const pidFile = path.join((yield* tmpdirScoped()).path, "pid.txt")
-      const h = yield* setup([`--pid=${pidFile}`])
-      const pid = Number(yield* Effect.promise(() => Bun.file(pidFile).text()))
-      const file = path.join(h.place.directory, "live.fake")
-      yield* Effect.promise(() => Bun.write(file, "an ERROR\n"))
-      yield* h.lsp.diagnostics([file])
-      expect(yield* alive(pid)).toBe(true)
-      expect((yield* h.lsp.current([file]))[file]?.map((item) => item.message)).toContain("found ERROR")
-    }), 10_000,
-  )
-
-  // The server exits while a request waits for its answer: the request fails with the exit, and does not wait forever.
-  it.live("a request that waits when the server exits fails with the exit error", () =>
-    Effect.gen(function* () {
-      const h = yield* setup()
-      const file = path.join(h.place.directory, "wait.fake")
-      yield* Effect.promise(() => Bun.write(file, "text\n"))
-      const outcome = yield* h.lsp.send("orbit/exit", file, {}).pipe(Effect.flip, Effect.timeoutOption("3 seconds"))
-      expect(outcome._tag).toBe("Some")
-      expect(outcome._tag === "Some" ? outcome.value.message : "").toContain("exited")
-    }), 10_000,
-  )
+// FU-M4-138 (a), rows 2 and 3: the drain asks the file's own folder again (`allowed` in `current`), so a folder revoked
+// between the touch and the next step's drain hands over nothing. The revoke runs in a hook behind the producer, which is
+// after the touch and before the drain, every time. The control keeps the folder trusted. Mutation: drop `allowed` in
+// `current`.
+describe("the drain asks the file's folder at the drain", () => {
+  for (const revoked of [false, true])
+    drain(
+      revoked ? "a file whose outside folder was revoked before the drain is not drained" : "control: a file whose outside folder stays trusted is drained",
+      function* (s) {
+        const project = (yield* tmpdirScoped()).path
+        const outside = (yield* tmpdirScoped()).path
+        const file = path.join(outside, "ok.fake")
+        const side = yield* attach({
+          collector,
+          directory: project,
+          grants: [project, outside],
+          after: (event, side) => (event.tool === "Write" && revoked ? side.trust.revoke(outside).pipe(Effect.asVoid) : Effect.void),
+        })
+        yield* warm(side.lsp, project)
+        const sent = yield* write(s, file, "a HINT\n")
+        // The server was told about the file either way: the touch happened while the folder was trusted.
+        expect(yield* Effect.promise(() => Bun.file(side.marker).text())).toContain("ok.fake")
+        if (revoked) expect(sent).not.toContain("found HINT")
+        else expect(sent).toContain("found HINT")
+      },
+      CORE_STALL_LIMIT,
+    )
 })
 
-// FU-M4-138 (c): the server publishes under the file's real long path, and the drain is asked by another spelling of
-// the same file: a junction (a symlink on POSIX), a subst drive and an 8.3 short name. The same spelling is the control.
-// Mutation: a lexical `keyOf`.
+// FU-M4-138 (b), row 4, forced timing: the server publishes and exits on a text the test sends (EXIT), and a hook behind
+// the producer holds the step until the process is gone and the Lsp no longer answers for the file, or ten seconds have
+// passed. The drain therefore always comes after the exit. A dead client hands over nothing, and the next touch starts a
+// new server, as a first touch does. Mutation: keep the client in `running` (and its `published` map).
+describe("a language server that exits", () => {
+  drain("a server that exits right after publishing leaves nothing to drain, and the next touch starts a new one", function* (s) {
+    const project = (yield* tmpdirScoped()).path
+    const exiting = path.join(project, "exit.fake")
+    const side = yield* attach({
+      collector,
+      directory: project,
+      grants: [project],
+      after: (event, held) =>
+        event.tool === "Write" && (event.input as { file_path?: string }).file_path === exiting
+          ? Effect.gen(function* () {
+              const pid = Number(yield* Effect.promise(() => Bun.file(held.pid).text()))
+              yield* settled(() => alive(pid), (up) => !up)
+              yield* settled(() => held.lsp.current([exiting]), (found) => found[exiting] === undefined)
+            })
+          : Effect.void,
+    })
+    yield* warm(side.lsp, project)
+    const first = Number(yield* Effect.promise(() => Bun.file(side.pid).text()))
+    const sent = yield* write(s, exiting, "a HINT\nEXIT\n")
+    expect(yield* alive(first)).toBe(false)
+    expect(sent).not.toContain("found HINT")
+    // The next touch meets no server and starts one; what it publishes reaches the drain of the prompt after.
+    const next = path.join(project, "next.fake")
+    yield* write(s, next, "a HINT\n")
+    yield* settled(() => side.lsp.current([next]), (found) => (found[next]?.length ?? 0) > 0)
+    expect(Number(yield* Effect.promise(() => Bun.file(side.pid).text()))).not.toBe(first)
+    expect(yield* answer(s)).toContain("found HINT")
+  }, 60_000)
+
+  drain("control: a live server's diagnostics are drained", function* (s) {
+    const project = (yield* tmpdirScoped()).path
+    const side = yield* attach({ collector, directory: project, grants: [project] })
+    yield* warm(side.lsp, project)
+    const pid = Number(yield* Effect.promise(() => Bun.file(side.pid).text()))
+    expect(yield* write(s, path.join(project, "live.fake"), "a HINT\n")).toContain("found HINT")
+    expect(yield* alive(pid)).toBe(true)
+  }, CORE_STALL_LIMIT)
+})
+
+// FU-M4-138 (c), rows 1 and 6: the server publishes under the file's real long path (`--real-uri`, as servers that
+// resolve the path do), and the session's Location, and with it the file the Write touches, is spelled another way: a
+// junction (a symlink on POSIX), a subst drive or an 8.3 short name. The real folder is the oracle. Mutation: a lexical
+// `keyOf`.
 const LONG = "a long folder name"
 // Decided once at load, so a row that cannot run is reported as skipped and not as a pass.
 const hasShortNames = await (async () => {
   if (process.platform !== "win32") return false
   const probe = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-probe-"))
   await fs.mkdir(path.join(probe, LONG))
-  const found = await shortName(probe, LONG)
+  const found = shortName(probe, LONG)
   await fs.rm(probe, { recursive: true, force: true })
   return found !== undefined
 })()
 
 describe("a touched file spelled another way", () => {
   const spellings: ReadonlyArray<readonly [string, boolean]> = [
-    ["the same spelling", true],
+    ["the real folder", true],
     ["a junction", true],
     ["a subst drive", process.platform === "win32"],
     ["an 8.3 short name", hasShortNames],
   ]
   for (const [name, available] of spellings)
-    (available ? it.live : it.live.skip)(`a touched file found by another spelling drains its diagnostics: ${name}`, () =>
-      Effect.gen(function* () {
-        const h = yield* setup()
-        const folder = path.join(h.place.directory, LONG)
-        const file = path.join(folder, "x.fake")
-        yield* Effect.promise(async () => {
-          await fs.mkdir(folder, { recursive: true })
-          await Bun.write(file, "an ERROR\n")
-        })
-        const published = yield* h.lsp.diagnostics([file])
-        expect(published[file]?.map((item) => item.message)).toContain("found ERROR")
-        const spelled = yield* spell(name, h.place.directory, folder)
-        const session = yield* h.create()
-        yield* h.collector.touch(session.id, [path.join(spelled, "x.fake")], {})
-        expect(JSON.stringify(content(yield* reminder(h, session)))).toContain("found ERROR")
-      }), 15_000,
+    (available ? drain : skipped)(
+      `diagnostics published under the real path are drained for a file touched by ${name}`,
+      function* (s) {
+        const temporary = (yield* tmpdirScoped()).path
+        const root = yield* Effect.promise(() => fs.realpath(temporary))
+        const folder = path.join(root, LONG)
+        yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+        const spelled = yield* spell(name, root, folder)
+        const side = yield* attach({ collector, directory: spelled, grants: [spelled, folder], flags: ["--real-uri"] })
+        yield* warm(side.lsp, spelled)
+        expect(yield* write(s, path.join(spelled, "x.fake"), "a HINT\n")).toContain("found HINT")
+      },
+      CORE_STALL_LIMIT,
     )
 })
 
 // The folder by the named spelling. A subst drive is removed when the test ends.
-const spell = (name: string, directory: string, folder: string) =>
+const spell = (name: string, root: string, folder: string) =>
   Effect.gen(function* () {
-    if (name === "the same spelling") return folder
+    if (name === "the real folder") return folder
     if (name === "a junction") {
-      const link = path.join(directory, "jn")
+      const link = path.join(root, "jn")
       yield* Effect.promise(() => fs.symlink(folder, link, "junction"))
       return link
     }
     if (name === "an 8.3 short name") {
-      const short = yield* Effect.promise(() => shortName(directory, LONG))
+      const short = shortName(root, LONG)
       if (short === undefined) return yield* Effect.die(new Error("no 8.3 name"))
-      return path.join(directory, short)
+      return path.join(root, short)
     }
     const free = yield* Effect.promise(async () => {
       for (const letter of "QRSTUVWXYZ")
@@ -757,7 +822,7 @@ const spell = (name: string, directory: string, folder: string) =>
     })
     if (free === undefined) return yield* Effect.die(new Error("no free drive letter for subst"))
     const drive = `${free}:`
-    expect((yield* Effect.promise(() => runProgram(["subst", drive, directory]))).exitCode).toBe(0)
+    expect((yield* Effect.promise(() => runProgram(["subst", drive, folder]))).exitCode).toBe(0)
     yield* Effect.addFinalizer(() => Effect.promise(() => runProgram(["subst", drive, "/D"])))
-    return path.join(`${drive}\\`, LONG)
+    return `${drive}\\`
   })

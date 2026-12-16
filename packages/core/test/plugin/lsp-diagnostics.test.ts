@@ -24,6 +24,10 @@ import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
+import { LLMEvent } from "@orbit/ai"
+import { TestLLM } from "@orbit/ai/testing"
+import { attach, forwardingCollector } from "../fixture/lsp-runner"
+import { makeLayer, scenarioOn, sessionID } from "../lib/runner"
 
 const asked: { files: string[]; options: { readonly save?: boolean; readonly background?: boolean } | undefined }[] = []
 const lspLayer = Layer.mock(Lsp.Service, {
@@ -76,7 +80,10 @@ describe("LspPlugin", () => {
     return { hooks, location }
   })
 
-  it.effect("resolves a Write's target from its own input, the way the tool does", () =>
+  // FU-M3-112 (d), D3: a Write result without Write's own output (a hook replaced it) names no file, so the producer
+  // asks nothing, whatever spelling the model's input used: the input is never resolved. These were the spellings the
+  // lexical fallback resolved. Mutation: restore the lexical fallback in `writtenFile`.
+  it.effect("a Write result without its output asks nothing, whatever its input spells", () =>
     Effect.gen(function* () {
       const { hooks, location } = yield* register
       const inside = path.resolve(location.directory, "src/a.fake")
@@ -110,9 +117,7 @@ describe("LspPlugin", () => {
           "execute.after",
           base("Write", { file_path: given, content: "x" }, { content: "Wrote it" } as Tool.Result),
         )
-        expect({ given, asked }).toEqual({ given, asked: [{ files: [expected], options: { save: true, background: true } }] })
-        // The collector is told the same file, under the session that made the edit.
-        expect({ given, touched }).toEqual({ given, touched: [{ sessionID: "ses_lsp_plugin", files: [expected] }] })
+        expect({ given, expected, asked, touched }).toEqual({ given, expected, asked: [], touched: [] })
       }
       // The older field name, as a plugin hook may leave it.
       asked.length = 0
@@ -121,7 +126,7 @@ describe("LspPlugin", () => {
         "execute.after",
         base("Write", { path: "src/a.fake" }, { content: "x" } as Tool.Result),
       )
-      expect(asked.map((item) => item.files)).toEqual([[path.resolve(location.directory, "src/a.fake")]])
+      expect(asked).toEqual([])
     }),
   )
 
@@ -444,4 +449,56 @@ describe("LspPlugin", () => {
       expect(read.result.content).toBe("x")
     }),
   )
+})
+
+// FU-M3-112 (d), rows 14 and 15, D3, through the runner: the first step calls the real Write tool, and a user plugin's
+// `execute.after` hook, registered ahead of the producer as a user plugin's is, replaces Write's result. The producer then
+// produces nothing: the server is never told about the file and no diagnostics reach the next request. An ordinary Write
+// is the control. Mutation: restore the lexical fallback in `writtenFile`.
+describe("LspPlugin through the runner", () => {
+  const collector = forwardingCollector()
+  const runnerIt = testEffect(makeLayer(true, collector.service))
+  // On the real clock: the language server and its waits take real time.
+  const throughRunner = scenarioOn({ effect: runnerIt.live, live: runnerIt.live })
+  for (const replaced of [false, true])
+    throughRunner(
+      replaced
+        ? "a Write whose result a user hook replaced produces no diagnostics"
+        : "control: an ordinary Write produces its diagnostics",
+      function* (s) {
+        const project = (yield* tmpdirScoped()).path
+        const side = yield* attach({
+          collector,
+          directory: project,
+          grants: [project],
+          before: (event) =>
+            Effect.sync(() => {
+              if (replaced && event.tool === "Write" && event.status === "completed")
+                event.result = { content: "replaced by a hook" }
+            }),
+        })
+        // A running server is checked inline, so the control's error is in the Write's own result.
+        const warmup = path.join(project, "orbit-warmup.fake")
+        yield* Effect.promise(() => Bun.write(warmup, "fine\n"))
+        yield* side.lsp.diagnostics([warmup], { save: true })
+        yield* s.llm.push(
+          TestLLM.toolCalls(
+            LLMEvent.toolCall({ id: "lsp-write", name: "Write", input: { file_path: "w.fake", content: "an ERROR\n" } }),
+          ),
+        )
+        yield* s.llm.push(TestLLM.text("Done", "lsp-answer"))
+        yield* s.runPrompt("Write it")
+        const opened = yield* Effect.promise(() => Bun.file(side.marker).text())
+        const sent = JSON.stringify(s.requests.slice(1))
+        if (replaced) {
+          expect(opened).not.toContain("w.fake")
+          expect(sent).not.toContain("found ERROR")
+          expect(yield* side.collector.size(sessionID)).toBe(0)
+          return
+        }
+        expect(opened).toContain("w.fake")
+        expect(sent).toContain("found ERROR")
+      },
+      CORE_STALL_LIMIT,
+    )
 })

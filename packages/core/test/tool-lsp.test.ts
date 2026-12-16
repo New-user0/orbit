@@ -20,6 +20,7 @@ import { Permission } from "@orbit/core/permission"
 import { Session } from "@orbit/core/session"
 import { LspTool } from "@orbit/core/tool/plugin/lsp"
 import { initRepo } from "./fixture/git"
+import { reaches, recording } from "./fixture/recording-fs"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -52,6 +53,8 @@ const project = <A, E>(
     readonly repo?: boolean
     readonly untrusted?: boolean
     readonly granted?: boolean
+    // The file system every service uses, such as one that records its calls.
+    readonly filesystem?: Layer.Layer<FSUtil.Service>
   },
   body: (fixture: {
     readonly directory: string
@@ -108,6 +111,7 @@ const project = <A, E>(
         AppNodeBuilder.build(LayerNode.group([Tool.node, lspToolNode, WorkspaceTrust.node]), [
           Config.node.replace(config),
           Permission.node.replace(allowAllPermission),
+          ...(options.filesystem === undefined ? [] : [FSUtil.node.replace(options.filesystem)]),
           ...(options.untrusted || options.granted
             ? [
                 Global.node.replace(tempGlobalLayer),
@@ -520,6 +524,118 @@ describe("LSP tool", () => {
       )
       expect(control).toBe("No language server is available for notes.none.")
     }),
+  )
+})
+
+// FU-M3-112 (c), rows 10 to 12, classes 4 and 6: a file that a link in the trusted project leads to a share is refused
+// before any file system call names the share: no stat of `\\host\share\.git` while its owner is looked for. Making a
+// link to a share needs a host, so the recording file system answers `readLink` for those links; the POSIX link to a
+// device is a real one. A link inside the project is the control. Mutation: drop the share and device check in
+// `trustedAt`.
+describe("LSP tool: a link to a share or device", () => {
+  it.live("diagnostics through a link in a trusted project to a share or device are refused, and nothing names it", () =>
+    Effect.gen(function* () {
+      const fsCalls = recording()
+      const windows = process.platform === "win32"
+      yield* project({ granted: true, filesystem: fsCalls.layer }, ({ call, directory, marker }) =>
+        Effect.gen(function* () {
+          fsCalls.state.missing = path.join(directory, "no-such-target")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(directory, "sub"))
+            await Bun.write(path.join(directory, "sub", "a.fake"), "an ERROR\n")
+            await fs.symlink(path.join(directory, "sub"), path.join(directory, "inlink"), "junction")
+            if (!windows) await fs.symlink("/dev/zero", path.join(directory, "to-device"))
+          })
+          if (windows) {
+            fsCalls.state.links.set(path.join(directory, "to-share"), "\\\\orbit.invalid\\share")
+            fsCalls.state.links.set(path.join(directory, "to-unc"), "\\\\?\\UNC\\orbit.invalid\\share")
+            fsCalls.state.links.set(path.join(directory, "to-pipe"), "\\\\.\\pipe\\orbit-x")
+          }
+          const rows: ReadonlyArray<readonly [string, string]> = windows
+            ? [
+                ["a link to a share", path.join(directory, "to-share", "f.fake")],
+                ["a link to a \\\\?\\UNC share", path.join(directory, "to-unc", "f.fake")],
+                ["a link to a pipe", path.join(directory, "to-pipe")],
+                ["a device name", path.join(directory, "CON")],
+              ]
+            : [["a link to a device", path.join(directory, "to-device")]]
+          const ask = (file: string) =>
+            Effect.gen(function* () {
+              fsCalls.state.calls.length = 0
+              const found = yield* call({ action: "diagnostics", path: file })
+              return {
+                refused: found.failed || found.text.startsWith("Language servers stay off"),
+                // On POSIX the read check itself stats a device it then refuses (FileAccess.locate), so only the share
+                // rows of Windows count the calls; lsp-trust.test.ts counts them for `trustedAt` on every platform.
+                calls: windows ? fsCalls.state.calls.filter((args) => args.some(reaches)) : [],
+              }
+            })
+          const found = yield* Effect.forEach(rows, ([name, file]) => ask(file).pipe(Effect.map((answer) => ({ name, ...answer }))))
+          expect(found).toEqual(rows.map(([name]) => ({ name, refused: true, calls: [] })))
+          expect(yield* Effect.promise(() => Bun.file(marker).text())).not.toContain("f.fake")
+          // The control: a link inside the project is allowed, and the recording file system saw the question's calls.
+          const control = yield* call({ action: "diagnostics", path: path.join(directory, "inlink", "a.fake") })
+          expect(control.text).toContain("found ERROR")
+          expect(fsCalls.state.calls.length).toBeGreaterThan(0)
+        }),
+      )
+    }), CORE_STALL_LIMIT,
+  )
+})
+
+// FU-M3-154 (a), rows 16 and 17, D1: the references of a line with "many" are 120 files (see the fake server), five of
+// them ignored by `*.ign`: three in the first batch of 50, two in the third. In the second batch, `src/p060/x.fake` is in
+// a nested repository, which makes `git check-ignore` exit 128 for its whole batch; that costs only the second batch.
+// The control has no nested repository. Mutation: one batch for all paths.
+describe("LSP tool: git-ignored results in batches", () => {
+  for (const nested of [false, true])
+    it.live(
+      nested
+        ? "a batch that git refuses hides nothing only for its own paths"
+        : "control: with every batch clean, every ignored result is hidden",
+      () =>
+        project({ repo: true }, ({ call, directory }) =>
+          Effect.gen(function* () {
+            const file = path.join(directory, "many.fake")
+            yield* Effect.promise(async () => {
+              await Bun.write(path.join(directory, ".gitignore"), "*.ign\n")
+              await Bun.write(file, "many\n")
+              if (!nested) return
+              const inner = path.join(directory, "src", "p060")
+              await fs.mkdir(inner, { recursive: true })
+              await initRepo(inner)
+              await Bun.write(path.join(inner, "x.fake"), "x")
+              await $`git add src/p060`.cwd(directory).quiet()
+            })
+            const found = yield* call({ action: "references", path: file, line: 1, character: 1 })
+            expect(found.text).toStartWith("115 references in 115 files:")
+            expect(found.text).not.toContain(".ign")
+            expect(found.text).toContain("src/p060/x.fake")
+          }),
+        ),
+      CORE_STALL_LIMIT,
+    )
+})
+
+// FU-M4-138 (b), row 5, forced timing: the fake server exits, without answering, on a hover of a line with QUIT, so the
+// exit always comes while the request waits. The request fails with the exit, at once, and does not wait for an answer
+// that will never come. Mutation: a client whose waiting requests ignore the exit.
+describe("LSP tool: a server that exits while a request waits", () => {
+  it.live("the request fails with the exit error", () =>
+    project({}, ({ call, directory }) =>
+      Effect.gen(function* () {
+        const file = path.join(directory, "quit.fake")
+        yield* Effect.promise(() => Bun.write(file, "QUIT\n"))
+        const outcome = yield* call({ action: "hover", path: file, line: 1, character: 1 }).pipe(
+          Effect.timeoutOption("10 seconds"),
+        )
+        expect(outcome._tag).toBe("Some")
+        if (outcome._tag === "Some") {
+          expect(outcome.value.failed).toBe(true)
+          expect(outcome.value.text).toContain("exited")
+        }
+      }),
+    ), CORE_STALL_LIMIT,
   )
 })
 

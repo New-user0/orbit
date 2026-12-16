@@ -5,7 +5,6 @@ import { Document, Info } from "@orbit/schema/config"
 import { Context, Effect, Layer, Schema } from "effect"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Config } from "@orbit/core/config"
-import { DevicePath } from "@orbit/core/device-path"
 import { Formatter } from "@orbit/core/formatter"
 import { Location } from "@orbit/core/location"
 import { Lsp } from "@orbit/core/lsp/index"
@@ -14,8 +13,8 @@ import { AbsolutePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
+import { reaches, recording } from "./fixture/recording-fs"
 import { Global } from "@orbit/util/global"
-import { LinkShare } from "@orbit/util/link-share"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { canLinkFile } from "./fixture/symlink"
@@ -29,47 +28,8 @@ const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 // and a trusted one as the control), `..`, a folder link that leads out, a dangling link, and the Windows case of a name.
 // Surfaces are ProjectTrust.trustedAt itself, Lsp.diagnostics with and without a save, Lsp.request and Formatter.file.
 // `~`, the Git Bash, Cygwin and WSL drive forms and a trailing dot or space are spellings that the tool resolves before
-// the file reaches these services; lsp-diagnostics.test.ts pins them through the plugin. UNC and device paths are
+// the file reaches these services; the plugin never resolves Write's input itself (lsp-diagnostics.test.ts). UNC and device paths are
 // refused earlier still, by FileAccess (file-access.test.ts).
-// The file system every service in the layout uses, recording the string arguments of each call. A call that names a
-// share or a device is recorded and then answered as for a missing file, so it never reaches a host or opens a device;
-// `links` answers `readLink` for the paths it names, as a link to a share would.
-const recording = () => {
-  const state = { calls: [] as string[][], links: new Map<string, string>(), missing: "" }
-  const layer = Layer.effect(
-    FSUtil.Service,
-    FSUtil.Service.pipe(
-      Effect.map((real) =>
-        FSUtil.Service.of(
-          Object.fromEntries(
-            Object.entries(real).map(([name, value]) => [
-              name,
-              typeof value !== "function"
-                ? value
-                : (...args: unknown[]) => {
-                    state.calls.push(args.filter((arg): arg is string => typeof arg === "string"))
-                    const link = name === "readLink" && typeof args[0] === "string" ? state.links.get(args[0]) : undefined
-                    if (link !== undefined) return Effect.succeed(link)
-                    return value.apply(
-                      real,
-                      args.map((arg) => (typeof arg === "string" && reaches(arg) ? state.missing : arg)),
-                    )
-                  },
-            ]),
-          ) as unknown as FSUtil.Interface,
-        ),
-      ),
-    ),
-  ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
-  return { state, layer }
-}
-
-// A share or device spelling, and on POSIX anything in `/dev`.
-const reaches = (file: string) =>
-  LinkShare.isShare(file) ||
-  (path.isAbsolute(file) && DevicePath.blocked(file)) ||
-  (process.platform !== "win32" && (file === "/dev" || file.startsWith("/dev/")))
-
 describe("language servers and formatters for a file outside the project", () => {
   const layoutWith = (filesystem?: Layer.Layer<FSUtil.Service>) => Effect.gen(function* () {
     const root = (yield* tmpdirScoped()).path
