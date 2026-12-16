@@ -1,11 +1,15 @@
-import { createEffect, createSignal, on, onCleanup } from "solid-js"
+import { isPermissionModeForbiddenError, isPermissionModeUnavailableError, type ConfigEffective } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
+import { Permission } from "@orbit/schema/permission"
+import { Schema } from "effect"
+import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { useConfig } from "../config"
 import { useToast } from "../ui/toast"
 import { useArgs } from "./args"
 import { useClient } from "./client"
 import { createSimpleContext } from "./helper"
 import { useLog } from "./log"
-import { createModeController, launchMode, type ModeState } from "../util/permission-mode"
+import { createModeController, launchMode, next, type LaunchMode, type ModeState } from "../util/permission-mode"
 import { useRoute } from "./route"
 import type { useData } from "./data"
 
@@ -14,6 +18,8 @@ type Create = ReturnType<typeof useData>["session"]["create"]
 export function createModeState(input: {
   client: Pick<ReturnType<typeof useClient>, "api" | "event">
   session: () => string | undefined
+  home: () => boolean
+  directory: string
 }) {
   const args = useArgs()
   const toast = useToast()
@@ -21,6 +27,15 @@ export function createModeState(input: {
   const notify = (message: string) => toast.show({ message, variant: "warning" })
   const controller = createModeController({ api: () => input.client.api.session.permissionMode, change, notify })
   let launch = args.mode
+  const home = createMemo(on(input.home, (active) => {
+    if (!active) return
+    return createHomeMode(launch, () =>
+      input.client.api.config.effective(
+        { location: { directory: input.directory } },
+        { signal: AbortSignal.timeout(10_000) },
+      ),
+    )
+  }))
   const creating = new Map<string, Promise<unknown>>()
   const [promptBlocked, setPromptBlocked] = createSignal<string>()
 
@@ -44,33 +59,113 @@ export function createModeState(input: {
       })
     }
   }))
-  onCleanup(input.client.event.on("server.connected", controller.refresh))
-  onCleanup(input.client.event.on("config.updated", controller.refresh))
+  function refresh() {
+    if (input.home()) return home()?.refresh()
+    return controller.refresh()
+  }
+  onCleanup(input.client.event.on("server.connected", refresh))
+  onCleanup(input.client.event.on("config.updated", refresh))
   onCleanup(input.client.event.on("session.permission.mode.selected", (event) => controller.selected(event.data.sessionID)))
   onCleanup(controller.close)
 
   return {
     get mode() {
+      const view = home()
+      if (view) return view.mode()
       const current = state()
       return current === "unknown" ? current : current.mode
     },
     promptBlocked,
-    cycle: controller.cycle,
+    cycle() {
+      const view = home()
+      if (view) return view.cycle()
+      controller.cycle()
+    },
     set: controller.set,
     create(create: Create, payload: Parameters<Create>[0]) {
       const request = launch
       launch = undefined
-      const created = create({
-        ...payload,
-        send: request
-          ? (body) => launchMode(request, (permission_mode, allow_bypass) =>
-              input.client.api.session.create({ ...body, permission_mode, allow_bypass }), notify)
-          : undefined,
-      })
+      const choice = home()?.take()
+      const submit: NonNullable<Parameters<Create>[0]["send"]> = async (body) => {
+        const send = (permission_mode?: Permission.Mode, allow_bypass?: true) =>
+          input.client.api.session.create({ ...body, permission_mode, allow_bypass })
+        const selected = await choice
+        if (!selected) return request ? launchMode(request, send, notify) : send()
+        const allow = request?.allowBypass || undefined
+        return send(selected, allow).catch((error: unknown) => {
+          if (!isPermissionModeForbiddenError(error) && !isPermissionModeUnavailableError(error)) throw error
+          notify(plain(error.message))
+          return send("default", allow)
+        })
+      }
+      const created = create({ ...payload, send: choice || request ? submit : undefined })
       creating.set(created.id, created.request)
       const done = () => creating.delete(created.id)
       void created.request.then(done, done)
       return created
+    },
+  }
+}
+
+function createHomeMode(launch: LaunchMode | undefined, read: () => Promise<ConfigEffective>) {
+  const [mode, show] = createSignal<Permission.Mode | "unknown">("unknown")
+  let available: Permission.Mode[] = []
+  let chosen: Permission.Mode | undefined
+  let presses = 0
+  let pending: Promise<void> | undefined
+
+  function refresh() {
+    show("unknown")
+    const result = read().catch(() => undefined).then((effective) => {
+      if (result !== pending) return
+      pending = undefined
+      const permissions = effective?.permissions
+      const configured = permissions?.mode ?? "default"
+      if (typeof permissions?.bypass !== "boolean" || !Schema.is(Permission.Mode)(configured)) {
+        presses = 0
+        chosen = undefined
+        return
+      }
+      const allow = permissions.bypass && launch?.allowBypass
+      const start =
+        launch?.candidates.find((candidate) => candidate !== "auto" && (candidate !== "bypass" || allow)) ?? configured
+      available = ["default", "accept-edits", "plan"]
+      if (allow || (permissions.bypass && start === "bypass")) available.push("bypass")
+      available.push("dont-ask")
+      if (chosen && !available.includes(chosen)) chosen = undefined
+      show(chosen ?? (available.includes(start) ? start : "default"))
+      while (presses > 0) {
+        presses--
+        cycle()
+      }
+    })
+    pending = result
+  }
+
+  function cycle() {
+    if (pending) {
+      presses++
+      return
+    }
+    const current = mode()
+    if (current === "unknown") return
+    chosen = next({ mode: current, available })
+    show(chosen)
+  }
+
+  refresh()
+  return {
+    mode,
+    refresh,
+    cycle,
+    take() {
+      if (!presses && !chosen) return
+      // Navigation can start before the read that a home press is waiting for finishes.
+      return Promise.resolve(pending).then(() => {
+        const selection = chosen
+        chosen = undefined
+        return selection
+      })
     },
   }
 }
@@ -125,6 +220,8 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       })
     const mode = createModeState({
       client,
+      directory: props.directory,
+      home: () => route.data.type === "home",
       session: () => {
         if (route.data.type !== "session" || (args.continue && route.data.sessionID === "dummy")) return
         return route.data.sessionID

@@ -1,8 +1,7 @@
 // clients-ux-20 (§2.1 to §2.5, §2a.1 to §2a.3): the terminal UI's Shift+Tab ring and its mode indicator, in the real app
 // (`createAppFixture`) against a server that implements the two permission-mode routes and logs every request
-// (`fixture/permission-mode.ts`). The terminal UI never decides the mode: a press asks the server for the next ring slot
-// after the latest target, one request at a time, and the indicator shows only what the server confirmed. Every row
-// reads the drawn frame (class 14).
+// (`fixture/permission-mode.ts`). At home the choice belongs to the next create. In a session the indicator follows
+// the server's answer. Every row reads the drawn frame (class 14).
 import { expect, test } from "bun:test"
 import type { TuiInput } from "../../src/app"
 import { createAppFixture } from "../fixture/app"
@@ -42,8 +41,8 @@ async function open(input: {
   replies?: string[]
   creates?: Array<Record<string, unknown>>
   prompts?: string[]
-  /** Answers config.effective as a server that leaves bypass open does, so a client auto-accept would be in force. */
-  bypassOpen?: boolean
+  effective?: { bypass: boolean; mode?: Mode; bypass_reason?: string } | "failed"
+  refuseCreate?: Parameters<typeof sessionRoutes>[0]["refuseCreate"]
   /** The sessions the server lists; the session in view by default. */
   sessions?: string[]
   /** Sessions that run under another (subagents), by their parent. */
@@ -59,6 +58,7 @@ async function open(input: {
     permissions: input.permissions,
     replies: input.replies,
     creates: input.creates,
+    refuseCreate: input.refuseCreate,
     prompts: input.prompts,
   })
   const setup = await createAppFixture({
@@ -76,13 +76,15 @@ async function open(input: {
     args: input.args ?? { sessionID: "ses_root" },
     fetch: async (url, request) => {
       await input.gate?.(url, request)
-      if (input.bypassOpen && url.pathname === "/api/config/effective")
+      if (input.effective && url.pathname === "/api/config/effective") {
+        if (input.effective === "failed") return json({ message: "unavailable" }, { status: 503 })
         return json({
           compatibility: true,
           plugins: {},
           hooks: { disabled: false, managed_only: false },
-          permissions: { bypass: true, always: true },
+          permissions: { ...input.effective, always: true },
         })
+      }
       return routes(url, request)
     },
   })
@@ -287,15 +289,21 @@ for (const refusal of [
 // open and the person asked for auto-accept. Mutation: send a selection anyway; answer the question.
 test("an older server turns the ring off and answers nothing", async () => {
   const server = modeServer({ missing: true })
+  const prompts: string[] = []
   const pending: object[] = []
   const replies: string[] = []
   await using app = await open({
     server,
     replies,
     permissions: () => pending,
-    bypassOpen: true,
+    effective: { bypass: true },
+    prompts,
     config: { session: { permissions: "autoaccept" } },
-    args: { sessionID: "ses_root", auto: true } as TuiInput["args"],
+    args: {
+      sessionID: "ses_root",
+      prompt: "wait for bypass",
+      mode: { candidates: ["bypass"], allowBypass: true, auto: true },
+    },
   })
   await app.until((frame) => /cannot change permission modes/i.test(frame), "the toast for an older server")
   const before = server.requests.length
@@ -304,6 +312,8 @@ test("an older server turns the ring off and answers nothing", async () => {
   await Bun.sleep(300)
   expect(server.sets()).toEqual([])
   expect(server.requests.length).toBe(before)
+  expect(prompts).toEqual([])
+  expect(app.setup.renderer.currentFocusedEditor?.plainText).toBe("wait for bypass")
   expect(indicated(await app.until(() => true, "a frame"))).toBe(false)
 
   const question = { id: "per_old", sessionID: "ses_root", action: "Bash", resources: ["echo hi"], save: ["echo *"] }
@@ -319,6 +329,7 @@ test("an older server turns the ring off and answers nothing", async () => {
   await app.until(() => server.requests.length > before, "a fresh read")
   await Bun.sleep(500)
   expect(/cannot change permission modes/i.test(await app.until(() => true, "a frame"))).toBe(false)
+  expect(server.sets()).toEqual([])
 }, TUI_STALL_LIMIT)
 
 // T14, forced timing (§5.0 row 16, §2a.2 step 2): another client selects accept-edits while the terminal UI's first read
@@ -595,6 +606,19 @@ test("a reconnect reads the mode again", async () => {
   await app.until((frame) => frame.includes(full("accept-edits")), "the mode after the reconnect")
 })
 
+test("the mode fixture refuses a selection sent directly to a child", async () => {
+  const server = modeServer({ roots: { ses_child: "ses_root" } })
+  const url = new URL("http://orbit.test/api/session/ses_child/permission-mode")
+  const response = await server.handle(url, new Request(url, { method: "POST", body: JSON.stringify({ mode: "plan" }) }))
+  expect(response?.status).toBe(400)
+  expect(await response?.json()).toMatchObject({
+    _tag: "InvalidRequestError",
+    kind: "child_session",
+    message: expect.stringContaining("ses_root"),
+  })
+  expect(server.mode()).toBe("default")
+})
+
 // §2.2 (clients-ux-18 D4): the target is the state's root, for a press and for a launch, when the session in view is
 // under another. Mutations: select the session in view instead of the root, for either.
 for (const launch of [false, true])
@@ -614,6 +638,21 @@ for (const launch of [false, true])
       "/api/session/ses_root/permission-mode",
     ])
   })
+
+test("a child view follows a mode event on its root", async () => {
+  const server = modeServer({ roots: { ses_child: "ses_root" }, mode: "accept-edits" })
+  await using app = await open({
+    server,
+    sessions: ["ses_root", "ses_child"],
+    args: { sessionID: "ses_child" },
+  })
+  await app.until((frame) => frame.includes(full("accept-edits")), "the child's first read")
+  const reads = server.gets()
+  server.select("ses_root", "plan")
+  await app.until((frame) => frame.includes(full("plan")), "plan after the root event")
+  expect(server.gets()).toBeGreaterThan(reads)
+  expect(server.sets()).toEqual([])
+})
 
 // §2.1 for an optimistic create: a session whose create answers after the person left it is not read, and its mode is
 // not drawn where they went. Mutation: read it whatever is in view.
@@ -655,12 +694,217 @@ test("a continued session gets the launch's mode", async () => {
   expect(server.sets()).toEqual([{ mode: "plan" }])
 })
 
-// §2a.1 step 1: Shift+Tab is the ring only in a session. A press at home selects nothing, and is not kept for the session
-// opened next. Mutation: let the press through at home (it waits for the next session's read and selects there).
-test("a press at home selects nothing, in the session opened next either", async () => {
-  const server = modeServer()
-  await using app = await open({ server, args: {}, config: { keybinds: { "session.new": "f6", "session.list": "f7" } } })
+test("Shift+Tab at home, then the first prompt, creates the session in that mode", async () => {
+  const server = modeServer({ sessions: [] })
+  const creates: Array<Record<string, unknown>> = []
+  const prompts: string[] = []
+  await using app = await open({ server, creates, prompts, args: {}, effective: { bypass: false } })
+  expect(indicated(app.setup.captureCharFrame())).toBe(false)
   await app.press()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
+  await app.press()
+  await app.until((frame) => frame.includes(full("plan")), "plan at home")
+  expect(creates).toEqual([])
+  expect(server.requests).toEqual([])
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until((frame) => prompts.length === 1 && server.gets() > 0 && frame.includes(full("plan")), "plan in the session")
+  expect(creates).toHaveLength(1)
+  expect(creates[0]).toMatchObject({ permission_mode: "plan", id: prompts[0] })
+  expect(creates[0]).not.toHaveProperty("allow_bypass")
+  expect(server.sets()).toEqual([])
+})
+
+for (const launch of [false, true])
+  test(`the indicator before the session follows the ${launch ? "launch" : "configured mode"}`, async () => {
+    const server = modeServer()
+    const creates: Array<Record<string, unknown>> = []
+    await using app = await open({
+      server,
+      creates,
+      args: launch ? { mode: PLAN_LAUNCH } : {},
+      effective: { bypass: false, mode: launch ? "default" : "plan" },
+    })
+    await app.until((frame) => frame.includes(full("plan")), "the initial plan indicator")
+    expect(creates).toEqual([])
+    expect(server.requests).toEqual([])
+  })
+
+for (const submit of [false, true])
+  test(`a neutral state while the read is pending at home: ${submit ? "submit immediately" : "wait for the indicator"}`, async () => {
+    const server = modeServer()
+    const creates: Array<Record<string, unknown>> = []
+    const held = Promise.withResolvers<void>()
+    const effective = { bypass: false, mode: "plan" as Mode }
+    await using app = await open({
+      server,
+      creates,
+      args: {},
+      effective,
+      gate: (url) => url.pathname === "/api/config/effective" && effective.mode === "default" ? held.promise : undefined,
+    })
+    await app.until((frame) => frame.includes(full("plan")), "plan before the settings change")
+    effective.mode = "default"
+    app.setup.events.emit({ id: "evt_config", created: 4, type: "config.updated", data: {} } as never)
+    await app.until((frame) => !indicated(frame), "a neutral indicator during the read")
+    await app.press()
+    expect(indicated(app.setup.captureCharFrame())).toBe(false)
+    expect(creates).toEqual([])
+    expect(server.requests).toEqual([])
+    if (submit) {
+      await app.press()
+      await app.setup.mockInput.typeText("hello")
+      app.setup.mockInput.pressEnter()
+      await app.until((frame) => !frame.includes("Welcome back."), "navigation before the create")
+      expect(creates).toEqual([])
+    }
+    held.resolve()
+    if (submit) {
+      await app.until((frame) => server.gets() === 1 && frame.includes(full("plan")), "both presses in the new session")
+      expect(creates.map((body) => body.permission_mode)).toEqual(["plan"])
+      expect(server.sets()).toEqual([])
+      return
+    }
+    await app.until((frame) => frame.includes(full("accept-edits")), "the held home press")
+    expect(server.requests).toEqual([])
+  })
+
+for (const effective of [undefined, "failed", { bypass: true, mode: "future-mode" as Mode }] as const)
+  test(`home drops presses when permissions are ${effective === undefined ? "missing" : effective === "failed" ? "unreadable" : "unknown"}`, async () => {
+    const server = modeServer()
+    const creates: Array<Record<string, unknown>> = []
+    await using app = await open({ server, creates, args: {}, effective })
+    await app.press()
+    const frame = app.setup.captureCharFrame()
+    expect(indicated(frame)).toBe(false)
+    expect(frame).not.toMatch(/cannot change permission modes|future-mode/i)
+    await app.setup.mockInput.typeText("hello")
+    app.setup.mockInput.pressEnter()
+    await app.until(() => server.gets() > 0, "the new session's read")
+    expect(creates).toHaveLength(1)
+    expect(creates[0]).not.toHaveProperty("permission_mode")
+    expect(server.sets()).toEqual([])
+  })
+
+test("home refreshes on reconnect and when returning from a session", async () => {
+  const server = modeServer()
+  const effective = { bypass: true, mode: "plan" as Mode }
+  await using app = await open({ server, effective, args: {} })
+  await app.until((frame) => frame.includes(full("plan")), "configured plan")
+  effective.mode = "bypass"
+  app.setup.events.emit({ id: "evt_connected", created: 3, type: "server.connected", data: {} } as never)
+  await app.until((frame) => frame.includes(full("bypass")), "configured bypass after reconnect")
+  await app.press()
+  await app.until((frame) => !indicated(frame), "default after bypass")
+  await app.setup.mockInput.typeText("hello")
+  app.setup.mockInput.pressEnter()
+  await app.until(() => server.gets() > 0, "the session's read")
+  effective.mode = "accept-edits"
+  app.setup.mockInput.pressKey("F6")
+  await app.until((frame) => frame.includes(full("accept-edits")), "fresh settings on returning home")
+  expect(server.sets()).toEqual([])
+})
+
+const ALLOW = { candidates: [], allowBypass: true, auto: false } as const
+for (const row of [
+  { bypass: true, allow: false, steps: ["accept-edits", "plan", "default"] },
+  { bypass: true, allow: true, steps: ["accept-edits", "plan", "bypass", "default"] },
+  { bypass: false, allow: true, steps: ["accept-edits", "plan", "default"] },
+] as const)
+  test(`an unavailable mode is not offered at home: bypass ${row.bypass}, allow ${row.allow}`, async () => {
+    const server = modeServer()
+    const creates: Array<Record<string, unknown>> = []
+    await using app = await open({
+      server,
+      creates,
+      args: row.allow ? { mode: ALLOW } : {},
+      effective: { bypass: row.bypass },
+    })
+    expect(indicated(app.setup.captureCharFrame())).toBe(false)
+    for (const mode of row.steps) {
+      await app.press()
+      await app.until((frame) => shows(frame, mode), `${mode} at home`)
+    }
+    expect(server.requests).toEqual([])
+    expect(creates).toEqual([])
+  })
+
+for (const status of [403, 400] as const)
+  test(`a refused create starts the session in default: ${status}`, async () => {
+    const server = modeServer({ sessions: [] })
+    const creates: Array<Record<string, unknown>> = []
+    const prompts: string[] = []
+    await using app = await open({
+      server,
+      creates,
+      prompts,
+      args: { mode: ALLOW },
+      effective: { bypass: true },
+      refuseCreate: (body) => body.permission_mode === "accept-edits" ? {
+        status,
+        tag: status === 403 ? "PermissionModeForbiddenError" : "PermissionModeUnavailableError",
+        reason: status === 403 ? "managed" : "environment",
+        message: "marker-policy \x1b]0;x\x07",
+      } : undefined,
+    })
+    await app.press()
+    await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
+    await app.setup.mockInput.typeText("hello")
+    app.setup.mockInput.pressEnter()
+    const frame = await app.until(
+      (frame) => frame.includes("marker-policy") && server.gets() > 0 && prompts.length === 1,
+      "the warning and the session in default",
+    )
+    expect(frame.match(/marker-policy/g)).toHaveLength(1)
+    expect(frame).toContain("marker-policy \\x1b]0;x\\x07")
+    expect(frame).not.toContain("\x1b")
+    expect(indicated(frame)).toBe(false)
+    expect(creates.map((body) => [body.id, body.permission_mode, body.allow_bypass])).toEqual([
+      [prompts[0], "accept-edits", true],
+      [prompts[0], "default", true],
+    ])
+    expect(server.sets()).toEqual([])
+    app.setup.mockInput.pressKey("F6")
+    await app.setup.renderOnce()
+    await app.setup.mockInput.typeText("again")
+    app.setup.mockInput.pressEnter()
+    await app.until(() => prompts.length === 2, "the second session")
+    expect(creates).toHaveLength(3)
+    expect(creates[2]).not.toHaveProperty("permission_mode")
+    expect(creates[2]).not.toHaveProperty("allow_bypass")
+  })
+
+test("home skips a blocked launch candidate and applies the launch when opening an existing session", async () => {
+  const server = modeServer()
+  server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" })
+  await using app = await open({
+    server,
+    args: { mode: { candidates: ["bypass", "plan"], allowBypass: true, auto: true } },
+    effective: { bypass: false, bypass_reason: "managed" },
+    config: { keybinds: { "session.list": "f7" } },
+  })
+  await app.until((frame) => frame.includes(full("plan")), "the first available launch candidate")
+  await app.press()
+  await app.until((frame) => !indicated(frame), "default at home")
+  expect(server.requests).toEqual([])
+  app.setup.mockInput.pressKey("F7")
+  await app.until((frame) => frame.includes("Session ses_root"), "the session list")
+  app.setup.mockInput.pressEnter()
+  await app.until((frame) => frame.includes(full("plan")) && frame.includes("marker-managed"), "the launch on open")
+  expect(server.sets()).toEqual([{ mode: "bypass", allow_bypass: true }, { mode: "plan", allow_bypass: true }])
+})
+
+// Mutation: forward a home press to the session controller, which replays it on the first session read.
+test("a press at home leaves an existing session opened next unchanged", async () => {
+  const server = modeServer()
+  await using app = await open({
+    server,
+    args: {},
+    effective: { bypass: false },
+    config: { keybinds: { "session.new": "f6", "session.list": "f7" } },
+  })
+  await app.press()
+  await app.until((frame) => frame.includes(full("accept-edits")), "accept edits at home")
   app.setup.mockInput.pressKey("F7")
   await app.until((frame) => frame.includes("Session ses_root"), "the session list")
   app.setup.mockInput.pressEnter()

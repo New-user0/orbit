@@ -12,10 +12,10 @@ import { Env } from "../../env"
 import { ConfigOverlay } from "../../config-overlay"
 import { Service } from "@orbit/client/effect/service"
 import { Orbit } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
 import { findSession } from "../../session-target"
 import { errorMessage } from "../../util/error"
 import { requested } from "../../permission-flags"
-import { bypassDecision, printModeNotice } from "../../util/managed-bypass"
 import { mcpConfigRefusal } from "../../util/managed-mcp"
 
 export default Runtime.handler(Commands, (input) =>
@@ -109,18 +109,23 @@ export default Runtime.handler(Commands, (input) =>
     // Home sends --prompt to a new session as soon as it shows, which is not the session that the person picks.
     if (resumePicks && Option.isSome(input.prompt))
       return yield* Effect.fail(new Error("--prompt cannot be combined with a --resume that opens the session list"))
-    const bypass = yield* bypassDecision(
-      Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }),
-      process.cwd(),
-      input.auto || input.yolo || input.dangerouslySkipPermissions,
-    )
-    printModeNotice(bypass.notice)
-    const mcpOnly = yield* mcpConfigRefusal(
-      Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }),
-      process.cwd(),
-      applied.named,
-    )
+    const client = Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
+    const mcpOnly = yield* mcpConfigRefusal(client, process.cwd(), applied.named)
     if (mcpOnly !== undefined) return yield* Effect.fail(new Error(mcpOnly))
+    const mode = requested(input)
+    if (mode.allowBypass) {
+      const effective = yield* Effect.tryPromise({
+        try: () =>
+          client.config.effective({ location: { directory: process.cwd() } }, { signal: AbortSignal.timeout(10_000) }),
+        catch: (cause) => launchRefusal(`Could not check the server's permission settings. ${plain(errorMessage(cause))}`),
+      })
+      if (effective.permissions?.bypass_reason === "environment")
+        return yield* Effect.fail(
+          launchRefusal(
+            "This server runs as root and cannot skip permission prompts. Set ORBIT_SANDBOXED=1 on the server only when it runs in a sandbox.",
+          ),
+        )
+    }
     const config = yield* Config.Service
     const npm = yield* Npm.Service
     const fileSystem = yield* FileSystem.FileSystem
@@ -153,7 +158,7 @@ export default Runtime.handler(Commands, (input) =>
         fork: input.fork,
         resume: resumePicks ? resume : undefined,
         prompt: Option.getOrUndefined(input.prompt),
-        mode: requested(input),
+        mode,
       },
       config: {
         path: config.path,
@@ -178,3 +183,8 @@ export default Runtime.handler(Commands, (input) =>
     }).pipe(Effect.provide(LayerNode.compile(Global.node)))
   }),
 )
+
+// The CLI prints Cause.pretty, including the stack, for a failed handler. A launch refusal is one line.
+function launchRefusal(message: string) {
+  return Object.assign(new Error(message), { stack: undefined })
+}

@@ -444,7 +444,12 @@ describe("away summary in Mini", () => {
 // it is not default (`footerStatus` after `agent X` too, and `footer.width.ts` never drops it). The real Mini runtime, its real lifecycle drawn into a test renderer, and a server that implements
 // the routes; what is asserted is the drawn status line and the requests. Mutation: draw the label without sending the
 // selection; leave the binding out of the `mini` context.
-test("Mini's Shift+Tab cycles and its status shows the mode", async () => {
+test("Mini's Shift+Tab cycles and its status shows the mode", () => cycleMode(false))
+test("Mini keeps a Shift+Tab press before its session resolves", () => cycleMode(true))
+
+async function cycleMode(early: boolean) {
+  const target = Promise.withResolvers<void>()
+  if (!early) target.resolve()
   const app = await createTestRendererTimed({
     width: 120,
     height: 24,
@@ -461,14 +466,17 @@ test("Mini's Shift+Tab cycles and its status shows the mode", async () => {
       host: host("linux"),
       sdk,
       directory: "/project",
-      target: async () => ({
-        sessionID: "ses_root",
-        location: { directory: "/project", project: { id: "proj", directory: "/project", canonical: "/project" } },
-        agent: "build",
-        model: undefined,
-        variant: undefined,
-        resume: false,
-      }),
+      target: async () => {
+        await target.promise
+        return {
+          sessionID: "ses_root",
+          location: { directory: "/project", project: { id: "proj", directory: "/project", canonical: "/project" } },
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: false,
+        }
+      },
       agent: "build",
       model: undefined,
       variant: undefined,
@@ -512,14 +520,20 @@ test("Mini's Shift+Tab cycles and its status shows the mode", async () => {
     const before = await until((frame) => statusLine(frame) !== "", "the status line")
     expect(before).not.toContain("accept edits on")
     app.mockInput.pressTab({ shift: true })
+    if (early) {
+      await app.renderOnce()
+      expect(server.requests).toEqual([])
+      target.resolve()
+    }
     const status = statusLine(
       await until((frame) => statusLine(frame).includes("accept edits on"), "accept edits in the status line"),
     )
     expect(status.indexOf("accept edits on")).toBeGreaterThan(status.indexOf("Build"))
     expect(server.sets()).toEqual([{ mode: "accept-edits" }])
   } finally {
+    target.resolve()
     lifecycle?.footer.close()
     app.renderer.destroy()
     await Promise.race([task.catch(() => undefined), Bun.sleep(2_000)])
   }
-})
+}

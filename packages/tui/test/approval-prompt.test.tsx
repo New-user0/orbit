@@ -252,6 +252,7 @@ test("the session prompt for an MCP call on a short screen scrolls to the argume
 for (const row of [
   { name: "asked in plan", mode: "plan", line: "askedinplanmode" },
   { name: "asked in accept-edits", mode: "accept-edits", line: "askedinacceptedits" },
+  { name: "future mode", mode: "future-mode" as PermissionRequest["mode"], line: "askedinanotherpermissionmode" },
   { name: "asked in default", mode: "default", line: undefined },
   { name: "without the field", mode: undefined, line: undefined },
 ] as const)
@@ -264,8 +265,9 @@ for (const row of [
       ),
     )
     expect(frame).toContain("Allowonce")
-    if (row.line) expect(frame).toContain(row.line)
-    else expect(frame).not.toContain("askedin")
+    expect(frame).not.toContain("future-mode")
+    if (row.line) return expect(frame).toContain(row.line)
+    expect(frame).not.toContain("askedin")
   })
 
 // Rows the test gate added (clients-ux-20-p1): the line is drawn in each body the prompt has, an edit's diff and the

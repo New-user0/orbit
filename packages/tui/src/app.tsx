@@ -1036,6 +1036,7 @@ function App() {
         title: "Cycle the permission mode",
         category: "Session",
         run: () => {
+          if (route.data.type === "home") return local.permission.cycle()
           if (route.data.type !== "session") return
           const id = route.data.sessionID
           if ([id, ...data.session.family(id)].some((session) => data.session.permission.list(session)?.length)) return

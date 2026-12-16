@@ -11,7 +11,7 @@ import {
 import { createTestRendererTimed } from "../fixture/render"
 import { testRenderTimed } from "../fixture/render"
 import { createSignal } from "solid-js"
-import type { FormInfo } from "@orbit/client/promise"
+import type { FormInfo, PermissionRequest } from "@orbit/client/promise"
 import { Keymap } from "../../src/context/keymap"
 import type { ClipboardContent, ClipboardService } from "../../src/context/clipboard"
 import {
@@ -2880,6 +2880,58 @@ test("Mini names the mode on the request while asking for permission", async () 
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("asked in plan mode")
     expect(app.captureCharFrame()).toContain("Allow once")
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("Mini uses a neutral label for a future mode on a permission request", async () => {
+  const app = await renderFooter({
+    height: 16,
+    view: {
+      type: "permission",
+      request: {
+        id: "per_future",
+        sessionID: "ses_root",
+        action: "read",
+        resources: ["src/index.ts"],
+        mode: "future-mode" as PermissionRequest["mode"],
+      },
+    },
+  })
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("asked in another permission mode")
+    expect(frame).not.toContain("future-mode")
+    expect(frame).toContain("Allow once")
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("Mini keeps Shift+Tab out of the ring during a permission question", async () => {
+  let presses = 0
+  const app = await renderFooter({
+    height: 16,
+    view: {
+      type: "permission",
+      request: { id: "per_wait", sessionID: "ses_root", action: "read", resources: ["src/index.ts"] },
+    },
+    onCycleMode: () => presses++,
+  })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Allow once")
+    app.mockInput.pressTab({ shift: true })
+    await app.renderOnce()
+    expect(presses).toBe(0)
+    app.setView({ type: "prompt" })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Build")
+    app.mockInput.pressTab({ shift: true })
+    await app.renderOnce()
+    expect(presses).toBe(1)
   } finally {
     app.cleanup()
   }

@@ -11,6 +11,7 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Npm } from "@orbit/util/npm"
 import type { TuiInput } from "@orbit/tui"
 import { Cause, Effect, Exit, Fiber, Option, Stream } from "effect"
+import { defaultTeardown } from "effect/Runtime"
 import path from "node:path"
 import type { LLMEvent } from "../../ai/src"
 import { TestLLM } from "../../ai/src/testing"
@@ -938,11 +939,73 @@ test("orb loop --auto runs its session in bypass with the notice", async () => {
   expect(t.created().map((request) => request.body?.permission_mode)).toEqual(["bypass"])
 })
 
-// clients-ux-20 (§2.2, §2a.3): the interface applies a launch's mode to the first session it creates or opens, so these
-// flags no longer stop it: the launch goes on to the interface with the resolved request in its arguments. A bypass flag
-// it does apply still says when the server turns bypass off. Mutations: keep the check (the launch stops before the
-// interface); hand the interface no request, or another one; drop the notice.
-test("orb with a mode flag hands the interface its request, and orb --auto says when bypass is off", async () => {
+const root = { platform: "linux", uid: 0, env: {} } as const
+
+for (const flags of [
+  ["--allow-dangerously-skip-permissions"],
+  ["--auto"],
+  ["--yolo"],
+  ["--dangerously-skip-permissions"],
+  ["--permission-mode", "bypass"],
+])
+  test(`orb ${flags.join(" ")} stops before opening the interface as root outside a sandbox`, async () => {
+    await using t = await launch({ host: root })
+    interfaceArgs.length = 0
+    const done = await t.door(flags)
+    expect(failure(done.result)).toMatch(/^[^\r\n]*ORBIT_SANDBOXED=1[^\r\n]*$/)
+    expect(Exit.isFailure(done.result) && Cause.pretty(done.result.cause).split(/\r?\n/)).toHaveLength(1)
+    defaultTeardown(done.result, (code) => expect(code).toBe(1))
+    expect(interfaceArgs).toEqual([])
+    expect(t.seen.filter((request) => request.method === "POST" && request.path === "/api/session")).toEqual([])
+  })
+
+const permitted: Array<{ host: ModeHost; flags: string[]; mode: TuiInput["args"]["mode"] }> = [
+  {
+    host: { ...root, env: { ORBIT_SANDBOXED: "1" } },
+    flags: ["--allow-dangerously-skip-permissions"],
+    mode: { candidates: [], allowBypass: true, auto: false },
+  },
+  {
+    host: root,
+    flags: ["--permission-mode", "plan"],
+    mode: { candidates: ["plan"], allowBypass: false, auto: false },
+  },
+]
+for (const row of permitted)
+  test(`orb ${row.flags.join(" ")} opens the interface as root with a permitted request`, async () => {
+    await using t = await launch({ host: row.host })
+    interfaceArgs.length = 0
+    const done = await t.door(row.flags)
+    expect(failure(done.result)).toBeUndefined()
+    expect(interfaceArgs.map((args) => args.mode)).toEqual([row.mode])
+    expect(t.seen.filter((request) => request.path === "/api/config/effective")).toHaveLength(row.mode?.allowBypass ? 1 : 0)
+  })
+
+test("orb stops before opening the interface when the bypass check fails", async () => {
+  await using t = await launch()
+  interfaceArgs.length = 0
+  t.stub((request) =>
+    request.path === "/api/config/effective"
+      ? Response.json({ _tag: "InvalidRequestError", message: "marker\ncheck\x1b]0;x\x07" }, { status: 400 })
+      : undefined,
+  )
+  const done = await t.door(["--auto"])
+  expect(failure(done.result)).toContain("marker\\ncheck\\x1b]0;x\\x07")
+  expect(Exit.isFailure(done.result) && Cause.pretty(done.result.cause).split(/\r?\n/)).toHaveLength(1)
+  defaultTeardown(done.result, (code) => expect(code).toBe(1))
+  expect(interfaceArgs).toEqual([])
+})
+
+test("orb leaves the bypass decision to an older server without permission settings", async () => {
+  await using t = await launch()
+  interfaceArgs.length = 0
+  t.stub((request) => request.path === "/api/config/effective" ? Response.json({ compatibility: true }) : undefined)
+  const done = await t.door(["--auto"])
+  expect(failure(done.result)).toBeUndefined()
+  expect(interfaceArgs.map((args) => args.mode)).toEqual([{ candidates: ["bypass"], allowBypass: true, auto: true }])
+})
+
+test("orb hands the interface its request and leaves the managed bypass notice to it", async () => {
   await using t = await launch({ managed: { disable_bypass_permissions: true } })
   const rows: Array<{ flags: string[]; mode: TuiInput["args"]["mode"] }> = [
     { flags: ["--permission-mode", "plan"], mode: { candidates: ["plan"], allowBypass: false, auto: false } },
@@ -958,9 +1021,7 @@ test("orb with a mode flag hands the interface its request, and orb --auto says 
       failure: undefined,
       modes: [row.mode],
     })
-    expect(linesOf(started.stderr, /does not allow skipping permission prompts here/)).toHaveLength(
-      row.flags[0] === "--auto" ? 1 : 0,
-    )
+    expect(linesOf(started.stderr, /does not allow skipping permission prompts/)).toEqual([])
   }
 })
 

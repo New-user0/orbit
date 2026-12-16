@@ -19,8 +19,11 @@ export const labels = {
   auto: { symbol: "⏵⏵", label: "auto mode", short: "auto" },
 }
 
-export function askedIn(mode?: Permission.Mode) {
-  if (mode && mode !== "default") return `asked in ${labels[mode].label}`
+export function askedIn(mode?: string) {
+  if (mode === undefined) return
+  if (!Schema.is(Permission.Mode)(mode)) return "asked in another permission mode"
+  if (mode === "default") return
+  return `asked in ${labels[mode].label}`
 }
 
 export function next(state: Pick<PermissionModeState, "mode" | "available">): Permission.Mode {

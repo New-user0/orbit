@@ -13,7 +13,7 @@ import { json } from "../../fixture/tui-client"
 for (const requested of [true, false])
   test(`the TUI never answers an ask itself: ${requested ? "cli.json autoaccept and --auto" : "control, nothing requested"}`, async () => {
     await using state = await tmpdir()
-    const server = modeServer()
+    const server = modeServer({ bypass: true })
     const pending: object[] = []
     const replies: string[] = []
     const routes = sessionRoutes({ server, permissions: () => pending, replies })
@@ -27,7 +27,10 @@ for (const requested of [true, false])
         tabs: { mode: "off" },
         session: { sidebar: "hide", ...(requested ? { permissions: "autoaccept" } : {}) },
       } as never,
-      args: { sessionID: "ses_root", ...(requested ? { auto: true } : {}) },
+      args: {
+        sessionID: "ses_root",
+        mode: requested ? { candidates: ["bypass"], allowBypass: true, auto: true } : undefined,
+      },
       fetch: async (url, request) => {
         if (url.pathname === "/api/config/effective")
           return json({
@@ -52,8 +55,8 @@ for (const requested of [true, false])
       }
     }
     await until((frame) => frame.includes("Model") && frame.includes("›"), "the prompt")
-    // The configuration has been read by now, so a client auto-accept would be in force.
-    await Bun.sleep(300)
+    if (requested) await until((frame) => frame.includes("⏵⏵ bypass permissions on"), "the bypass indicator")
+    expect(server.sets()).toEqual(requested ? [{ mode: "bypass", allow_bypass: true }] : [])
     const question = { id: "per_auto", sessionID: "ses_root", action: "Bash", resources: ["echo hi"], save: ["echo *"] }
     pending.push(question)
     setup.events.emit({ id: "evt_asked", created: 3, type: "permission.asked", data: question } as never)
@@ -61,4 +64,5 @@ for (const requested of [true, false])
     expect(replies).toEqual([])
     await until((frame) => frame.includes("Allow once"), "the question drawn as a prompt")
     expect(replies).toEqual([])
+    expect(server.sets()).toHaveLength(requested ? 1 : 0)
   })

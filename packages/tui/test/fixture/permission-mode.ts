@@ -96,7 +96,6 @@ export function modeServer(
       const from = agents.get(id)!
       agents.set(id, "plan")
       emit("session.agent.selected", { sessionID: id, agent: "plan", previous: from })
-      return
     }
     if (previous === "plan" && mode !== "plan") {
       agents.set(id, "build")
@@ -113,6 +112,15 @@ export function modeServer(
     const body = request.method === "POST" ? ((await request.json()) as Record<string, unknown>) : undefined
     requests.push({ method: request.method, path: url.pathname, ...(body ? { body } : {}) })
     if (input.missing) return json({ _tag: "NotFound", message: "Not Found" }, { status: 404 })
+    if (request.method === "POST" && rootOf(asked) !== asked)
+      return json(
+        {
+          _tag: "InvalidRequestError",
+          kind: "child_session",
+          message: `Session ${asked} follows its top-level session (${rootOf(asked)}), set the mode there`,
+        },
+        { status: 400 },
+      )
     if (!state.has(id)) return json({ _tag: "SessionNotFoundError", sessionID: id, message: "no session" }, { status: 404 })
     if (request.method === "GET") {
       // The answer is what the server read when the request came, however long it is held after that.
@@ -192,6 +200,7 @@ export function sessionRoutes(input: {
   permissions?: () => object[]
   replies?: string[]
   creates?: Array<Record<string, unknown>>
+  refuseCreate?: (body: Record<string, unknown>) => Refusal | undefined
   prompts?: string[]
   /** Sessions that run under another (subagents), by their parent. */
   parents?: Record<string, string>
@@ -212,6 +221,12 @@ export function sessionRoutes(input: {
     if (url.pathname === "/api/session" && request.method === "POST") {
       const body = (await request.json()) as Record<string, unknown>
       input.creates?.push(body)
+      const refusal = input.refuseCreate?.(body)
+      if (refusal)
+        return json(
+          { _tag: refusal.tag, mode: body.permission_mode, reason: refusal.reason, message: refusal.message },
+          { status: refusal.status },
+        )
       const id = typeof body.id === "string" ? body.id : `ses_created_${sessions.length}`
       input.server.adopt(id, {
         mode: (body.permission_mode as Mode | undefined) ?? "default",
