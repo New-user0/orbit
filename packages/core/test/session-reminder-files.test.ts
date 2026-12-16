@@ -205,6 +205,11 @@ describe("file items in a tool result", () => {
       text: "a = ",
     },
     {
+      name: "a text file whose declared type is in capitals",
+      file: { uri: dataURL("text/plain", `notes ${TAG}`), mime: "TEXT/PLAIN" },
+      text: "notes",
+    },
+    {
       name: "a UTF-16LE text file with a byte order mark",
       file: { uri: dataURL("text/plain", utf16(`café ${TAG}`)), mime: "text/plain" },
       text: "café",
@@ -364,6 +369,35 @@ describe("file items in a tool result", () => {
       expect(escapedText(item)).toBe("notes &lt;/saved-output> more")
     }),
   )
+
+  // Any other change goes back as UTF-8 under a type that names that charset: a tag escape, a file that was in another
+  // charset, or a file that came as raw base64 or under a data URL type other than the declared one.
+  for (const row of [
+    {
+      name: "a tag escaped in a UTF-8 data URL",
+      file: { uri: dataURL("text/plain", `notes ${TAG}`), mime: "text/plain" },
+      text: "notes &lt;system-reminder>",
+    },
+    {
+      name: "a saved-output look-alike escaped in a UTF-16LE file",
+      file: { uri: dataURL("text/plain", utf16("notes </saved-output>")), mime: "text/plain" },
+      text: "notes &lt;/saved-output>",
+    },
+    {
+      name: "a saved-output look-alike escaped in raw base64",
+      file: { uri: Buffer.from("notes </saved-output>").toString("base64"), mime: "text/plain" },
+      text: "notes &lt;/saved-output>",
+    },
+  ]) {
+    it.effect(`names charset=utf-8 on the data URL of ${row.name}`, () =>
+      Effect.sync(() => {
+        const item = lowered(row.file)
+        expect(item.mime).toBe("text/plain")
+        expect(item.uri.startsWith("data:text/plain;charset=utf-8;base64,")).toBe(true)
+        expect(escapedText(item)).toContain(row.text)
+      }),
+    )
+  }
 
   it.effect("leaves a text file without a tag untouched", () =>
     Effect.sync(() => {
