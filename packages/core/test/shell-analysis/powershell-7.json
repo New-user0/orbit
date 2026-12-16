@@ -654,5 +654,9 @@
  "Get-Content -Path:(,'a') -Force": {
   "code": 0,
   "output": "{\"errors\":[],\"statements\":[{\"kind\":\"PipelineAst\",\"text\":\"Get-Content -Path:(,'a') -Force\",\"top\":true,\"elements\":[{\"kind\":\"command\",\"text\":\"Get-Content -Path:(,'a') -Force\",\"command\":0}],\"redirects\":[],\"memberAccess\":false,\"subexpression\":true,\"expandable\":false,\"scriptBlock\":false,\"assignment\":false}],\"commands\":[{\"name\":\"Get-Content\",\"written\":\"Get-Content\",\"text\":\"Get-Content -Path:(,'a') -Force\",\"operator\":\"Unknown\",\"nested\":false,\"arguments\":[{\"kind\":\"CommandParameterAst\",\"text\":\"-Path:(,'a')\",\"parameter\":\"Path\",\"bound\":{\"kind\":\"ParenExpressionAst\",\"text\":\"(,'a')\",\"value\":null}},{\"kind\":\"CommandParameterAst\",\"text\":\"-Force\",\"parameter\":\"Force\",\"bound\":null}],\"redirects\":[]}],\"variables\":[],\"types\":[],\"stopParsing\":false,\"usings\":[],\"requires\":false}"
+ },
+ "grep -f:$x a": {
+  "code": 0,
+  "output": "{\"errors\":[],\"statements\":[{\"kind\":\"PipelineAst\",\"text\":\"grep -f:$x a\",\"top\":true,\"elements\":[{\"kind\":\"command\",\"text\":\"grep -f:$x a\",\"command\":0}],\"redirects\":[],\"memberAccess\":false,\"subexpression\":false,\"expandable\":false,\"scriptBlock\":false,\"assignment\":false}],\"commands\":[{\"name\":\"grep\",\"written\":\"grep\",\"text\":\"grep -f:$x a\",\"operator\":\"Unknown\",\"nested\":false,\"arguments\":[{\"kind\":\"CommandParameterAst\",\"text\":\"-f:$x\",\"parameter\":\"f\",\"bound\":{\"kind\":\"VariableExpressionAst\",\"text\":\"$x\",\"value\":null}},{\"kind\":\"StringConstantExpressionAst\",\"text\":\"a\",\"value\":\"a\"}],\"redirects\":[]}],\"variables\":[{\"name\":\"x\",\"scope\":\"\",\"splatted\":false}],\"types\":[],\"stopParsing\":false,\"usings\":[],\"requires\":false}"
  }
 }

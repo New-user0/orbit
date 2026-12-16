@@ -126,6 +126,8 @@ export const notReadOnly = [
   "findstr /G:\\\\evil\\share\\p a",
   "findstr '/D:\\\\evil\\share' foo f",
   "findstr /D: foo f",
+  "findstr /G:env:x a",
+  "findstr /D:temp:x foo f",
   "rg foo",
   "grep foo a",
   "sed -n 1p a",

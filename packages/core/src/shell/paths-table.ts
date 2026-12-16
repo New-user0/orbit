@@ -2,7 +2,7 @@
 export const READ_CLASS: Record<string, string[]> = {
   ...Object.fromEntries([
     "ls find cat head tail sort uniq wc cut paste column tr stat awk strings hexdump od nl jq",
-    "tac rev fold expand unexpand fmt comm cmp tsort pr df realpath readlink test lsof less more more.com xxd",
+    "tac rev fold expand unexpand fmt comm cmp tsort pr df realpath readlink test lsof less more xxd",
     "sha256sum sha1sum md5sum sha224sum sha384sum sha512sum b2sum cksum sum zcat bat iconv",
   ].flatMap((group) => group.split(" ").map((name) => [name, []]))),
   base64: ["-i", "--input"],

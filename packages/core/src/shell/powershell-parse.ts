@@ -40,7 +40,7 @@ type Expression = {
   // Set when the parser folded the argument to a constant: quotes removed and backtick escapes resolved.
   value?: string
   // ArrayLiteralAst only: each element's AST kind and constant value, as the parser sees them.
-  elements?: { kind: string; text?: string; value?: string }[]
+  elements?: { kind: string; value?: string }[]
 }
 export type Argument = Expression & {
   // CommandParameterAst only: the parameter name without its dash, and the value bound with -Name:value.
@@ -783,7 +783,7 @@ function constant(raw: Schema.Schema.Type<typeof RawValue>): Expression {
       text: raw.text,
       elements: many(raw.elements).flatMap((element) =>
         quotedStrings(element.kind, element.text)?.elements ?? [
-          { kind: element.kind, text: element.text ?? undefined, value: element.value ?? undefined },
+          { kind: element.kind, value: element.value ?? undefined },
         ],
       ),
     }

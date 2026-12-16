@@ -145,4 +145,5 @@ export const pathCases = [
   "Get-Content (,'a') -Force",
   "Get-Content @(,'a') -Force",
   "Get-Content -Path:(,'a') -Force",
+  "grep -f:$x a",
 ]

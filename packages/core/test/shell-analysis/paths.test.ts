@@ -85,6 +85,65 @@ describe("bash extraction", () => {
     expect(result.paths.files.filter((item) => item.guess).map(cell)).toContain("read /work/plain/s.txt")
   })
 
+  // Every read, in order, with `?` for a guess, so a word the fallback must skip is seen: the program after `command`,
+  // the `--` that ends options, git's `diff`, a cluster or `=` with nothing after it, and the rest of a long option.
+  // A relative PATH forces the fallback. A value after `--file=` keeps its tilde, as bash leaves it. Mutations (test gate,
+  // 16 Dec): the full words after `command`; `--` dropped or read; every git word read (and a git option read as a
+  // flag of the table); a guess of an empty value; a long option read as a cluster; `--f=` left out; `-p` skipped after
+  // `exec`.
+  test.each([
+    ["command cat plain/s.txt --zz", ["plain/s.txt /work/plain/s.txt"]],
+    ["command cat plain/s.txt", ["plain/s.txt /work/plain/s.txt"]],
+    ["cat --zz -- -s.txt", ["-s.txt /work/-s.txt"]],
+    ["git diff --no-index --stat a b", ["a? /work/a", "b? /work/b"]],
+    ["grep --bogus -rf a x", ["a? /work/a", "x? /work/x"]],
+    ["grep --bogus --file=a x", ["a? /work/a", "x? /work/x"]],
+    ["grep --bogus --f=a x", ["a? /work/a", "x? /work/x"]],
+    ["grep --bogus --file=~/a x", ["~/a? /work/~/a", "x? /work/x"]],
+    ["exec -p cat a", []],
+  ])("bash reads exactly: %s", (text, expected) => {
+    const reads = bash(text, linux({ env: { PATH: ".:/usr/bin" } })).paths.files.filter((item) => item.role === "read")
+    expect(reads.map((item) => `${item.spelled}${item.guess ? "?" : ""} ${item.candidates.join("|")}`)).toEqual(expected)
+  })
+
+  // Mutations (test gate, 16 Dec): the case kept on Windows or folded on Linux; the folder cut only at `/`; an extension
+  // removed anywhere in the name.
+  test.each([
+    ["/usr/bin/cat", linux(), "cat"],
+    ["CAT", linux(), "CAT"],
+    ["C:\\bin\\CAT.CMD", windows(), "cat"],
+    ["cat.exe.txt", windows(), "cat.exe.txt"],
+    ["more.com", windows(), "more"],
+  ])("reader key of %s", (head, ctx, name) => {
+    expect(ShellPaths.readerName(head, ctx)).toBe(name)
+  })
+
+  // A declared path option whose value starts with a dash still names that file, so the bash table must list every path
+  // option of the read-only list. Mutation (test gate, 16 Dec): a long option removed from the table (`pgrep --pidfile`).
+  test("bash reader table keeps a dash-led value of every path option of the read-only list", () => {
+    const ctx = linux({ env: { PATH: ".:/usr/bin" } })
+    const missing = ShellReadOnly.readers().bash.flatMap((spec) =>
+      spec.flags
+        .map((flag) => `${spec.name} --orbit-unknown ${flag} -s.txt`)
+        .filter((text) => !bash(text, ctx).paths.files.map(cell).includes("read /work/-s.txt")),
+    )
+    expect(missing).toEqual([])
+  })
+
+  // The policy tests above compare the tables with this list, so the list must take each kind of read-only spec.
+  // Mutations (test gate, 16 Dec): `patterns` options, `filePaths`, operands read, a `search` program, a `reads` native,
+  // a `binding` cmdlet, the PowerShell path flags or the native mark left out.
+  test("the reader policy takes every kind of read-only spec", () => {
+    const policy = ShellReadOnly.readers()
+    const bashSpec = (name: string) => policy.bash.find((spec) => spec.name === name)
+    expect(bashSpec("grep")).toMatchObject({ reads: true, flags: expect.arrayContaining(["-f", "--file", "--exclude-from"]) })
+    expect(bashSpec("diff")?.flags).toEqual(expect.arrayContaining(["-X", "--exclude-from", "--from-file", "--to-file"]))
+    expect(bashSpec("cat")?.reads).toBe(true)
+    expect(policy.powershell.find((spec) => spec.name === "tree")).toMatchObject({ native: true, reads: true })
+    expect(policy.powershell.find((spec) => spec.name === "select-string")).toMatchObject({ native: false, reads: true })
+    expect(policy.powershell.find((spec) => spec.name === "findstr")).toMatchObject({ native: true, reads: true, flags: ["/g", "/d"] })
+  })
+
   const rows: Case[] = [
     ["rm -rf build dist", ["remove /work/build", "remove /work/dist"]],
     ["rm -- -x", ["remove /work/-x"]],
@@ -738,6 +797,13 @@ describe("PowerShell extraction", () => {
     const guesses = powershell(text, pwsh()).paths.files.filter((item) => item.role === "read" && item.guess)
     expect(guesses.map((item) => item.spelled)).toContain(word)
     expect(guesses.map(cell)).toContain("read C:\\work\\a")
+  })
+
+  // A colon-bound value that is not a constant gives no word, so the option's own text is not guessed either.
+  // Mutation (test gate, 16 Dec): the option text kept whatever its bound value.
+  test("native PowerShell guesses nothing from an option bound to a variable", () => {
+    const guesses = powershell("grep -f:$x a", pwsh()).paths.files.filter((item) => item.role === "read" && item.guess)
+    expect(guesses.map((item) => item.spelled)).toEqual(["a"])
   })
 
   test("bound array paths reach the cmdlet binder without becoming auto-allowable", () => {

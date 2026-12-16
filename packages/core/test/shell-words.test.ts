@@ -289,10 +289,34 @@ describe("ShellWords: a word as its shell reads it", () => {
     ['("$x")', undefined],
     ["((plain))", undefined],
     ["$('plain')", undefined],
+    ["('a','b')", undefined],
   ]
   for (const [raw, value] of PARENTHESISED)
     test(`PowerShell parenthesised ${raw}`, () => {
       expect(ShellWords.parenthesised(raw)?.value).toBe(value)
+    })
+
+  // A list in parentheses is quoted strings joined by commas, with an optional leading comma; anything else is code.
+  // Mutations (test gate, 16 Dec): an empty list kept; a missing comma between strings; a bare word as an element; an
+  // open quote at the end; a trailing comma; one string of a list read as the whole value (`('a','b')` above).
+  const LISTS: ReadonlyArray<readonly [string, string[] | undefined, boolean?]> = [
+    ["('a','b')", ["a", "b"], true],
+    ["( 'a' , \"b\" )", ["a", "b"], true],
+    ["(,'a')", ["a"], true],
+    ["@('a')", ["a"], false],
+    ["@()", undefined],
+    ["()", undefined],
+    ["('a' 'b' 'c')", undefined],
+    ["(a)", undefined],
+    ["('a', b)", undefined],
+    ["('a)", undefined],
+    ["('a',)", undefined],
+  ]
+  for (const [raw, values, array] of LISTS)
+    test(`PowerShell parenthesised list ${raw}`, () => {
+      const list = ShellWords.parenthesisedList(raw)
+      expect(list?.words.map((word) => word.value)).toEqual(values)
+      expect(list?.array).toBe(array)
     })
 })
 
