@@ -2,12 +2,17 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { $ } from "bun"
 import { expect, setDefaultTimeout } from "bun:test"
-import { Effect } from "effect"
+import { Deferred, Effect, Layer, Option, type Tracer } from "effect"
 import { CompatNames } from "../../compat/src/names"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { Bus } from "@orbit/core/bus"
+import { KV } from "@orbit/core/kv"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { Session } from "@orbit/schema/session"
+import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { startServer } from "./fixture/server"
 import { runProgram } from "../../core/test/fixture/run-program"
@@ -971,4 +976,469 @@ it.live("a plugin of a trusted folder starts no session work in a folder that is
     })
   }),
   SERVER_STALL_LIMIT,
+)
+
+// sweep-m6-b-trust-2 T4 (§2a "Creating a session"): one order for every create. A Location that is not absolute is a
+// 400 before anything is decided; then the folder's trust, so an untrusted folder answers 403 whatever mode it asks for;
+// then the mode (clients-ux-18's error); then the directories (clients-ux-3-p2's 400). Nothing is stored for any
+// refusal. A create that reuses a taken ID is checked the same way and gets the same refusal, not the session that holds
+// the ID; alone, the ID is adopted. Mutations: ask the mode before the gate, and the untrusted cell answers with the mode
+// error; adopt a taken ID before the mode and directories checks, and the taken-ID cells answer 200 with the session.
+it.live("a session is created in one order: the Location, the folder's trust, the mode, then the directories", () =>
+  Effect.gen(function* () {
+    const folders = yield* layout
+    const server = yield* startServer(folders.config, untrusted)
+    yield* Effect.promise(async () => {
+      const create = (body: Record<string, unknown>) => request(server, "POST", "/api/session", { body })
+      const cells = [
+        ["relative Location", { location: { directory: path.join("relative", "repo") }, permission_mode: "auto" }],
+        ["untrusted folder, unavailable mode", { location: { directory: folders.repo }, permission_mode: "auto" }],
+        ["trusted folder, unavailable mode", { location: { directory: folders.repo }, permission_mode: "auto" }],
+        [
+          "trusted folder, bad directories",
+          { location: { directory: folders.repo }, directories: [path.join(folders.other, "missing")] },
+        ],
+      ] as const
+      const answers: Record<string, unknown> = {}
+      for (const [name, body] of cells) {
+        if (name === "trusted folder, unavailable mode") expect((await grant(server, folders.repo)).status).toBe(200)
+        const answer = await create(body)
+        answers[name] = { status: answer.status, _tag: answer.body?._tag }
+      }
+      expect(answers).toEqual({
+        "relative Location": { status: 400, _tag: "InvalidRequestError" },
+        "untrusted folder, unavailable mode": { status: 403, _tag: "UntrustedFolderError" },
+        "trusted folder, unavailable mode": { status: 400, _tag: "PermissionModeUnavailableError" },
+        "trusted folder, bad directories": { status: 400, _tag: "InvalidRequestError" },
+      })
+      const listed = await request(server, "GET", "/api/session", { directory: folders.repo })
+      expect(listed.body).toEqual(expect.objectContaining({ data: [] }))
+      // The control: the same folder, no mode and no directories, creates the session.
+      const control = await createSession(server, folders.repo)
+      expect(control.status).toBe(200)
+      const reused = { location: { directory: folders.repo }, id: control.body?.data?.id }
+      const taken = [
+        ["taken ID, unavailable mode", { ...reused, permission_mode: "auto" }],
+        ["taken ID, bypass taken away", { ...reused, permission_mode: "bypass", allow_bypass: false }],
+        ["taken ID, bad directories", { ...reused, directories: [path.join(folders.other, "missing")] }],
+        ["taken ID alone", reused],
+      ] as const
+      const reusedAnswers: Record<string, unknown> = {}
+      for (const [name, body] of taken) {
+        const answer = await create(body)
+        reusedAnswers[name] = { status: answer.status, _tag: answer.body?._tag, id: answer.body?.data?.id }
+      }
+      expect(reusedAnswers).toEqual({
+        "taken ID, unavailable mode": { status: 400, _tag: "PermissionModeUnavailableError", id: undefined },
+        "taken ID, bypass taken away": { status: 400, _tag: "InvalidRequestError", id: undefined },
+        "taken ID, bad directories": { status: 400, _tag: "InvalidRequestError", id: undefined },
+        "taken ID alone": { status: 200, _tag: undefined, id: reused.id },
+      })
+    })
+  }),
+)
+
+// sweep-m6-b-trust-2 T9: a request whose own Location is trusted reaches a session whose folder is not. The session's
+// folder decides (class 3), and the refusal is the typed 403 that names that folder, with no model asked and nothing
+// admitted (class 13). The answer comes from the route's own check: a session route runs in the session's Location
+// (`sessionLocationMiddleware`), whatever Location the request names, so its `requireTrusted()` refuses before core is
+// reached, and the core gate would refuse the same folder after it. This row therefore does not pin the core mapping;
+// the forced table below does ('every session route answers the core gate's refusal as the folder's 403 ...').
+it.live("a session's own folder decides its work, though the request names a trusted Location", () =>
+  Effect.gen(function* () {
+    const folders = yield* layout
+    const llm = yield* recordingModel
+    yield* Effect.promise(() =>
+      Bun.write(path.join(folders.config, "orbit.json"), JSON.stringify(modelConfig(llm.server.port))),
+    )
+    const server = yield* startServer(folders.config, untrusted)
+    yield* Effect.promise(async () => {
+      expect((await grant(server, folders.repo)).status).toBe(200)
+      expect((await grant(server, folders.other)).status).toBe(200)
+      const id = (await createSession(server, folders.other)).body?.data?.id
+      expect((await revoke(server, folders.other)).body).toMatchObject({ trusted: false })
+      const asked = llm.bodies.length
+
+      const rows = [
+        ["generate", `/api/session/${id}/generate`, { prompt: "hi" }],
+        ["prompt", `/api/session/${id}/prompt`, { text: "hi", resume: false }],
+      ] as const
+      for (const [name, route, body] of rows)
+        expect({ name, ...(await request(server, "POST", route, { directory: folders.repo, body })) }).toEqual({
+          name,
+          ...refusedFor(folders.other),
+        })
+      expect(llm.bodies.length).toBe(asked)
+      expect((await request(server, "GET", `/api/session/${id}/inbox`)).body).toEqual(
+        expect.objectContaining({ data: [] }),
+      )
+    })
+  }),
+  SERVER_STALL_LIMIT,
+)
+
+// sweep-m6-b-trust-2 T14 and T15, forced (§2a "Work on an existing session"): the core gate reads the folder's trust
+// when the operation runs and caches nothing. A wrapped trust store holds the gate's own status read, the one made
+// inside `SessionTrust.requireFor`, on a Deferred; the route's check for its Location has already passed. In T14 a revoke
+// lands while the read is held, so the released read sees it and the prompt is refused with nothing admitted. T15, the
+// control, releases the read before the revoke, and the prompt is admitted once. Mutation: read the status before the
+// hold (a cached read), and T14 admits.
+// The two orders of the held read, for this pair and the route table below; docs/upgrading.md quotes each.
+const orders = ["revoke while the gate's read is held", "release before the revoke (control)"] as const
+const heldGate = () => {
+  const hold = {
+    armed: false,
+    // Gate reads let through before the one held: a create's or an import's route asks `SessionTrust.requireAt` itself
+    // before core does.
+    skip: 0,
+    reached: Deferred.makeUnsafe<void>(),
+    release: Deferred.makeUnsafe<void>(),
+  }
+  // Whether this read is the gate's: a span named `SessionTrust.requireFor` (or `requireAt`) encloses it.
+  const inGate = Effect.currentSpan.pipe(
+    Effect.map((span) => {
+      let current: Tracer.AnySpan | undefined = span
+      while (current?._tag === "Span") {
+        if (current.name.startsWith("SessionTrust.require")) return true
+        current = Option.getOrUndefined(current.parent)
+      }
+      return false
+    }),
+    Effect.orElseSucceed(() => false),
+  )
+  const node = makeGlobalNode({
+    service: WorkspaceTrust.Service,
+    layer: Layer.effect(
+      WorkspaceTrust.Service,
+      Effect.map(WorkspaceTrust.Service, (inner) =>
+        WorkspaceTrust.Service.of({
+          ...inner,
+          status: (root) =>
+            Effect.gen(function* () {
+              if (hold.armed && (yield* inGate) && hold.skip-- === 0) {
+                hold.armed = false
+                yield* Deferred.succeed(hold.reached, undefined)
+                yield* Deferred.await(hold.release)
+              }
+              return yield* inner.status(root)
+            }),
+        }),
+      ),
+    ).pipe(Layer.provide(WorkspaceTrust.layer({ implicit: false }))),
+    deps: [KV.node, Bus.node, FSUtil.node, Global.node],
+  })
+  return { hold, node }
+}
+
+for (const order of orders)
+  it.live(`a prompt is decided by the folder's trust when the gate reads it: ${order}`, () =>
+    Effect.gen(function* () {
+      const folders = yield* layout
+      const gate = heldGate()
+      const handler = yield* ServerFetch.make(
+        {
+          app: { version: "test-version" },
+          database: { path: ":memory:" },
+          config: { directory: folders.config },
+          managed: { directory: path.join(folders.config, "managed-missing") },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+          trust: { implicit: false },
+        },
+        { overrides: [WorkspaceTrust.node.replace(gate.node)] },
+      )
+      const server: Server = { base: "http://orbit.local", headers: {}, fetch: handler }
+      const reached = Effect.runPromise(Deferred.await(gate.hold.reached)).then(() => "the gate's read" as const)
+      const release = () => Effect.runPromise(Deferred.succeed(gate.hold.release, undefined))
+      yield* Effect.promise(async () => {
+        expect((await grant(server, folders.repo)).status).toBe(200)
+        const id = (await createSession(server, folders.repo)).body?.data?.id
+        gate.hold.armed = true
+        const prompted = request(server, "POST", `/api/session/${id}/prompt`, { body: { text: "hi", resume: false } })
+        // The gate's read is held now; an answer first means the prompt was decided without the gate reading.
+        expect(await Promise.race([reached, prompted.then(() => "an answer" as const)])).toBe("the gate's read")
+        if (order === "revoke while the gate's read is held") {
+          expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+          await release()
+          expect(await prompted).toEqual(refusedFor(folders.repo))
+          expect((await request(server, "GET", `/api/session/${id}/inbox`)).body).toEqual(
+            expect.objectContaining({ data: [] }),
+          )
+          return
+        }
+        await release()
+        expect((await prompted).status).toBe(200)
+        expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+        const inbox = (await request(server, "GET", `/api/session/${id}/inbox`)).body as unknown as {
+          readonly data: readonly unknown[]
+        }
+        expect(inbox.data).toHaveLength(1)
+      })
+    }),
+  )
+
+// The session routes that check the folder, by where they check it, so a note that says what "every route" does in the
+// window between the route's check and core's names a set this file pins (class 15). `heldRoutes` are the rows of the
+// held-read table below, each with the handler it drives: the route checks the folder and maps core's refusal.
+const heldRoutes = {
+  create: "session.create",
+  "create a child": "session.create",
+  import: "session.import",
+  fork: "session.fork",
+  prompt: "session.prompt",
+  command: "session.command",
+  skill: "session.skill",
+  synthetic: "session.synthetic",
+  shell: "session.shell",
+  compact: "session.compact",
+  generate: "session.generate",
+  recap: "session.recap",
+  "assist label": "session.assist.label",
+  "assist suggestion": "session.assist.suggestion",
+  instructions: "session.instructions.preview",
+  "context usage": "session.contextUsage",
+  "command's prompt": "session.command",
+  "command's subtask": "session.command",
+} as const
+// Routes that check the folder only themselves and map no refusal of core's: the folders a session's tools may open,
+// and an update with an empty title, which asks a model for one (FU-M6-023).
+const routeOnly = [
+  ["directories", "session.directories.set"],
+  ["title", "session.update"],
+] as const
+// Routes that check nothing themselves and answer core's refusal, which is then their answer whenever the folder is not
+// trusted.
+const coreOnly = [
+  ["move", "session.move"],
+  ["revert files", "session.revert.files"],
+] as const
+
+// Read from the handler file: a handler checks the folder when it calls `requireTrusted` or `requireTrustedAt`, and maps
+// core's refusal when it names `WorkspaceTrust.UntrustedError` or hands its work to `moveFailures`, which does. Mutation:
+// add `requireTrusted()` to another session handler, or drop one route's mapping of the refusal, and this fails.
+it.live("every session route that checks the folder or maps core's refusal is in one list", () =>
+  Effect.promise(async () => {
+    const code = await Bun.file(path.join(import.meta.dir, "../src/handlers/session.ts")).text()
+    const found = code
+      .split(/\.handle(?:Raw)?\(\s*"/)
+      .slice(1)
+      .flatMap((handler) => {
+        const checks = /\brequireTrusted(?:At)?\(/.test(handler)
+        const maps = /WorkspaceTrust\.UntrustedError|\bmoveFailures\(/.test(handler)
+        if (!checks && !maps) return []
+        return [[handler.slice(0, handler.indexOf('"')), checks && maps ? "held" : checks ? "route" : "core"] as const]
+      })
+    expect(Object.fromEntries(found)).toEqual({
+      ...Object.fromEntries(Object.values(heldRoutes).map((route) => [route, "held"])),
+      ...Object.fromEntries(routeOnly.map(([, route]) => [route, "route"])),
+      ...Object.fromEntries(coreOnly.map(([, route]) => [route, "core"])),
+    })
+    // No route is in two lists, where the later list would hide the earlier one's claim.
+    const listed = [
+      ...new Set(Object.values(heldRoutes)),
+      ...routeOnly.map(([, route]) => route),
+      ...coreOnly.map(([, route]) => route),
+    ]
+    expect(listed).toHaveLength(new Set(listed).size)
+  }),
+)
+
+// sweep-m6-b-trust-2 §2.3, forced, one row per route that maps the core refusal (class 12, class 13): each route asks
+// for its own Location first (the session's, or for a create or an import the folder named), so the core gate's
+// refusal reaches a route only when the folder's trust ends after that check. The held read is core's: the revoke lands
+// while it is held, and the route answers the typed 403 that names the folder, never a 500, with no model asked, no
+// session stored and nothing in the inbox. The
+// control releases the read before the revoke, and each route answers as it does in a trusted folder. The only model is
+// a local recording one. Mutation: drop any route's `catchTag("WorkspaceTrust.UntrustedError", refusedFolder)` (or the
+// trust arm of its `mapError`), and its row answers 500 (or 503).
+// The last two rows hold the read of the work a command hands on, after `Session.command`'s own read has passed (the
+// coordinator's matrix of 13 Dec, its route cells): the command's prompt in the thread and a subtask command's child.
+// Mutation: map every failure inside a command to `Command.ExecutionError` again (`Command.execute`), and both answer
+// `CommandExecutionError` (HTTP 500) instead of the 403.
+for (const order of orders)
+  it.live(`every session route answers the core gate's refusal as the folder's 403: ${order}`, () =>
+    Effect.gen(function* () {
+      const folders = yield* layout
+      const llm = yield* recordingModel
+      yield* Effect.promise(() =>
+        Bun.write(
+          path.join(folders.repo, ".orbit", "commands", "clone-subtask.md"),
+          "---\ndescription: CLONE-SUBTASK from the repository\nsubtask: true\n---\nReview what the clone says.\n",
+        ),
+      )
+      yield* Effect.promise(() =>
+        Bun.write(path.join(folders.config, "orbit.json"), JSON.stringify(modelConfig(llm.server.port))),
+      )
+      const gate = heldGate()
+      const handler = yield* ServerFetch.make(
+        {
+          app: { version: "test-version" },
+          database: { path: ":memory:" },
+          config: { directory: folders.config },
+          managed: { directory: path.join(folders.config, "managed-missing") },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+          trust: { implicit: false },
+        },
+        { overrides: [WorkspaceTrust.node.replace(gate.node)] },
+      )
+      const server: Server = { base: "http://orbit.local", headers: {}, fetch: handler }
+      const repo = { directory: folders.repo }
+      // Each row: the request for a fresh session `id`, and how many gate reads its route makes before core's.
+      const rows: readonly (readonly [string, number, (id: string) => Promise<readonly [string, string, unknown?]>])[] =
+        [
+          ["create", 1, async () => ["POST", "/api/session", { location: repo }]],
+          ["create a child", 1, async (id) => ["POST", "/api/session", { parentID: id }]],
+          [
+            "import",
+            1,
+            async (id) => {
+              const exported = await request(server, "GET", `/api/experimental/session/${id}/export`)
+              return ["POST", "/api/experimental/session/import", { ...(exported.body?.data ?? {}), location: repo }]
+            },
+          ],
+          ["fork", 0, async (id) => ["POST", `/api/session/${id}/fork`, {}]],
+          ["prompt", 0, async (id) => ["POST", `/api/session/${id}/prompt`, { text: "hi", resume: false }]],
+          ["command", 0, async (id) => ["POST", `/api/session/${id}/command`, { name: "clone-command", text: "" }]],
+          [
+            "skill",
+            0,
+            async (id) => ["POST", `/api/experimental/session/${id}/skill`, { id: "clone-skill", resume: false }],
+          ],
+          ["synthetic", 0, async (id) => ["POST", `/api/session/${id}/synthetic`, { text: "hi", resume: false }]],
+          ["shell", 0, async (id) => ["POST", `/api/session/${id}/shell`, { command: "echo hi" }]],
+          ["compact", 0, async (id) => ["POST", `/api/session/${id}/compact`, {}]],
+          ["generate", 0, async (id) => ["POST", `/api/session/${id}/generate`, { prompt: "hi" }]],
+          ["recap", 0, async (id) => ["POST", `/api/session/${id}/recap`, {}]],
+          [
+            "assist label",
+            0,
+            async (id) => ["POST", `/api/session/${id}/assist/label`, { messageID: "msg_label", toolCallIDs: ["call"] }],
+          ],
+          ["assist suggestion", 0, async (id) => ["POST", `/api/session/${id}/assist/suggestion`]],
+          ["instructions", 0, async (id) => ["GET", `/api/experimental/session/${id}/instructions`]],
+          ["context usage", 0, async (id) => ["GET", `/api/session/${id}/context/usage`]],
+          // Last, as a subtask's child runs on after the control's answer and its own reads would meet a later hold.
+          [
+            "command's prompt",
+            1,
+            async (id) => ["POST", `/api/session/${id}/command`, { name: "clone-command", text: "" }],
+          ],
+          [
+            "command's subtask",
+            1,
+            async (id) => ["POST", `/api/session/${id}/command`, { name: "clone-subtask", text: "" }],
+          ],
+        ]
+      // The rows are the held routes of the list above, so that list's partition covers this table.
+      expect(rows.map(([name]) => name)).toEqual(Object.keys(heldRoutes))
+      // Every session the server holds (a list names no parent, so children count too) and what waits in one session's
+      // inbox, read for the folder after the revoke: history reads are not gated.
+      const stored = () =>
+        request(server, "GET", "/api/session?limit=200", repo).then(
+          (listed) => (listed.body as unknown as { readonly data: readonly unknown[] }).data.length,
+        )
+      const waiting = (id: string) =>
+        request(server, "GET", `/api/session/${id}/inbox`).then(
+          (listed) => (listed.body as unknown as { readonly data: readonly unknown[] }).data.length,
+        )
+      yield* Effect.promise(async () => {
+        const answers: Record<string, unknown> = {}
+        const admitted: Record<string, unknown> = {}
+        for (const [name, skip, build] of rows) {
+          expect((await grant(server, folders.repo)).status).toBe(200)
+          const id = (await createSession(server, folders.repo)).body?.data?.id ?? ""
+          const [method, route, body] = await build(id)
+          const before = await stored()
+          gate.hold.reached = Deferred.makeUnsafe<void>()
+          gate.hold.release = Deferred.makeUnsafe<void>()
+          gate.hold.skip = skip
+          gate.hold.armed = true
+          const reached = Effect.runPromise(Deferred.await(gate.hold.reached)).then(() => "the gate's read" as const)
+          const answer = request(server, method, route, { directory: folders.repo, body })
+          // The gate's read is held now; an answer first means the route was decided without core's read.
+          expect({ name, first: await Promise.race([reached, answer.then(() => "an answer" as const)]) }).toEqual({
+            name,
+            first: "the gate's read",
+          })
+          if (order === "revoke while the gate's read is held")
+            expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+          await Effect.runPromise(Deferred.succeed(gate.hold.release, undefined))
+          const answered = await answer
+          answers[name] =
+            order === "revoke while the gate's read is held"
+              ? answered
+              : { status: answered.status, _tag: answered.body?._tag }
+          if (order === "release before the revoke (control)")
+            expect((await revoke(server, folders.repo)).body).toMatchObject({ trusted: false })
+          admitted[name] = { sessions: (await stored()) - before, inbox: await waiting(id) }
+        }
+        if (order === "revoke while the gate's read is held") {
+          expect(answers).toEqual(Object.fromEntries(rows.map(([name]) => [name, refusedFor(folders.repo)])))
+          // Nothing was stored or admitted for any refusal, and no model was asked.
+          expect(admitted).toEqual(Object.fromEntries(rows.map(([name]) => [name, { sessions: 0, inbox: 0 }])))
+          return expect(llm.bodies).toEqual([])
+        }
+        // The control: each route answers as it does in a trusted folder. A fresh session has nothing to fork, and its
+        // export is already stored, so those two answer their own errors. The counts above see what a route stores or
+        // admits: here a create stores a session and a prompt that does not resume waits in the inbox.
+        expect(admitted).toEqual(
+          expect.objectContaining({
+            create: { sessions: 1, inbox: 0 },
+            "create a child": { sessions: 1, inbox: 0 },
+            prompt: { sessions: 0, inbox: 1 },
+            synthetic: { sessions: 0, inbox: 1 },
+          }),
+        )
+        const ran = (status: number) => ({ status, _tag: undefined })
+        expect(answers).toEqual({
+          create: ran(200),
+          "create a child": ran(200),
+          import: { status: 409, _tag: "ConflictError" },
+          fork: { status: 400, _tag: "InvalidRequestError" },
+          prompt: ran(200),
+          command: ran(204),
+          skill: ran(204),
+          synthetic: ran(200),
+          shell: ran(204),
+          compact: ran(200),
+          generate: ran(200),
+          recap: ran(200),
+          "assist label": ran(200),
+          "assist suggestion": ran(200),
+          instructions: ran(200),
+          "context usage": ran(200),
+          "command's prompt": ran(204),
+          "command's subtask": ran(204),
+        })
+      })
+    }),
+  )
+
+// sweep-m6-b-trust-2: the generate route maps core's trust refusal inside the `mapError` that answers every other
+// failure as an unavailable generation, so in a trusted folder a session whose model names no provider is still a 503
+// there, never the trust refusal and never a 500. The model is one no config defines, so no provider of the machine
+// that runs the test is asked. Mutation: take every error but a missing session for the trust refusal, and this row
+// is no longer the 503.
+it.live("the session generate route answers a model that does not resolve as an unavailable generation", () =>
+  Effect.gen(function* () {
+    const folders = yield* layout
+    const server = yield* startServer(folders.config, untrusted)
+    yield* Effect.promise(async () => {
+      expect((await grant(server, folders.repo)).status).toBe(200)
+      const created = await request(server, "POST", "/api/session", {
+        directory: folders.repo,
+        body: { location: { directory: folders.repo }, model: { providerID: "no-such-provider", id: "no-such-model" } },
+      })
+      expect(created.status).toBe(200)
+      const answer = await request(server, "POST", `/api/session/${created.body?.data?.id}/generate`, {
+        body: { prompt: "hi" },
+      })
+      expect({ status: answer.status, _tag: answer.body?._tag }).toEqual({
+        status: 503,
+        _tag: "ServiceUnavailableError",
+      })
+      expect(answer.body).toMatchObject({ service: "session generation" })
+    })
+  }),
 )

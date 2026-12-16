@@ -7,6 +7,7 @@ import { Trust } from "@orbit/schema/trust"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Bus } from "./bus.js"
 import { KV } from "./kv.js"
 import { AbsolutePath } from "./schema.js"
@@ -58,7 +59,16 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/Works
 export class UntrustedError extends Schema.TaggedError<UntrustedError>()("WorkspaceTrust.UntrustedError", {
   directory: AbsolutePath,
   persistent: Schema.Boolean,
-}) {}
+}) {
+  /**
+   * The refusal in words: the folder, written out through `plain`, and how to trust it. It is the error's own message,
+   * so every place that turns an error into text (a tool result, a job's failure, a subagent's notice, a command's
+   * failure, a log) says it without knowing about trust (class 13).
+   */
+  override get message() {
+    return untrustedMessage(this)
+  }
+}
 
 export interface Options {
   /**

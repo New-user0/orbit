@@ -6,12 +6,15 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Context, Duration, Effect, Layer } from "effect"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
+import { Instance } from "../instance/service.js"
 import { SideQuery } from "../side-query.js"
 import { NotFoundError } from "./error.js"
 import { SessionEvent } from "./event.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionMessageTable } from "./sql.js"
 import { SessionStore } from "./store.js"
+import { SessionTrust } from "./trust.js"
+import type { WorkspaceTrust } from "../workspace-trust.js"
 
 /** How much of the conversation the recap model reads. */
 const RECENT_MESSAGES = 30
@@ -28,9 +31,12 @@ export interface Interface {
    * Writes the away summary for a person returning to the Session: one call on the side agent's model or the small
    * model, never the primary one, at most once per turn of the person's input. Returns the recorded text, or
    * `undefined` when nothing was recorded: a recap is already there, another request is writing one, there is no
-   * input to recap, no small model, or the call failed. Interrupting it records nothing.
+   * input to recap, no small model, or the call failed. Interrupting it records nothing. A session whose folder is not
+   * trusted is refused, as the history it reads into the call is the folder's.
    */
-  readonly generate: (sessionID: SessionSchema.ID) => Effect.Effect<{ readonly text: string } | undefined, NotFoundError>
+  readonly generate: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<{ readonly text: string } | undefined, NotFoundError | WorkspaceTrust.UntrustedError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/SessionRecap") {}
@@ -42,6 +48,7 @@ export const layer = Layer.effect(
     const db = (yield* Database.Service).db
     const sideQuery = yield* SideQuery.Service
     const store = yield* SessionStore.Service
+    const instances = yield* Instance.Service
     // Sessions with a recap being written, so that two clients asking at once make one call.
     const writing = new Set<SessionSchema.ID>()
 
@@ -89,7 +96,9 @@ export const layer = Layer.effect(
     })
 
     const generate: Interface["generate"] = Effect.fn("SessionRecap.generate")(function* (sessionID) {
-      if (!(yield* store.get(sessionID))) return yield* new NotFoundError({ sessionID })
+      const session = yield* store.get(sessionID)
+      if (!session) return yield* new NotFoundError({ sessionID })
+      yield* SessionTrust.requireFor(session).pipe(Effect.provideService(Instance.Service, instances))
       if (writing.has(sessionID)) return undefined
       writing.add(sessionID)
       return yield* write(sessionID).pipe(Effect.ensuring(Effect.sync(() => writing.delete(sessionID))))
@@ -102,5 +111,5 @@ export const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [Bus.node, Database.node, SessionStore.node, SideQuery.node],
+  deps: [Bus.node, Database.node, SessionStore.node, SideQuery.node, Instance.node],
 })

@@ -26,8 +26,9 @@ const otherPlatforms = (empty: string): BunPlugin => ({
   },
 })
 
+// The answer also lists the inputs of the bundle, so a row can check that a file the binary needs is bundled.
 check(process.argv.at(-1)!).then(
-  (error) => postMessage({ error }),
+  (answer) => postMessage(answer),
   (error) => postMessage({ error: String(error) }),
 )
 
@@ -46,7 +47,7 @@ async function check(outdir: string) {
     metafile: true,
     outdir: path.join(outdir, "out"),
   })
-  if (!result.success) return result.logs.map(String).join("\n")
+  if (!result.success) return { error: result.logs.map(String).join("\n") }
   const errors = (
     await Promise.all(
       [
@@ -68,7 +69,7 @@ async function check(outdir: string) {
       ),
     )
   ).flat()
-  return errors.length ? errors.join("\n") : undefined
+  return { error: errors.length ? errors.join("\n") : undefined, inputs: Object.keys(result.metafile!.inputs) }
 }
 
 function installed(name: string, from: string) {

@@ -24,6 +24,7 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
 import { LanguageModel, LLMClient } from "../../ai/src"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
+import { createSession } from "../../core/test/fixture/untrusted-session"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createEmbeddedRoutes } from "../src/routes"
@@ -175,14 +176,17 @@ const server = (options: { readonly trusted?: boolean; readonly instructions?: b
         }),
       instances,
       write,
-      /** A session started in `directory`, which is the project by default. */
+      /**
+       * A session started in `directory`, which is the project by default. In a folder that is not trusted, where core
+       * `Session` starts none, it is one an earlier release left there.
+       */
       session: (directory = project, agent = "build") =>
-        sessions.create({
+        createSession({
           id: Session.ID.create(),
           agent: Agent.ID.make(agent),
           model: model.ref,
           location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
-        }),
+        }).pipe(Effect.provide(Layer.succeedContext(context))),
       get: (id: string) =>
         Effect.promise(() => handler(new Request(`http://orbit.local/api/experimental/session/${id}/instructions`))),
       preview: previewOf,
@@ -388,6 +392,22 @@ it.live("answers an unknown session with SessionNotFoundError", () =>
 
     expect(response.status).toBe(404)
     expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "SessionNotFoundError", sessionID: id })
+  }).pipe(Effect.scoped),
+)
+
+// The preview resolves the session's agent. One that no config defines leaves nothing to preview, which the route
+// answers as an unavailable preview (503), not as a missing session or the folder's trust refusal. Mutation: answer every
+// error but a missing session with the trust refusal, and this answers 403.
+it.live("answers a session whose agent no config defines with a 503 for the preview", () =>
+  Effect.gen(function* () {
+    const s = yield* server()
+    const response = yield* s.get((yield* s.session(undefined, "gone-agent")).id)
+
+    expect(response.status).toBe(503)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      _tag: "ServiceUnavailableError",
+      service: "instruction preview",
+    })
   }).pipe(Effect.scoped),
 )
 
