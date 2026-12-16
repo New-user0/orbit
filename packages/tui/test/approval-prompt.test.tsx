@@ -233,3 +233,26 @@ test("the session prompt for an MCP call on a short screen scrolls to the argume
   expect(scrolled).toContain("#leak-HIDDEN")
   expect(scrolled).toContain("secrets")
 })
+
+// clients-ux-20 T15 (§5.0 row 17, §2.4, class 7): the prompt names the mode a question was asked in, from the server's
+// `Request.mode` (permissions-7), as one muted line "asked in <label>" when it is not default. A request without the
+// field (an older server) draws no such line, never a guess; nor does one asked in default. Mutation: read the mode from
+// the client's own state; draw the line for default.
+for (const row of [
+  { name: "asked in plan", mode: "plan", line: "askedinplanmode" },
+  { name: "asked in accept-edits", mode: "accept-edits", line: "askedinacceptedits" },
+  { name: "asked in default", mode: "default", line: undefined },
+  { name: "without the field", mode: undefined, line: undefined },
+] as const)
+  test(`the prompt names the mode it was asked in: ${row.name}`, async () => {
+    const frame = flat(
+      await draw(
+        { action: "Bash", resources: ["echo hi"], metadata: {}, ...(row.mode ? { mode: row.mode } : {}) },
+        120,
+        40,
+      ),
+    )
+    expect(frame).toContain("Allowonce")
+    if (row.line) expect(frame).toContain(row.line)
+    else expect(frame).not.toContain("askedin")
+  })

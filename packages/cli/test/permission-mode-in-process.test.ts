@@ -926,15 +926,15 @@ test("orb loop --auto runs its session in bypass with the notice", async () => {
   expect(t.created().map((request) => request.body?.permission_mode)).toEqual(["bypass"])
 })
 
-// The interface does not apply a launch's mode yet, so these flags stop it before it connects; a bypass flag it does
-// apply still says when the server turns bypass off. Mutations: drop the check (the interface goes on and connects);
-// drop the notice.
-test("orb with a mode flag stops before it connects, and orb --auto says when bypass is off", async () => {
+// clients-ux-20 (§2.2, §2a.3): the interface applies a launch's mode to the first session it creates or opens, so these
+// flags no longer stop it: the launch goes on to the interface with the resolved request in its arguments. A bypass flag
+// it does apply still says when the server turns bypass off. Mutations: keep the check (the launch stops before the
+// interface); drop the notice.
+test("orb with a mode flag goes on to the interface, and orb --auto says when bypass is off", async () => {
   await using t = await launch({ managed: { disable_bypass_permissions: true } })
   for (const flags of [["--permission-mode", "plan"], ["--allow-dangerously-skip-permissions"]]) {
-    const stopped = await t.door(flags)
-    expect(failure(stopped.result)).toContain("not applied by the interactive interface yet")
-    expect(t.seen).toEqual([])
+    const started = await t.door(flags)
+    expect(failure(started.result) ?? "").not.toContain("not applied by the interactive interface yet")
   }
   // The interface itself is not started here: the run stops at the first service this process does not provide.
   const auto = await t.door(["--auto"])

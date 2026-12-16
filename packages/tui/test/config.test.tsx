@@ -11,6 +11,9 @@ import {
   type Info as TuiConfigInfo,
   useTuiConfig,
 } from "../src/config/v1"
+import { createAppFixture } from "./fixture/app"
+import { tmpdir } from "./fixture/fixture"
+import { modeServer, sessionRoutes } from "./fixture/permission-mode"
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 
@@ -182,3 +185,52 @@ test("provides resolved config through Solid context", async () => {
 test("requires the config provider", () => {
   expect(() => useTuiConfig()).toThrow("TuiConfigProvider is missing")
 })
+
+// clients-ux-20 T7 (§5.0 row 11, §2.7, D6, class 8): cli.json `session.permissions` is retired. An old file still decodes
+// and starts, the value is ignored, and one toast per start names the replacement. Nothing is selected at start, so
+// `autoaccept` never becomes bypass and the mode shown is the server's (accept-edits here, which nothing in the client
+// chose). Mutation: carry `autoaccept` into a bypass selection; drop the toast; toast on every read.
+for (const value of ["autoaccept", "prompt"])
+  test(`\`session.permissions\` decodes, is ignored, and warns once: ${value}`, async () => {
+    await using state = await tmpdir()
+    const server = modeServer({ mode: "accept-edits", bypass: true })
+    await using setup = await createAppFixture({
+      state: state.path,
+      width: 120,
+      height: 30,
+      config: {
+        animations: false,
+        mouse: false,
+        tabs: { mode: "off" },
+        session: { sidebar: "hide", permissions: value },
+      } as never,
+      args: { sessionID: "ses_root" },
+      fetch: sessionRoutes({ server }),
+    })
+    server.attach((event) => setup.events.emit(event))
+    await setup.ready
+    const until = async (found: (frame: string) => boolean, what: string, limit = 15_000) => {
+      const started = Date.now()
+      while (true) {
+        await setup.renderOnce()
+        const frame = setup.captureCharFrame()
+        if (found(frame)) return frame
+        if (Date.now() - started > limit) throw new Error(`timed out waiting for ${what}:\n${frame}`)
+        await Bun.sleep(10)
+      }
+    }
+    const warned = await until(
+      (frame) => frame.includes("is no longer read") && frame.includes("accept edits on"),
+      "the retirement toast and the server's mode",
+    )
+    expect(warned.split("is no longer read").length - 1).toBe(1)
+    expect(warned).toContain("permission_mode")
+    expect(server.sets()).toEqual([])
+    // Once for the start: a later read of the configuration does not repeat it.
+    await until((frame) => !frame.includes("is no longer read"), "the toast to go", 20_000)
+    setup.events.emit({ id: "evt_config", created: 4, type: "config.updated", data: {} } as never)
+    await Bun.sleep(500)
+    expect(await until(() => true, "a frame")).not.toContain("is no longer read")
+    expect(server.sets()).toEqual([])
+    expect(server.mode()).toBe("accept-edits")
+  }, 60_000)

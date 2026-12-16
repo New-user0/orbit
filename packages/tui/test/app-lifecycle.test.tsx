@@ -9,6 +9,8 @@ import { tmpdir } from "./fixture/fixture"
 import { createAppFixture, promptReady } from "./fixture/app"
 import type { OrbitEvent, PluginInfo } from "@orbit/client"
 import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { modeServer, sessionRoutes } from "./fixture/permission-mode"
+import type { TuiInput } from "../src/app"
 
 test.each([100, 44])("Ctrl-O is immediate, dismissible, and prunes cached deletions at width %s", async (width) => {
   await using state = await tmpdir()
@@ -2039,3 +2041,71 @@ test.each([44, 100])(
   },
   TUI_STALL_LIMIT,
 )
+
+// clients-ux-20 T18 (§5.0 row 19, §2a.3): the request a launch's mode flags resolve to (clients-ux-19's `requested`,
+// here `orb --permission-mode plan`) is applied once, to the first session the terminal UI creates or opens: a create
+// carries `permission_mode`, an open selects it with `set`. A later session in the same process gets nothing from the
+// flags. Mutation: apply the request to every session; never apply it.
+for (const first of ["created", "opened"] as const)
+  test(`launch mode flags apply to the first session only: the first session ${first}`, async () => {
+    await using state = await tmpdir()
+    const server = modeServer({ sessions: first === "opened" ? ["ses_root"] : [] })
+    const creates: Array<Record<string, unknown>> = []
+    const prompts: string[] = []
+    await using setup = await createAppFixture({
+      state: state.path,
+      width: 120,
+      height: 30,
+      config: {
+        animations: false,
+        mouse: false,
+        tabs: { mode: "off" },
+        session: { sidebar: "hide" },
+        keybinds: { "session.new": "f6" },
+      } as never,
+      args: {
+        ...(first === "opened" ? { sessionID: "ses_root" } : {}),
+        mode: { candidates: ["plan"], allowBypass: false, auto: false },
+      } as TuiInput["args"],
+      fetch: sessionRoutes({ server, sessions: first === "opened" ? ["ses_root"] : [], creates, prompts }),
+    })
+    server.attach((event) => setup.events.emit(event))
+    await setup.ready
+    const until = async (found: (frame: string) => boolean, what: string) => {
+      const started = Date.now()
+      while (true) {
+        await setup.renderOnce()
+        const frame = setup.captureCharFrame()
+        if (found(frame)) return frame
+        if (Date.now() - started > 15_000) throw new Error(`timed out waiting for ${what}:\n${frame}`)
+        await Bun.sleep(10)
+      }
+    }
+    await until((frame) => frame.includes("Model") && frame.includes("›"), "the prompt")
+    if (first === "created") {
+      await setup.mockInput.typeText("hello")
+      setup.mockInput.pressEnter()
+      await until(() => prompts.length === 1, "the first prompt")
+      expect(creates[0]).toMatchObject({ permission_mode: "plan" })
+    }
+    if (first === "opened") {
+      await until(() => server.sets().length === 1, "the selection on the opened session")
+      expect(server.requests.filter((item) => item.method === "POST")).toEqual([
+        { method: "POST", path: "/api/session/ses_root/permission-mode", body: { mode: "plan" } },
+      ])
+    }
+    await until((frame) => frame.includes("plan mode on"), "the first session in plan")
+
+    setup.mockInput.pressKey("F6")
+    await setup.renderOnce()
+    await setup.mockInput.typeText("again")
+    setup.mockInput.pressEnter()
+    await until(() => prompts.length === (first === "created" ? 2 : 1), "the later session's prompt")
+    const later = creates.at(-1)
+    expect(later).toBeDefined()
+    expect(later?.permission_mode).toBeUndefined()
+    expect(later?.allow_bypass).toBeUndefined()
+    await Bun.sleep(200)
+    // Nothing was selected for the later session.
+    expect(server.sets()).toHaveLength(first === "opened" ? 1 : 0)
+  })
