@@ -69,7 +69,7 @@ export const Plugin = define({
         return undefined
       }
       if (read.file !== undefined) failing.delete(read.file)
-      return ReminderText.neutralize(read.text)
+      return read.text
     })
 
     const mainOf = (sessionID: Session.ID) =>
@@ -107,8 +107,14 @@ export const Plugin = define({
             const value = yield* readFile(keys.replacement)
             if (value) {
               const rendered = SessionSystemPrompt.render(value, Object.keys(event.tools))
-              pieces.push(...authorText(value, rendered))
-              text = `${rendered}\n\n${CORE_RULES}`
+              const [before, after] = authorText(value, rendered)
+              const escaped = ReminderText.neutralizeParts(
+                after === undefined
+                  ? [before]
+                  : [before, rendered.slice(before.length, rendered.length - after.length), after],
+              )
+              pieces.push(...escaped.filter((_, index) => index !== 1))
+              text = `${escaped.join("")}\n\n${CORE_RULES}`
             }
           }
         }

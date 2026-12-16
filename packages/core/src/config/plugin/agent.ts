@@ -17,6 +17,8 @@ import { ProjectTrust } from "../../project-trust.js"
 import { ConfigPermissionExpand } from "../expand-permissions.js"
 import { AgentFile } from "./agent-file.js"
 import { PlanMode } from "../../plan-mode.js"
+import { GUIDANCE_SLOT } from "../../plugin/prompt-config.js"
+import { ReminderText } from "../../session/reminder-text.js"
 import { ToolNames } from "../../tool/names.js"
 import { MemoryStore } from "../../memory/store.js"
 
@@ -226,7 +228,12 @@ export const Plugin = define({
             // An agent's own prompt makes a session skip the person's `system_prompt`, and its description and first
             // message are text the model reads, so a folder that is not trusted may write them only for an agent that
             // no trusted source names.
-            if (item.system !== undefined && !held) agent.system = item.system
+            if (item.system !== undefined && !held) {
+              // Escape the prompt here because title requests use it as stored, as do sessions if SubagentPromptPlugin
+              // fails. Check both sides together because the guidance slot can be empty (class 9).
+              const pieces = item.system.split(GUIDANCE_SLOT)
+              agent.system = ReminderText.neutralizeParts(pieces).join(GUIDANCE_SLOT)
+            }
             if (item.description !== undefined && !held)
               agent.description = item.description
             if (item.mode !== undefined) agent.mode = item.mode

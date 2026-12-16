@@ -5159,11 +5159,17 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   fullwidth brackets. The words can run together or use whitespace, underscores, Unicode dashes, a minus sign, a soft
   hyphen or zero-width characters. The same separators can surround the slash. Names and paths used as headings or
   single lines also have line breaks and controls flattened.
-  The rule covers reference names, paths and descriptions (including names in removal notices), output style names
-  and bodies, configured system prompt text (replacement, file or append), host-supplied instruction values, direct
-  MCP tool descriptions, activated skill bodies and skill text attached to a prompt. Command templates are escaped
-  before inserting typed arguments, which stay as typed. Shell-span output and the joined text of MCP prompt commands
-  are escaped too. Orbit's own system prompt keeps its literal tags.
+  The rule covers reference names, paths and descriptions (including names in removal notices), host-supplied
+  instruction values, direct MCP tool descriptions, activated skill bodies and the joined text of MCP prompt commands.
+  Orbit applies the escape once to each assembled part. For a command template, it does this after substituting
+  arguments and inserting shell-span output, then puts the typed arguments back unchanged. It escapes an output
+  style after joining its heading and body, and `system_prompt` or `system_prompt_file` after filling `${ORBIT_TOOL_GUIDANCE}`.
+  `append_system_prompt` is escaped separately. Orbit's own prompt and core rules keep their literal tags.
+  For an agent's own system prompt from a file or config, `ConfigAgentPlugin` checks the text on both sides of the
+  guidance slot together before storing it on the agent. A bracket that would start a tag if the slot were empty
+  stays escaped whether or not the request supplies guidance.
+  For skills attached to a prompt, Orbit checks the skill texts and the typed prompt together, with both an empty
+  separator and a line break. A tag that spans the join is escaped in the skill. The typed prompt stays as written.
   The environment block covers the working directory, main checkout and workspace root. Instruction paths include the
   removed-file notice, diff header and headings of rules loaded on a read.
   Tool results and errors (local and MCP) include a wrapped error's response body. For a tool file, the declared type
@@ -5194,8 +5200,13 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   `session-reminder-files.test.ts` (a text file in a tool result, 12 spellings, compiled for two provider adapters, with an image control; the name of a PDF in a Read result and in an attachment, 12 spellings, compiled for three provider adapters, with an untagged control), `skill/instructions-budget.test.ts` and `agent-instructions-fields.test.ts` (the agent and skill listings), `session-reminder-joins.test.ts` (the request bodies of two chat-completions adapters, one joining parts with nothing and one with a line break), `codemode/instructions.test.ts`, the ACP subprocess
   row in `prompt-content.subprocess.test.ts`, the end-to-end case in `session-shell.test.ts`, `mcp-instructions.test.ts` and
   `instruction-discovery.test.ts`. The production cases in `session-reminders.test.ts` check the requests after prompt,
-  command and tool processing. The individual producers are covered by `plugin/output-style.test.ts`,
-  `plugin/prompt-config.test.ts`, `mcp.test.ts`, `config/command-shell.test.ts`, `plugin/command.test.ts` and
+  command and tool processing. Its 'folder agent escapes tags across empty guidance' rows cover root and child
+  sessions, alongside 'configured agent escapes its prompt and keeps Read guidance' and 'the built-in explore agent
+  keeps its own prompt'. The 'escapes a tag split between' rows cover two prompt skills and a skill followed by typed
+  text. 'escapes both skill joins in a compiled chat request' checks the adapter's request body.
+  In `plugin/prompt-config.test.ts` the 'after the guidance fill' rows cover both replacement keys, and 'keeps Bash
+  beside escaped tags on both sides of PowerShell guidance' checks the author's words. The individual producers are
+  also covered by `plugin/output-style.test.ts`, `mcp.test.ts`, `config/command-shell.test.ts`, `plugin/command.test.ts` and
   `instructions/builtins.test.ts`. The spelling table is in `packages/util/src/reminder-text.test.ts`.
   Not covered by design are image and PDF bytes, which rewriting would corrupt, a hosted tool's provider-format
   result and the native compaction window, which are opaque provider state replayed for continuity, and system

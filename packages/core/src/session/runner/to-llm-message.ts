@@ -564,11 +564,15 @@ function toLLMMessage(
       const queued = lowering.queued.has(message.id)
       // Input delivered mid-turn gets only the note; hints and the editor note belong to a prompt sent while idle.
       const context = !lowering.minimal && !queued
+      const skills = (message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [skill.text]))
       // A prompt a parent agent wrote is not the person asking. The keyword may sit in the prompt or in a skill's text.
       const boosted =
         context &&
         message.metadata?.origin !== "agent" &&
-        [message.text, ...(message.skills ?? []).map((skill) => skill.text ?? "")].some(SessionEffort.requested)
+        [message.text, ...skills].some(SessionEffort.requested)
+      // A tag can start in a skill and end in the next skill or the prompt. Keep the typed part verbatim.
+      const escaped =
+        skills.length === 0 ? [] : ReminderText.neutralizeParts(message.text ? [...skills, message.text] : skills)
       // Chat adapters join a message's text parts with nothing, so each note ends with a blank line: a closing fence
       // must stand alone, and the person's words must not read as part of the quoted block.
       const note = (text: string) => Message.text(`${text}\n\n`)
@@ -577,9 +581,7 @@ function toLLMMessage(
         ...(context && message.agents?.length ? agentHints(message.agents).map(note) : []),
         ...(context && message.editor ? [note(editorNote(message.editor))] : []),
         ...(boosted ? [note(ReminderText.render({ text: SessionEffort.note }))] : []),
-        ...(message.skills ?? []).flatMap((skill) =>
-          skill.text === undefined ? [] : [Message.text(ReminderText.neutralize(skill.text))],
-        ),
+        ...skills.map((_, index) => Message.text(escaped[index])),
         ...(message.text === "" ? [] : [Message.text(message.text)]),
         ...userAttachmentContent(message.files ?? []),
       ]
