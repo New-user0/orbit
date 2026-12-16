@@ -4,6 +4,14 @@
 const separators = String.raw`[\s\-_\u00AD\u200B-\u200D\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]*`
 export const TAG = new RegExp(`[<\uFF1C](?=${separators}(?:/${separators})?system${separators}(?:reminder|update))`, "gi")
 
+// A bracket at the start of an unfinished tag can become live when another piece follows.
+const prefix = (word: string) =>
+  word.slice(0, -1).split("").reduceRight((rest, letter) => `(?:${letter}${rest})?`, "")
+export const DANGLING = new RegExp(
+  `[<\uFF1C](?=${separators}(?:/${separators})?(?:${prefix("system")}|system${separators}(?:${prefix("reminder")}|${prefix("update")}))$)`,
+  "i",
+)
+
 /**
  * Escapes the ASCII or fullwidth opening bracket of a reminder or update tag, including closing tags and mixed case.
  * Spaces, underscores, dash variants and invisible separators can surround the slash or separate the words. The

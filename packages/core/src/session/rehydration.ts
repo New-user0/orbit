@@ -28,6 +28,7 @@ import { Token } from "../util/token.js"
 import type { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
 import type { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 import { ReminderText } from "./reminder-text.js"
 import { withoutReplaced } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
@@ -138,7 +139,7 @@ export const layer = Layer.effect(
       if (text === "") return []
       return [
         ReminderText.render({
-          text: `Plan mode left a plan at ${ReminderText.oneLine(file)}; its text follows. Continue it only where it still fits the task and has steps left.`,
+          text: `Plan mode left a plan at ${ModelText.block("session", file, "line")}; its text follows. Continue it only where it still fits the task and has steps left.`,
           data: { label: "Plan file", content: text },
         }),
       ]
@@ -399,25 +400,27 @@ interface Restored {
 
 const pointerNote = (file: string) =>
   ReminderText.render({
-    text: `${ReminderText.oneLine(file)} is left out of this message because it is long or not plain text. It was in the context before the summary; Read it again when you need it.`,
+    text: `${ModelText.block("session", file, "line")} is left out of this message because it is long or not plain text. It was in the context before the summary; Read it again when you need it.`,
   })
 
 // One note per background subagent, by its state. The description and the error come from the model and the child, so
 // they are put on one line, and an error of several lines goes in a data block.
 const note = (recovery: Extract<Job.Recovery, { kind: "subagent" }>, status: Job.Status, error?: string) => {
-  const named = `session ${ReminderText.oneLine(recovery.childSessionID)} (agent ${ReminderText.oneLine(recovery.agent)}, task "${ReminderText.oneLine(recovery.description)}")`
+  const child = ModelText.block("session", recovery.childSessionID, "line")
+  const named = `session ${child} (agent ${ModelText.block("session", recovery.agent, "line")}, task "${ModelText.block("session", recovery.description, "line")}")`
   if (status === "running")
     return ReminderText.render({
-      text: `A message will bring the result of the background subagent in ${named} once it is done, and until then the Agent tool with sessionID ${ReminderText.oneLine(recovery.childSessionID)} reaches it. A second subagent for this task is NOT permitted while it runs: it would redo work already under way.`,
+      text: `A message will bring the result of the background subagent in ${named} once it is done, and until then the Agent tool with sessionID ${child} reaches it. A second subagent for this task is NOT permitted while it runs: it would redo work already under way.`,
     })
   if (status === "cancelled") return ReminderText.render({ text: `The background subagent in ${named} was stopped.` })
   const outcome = status === "error" ? "failed" : "finished"
-  if (status === "error" && error !== undefined && ReminderText.oneLine(error) !== error.trim())
+  const problem = status === "error" && error !== undefined ? ModelText.block("session", error, "line") : undefined
+  if (error !== undefined && problem !== undefined && problem !== error.trim())
     return ReminderText.render({
       text: `The background subagent in ${named} ${outcome}, with the error below. Its result arrives as a message.`,
       data: { label: "Error", content: error },
     })
-  const detail = status === "error" && error !== undefined ? `: ${ReminderText.oneLine(error)}` : ""
+  const detail = problem === undefined ? "" : `: ${problem}`
   return ReminderText.render({
     text: `The background subagent in ${named} ${outcome}${detail}. Its result arrives as a message.`,
   })

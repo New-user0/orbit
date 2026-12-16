@@ -10,7 +10,7 @@ import { Bus } from "../bus.js"
 
 import { Mcp } from "../mcp/index.js"
 import { Permission } from "../permission.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 import { Tool } from "../tool.js"
 
 /**
@@ -90,7 +90,7 @@ export const layer = Layer.effect(
                   mcp: identity(tool),
                 },
                 traits: traits(tool),
-                description: ReminderText.neutralize(tool.description ?? ""),
+                description: ModelText.block("mcp", tool.description ?? ""),
                 input: neutralizeSchema(
                   tool.inputSchema ?? { type: "object", properties: {} },
                 ) as JsonSchema.JsonSchema,
@@ -217,7 +217,7 @@ function neutralizeSchema(value: unknown): unknown {
     Object.entries(value).map(([key, item]) => [
       key,
       (key === "description" || key === "title") && typeof item === "string"
-        ? ReminderText.neutralize(item)
+        ? ModelText.block("mcp", item)
         : neutralizeSchema(item),
     ]),
   )

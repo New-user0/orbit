@@ -11,7 +11,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { LinkShare } from "@orbit/util/link-share"
 import { Effect, Option, Predicate } from "effect"
 import { Config } from "../config.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 import { SessionSystemPrompt } from "../session/system-prompt.js"
 import { ToolNames } from "../tool/names.js"
 import type { PluginInternal } from "./internal.js"
@@ -20,7 +20,7 @@ import CORE_RULES from "./system-prompt/core-rules.txt"
 
 export const DEFAULT_ATTRIBUTION = { commit: "Assisted-by: Orbit", pr: "Created with Orbit" } as const
 
-export const GUIDANCE_SLOT = "${ORBIT_TOOL_GUIDANCE}"
+export const GUIDANCE_SLOT = SessionSystemPrompt.GUIDANCE_SLOT
 
 /**
  * Builds `system[0]` after the model prompts, for `context`, `compaction` and `generate` alike, so every request of a
@@ -89,7 +89,7 @@ export const Plugin = define({
         const keys = promptKeys(entries ?? [])
         const main = keys.replacement || keys.append ? yield* mainOf(event.sessionID) : false
 
-        const pieces: string[] = []
+        const pieces: ModelText.Block<SessionSystemPrompt.Authored>[] = []
         let text = system.text
 
         if (main && keys.replacement) {
@@ -106,23 +106,23 @@ export const Plugin = define({
           } else {
             const value = yield* readFile(keys.replacement)
             if (value) {
-              const rendered = SessionSystemPrompt.render(value, Object.keys(event.tools))
-              const [before, after] = authorText(value, rendered)
-              const escaped = ReminderText.neutralizeParts(
-                after === undefined
-                  ? [before]
-                  : [before, rendered.slice(before.length, rendered.length - after.length), after],
-              )
-              pieces.push(...escaped.filter((_, index) => index !== 1))
-              text = `${escaped.join("")}\n\n${CORE_RULES}`
+              const sides = SessionSystemPrompt.authorSides("system_prompt", value)
+              pieces.push(...sides)
+              text = `${SessionSystemPrompt.fill(sides, Object.keys(event.tools))}\n\n${CORE_RULES}`
             }
           }
         }
 
-        if (event.tools[ToolNames.tools.shell]) text = `${text}\n\n${SessionSystemPrompt.renderGit(attribution)}`
+        if (event.tools[ToolNames.tools.shell]) {
+          const git = SessionSystemPrompt.renderGit({
+            commit: ModelText.block("config", attribution.commit),
+            pr: ModelText.block("config", attribution.pr),
+          })
+          text = `${text}\n\n${git}`
+        }
 
         if (main && keys.append) {
-          const append = ReminderText.neutralize(keys.append)
+          const append = ModelText.block("append_system_prompt", keys.append)
           pieces.push(append)
           text = `${text}\n\n${append}`
         }
@@ -171,16 +171,6 @@ export const mainThreadOf = Effect.fn("PromptConfigPlugin.mainThreadOf")(functio
   if (Option.isNone(source)) return Option.none<boolean>()
   return Option.some(mainThread(session.value, Option.getOrUndefined(source.value)))
 })
-
-/**
- * The words of a prompt that are its author's and not Orbit's: the text on each side of the guidance slot, or all of
- * it when there is no slot. `rendered` is `value` with the slot filled; the lines it added are Orbit's.
- */
-export function authorText(value: string, rendered: string) {
-  const slot = value.indexOf(GUIDANCE_SLOT)
-  if (slot < 0) return [rendered]
-  return [rendered.slice(0, slot), rendered.slice(rendered.length - (value.length - slot - GUIDANCE_SLOT.length))]
-}
 
 /**
  * Whether the config's system prompt keys apply to a session: it has no parent, or it is a fork whose source has no

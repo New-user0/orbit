@@ -7,7 +7,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { Hash } from "@orbit/util/hash"
 import { LinkShare } from "@orbit/util/link-share"
-import { heading, neutralize } from "@orbit/util/reminder-text"
+import { ModelText } from "../session/model-text.js"
 import { Bus } from "../bus.js"
 import { ConfigInstructionFile } from "../config/instruction-file.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
@@ -260,11 +260,11 @@ const layer = Layer.effect(
 )
 
 const renderIndex = (value: Index) =>
-  `Contents of ${heading(value.path)}, the person's auto-memory index. It lists the memories kept for this project in earlier conversations; each entry points to a file in the same folder:\n\n${neutralize(value.content)}`
+  `Contents of ${ModelText.block("memory", value.path, "line")}, the person's auto-memory index. It lists the memories kept for this project in earlier conversations; each entry points to a file in the same folder:\n\n${ModelText.block("memory", value.content)}`
 
 // The tag marks where the shared text starts and ends, so a look-alike of it inside the text is escaped as well.
 const renderTeamIndex = (value: Index) =>
-  `Contents of ${heading(value.path)}, the team's shared memory index. It is kept in the repository and shared with everyone who works on it; each entry points to a file in the same folder:\n\n<team-memory source="repository">\n${neutralize(value.content).replace(/<(?=\s*\/?\s*team\s*-\s*memory)/gi, "&lt;")}\n</team-memory>`
+  `Contents of ${ModelText.block("memory", value.path, "line")}, the team's shared memory index. It is kept in the repository and shared with everyone who works on it; each entry points to a file in the same folder:\n\n<team-memory source="repository">\n${ModelText.block("memory", value.content).replace(/<(?=\s*\/?\s*team\s*-\s*memory)/gi, "&lt;")}\n</team-memory>`
 
 // A repository with no remote is named by its path until it is trusted and by its first commit afterwards, and a
 // Location keeps the ID it was bound with, so notes the model wrote before trust sit in a folder named by the path. They
@@ -346,8 +346,8 @@ const renderGuide = (value: Guide) => {
 
 ${
   team === undefined
-    ? `What you learn here can outlast this conversation if you write it into \`${heading(folder)}\`, a folder of Markdown files that later conversations read. ${EXISTS_ONE}`
-    : `What you learn here can outlast this conversation if you write it into one of two folders of Markdown files that later conversations read: \`${heading(folder)}\`, which is private, and \`${heading(team)}\`, which the team shares. Both folders already exist, so either is ready for a Write or an Edit on your first call: never spend a step on creating them or on proving that they exist.`
+    ? `What you learn here can outlast this conversation if you write it into \`${ModelText.block("memory", folder, "line")}\`, a folder of Markdown files that later conversations read. ${EXISTS_ONE}`
+    : `What you learn here can outlast this conversation if you write it into one of two folders of Markdown files that later conversations read: \`${ModelText.block("memory", folder, "line")}\`, which is private, and \`${ModelText.block("memory", team, "line")}\`, which the team shares. Both folders already exist, so either is ready for a Write or an Edit on your first call: never spend a step on creating them or on proving that they exist.`
 }
 
 ${guideBody(team)}`
@@ -358,7 +358,7 @@ ${guideBody(team)}`
 // builds it. The index is the agent's to keep, so look-alikes of the reminder envelope in it are escaped (class 9).
 const renderAgentMemory = (value: AgentBlock) => `# Your agent memory
 
-As this agent you keep notes of your own that outlast each conversation, as Markdown files in \`${heading(value.folder)}\`. ${EXISTS_ONE}
+As this agent you keep notes of your own that outlast each conversation, as Markdown files in \`${ModelText.block("memory", value.folder, "line")}\`. ${EXISTS_ONE}
 
 ${guideBody(undefined)}
 
@@ -366,7 +366,7 @@ ${AGENT_SCOPES[value.scope]}
 
 ## ${MemoryStore.ENTRYPOINT}
 
-${value.index === "" ? `No entries were loaded from ${MemoryStore.ENTRYPOINT}; the second of a memory's two writes is what adds one.` : neutralize(value.index)}`
+${value.index === "" ? `No entries were loaded from ${MemoryStore.ENTRYPOINT}; the second of a memory's two writes is what adds one.` : ModelText.block("memory", value.index)}`
 
 const AGENT_SCOPES: Record<MemoryAgent.Scope, string> = {
   user: "Scope of these notes: user. You carry them into every project you work in, so write down only what holds in general, wherever you are.",

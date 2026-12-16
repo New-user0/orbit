@@ -12,7 +12,7 @@ import { Config } from "../config.js"
 import { ConfigInstructionFile } from "../config/instruction-file.js"
 import { Location } from "../location.js"
 import { ProjectTrust } from "../project-trust.js"
-import { ReminderText } from "./reminder-text.js"
+import { ModelText } from "./model-text.js"
 import { SessionEvent } from "./event.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
@@ -264,9 +264,9 @@ const layer = Layer.effect(
 // The line above a file. A rule that waited for a read says which files it is about and why it arrived now. The patterns are
 // flattened along with the path so neither can start a new line in the heading.
 function heading(file: { readonly path: string; readonly patterns?: readonly string[] }) {
-  const title = `Instructions from: ${ReminderText.oneLine(file.path)}`
+  const title = `Instructions from: ${ModelText.block("instruction", file.path, "line")}`
   if (file.patterns === undefined) return title
-  return `${title} (a rule for files matching ${ReminderText.oneLine(file.patterns.join(", "))}, loaded because a file it covers was read)`
+  return `${title} (a rule for files matching ${ModelText.block("instruction", file.patterns.join(", "), "line")}, loaded because a file it covers was read)`
 }
 
 function previouslyInjected(store: SessionStore.Interface, sessionID: SessionSchema.ID) {

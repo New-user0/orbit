@@ -6,7 +6,7 @@ import { Agent } from "../agent.js"
 import { Permission } from "../permission.js"
 import { PlanMode } from "../plan-mode.js"
 import { Instructions } from "../instructions/index.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 
 /** The permission action of the Agent and Workflow tools; `SubagentTool.name` must equal it (pinned by a test). */
 export const NAME = "Agent"
@@ -21,9 +21,9 @@ type Summary = typeof Summary.Type
 // The stored summary is the text the model reads, so a change that does not alter that text makes no delta.
 // Tool names come from config, even from a folder that is not trusted, so they are cleaned before they are stored.
 const toolSummary = (tools: Agent.Info["tools"]) => {
-  const deny = (tools?.deny ?? []).map(ReminderText.oneLine)
+  const deny = (tools?.deny ?? []).map((tool) => ModelText.block("listing", tool, "line"))
   if (tools?.allow === undefined) return deny.length === 0 ? "all tools" : `all tools except ${deny.join(", ")}`
-  const left = tools.allow.map(ReminderText.oneLine).filter((tool) => !deny.includes(tool))
+  const left = tools.allow.map((tool) => ModelText.block("listing", tool, "line")).filter((tool) => !deny.includes(tool))
   return left.length === 0 ? "no tools" : left.join(", ")
 }
 
@@ -101,8 +101,8 @@ const layer = Layer.effect(
               )
               .toSorted((a, b) => a.id.localeCompare(b.id))
               .map((agent) => ({
-                id: ReminderText.oneLine(agent.id),
-                ...(agent.description === undefined ? {} : { description: ReminderText.oneLine(agent.description) }),
+                id: ModelText.block("listing", agent.id, "line"),
+                ...(agent.description === undefined ? {} : { description: ModelText.block("listing", agent.description, "line") }),
                 tools: toolSummary(agent.tools),
               }))
         return Instructions.make<ReadonlyArray<Summary>>({

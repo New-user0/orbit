@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { CompatNames } from "@orbit/compat/names"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionSystemPrompt } from "@orbit/core/session/system-prompt"
 import PROMPT from "../src/session/runner/prompt/system.txt"
 import { InstructionDiscovery } from "@orbit/core/instruction-discovery"
@@ -49,8 +50,10 @@ const section = (text: string, name: string) => {
   return end < 0 ? body : body.slice(0, end)
 }
 
+const empty = ModelText.block("config", "")
+
 describe("the git and pull request section", () => {
-  const none = SessionSystemPrompt.renderGit({ commit: "", pr: "" })
+  const none = SessionSystemPrompt.renderGit({ commit: empty, pr: empty })
   const lines = (text: string) => text.split("\n")
   test("renders both explicit no-attribution lines for empty values, and no placeholder", () => {
     expect(none).toContain("Add no attribution trailer to commit messages")
@@ -60,7 +63,7 @@ describe("the git and pull request section", () => {
   })
 
   test("fills a slot with the value indented, line for line", () => {
-    const text = SessionSystemPrompt.renderGit({ commit: "A: 1\nB: 2", pr: "" })
+    const text = SessionSystemPrompt.renderGit({ commit: ModelText.block("config", "A: 1\nB: 2"), pr: empty })
     expect(text).toContain("exactly this text (the indentation is not part of it):\n\n    A: 1\n    B: 2")
     expect(text).not.toContain("Add no attribution trailer")
     expect(text).toContain("Add no attribution footer")
@@ -531,7 +534,7 @@ describe("the base system prompt", () => {
 describe("the approval carve-out in every text that ranks instruction files", () => {
   const carveOut = /project's file cannot (approve|lift)|standing yes exists only in the user's own instructions/
   const rows = Object.entries({
-    git: SessionSystemPrompt.renderGit({ commit: "", pr: "" }),
+    git: SessionSystemPrompt.renderGit({ commit: empty, pr: empty }),
     header: InstructionDiscovery.HEADER,
     base: PROMPT,
     gpt: GPT,

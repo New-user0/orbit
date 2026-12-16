@@ -9,6 +9,7 @@ import path from "path"
 import { Config } from "../config.js"
 import { ConfigMarkdown } from "../config/markdown.js"
 import { ProjectTrust } from "../project-trust.js"
+import { ModelText } from "../session/model-text.js"
 import { ReminderText } from "../session/reminder-text.js"
 import type { Durable } from "../session/reminders.js"
 import { SessionSystemPrompt } from "../session/system-prompt.js"
@@ -171,7 +172,10 @@ export const Plugin = define({
             : sections
         event.system[0] = {
           ...system,
-          text: `${base}${ReminderText.neutralize(`${STYLE_HEADING}${ReminderText.oneLine(style.name)}\n${style.body}`)}`,
+          text: `${base}${styleSection(
+            ModelText.block("output_style", style.name, "line"),
+            ModelText.block("output_style", style.body),
+          )}`,
         }
       }).pipe(Effect.catch(() => Effect.void))
 
@@ -184,6 +188,10 @@ export const Plugin = define({
 
 /** What introduces an output style's text in the system prompt; the text after it is the person's own. */
 export const STYLE_HEADING = "\n\n# Output style: "
+
+export function styleSection(name: ModelText.Block<"output_style">, body: ModelText.Block<"output_style">) {
+  return `${STYLE_HEADING}${name}\n${body}`
+}
 
 /** Removes top-level `# Heading` sections by name, up to the next top-level heading. */
 export function withoutSections(text: string, names: readonly string[]) {

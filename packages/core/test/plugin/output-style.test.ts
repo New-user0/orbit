@@ -228,7 +228,7 @@ describe("OutputStylePlugin", () => {
     }),
   )
 
-  // TAG accepts the line break between name and body, so escaping each alone leaves a tag across the join.
+  // TAG accepts the line break between name and body, so the name must lose its open tail.
   for (const [file, name, body, expected] of [
     [
       "opening",

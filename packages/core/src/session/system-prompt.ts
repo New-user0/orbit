@@ -1,5 +1,6 @@
 export * as SessionSystemPrompt from "./system-prompt.js"
 
+import { ModelText } from "./model-text.js"
 import PROMPT from "./runner/prompt/system.txt"
 import GIT from "./runner/prompt/git.txt"
 import SUBAGENT from "./runner/prompt/subagent.txt"
@@ -75,7 +76,7 @@ export const GIT_HEADING = "# Git and pull requests"
  * instruction, which matters because a repository's config can set it. Slots are filled by function, so `$&` and the like
  * in a value come out as written.
  */
-export function renderGit(attribution: { commit: string; pr: string }) {
+export function renderGit(attribution: { commit: ModelText.Block<"config">; pr: ModelText.Block<"config"> }) {
   return GIT.trimEnd()
     .replace("${ORBIT_COMMIT_ATTRIBUTION}", () =>
       slot(
@@ -109,9 +110,31 @@ export function make(tools: string[], options?: { subagent?: boolean }) {
 /** What every subagent is told about reporting, after its own prompt or the subagent template (`SubagentPromptPlugin`). */
 export const SUBAGENT_REPORT = SUBAGENT_NOTES.trimEnd()
 
+export const GUIDANCE_SLOT = "${ORBIT_TOOL_GUIDANCE}"
+
+export type Authored = "system_prompt" | "append_system_prompt" | "agent_prompt"
+
+/** Only the first slot is filled, even when the author wrote the placeholder more than once. */
+export function authorSides(source: Authored, prompt: string) {
+  const slot = prompt.indexOf(GUIDANCE_SLOT)
+  if (slot < 0) return [ModelText.block(source, prompt)]
+  return [
+    ModelText.block(source, prompt.slice(0, slot)),
+    ModelText.block(source, prompt.slice(slot + GUIDANCE_SLOT.length)),
+  ]
+}
+
+export function fill(sides: readonly ModelText.Block<Authored>[], tools: string[]) {
+  return sides.length === 1 ? sides[0] : sides[0] + guidance(tools) + sides[1]
+}
+
 export function render(prompt: string, tools: string[]) {
+  return prompt.replace(GUIDANCE_SLOT, guidance(tools))
+}
+
+function guidance(tools: string[]) {
   const instructions = GUIDANCE.filter((entry) => tools.includes(entry.tool)).flatMap((entry) => entry.lines)
-  return prompt.replace("${ORBIT_TOOL_GUIDANCE}", instructions.join("\n"))
+  return instructions.join("\n")
 }
 
 /** A line for each tool, written for the name the model is offered the tool under. */
@@ -268,15 +291,19 @@ export const GUIDANCE = [
 ]
 
 /**
- * The pieces of a request's `system[0]` that the person wrote (the `system_prompt` text around the guidance, and the
+ * The pieces of a request's `system[0]` that the person wrote (the agent or `system_prompt` text around guidance and
  * `append_system_prompt` text), by request. `OutputStylePlugin` and `ShellTool.AdvertisePlugin` change only Orbit's own
  * text, so a section of the person's text that is named like a coding section is not dropped, and the person's word for
  * the shell is not renamed.
  */
-export const personal = new WeakMap<object, readonly string[]>()
+export const personal = new WeakMap<object, readonly ModelText.Block<Authored>[]>()
 
 /** Applies `change` to the parts of `text` outside every piece in `pieces`, and keeps the pieces as they are. */
-export function outsidePersonal(text: string, pieces: readonly string[], change: (part: string) => string): string {
+export function outsidePersonal(
+  text: string,
+  pieces: readonly ModelText.Block<Authored>[],
+  change: (part: string) => string,
+): string {
   const found = pieces
     .filter((piece) => piece !== "")
     .map((piece) => ({ piece, at: text.indexOf(piece) }))

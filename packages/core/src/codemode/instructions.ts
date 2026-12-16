@@ -3,7 +3,7 @@ export * as CodeModeInstructions from "./instructions.js"
 import { searchSignature, toolExpression } from "@orbit/codemode"
 import { Effect, Schema } from "effect"
 import { Instructions } from "../instructions/index.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 import { CodeModeCatalog } from "./catalog.js"
 
 // prettier-ignore
@@ -19,10 +19,10 @@ ${hasMoreTools ? `The catalog is partial. Inside \`Execute\`, use \`search(...)\
 
 // Tool descriptions come from MCP servers, so a look-alike of an envelope tag in the listing is escaped. Orbit's own
 // catalog text holds no tag.
-export const render = (catalog: CodeModeCatalog.Summary) => ReminderText.neutralize(renderListing(catalog))
+export const render = (catalog: CodeModeCatalog.Summary) => ModelText.block("listing", renderListing(catalog))
 
 export const update = (previous: CodeModeCatalog.Summary, current: CodeModeCatalog.Summary) =>
-  ReminderText.neutralize(updateListing(previous, current))
+  ModelText.block("listing", updateListing(previous, current))
 
 function renderListing(catalog: CodeModeCatalog.Summary) {
   if (catalog.total === 0)

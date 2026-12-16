@@ -5154,64 +5154,49 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   without `--trust` now runs no hook and starts no stdio server. The owner has not yet said whether headless runs keep
   the reference's implicit trust for hooks.
 
-- **Envelope look-alikes are escaped at the sinks `reminder-text.ts` is called from, and at no others.** Orbit escapes
-  the opening bracket of a `<system-reminder>` or `<system-update>` look-alike, including closing tags, mixed case and
-  fullwidth brackets. The words can run together or use whitespace, underscores, Unicode dashes, a minus sign, a soft
-  hyphen or zero-width characters. The same separators can surround the slash. Names and paths used as headings or
-  single lines also have line breaks and controls flattened.
-  The rule covers reference names, paths and descriptions (including names in removal notices), host-supplied
-  instruction values, direct MCP tool descriptions, activated skill bodies and the joined text of MCP prompt commands.
-  Orbit applies the escape once to each assembled part. For a command template, it does this after substituting
-  arguments and inserting shell-span output, then puts the typed arguments back unchanged. It escapes an output
-  style after joining its heading and body, and `system_prompt` or `system_prompt_file` after filling `${ORBIT_TOOL_GUIDANCE}`.
-  `append_system_prompt` is escaped separately. Orbit's own prompt and core rules keep their literal tags.
-  For an agent's own system prompt from a file or config, `ConfigAgentPlugin` checks the text on both sides of the
-  guidance slot together before storing it on the agent. A bracket that would start a tag if the slot were empty
-  stays escaped whether or not the request supplies guidance.
-  For skills attached to a prompt, Orbit checks the skill texts and the typed prompt together, with both an empty
-  separator and a line break. A tag that spans the join is escaped in the skill. The typed prompt stays as written.
-  The environment block covers the working directory, main checkout and workspace root. Instruction paths include the
-  removed-file notice, diff header and headings of rules loaded on a read.
-  Tool results and errors (local and MCP) include a wrapped error's response body. For a tool file, the declared type
-  takes precedence over the data URL's type. Inline text includes `text/*`, JSON and XML with their structured suffixes,
-  JavaScript, `application/x-*` scripts, YAML and TOML. Orbit decodes base64 from the URL or the raw payload using the
-  declared charset, then the URL's charset, then a UTF-16 byte order mark, defaulting to UTF-8. Only changed text is
-  encoded again, as a UTF-8 data URL. An undecodable item passes through without affecting its siblings. HTTP and HTTPS
-  URLs stay with the provider.
-  Other sinks include text and directory attachments (including embedded ACP editor resources and files from
-  `orb run -f`, stream-json and Mini), attachment locations, the Code Mode tool listing (baseline and updates),
-  a tool result's text parts together (an adapter joins them
-  with nothing or with a line break, so `ReminderText.neutralizeParts` escapes a tag cut across parts), the notice that a background or user shell command leaves (its output and
-  command), a background subagent's reply, the instruction files `InstructionDiscovery` renders and the ones
-  `SessionInstructions` loads when a file is read (baseline and updates), MCP server instructions, the git snapshot
-  (branch, user, status and commit subjects), and a checkpoint's summary and recent text (a summary checkpoint without recent text is the resume message of `to-llm-message.ts`, which escapes the summary the same way; the `<analysis>` draft never reaches a stored summary, pinned by the "analysis never stored" rows of `session-compaction.test.ts`). The editor's open file and selection reach the model as the prompt's
-  `editor` field, whose note `to-llm-message.ts` writes with the path and the selected text as data. The VS Code chat's
-  problems summary is the one editor context still sent as a hidden message. Its envelope holds only the extension's
-  sentence and the problem count; the file name and the rows, which a language server derived from the repository's
-  code, follow it in a `Problems in <file>` block (`block` in `@orbit/util/reminder-text`), each on one line with `<`
-  and `>` escaped (`packages/vscode/test/context.test.ts` and `extension-review.test.ts`, 'the problems rows are
-  outside the envelope'). The reference puts diagnostics in its reminder; Orbit departs from it on purpose, so that
-  nothing a repository's code can steer sits in the block the base prompt calls Orbit's own. ACP escapes the
-  assistant-audience text it submits.
-  Synthetic messages are
-  recognized by `metadata.source` (`shell`, `subagent`) or `metadata.instruction`, except a reminder row, which holds
-  Orbit's own envelope; an unmarked synthetic stays as stored. Pinned by the sink table in `session-reminders.test.ts`
-  (most rows build each message through its real producer; the nested instruction file row writes the message by hand),
-  `session-reminder-files.test.ts` (a text file in a tool result, 12 spellings, compiled for two provider adapters, with an image control; the name of a PDF in a Read result and in an attachment, 12 spellings, compiled for three provider adapters, with an untagged control), `skill/instructions-budget.test.ts` and `agent-instructions-fields.test.ts` (the agent and skill listings), `session-reminder-joins.test.ts` (the request bodies of two chat-completions adapters, one joining parts with nothing and one with a line break), `codemode/instructions.test.ts`, the ACP subprocess
-  row in `prompt-content.subprocess.test.ts`, the end-to-end case in `session-shell.test.ts`, `mcp-instructions.test.ts` and
-  `instruction-discovery.test.ts`. The production cases in `session-reminders.test.ts` check the requests after prompt,
-  command and tool processing. Its 'folder agent escapes tags across empty guidance' rows cover root and child
-  sessions, alongside 'configured agent escapes its prompt and keeps Read guidance' and 'the built-in explore agent
-  keeps its own prompt'. The 'escapes a tag split between' rows cover two prompt skills and a skill followed by typed
-  text. 'escapes both skill joins in a compiled chat request' checks the adapter's request body.
-  In `plugin/prompt-config.test.ts` the 'after the guidance fill' rows cover both replacement keys, and 'keeps Bash
-  beside escaped tags on both sides of PowerShell guidance' checks the author's words. The individual producers are
-  also covered by `plugin/output-style.test.ts`, `mcp.test.ts`, `config/command-shell.test.ts`, `plugin/command.test.ts` and
-  `instructions/builtins.test.ts`. The spelling table is in `packages/util/src/reminder-text.test.ts`.
-  Not covered by design are image and PDF bytes, which rewriting would corrupt, a hosted tool's provider-format
-  result and the native compaction window, which are opaque provider state replayed for continuity, and system
-  parts added by third-party plugin hooks, since installed code can write any request. Each new sink for outside
-  text needs the same escape and a test through its entry point.
+- **Envelope look-alikes are escaped at the sinks that assemble model text.** In core, outside text enters
+  request assembly as a `ModelText.Block`. Only `ModelText.block` makes one, after the last fill, join or trim of
+  that piece. It escapes the opening bracket of a `<system-reminder>` or `<system-update>` look-alike. For a name
+  or heading, `"line"` also flattens controls and line breaks. `TAG` and `DANGLING` in `@orbit/util/reminder-text`
+  share the separators around the optional slash and between words, including whitespace, underscores, Unicode
+  dashes and zero-width characters. Both accept mixed case and a fullwidth opening bracket.
+  `DANGLING` escapes a bracket that starts an unfinished tag at the end of the piece, even a lone `<`.
+  A tag crossing a join would need just such a tail in the piece where it starts. Neither a block nor the Orbit
+  text before it has one, and `&lt;` introduces no bracket. Joining them preserves Orbit's own literal tags.
+
+  The first `${ORBIT_TOOL_GUIDANCE}` slot separates two authored blocks in an agent prompt, `system_prompt` or
+  `system_prompt_file`. An agent's prompt is also escaped for use as stored in title requests and if the hook fails.
+  The append, style name and body, model name and each git attribution are separate blocks. Attribution is escaped
+  before indentation. Each prompt skill, activated skill, command fragment and shell-span result gets its own block.
+  Typed prompts and arguments stay as written. An MCP prompt becomes one block after its messages are joined.
+
+  Other sinks include agent, skill, reference and Code Mode listings, MCP instructions, direct tool descriptions
+  and schema titles and descriptions, instruction files, patches, host-supplied entry values and rule headings.
+  They also include environment paths, memory instructions, the git snapshot, rehydration notes, attachments,
+  shell output, subagent replies, tool errors and checkpoint summaries and recent text. Lowering escapes synthetic
+  rows marked as shell, subagent or instruction data. Reminder envelopes and unmarked synthetic rows stay as stored.
+  For a tool file, `ProviderShared.toolFile` gives the declared type precedence over the data URL's type.
+  Inline text includes `text/*`, JSON and XML and their structured suffixes, JavaScript, selected script types,
+  YAML and TOML. Decoding uses the declared charset, the URL's charset, a UTF-16 byte order mark or UTF-8, in that
+  order. Only changed text is encoded again as UTF-8. Undecodable items pass through. HTTP and HTTPS URLs stay
+  with the provider. Editor selections and problem reports follow the envelope as fenced data
+  (`packages/vscode/test/context.test.ts` and `extension-review.test.ts`).
+
+  `packages/core/test/model-text-guard.test.ts` checks import bindings in core source for casts to the brand and
+  direct escapes outside the two defining modules. Its two exceptions must both be in use. `neutralizeContent` in
+  `session/runner/to-llm-message.ts` checks tool-result parts together because adapters join them with nothing or
+  a line break. `escapeImported` in `session/transfer.ts` escapes rows when storing an imported session.
+  `model-text.test.ts` checks split tags and Orbit's own tails. Its typecheck rows reject raw strings for personal
+  pieces, guidance fills, attribution, styles and identity, and reject a joined string as a block.
+  In `session-reminders.test.ts`, 'joins of outside text, on the recorded request' covers agent prompts with
+  an append and a style, empty guidance on root and child sessions and both replacement keys, the style heading
+  and body, attribution, the configured model name, skills, arguments and span output. The other sink rows,
+  `session-reminder-files.test.ts`, `session-reminder-joins.test.ts`, `instruction-discovery.test.ts` and
+  `packages/util/src/reminder-text.test.ts` cover individual sources, files, adapter joins, paths and spellings.
+
+  Image and PDF bytes are accepted because rewriting them would corrupt the file. A hosted tool's provider-format
+  result and the native compaction window are opaque provider state replayed for continuity. System parts added by
+  third-party plugin hooks are accepted because installed code can write any request.
 
 ## Review checklist
 

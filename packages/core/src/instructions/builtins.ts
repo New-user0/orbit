@@ -7,7 +7,7 @@ import { NonNegativeInt } from "@orbit/schema/schema"
 import { Config } from "../config.js"
 import { Location } from "../location.js"
 import { SessionMicrocompaction } from "../session/microcompaction.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 import { ShellSelect } from "../shell/select.js"
 import { Instructions } from "./index.js"
 
@@ -47,13 +47,13 @@ export function environment(input: EnvironmentInput) {
   const platform = ShellSelect.platformName(input.platform)
   return [
     "<env>",
-    `  Working directory: ${ReminderText.oneLine(input.directory)}`,
+    `  Working directory: ${ModelText.block("environment", input.directory, "line")}`,
     ...(input.worktree === undefined
       ? []
       : [
-          `  Main checkout (off limits): ${ReminderText.oneLine(input.worktree)}. This directory is a linked git worktree; run commands and make edits here, not in the main checkout.`,
+          `  Main checkout (off limits): ${ModelText.block("environment", input.worktree, "line")}. This directory is a linked git worktree; run commands and make edits here, not in the main checkout.`,
         ]),
-    `  Workspace root folder: ${ReminderText.oneLine(input.root)}`,
+    `  Workspace root folder: ${ModelText.block("environment", input.root, "line")}`,
     `  Git repository: ${input.git ? "yes" : "no"}`,
     `  Platform: ${platform === input.platform ? platform : `${platform} (${input.platform})`}`,
     windows && POSIX_SHELLS.has(input.shell)
@@ -119,7 +119,7 @@ const layerOf = (options: Options) =>
                   codec: Schema.toCodecJson(Schema.String),
                   // A value from a file is one line of text: a line break in it must not start a new section.
                   read: config.entries().pipe(
-                    Effect.map((entries) => ReminderText.oneLine(Config.latest(entries, "language") ?? "")),
+                    Effect.map((entries) => ModelText.block("config", Config.latest(entries, "language") ?? "", "line")),
                     Effect.map((value) => (value === "" ? Instructions.removed : value)),
                   ),
                   render: {

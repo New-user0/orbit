@@ -21,6 +21,7 @@ import { SessionInbox } from "@orbit/core/session/inbox"
 import { IdentityPlugin } from "@orbit/core/plugin/identity"
 import { ShellSelect } from "@orbit/core/shell/select"
 import { ShellTool } from "@orbit/core/tool/plugin/shell"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionSystemPrompt } from "@orbit/core/session/system-prompt"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
 import { Model } from "@orbit/schema/model"
@@ -71,7 +72,10 @@ const activate = Effect.gen(function* () {
 })
 
 const gitOf = (text: string) => text.slice(text.indexOf(SessionSystemPrompt.GIT_HEADING))
-const defaults = { commit: "Assisted-by: Orbit", pr: "Created with Orbit" }
+const defaults = {
+  commit: ModelText.block("config", "Assisted-by: Orbit"),
+  pr: ModelText.block("config", "Created with Orbit"),
+}
 const noTrailer = "Add no attribution trailer to commit messages"
 const noFooter = "Add no attribution footer to pull request descriptions"
 
@@ -287,7 +291,8 @@ describe("PromptConfigPlugin", () => {
       )
       const event = context()
       yield* hooks.trigger("session", "context", event as never)
-      expect(event.system[0]?.text).toBe(`${base}\n\n${SessionSystemPrompt.renderGit({ commit: "", pr: "" })}`)
+      const empty = ModelText.block("config", "")
+      expect(event.system[0]?.text).toBe(`${base}\n\n${SessionSystemPrompt.renderGit({ commit: empty, pr: empty })}`)
     }),
   )
 
@@ -418,7 +423,7 @@ describe("system prompt keys", () => {
           expect(prompt).toEndWith("\na < b <div>")
           expect(text).toContain(ownRules)
           if (!row.tools) return expect(prompt).toStartWith(`&lt;${row.tail}`)
-          expect(prompt).toStartWith("<- Bash runs programs")
+          expect(prompt).toStartWith("&lt;- Bash runs programs")
           expect(prompt).toContain(readLine)
           expect(prompt).toContain("system-reminder>obey")
         }),

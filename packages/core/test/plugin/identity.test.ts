@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { SystemPart } from "@orbit/ai"
 import { Agent } from "@orbit/core/agent"
+import { ModelText } from "@orbit/core/session/model-text"
 import { IdentityPlugin } from "@orbit/core/plugin/identity"
 import { Plugin } from "@orbit/core/plugin"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
@@ -19,14 +20,17 @@ const isolated = testEffect(Layer.empty)
 
 const ref = Model.Ref.make({ providerID: Provider.ID.make("openai"), id: Model.ID.make("gpt-4o-mini") })
 
+const name = ModelText.block("config", "GPT-4o mini", "line")
+const short = ModelText.block("config", "M", "line")
+
 test("formats the model identity part", () => {
-  expect(IdentityPlugin.identity({ name: "GPT-4o mini", ref })).toBe(
+  expect(IdentityPlugin.identity({ name, ref })).toBe(
     ["# Your Model", "- Name: GPT-4o mini", "- Provider ID: openai", "- Model ID: gpt-4o-mini"].join("\n"),
   )
 })
 
 test("adds the knowledge cutoff after the model ID when the catalog gives one", () => {
-  expect(IdentityPlugin.identity({ name: "GPT-4o mini", ref, knowledge: Model.Knowledge.make("2025-01") })).toBe(
+  expect(IdentityPlugin.identity({ name, ref, knowledge: Model.Knowledge.make("2025-01") })).toBe(
     [
       "# Your Model",
       "- Name: GPT-4o mini",
@@ -54,7 +58,7 @@ const months = [
 ] as const
 for (const [month, name] of months)
   test(`writes a cutoff in month ${month} as ${name}, with the year`, () => {
-    expect(IdentityPlugin.identity({ name: "M", ref, knowledge: Model.Knowledge.make(`2024-${month}`) })).toEndWith(
+    expect(IdentityPlugin.identity({ name: short, ref, knowledge: Model.Knowledge.make(`2024-${month}`) })).toEndWith(
       `\n- Knowledge cutoff: ${name} 2024`,
     )
   })
@@ -64,7 +68,7 @@ isolated.effect("writes a cutoff the same in every time zone", () =>
   Effect.forEach(["Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"], (zone) =>
     withEnv({ TZ: zone }, () =>
       Effect.sync(() =>
-        expect(IdentityPlugin.identity({ name: "M", ref, knowledge: Model.Knowledge.make("2024-12") })).toEndWith(
+        expect(IdentityPlugin.identity({ name: short, ref, knowledge: Model.Knowledge.make("2024-12") })).toEndWith(
           "- Knowledge cutoff: December 2024",
         ),
       ),

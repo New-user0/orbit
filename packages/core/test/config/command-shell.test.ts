@@ -268,11 +268,11 @@ describe("command template shell spans", () => {
     }),
   )
 
-  it.live("keeps plain template brackets in the joined prompt", () =>
+  it.live("escapes a template tail before a plain argument and keeps a complete HTML tag", () =>
     Effect.gen(function* () {
       const probe = yield* install("a < $1 <div>")
       yield* probe.execute("b")
-      expect(probe.prompts).toEqual(["a < b <div>"])
+      expect(probe.prompts).toEqual(["a &lt; b <div>"])
     }),
   )
 

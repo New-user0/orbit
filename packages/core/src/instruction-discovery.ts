@@ -9,7 +9,7 @@ import { ConfigInstructionFile } from "./config/instruction-file.js"
 import { Instructions } from "./instructions/index.js"
 import { AbsolutePath, PositiveInt } from "./schema.js"
 import { State } from "./state.js"
-import { ReminderText } from "./session/reminder-text.js"
+import { ModelText } from "./session/model-text.js"
 
 /**
  * What an instruction file is, when it is not a plain shared file: the administrator's (`managed`), a person's private
@@ -145,7 +145,7 @@ export interface Interface extends State.Transformable<Editor> {
   /**
    * The text under each heading named `names` in the files that `list` returns, in the order of `list` and, within a file, of
    * the file. A file's path is the one `list` reports, so an imported file has its own. The text is a file's, so a caller
-   * that shows it to the model neutralises it (`ReminderText.neutralize`). Nothing is read from disk, and the baseline is
+   * that shows it to the model neutralises it (`ModelText.block`). Nothing is read from disk, and the baseline is
    * unchanged: sections are not taken out of it. It is empty when `list` is unavailable or lists no files.
    */
   readonly section: (
@@ -402,11 +402,11 @@ function render(files: ReadonlyArray<File>) {
   // Instruction files come from the folder, so a look-alike of an envelope tag in one is escaped where it is rendered.
   // A path can hold a line break on Linux and macOS, so it is written on one line and cannot start a forged block.
   return files
-    .map((file) =>
-      ReminderText.neutralize(
-        `Instructions from: ${ReminderText.oneLine(file.path)}${file.kind === undefined ? "" : ` (${labels[file.kind]})`}\n${file.content}`,
-      ),
-    )
+    .map((file) => {
+      const path = ModelText.block("instruction", file.path, "line")
+      const kind = file.kind === undefined ? "" : ` (${labels[file.kind]})`
+      return `Instructions from: ${path}${kind}\n${ModelText.block("instruction", file.content)}`
+    })
     .join("\n\n")
 }
 
@@ -427,7 +427,7 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
   const tail = current.slice(current.length - changes.added.length)
   const placed = changes.added.every((file, index) => tail[index] === file)
   const texts = [
-    ...changes.removed.map((file) => `The instructions from ${ReminderText.oneLine(file.path)} no longer apply.`),
+    ...changes.removed.map((file) => `The instructions from ${ModelText.block("instruction", file.path, "line")} no longer apply.`),
     ...changes.added.map((file) => `New instructions apply from:\n${render([file])}`),
     ...changes.changed.map(({ previous: old, current: after }) => {
       const replacement = `The instructions changed:\n${render([after])}`
@@ -438,9 +438,9 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
       const diff = [
         // The header names the file with the label the baseline gives it, so a local file a repository ships is still told
         // from the person's own. The path is one line of harness text, so a line break or a look-alike tag in it is defused.
-        `The instructions from ${ReminderText.oneLine(after.path)}${after.kind === undefined ? "" : ` (${labels[after.kind]})`} changed. Here's the diff:`,
+        `The instructions from ${ModelText.block("instruction", after.path, "line")}${after.kind === undefined ? "" : ` (${labels[after.kind]})`} changed. Here's the diff:`,
         "```diff",
-        ReminderText.neutralize(patch.slice(patch.indexOf("@@")).trimEnd()),
+        ModelText.block("instruction", patch.slice(patch.indexOf("@@")).trimEnd()),
         "```",
       ].join("\n")
       return diff.length < replacement.length ? diff : replacement
@@ -451,7 +451,7 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
     texts.push(
       [
         "The order of the instruction files changed. Later files take precedence over earlier ones. They now run:",
-        ...current.map((file) => `- ${ReminderText.oneLine(file.path)}`),
+        ...current.map((file) => `- ${ModelText.block("instruction", file.path, "line")}`),
       ].join("\n"),
     )
   return texts.join("\n\n")

@@ -5,6 +5,7 @@ import { define } from "@orbit/plugin/effect/plugin"
 import type { SessionHooks } from "@orbit/plugin/effect/session"
 import { Model } from "@orbit/schema/model"
 import { Effect } from "effect"
+import { ModelText } from "../session/model-text.js"
 
 // A fixed table, so that the text never depends on the locale or the time zone of the machine.
 const MONTHS = [
@@ -26,7 +27,7 @@ const MONTHS = [
 const cutoff = (knowledge: Model.Knowledge) => `${MONTHS[Number(knowledge.slice(5)) - 1]} ${knowledge.slice(0, 4)}`
 
 export function identity(model: {
-  readonly name: string
+  readonly name: ModelText.Block<"config">
   readonly ref: Model.Ref
   readonly knowledge?: Model.Knowledge
 }) {
@@ -52,7 +53,9 @@ export const Plugin = define({
         event.system.splice(
           1,
           0,
-          SystemPart.make(identity({ name: model.name, ref: event.model, knowledge: listed?.knowledge })),
+          SystemPart.make(
+            identity({ name: ModelText.block("config", model.name, "line"), ref: event.model, knowledge: listed?.knowledge }),
+          ),
         )
       }).pipe(Effect.catch(() => Effect.void))
     yield* ctx.session.hook("context", hook)

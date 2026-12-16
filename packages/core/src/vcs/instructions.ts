@@ -8,7 +8,7 @@ import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Git } from "../git.js"
 import { Instructions } from "../instructions/index.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 import { Location } from "../location.js"
 import { ProjectTrust } from "../project-trust.js"
 import { AbsolutePath } from "../schema.js"
@@ -192,7 +192,7 @@ export function cutStatus(text: string) {
 // Branch names, the user, status lines and commit subjects come from the repository, so a look-alike of a reminder tag
 // in them is escaped.
 export function render(snapshot: Snapshot) {
-  return ReminderText.neutralize(lines(snapshot))
+  return ModelText.block("vcs", lines(snapshot))
 }
 
 function lines(snapshot: Snapshot) {

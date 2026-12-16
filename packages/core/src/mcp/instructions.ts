@@ -6,7 +6,7 @@ import { Permission } from "../permission.js"
 import { McpTool } from "../tool/mcp.js"
 import { Mcp } from "./index.js"
 import { Instructions } from "../instructions/index.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 
 const Summary = Schema.Struct({
   server: Schema.String,
@@ -17,13 +17,13 @@ type Summary = typeof Summary.Type
 
 const entries = (servers: ReadonlyArray<Summary>) =>
   servers.flatMap((server) => {
-    const result = [`  <server name="${ReminderText.neutralize(server.server)}">`]
+    const result = [`  <server name="${ModelText.block("mcp", server.server)}">`]
     if (server.codemode !== false)
       result.push(
         `    Use tools from this server through \`Execute\` under \`tools[${JSON.stringify(McpTool.namespace(server.server))}]\`.`,
       )
     result.push(
-      ...ReminderText.neutralize(server.instructions)
+      ...ModelText.block("mcp", server.instructions)
         .split("\n")
         .map((line) => `    ${line}`),
       "  </server>",

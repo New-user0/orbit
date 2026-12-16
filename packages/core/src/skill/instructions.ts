@@ -5,7 +5,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { Permission } from "../permission.js"
 import { Skill } from "../skill.js"
 import { Instructions } from "../instructions/index.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 
 /** The longest description a listing entry shows, in characters. */
 export const DESCRIPTION_CAP = 250
@@ -59,8 +59,8 @@ export function budgeted(
 ): ReadonlyArray<Summary> {
   // Ids and descriptions can come from a project's files: each entry stays one line and cannot pose as an envelope.
   const full = skills.map((skill) => ({
-    id: Skill.ID.make(ReminderText.oneLine(skill.id)),
-    description: cap(ReminderText.oneLine(skill.description)),
+    id: Skill.ID.make(ModelText.block("listing", skill.id, "line")),
+    description: cap(ModelText.block("listing", skill.description, "line")),
   }))
   const fits =
     full.reduce((sum, skill) => sum + Bun.stringWidth(line(skill)), 0) + Math.max(0, full.length - 1) <= budget

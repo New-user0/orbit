@@ -18,7 +18,7 @@ import { ManagedPolicy } from "../../managed-policy.js"
 import { Permission } from "../../permission.js"
 import { ProjectTrust } from "../../project-trust.js"
 import { Session } from "../../session.js"
-import { ReminderText } from "../../session/reminder-text.js"
+import { ModelText } from "../../session/model-text.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { FileAccess } from "../../file-access.js"
@@ -240,32 +240,26 @@ function evaluateTemplate(
     const last = Math.max(0, ...placeholders.map((item) => Number(item.slice(1))))
     const append =
       placeholders.length === 0 && !prose.some((text) => text.includes("$ARGUMENTS")) && input.trim() !== ""
-    const end = prose.length - 1
-    // Escape template text and span output against the whole prompt so a tag split across an empty argument
-    // or a span boundary is still escaped. Put back what the person typed exactly as typed.
-    const pieces = prose.map((text, part) => {
+    const rendered = prose.flatMap((text, part) => {
       const fragments = text.split(/(\$\d+|\$ARGUMENTS)/).map((value, index) => {
-        if (index % 2 === 0) return { text: value, typed: false }
-        if (value === "$ARGUMENTS") return { text: input, typed: true }
+        if (index % 2 === 0) return value
+        if (value === "$ARGUMENTS") return input
         const position = Number(value.slice(1))
-        const argIndex = position - 1
-        if (argIndex >= args.length) return { text: "", typed: true }
-        return { text: position === last ? args.slice(argIndex).join(" ") : (args[argIndex] ?? ""), typed: true }
+        return position === last ? args.slice(position - 1).join(" ") : (args[position - 1] ?? "")
       })
-      if (part === end && append) fragments.push({ text: "\n\n", typed: false }, { text: input, typed: true })
-      return { fragments, output: { text: outputs[part] ?? "", typed: false } }
+      // Empty arguments can expose more template whitespace at either edge. Never trim typed text or span output.
+      const present = (value: string, index: number) => (index % 2 === 0 ? value.trim() : value) !== ""
+      const first = part === 0 ? fragments.findIndex(present) : -1
+      const final = part === prose.length - 1 ? fragments.findLastIndex(present) : fragments.length
+      const pieces = fragments.map((value, index) => {
+        if (index % 2 === 1) return value
+        const head = part === 0 && (first < 0 || index <= first) ? value.trimStart() : value
+        return ModelText.block("command", index >= final ? head.trimEnd() : head)
+      })
+      if (part < outputs.length) pieces.push(ModelText.block("command", outputs[part]))
+      return pieces
     })
-    const entries = pieces.flatMap((piece) => [...piece.fragments, piece.output])
-    const escaped = ReminderText.neutralizeParts(entries.map((entry) => entry.text))
-    const rendered = new Map(entries.map((entry, index) => [entry, entry.typed ? entry.text : escaped[index]]))
-    return pieces
-      .flatMap((piece, part) => {
-        const text = piece.fragments.map((fragment) => rendered.get(fragment)).join("")
-        // Trim only the template's edges so the whitespace in span output survives.
-        const head = part === 0 ? text.trimStart() : text
-        return [part === end ? head.trimEnd() : head, rendered.get(piece.output)]
-      })
-      .join("")
+    return rendered.join("") + (append ? `\n\n${input}` : "")
   })
 }
 
