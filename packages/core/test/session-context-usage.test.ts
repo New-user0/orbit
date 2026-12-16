@@ -67,6 +67,7 @@ import { ProjectTrust } from "@orbit/core/project-trust"
 import { ReferenceInstructions } from "@orbit/core/reference/instructions"
 import { InstructionEntry } from "@orbit/core/session/instruction-entry"
 import { InstructionState } from "@orbit/core/session/instruction-state"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionScratchpad } from "@orbit/core/session/scratchpad"
 import { SessionStore } from "@orbit/core/session/store"
@@ -189,7 +190,10 @@ const source = (key: string, chars: number, value: Schema.Json = "value", fill =
     key: Instructions.Key.make(key),
     codec: Schema.toCodecJson(Schema.Json),
     read: Effect.succeed(value),
-    render: { initial: () => fill.repeat(chars), changed: () => "c".repeat(chars) },
+    render: {
+      initial: () => ModelText.block("instruction", fill.repeat(chars)),
+      changed: () => ModelText.block("instruction", "c".repeat(chars)),
+    },
   })
 
 const withUsage = (
@@ -392,7 +396,10 @@ const filesSource = (chars: number) =>
     key: Instructions.Key.make("core/instructions"),
     codec: File,
     read: Effect.succeed(files),
-    render: { initial: () => "f".repeat(chars), changed: () => "f".repeat(chars) },
+    render: {
+      initial: () => ModelText.block("instruction", "f".repeat(chars)),
+      changed: () => ModelText.block("instruction", "f".repeat(chars)),
+    },
   })
 
 // U8, S1 and class 1 (hook): the system prompt row counts what the context hooks build, which only the person's own
@@ -994,7 +1001,7 @@ scenario("strings from files and servers are carried unchanged", function* (s) {
     read: Effect.succeed([
       new InstructionDiscovery.File({ path: AbsolutePath.make(`/usage/${hostile}.md`), content: "x" }),
     ]),
-    render: { initial: () => "files", changed: () => "files" },
+    render: { initial: () => ModelText.orbit`files`, changed: () => ModelText.orbit`files` },
   })
   yield* discover(s, [mcpTool(`srv${hostile}`, `tool${hostile}`, false)])
   yield* prompt(s, "first")

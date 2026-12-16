@@ -7,7 +7,7 @@ import { NonNegativeInt } from "@orbit/schema/schema"
 import { Config } from "../config.js"
 import { Location } from "../location.js"
 import { SessionMicrocompaction } from "../session/microcompaction.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 import { ShellSelect } from "../shell/select.js"
 import { Instructions } from "./index.js"
 
@@ -47,13 +47,13 @@ export function environment(input: EnvironmentInput) {
   const platform = ShellSelect.platformName(input.platform)
   return [
     "<env>",
-    `  Working directory: ${input.directory}`,
+    `  Working directory: ${ModelText.block("environment", input.directory, "line")}`,
     ...(input.worktree === undefined
       ? []
       : [
-          `  Main checkout (off limits): ${input.worktree}. This directory is a linked git worktree; run commands and make edits here, not in the main checkout.`,
+          `  Main checkout (off limits): ${ModelText.block("environment", input.worktree, "line")}. This directory is a linked git worktree; run commands and make edits here, not in the main checkout.`,
         ]),
-    `  Workspace root folder: ${input.root}`,
+    `  Workspace root folder: ${ModelText.block("environment", input.root, "line")}`,
     `  Git repository: ${input.git ? "yes" : "no"}`,
     `  Platform: ${platform === input.platform ? platform : `${platform} (${input.platform})`}`,
     windows && POSIX_SHELLS.has(input.shell)
@@ -65,11 +65,10 @@ export function environment(input: EnvironmentInput) {
   ].join("\n")
 }
 
-const ADVICE =
-  "Tool output can be cleared later on, so when a result holds something you will need again, note it in your reply."
+const ADVICE = ModelText.orbit`Tool output can be cleared later on, so when a result holds something you will need again, note it in your reply.`
 
 const clearedNote = (keep: number) =>
-  `The output of older tool calls is replaced with a short note saying it was cleared. The output of the ${keep} latest calls is never cleared.`
+  ModelText.orbit`The output of older tool calls is replaced with a short note saying it was cleared. The output of the ${keep} latest calls is never cleared.`
 
 /**
  * The tool-results section: a notice that older tool output is cleared while clearing is on, then the advice, which holds
@@ -85,15 +84,14 @@ export const toolResultsSource = (clearing: Effect.Effect<boolean>) =>
       initial: (keep) =>
         keep === null
           ? ADVICE
-          : [
-              "# Clearing of old tool output",
-              clearedNote(keep),
-              ADVICE,
-            ].join("\n\n"),
+          : ModelText.join(
+              [ModelText.orbit`# Clearing of old tool output`, clearedNote(keep), ADVICE],
+              ModelText.orbit`\n\n`,
+            ),
       changed: (_previous, keep) =>
         keep === null
-          ? "Clearing of old tool output is now off: tool output is no longer cleared automatically. Output that was cleared earlier stays cleared."
-          : `Clearing of old tool output is now on. ${clearedNote(keep)}`,
+          ? ModelText.orbit`Clearing of old tool output is now off: tool output is no longer cleared automatically. Output that was cleared earlier stays cleared.`
+          : ModelText.orbit`Clearing of old tool output is now on. ${clearedNote(keep)}`,
     },
   })
 
@@ -119,16 +117,16 @@ const layerOf = (options: Options) =>
                   codec: Schema.toCodecJson(Schema.String),
                   // A value from a file is one line of text: a line break in it must not start a new section.
                   read: config.entries().pipe(
-                    Effect.map((entries) => ReminderText.oneLine(Config.latest(entries, "language") ?? "")),
+                    Effect.map((entries) => ModelText.block("config", Config.latest(entries, "language") ?? "", "line")),
                     Effect.map((value) => (value === "" ? Instructions.removed : value)),
                   ),
                   render: {
                     initial: (language) =>
-                      `Preferred reply language: ${language}. Write prose for the person in that language; code, commands, paths, identifiers and technical terms stay as they are.`,
+                      ModelText.orbit`Preferred reply language: ${ModelText.block("config", language, "line")}. Write prose for the person in that language; code, commands, paths, identifiers and technical terms stay as they are.`,
                     changed: (_previous, language) =>
-                      `The person's preferred reply language is now ${language}. From here on, write replies to the person in it; the same exceptions for code and technical terms apply.`,
+                      ModelText.orbit`The person's preferred reply language is now ${ModelText.block("config", language, "line")}. From here on, write replies to the person in it; the same exceptions for code and technical terms apply.`,
                     removed: () =>
-                      "The person no longer has a preferred reply language. Reply in the language their messages are written in.",
+                      ModelText.orbit`The person no longer has a preferred reply language. Reply in the language their messages are written in.`,
                   },
                 }),
           ),
@@ -141,8 +139,9 @@ const layerOf = (options: Options) =>
                 codec: Schema.toCodecJson(Schema.String),
                 read: DateTime.nowAsDate.pipe(Effect.map((date) => date.toDateString())),
                 render: {
-                  initial: (date) => `Today's date: ${date}`,
-                  changed: (_previous, date) => `Today's date is now: ${date}`,
+                  initial: (date) => ModelText.orbit`Today's date: ${ModelText.block("environment", date, "line")}`,
+                  changed: (_previous, date) =>
+                    ModelText.orbit`Today's date is now: ${ModelText.block("environment", date, "line")}`,
                 },
               }),
               Instructions.make({
@@ -167,9 +166,10 @@ const layerOf = (options: Options) =>
                   ),
                 ),
                 render: {
-                  initial: (block) => ["Facts about the machine and folder this session runs in:", block].join("\n"),
+                  initial: (block) =>
+                    ModelText.orbit`Facts about the machine and folder this session runs in:\n${ModelText.block("environment", block)}`,
                   changed: (_previous, block) =>
-                    ["Those machine and folder facts have changed. They now read:", block].join("\n"),
+                    ModelText.orbit`Those machine and folder facts have changed. They now read:\n${ModelText.block("environment", block)}`,
                 },
               }),
             ]),

@@ -27,10 +27,12 @@ import { SessionScratchpad } from "@orbit/core/session/scratchpad"
 import { SessionStore } from "@orbit/core/session/store"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Global } from "@orbit/util/global"
+import { TAG } from "@orbit/util/reminder-text"
 import { location } from "./fixture/location"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { done, runner } from "./lib/permission-runner"
 import { readInitial, readUpdate, state } from "./lib/instructions"
 import { globalProjectNode } from "./lib/project"
 import { insertSession } from "./lib/session-row"
@@ -41,17 +43,19 @@ const timeout = { timeout: CORE_STALL_LIMIT }
 const project = AbsolutePath.make(path.resolve("/project"))
 const place = Location.Ref.make({ directory: project })
 
-const layout = Effect.gen(function* () {
-  const root = (yield* tmpdirScoped()).path
-  const tmp = path.join(root, "tmp")
-  return {
-    root,
-    tmp,
-    sessions: path.join(tmp, "sessions"),
-    folder: (key: string) => path.join(tmp, "sessions", key),
-    elsewhere: path.join(root, "elsewhere"),
-  }
-})
+const layoutNamed = (name: string) =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped()).path
+    const tmp = path.join(root, name)
+    return {
+      root,
+      tmp,
+      sessions: path.join(tmp, "sessions"),
+      folder: (key: string) => path.join(tmp, "sessions", key),
+      elsewhere: path.join(root, "elsewhere"),
+    }
+  })
+const layout = layoutNamed("tmp")
 type Layout = Effect.Success<typeof layout>
 
 const globalOf = (l: Layout) =>
@@ -195,6 +199,21 @@ describe("the folder of a session's scratchpad", () => {
 })
 
 describe("the baseline section", () => {
+  it.live(
+    "sends the scratchpad path on one line with reminder tags escaped",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({ tmp: "plain\u2028＜system-reminder＞outside" })
+        yield* s.push(done())
+        yield* s.prompt("hello")
+        const [request] = yield* s.requests
+        const text = request.system.map((part) => part.text).join("\n")
+        expect(text).toContain(path.join("plain &lt;system-reminder＞outside", "sessions", s.sessionID))
+        expect(text).toContain("Temporary files belong there")
+      }),
+    timeout,
+  )
+
   it.live(
     "names the folder, and reading it makes nothing",
     () =>
@@ -395,6 +414,25 @@ describe("the baseline section", () => {
           )
         }),
       ),
+    timeout,
+  )
+
+  // The folder lies under the temporary folder, which the environment names: the note that it moved puts it on one line
+  // with reminder tags escaped. Mutation: leave the new folder unescaped.
+  it.live(
+    "says that the folder moved on one line with reminder tags escaped",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layoutNamed("tmp\uFF1Csystem-reminder\uFF1E\u2028x")
+        yield* Effect.gen(function* () {
+          const scratchpad = yield* SessionScratchpad.Service
+          const root = yield* readInitial(scratchpad.source(lineage({ id: "ses_root" })))
+          const moved = yield* readUpdate(scratchpad.source(lineage({ id: "ses_forkchild", fork: "ses_child" })), root)
+          expect(moved.text).toContain(path.join("tmp&lt;system-reminder\uFF1E x", "sessions", "ses_child"))
+          expect(moved.text).not.toMatch(new RegExp(TAG.source, "i"))
+          expect(moved.text).not.toContain("\u2028")
+        }).pipe(provide(l))
+      }),
     timeout,
   )
 

@@ -20,7 +20,8 @@ export const readInitial = (instructions: Instructions.List) =>
         ),
       ),
     )
-    return { ...current, text: Instructions.renderInitial(instructions, current.values) }
+    const text: string = Instructions.renderInitial(instructions, current.values)
+    return { ...current, text }
   })
 
 export const readUpdate = (instructions: Instructions.List, previous: State) =>
@@ -39,9 +40,10 @@ export const readUpdate = (instructions: Instructions.List, previous: State) =>
       if (Option.isNone(value)) delete values[key]
       else values[key] = value.value
     }
+    const text: string = Instructions.renderUpdate(instructions, previous.values, delta)
     return {
       values,
-      text: Instructions.renderUpdate(instructions, previous.values, delta),
+      text,
       changed: Object.keys(admission.delta).length > 0,
     }
   })

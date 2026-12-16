@@ -2,6 +2,7 @@ export * as ContextUsageReminder from "./context-usage-reminder.js"
 
 import { TokenUsage } from "@orbit/schema/token-usage"
 import { Effect } from "effect"
+import { ModelText } from "./model-text.js"
 import { postedInRun } from "./reminder-text.js"
 import type { Durable } from "./reminders.js"
 
@@ -30,6 +31,8 @@ export const durable: Durable = {
       const window = input.model.limit.context - Math.min(input.model.limit.output, RESERVE)
       const newest = input.messages.findLast((message) => message.type === "assistant" && message.tokens !== undefined)
       const used = newest?.type === "assistant" && newest.tokens ? TokenUsage.total(newest.tokens) : 0
-      return [{ kind: KIND, text: `Context window: ${used} of ${window} tokens used, ${window - used} left.` }]
+      return [
+        { kind: KIND, text: ModelText.orbit`Context window: ${used} of ${window} tokens used, ${window - used} left.` },
+      ]
     }),
 }

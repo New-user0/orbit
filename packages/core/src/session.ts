@@ -75,6 +75,7 @@ import { Job } from "./job.js"
 import type { Command } from "./command.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { InstructionEntry } from "./session/instruction-entry.js"
+import { ModelText } from "./session/model-text.js"
 import { ManagedPolicy } from "./managed-policy.js"
 import { ManagedSettings } from "./managed-settings.js"
 import { PermissionMode } from "./permission/mode.js"
@@ -342,7 +343,7 @@ export interface Interface {
    * a folder whose trust ended waits in the inbox until it is trusted again. Not for new work: that goes through
    * `synthetic`.
    */
-  readonly notice: (input: SyntheticInput) => ReturnType<Session.Handle["synthetic"]>
+  readonly notice: (input: SyntheticInput & { text: ModelText.Text }) => ReturnType<Session.Handle["synthetic"]>
   readonly revert: {
     readonly stage: (input: {
       sessionID: SessionSchema.ID
@@ -724,14 +725,20 @@ const layer = Layer.effect(
         yield* result
           .notice({
             sessionID,
-            text: [
-              "User requested that active blocking work be moved to the background.",
-              "",
-              "Backgrounded work:",
-              ...backgrounded.map((job) => `- ${job.type}: ${job.title && job.title.length > 0 ? job.title : job.id}`),
-              "",
-              "The backgrounded work is still unfinished. Move on to other work if you can. If there is nothing else useful to do, finish your response. Do not wait, sleep, poll, or report the backgrounded work as complete until a later completion notification is added to the conversation.",
-            ].join("\n"),
+            text: ModelText.join(
+              [
+                ModelText.orbit`User requested that active blocking work be moved to the background.`,
+                ModelText.orbit``,
+                ModelText.orbit`Backgrounded work:`,
+                ...backgrounded.map(
+                  (job) =>
+                    ModelText.orbit`- ${ModelText.block("session", job.type, "line")}: ${ModelText.block("session", job.title || job.id, "line")}`,
+                ),
+                ModelText.orbit``,
+                ModelText.orbit`The backgrounded work is still unfinished. Move on to other work if you can. If there is nothing else useful to do, finish your response. Do not wait, sleep, poll, or report the backgrounded work as complete until a later completion notification is added to the conversation.`,
+              ],
+              ModelText.orbit`\n`,
+            ),
           })
           .pipe(Effect.catchTag("Session.SyntheticConflictError", Effect.die))
       }),

@@ -3,6 +3,7 @@ export * as ShellResult from "./result.js"
 import type { Shell } from "@orbit/schema/shell"
 import { Duration } from "effect"
 import { ShellStall } from "./stall.js"
+import { ModelText } from "../session/model-text.js"
 
 export type Result = {
   info: Shell.Info
@@ -53,7 +54,7 @@ export function sizeNotice(limit: number) {
 
 /** The line of a notice that names the file holding output that did not fit. Holds only a path. */
 export function savedNotice(file: string) {
-  return `The output did not fit in this message; all of it is in ${file}`
+  return ModelText.orbit`The output did not fit in this message; all of it is in ${ModelText.block("environment", file, "line")}`
 }
 
 /** Why a foreground command that was still running came back as a background one. Holds only a number. */
@@ -63,11 +64,14 @@ export function deadlineNotice(budget: number) {
 
 /** The text of a notice that a background command seems to wait for an answer. Holds the output tail and the shell ID. */
 export function stallNotice(input: { shellID: string; tail: string }) {
-  return [
-    `The command has printed nothing new for ${Duration.toSeconds(ShellStall.QUIET)} seconds and its last line looks like a question. Commands run with no input, so it cannot be answered.`,
-    `The output ends with:\n${input.tail}`,
-    `It is probably blocked on that prompt. Stop it with TaskStop and shell ID ${input.shellID}, then run it again with the answer supplied in the command (for example piped in) or with its non-interactive option.`,
-  ].join("\n\n")
+  return ModelText.join(
+    [
+      ModelText.orbit`The command has printed nothing new for ${Duration.toSeconds(ShellStall.QUIET)} seconds and its last line looks like a question. Commands run with no input, so it cannot be answered.`,
+      ModelText.orbit`The output ends with:\n${ModelText.block("tool_result", input.tail)}`,
+      ModelText.orbit`It is probably blocked on that prompt. Stop it with TaskStop and shell ID ${ModelText.block("command", input.shellID, "line")}, then run it again with the answer supplied in the command (for example piped in) or with its non-interactive option.`,
+    ],
+    ModelText.orbit`\n\n`,
+  )
 }
 
 export function metadata(output: Output) {
@@ -84,11 +88,11 @@ export function notification(input: {
   jobID?: string
   command: string
   state: "completed" | "cancelled" | "error" | "waiting"
-  text: string
+  text: ModelText.Text
   output?: Output
 }) {
   return {
-    text: `<shell id="${input.jobID ?? input.shellID}" state="${input.state}" command="${input.command}">\n${input.text}\n</shell>`,
+    text: ModelText.orbit`<shell id="${ModelText.block("command", input.jobID ?? input.shellID, "line")}" state="${ModelText.block("command", input.state, "line")}" command="${ModelText.block("command", input.command)}">\n${input.text}\n</shell>`,
     metadata: {
       source: "shell",
       shellID: input.shellID,
@@ -112,14 +116,19 @@ export function userNotification(result: Result) {
     command: result.info.command,
     state: result.info.status === "killed" ? "cancelled" : "completed",
     // Output that did not fit names the kept file, as a moved command's notice does.
-    text: [captured.output, status, captured.truncated ? savedNotice(result.info.file) : undefined]
-      .filter((item) => item !== undefined && item !== "")
-      .join("\n\n"),
+    text: ModelText.join(
+      [
+        ...(captured.output ? [ModelText.block("tool_result", captured.output)] : []),
+        ...(status ? [ModelText.block("tool_result", status)] : []),
+        ...(captured.truncated ? [savedNotice(result.info.file)] : []),
+      ],
+      ModelText.orbit`\n\n`,
+    ),
     output: captured,
   })
   // The command is kept in metadata so the lowering can look for the reasoning keyword in what the person typed.
   return {
-    text: `The following shell command was executed by the user:\n${message.text}`,
+    text: ModelText.orbit`The following shell command was executed by the user:\n${message.text}`,
     metadata: { ...message.metadata, origin: "user", command: result.info.command },
   }
 }
