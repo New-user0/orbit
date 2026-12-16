@@ -5181,17 +5181,33 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
   ("permissions-3a test 14", FU-M3-335). The placement of an unplaced command's words from every folder it can reach,
   and the raw fragment scan, go beyond the reference and are best-effort. FU-M6-022 below describes their limits.
-- **Shell reads and the deny floor (class 4).** The read-only list decides automatic approval. Orbit keeps the exact
-  reads of an accepted command. When the check refuses a command, `ShellPaths` uses the separate reader tables in
-  `packages/core/src/shell/paths-table.ts` for Read deny and ask rules. Bash readers in `READ_CLASS` keep their operands
-  with an unknown option. Orbit looks up the resolved PowerShell cmdlet name in `READERS`, including aliases and names
-  with a module qualifier, even inside blocks or after `&` or `.`. A named path parameter gives an exact path. Every other
-  constant non-option word is a candidate, including a stream name, a pattern, a colon-bound value or a constant
-  element of an array. An unknown parameter never consumes the next word. Non-constant words contribute no path
-  candidate and meet only the whole-text and fragment checks. See `permission/shell-climb.test.ts`,
-  "permissions-3a-p2: what a command reads never depends on the read-only verdict (round 16)", and
-  `shell-analysis/paths.test.ts`, "PowerShell fallback keeps named paths distinct from guesses" and
-  "every bash reader keeps its operands with an unknown option".
+- **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
+  reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
+  Read deny and ask rules.
+  - PowerShell looks up the resolved cmdlet in `READERS`, including aliases and module-qualified names. The native
+    forms of `cat`, `type` and `gc` use the `Get-Content` entry on all platforms. A named path is exact. Other constant
+    values are guesses, including the word after an unknown parameter. This includes colon-bound values, array
+    elements, and quoted strings or comma-separated lists inside `(...)` or `@(...)`. A leading comma makes
+    `(,'a')` and `@(,'a')` one-element arrays. A variable or substitution contributes no constant path of its own
+    (FU-M3-314). See "PowerShell fallback keeps named paths distinct from guesses", "PowerShell keeps unary comma
+    expressions as one-element arrays" and "bound array paths reach the cmdlet binder without becoming auto-allowable" in
+    `packages/core/test/shell-analysis/paths.test.ts`.
+  - In both shells the native reader lookup drops the folder and a final `.exe`, `.com`, `.cmd` or `.bat`. PowerShell
+    checks `NATIVE_READERS` (`findstr`, `tree`, `file`) and the Bash table `READ_CLASS`. Constant words, including
+    options, are guesses. So are values after an option's first `:` or `=`, the directories in `findstr /D:` and the
+    remaining text after each leading letter in a short option cluster (`-rfa` gives `fa` and `a`).
+    See "PowerShell reader policy covers reading cmdlets and natives", "Linux pwsh reader",
+    "Windows PowerShell reader" and "native PowerShell guesses include words and option values" in `paths.test.ts`.
+  - Bash looks past `command`, `command -p` and `exec`. Programs in `READ_CLASS` keep their operands even with unknown
+    options. A declared path flag takes the next word, even one starting with a dash. Orbit also guesses the text
+    after a declared short path flag anywhere in a cluster (`-xFfile`) and after the first `=` in any `--name=value`
+    option, including abbreviations (`--pidf=file`). A known output still counts as a write. See "bash reader policy
+    keeps operands and path flags with an unknown option", "bash guesses paths in clusters and long option values",
+    "long output flags keep the write and add a guessed read", "bash reader head and flags", "Windows bash reader
+    head" and "bash path flags keep a following word that starts with a dash" in `paths.test.ts`.
+  - `packages/core/test/permission/shell-climb.test.ts` rounds 16 and 17 check the deny in default and bypass and
+    run controls on another file. A program outside both the reference and Orbit's lists can still read a denied
+    file if bypass or a tool-wide shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
 - **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-022).** For such a
   command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
   and an allow of the shell with no specifier lift that ask. Orbit keeps that order and adds two checks before the ask:

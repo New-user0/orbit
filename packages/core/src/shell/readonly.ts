@@ -373,7 +373,13 @@ const POWERSHELL: Record<string, PsSpec> = {
     binding: true,
   }),
   // Never /F: (a list of files read from a file), /OFF, or /S, which follows directory links and junctions inside the tree.
-  findstr: { flags: names("/b /e /l /r /i /x /v /n /m /o /p /c /g /d /a"), native: true, positional: "any", findstr: true },
+  findstr: {
+    flags: names("/b /e /l /r /i /x /v /n /m /o /p /c /g /d /a"),
+    paths: names("/g /d"),
+    native: true,
+    positional: "any",
+    findstr: true,
+  },
   "get-cimclass": cmdlet("classname namespace methodname propertyname qualifiername"),
   ipconfig: { flags: names("/all /displaydns /allcompartments"), native: true, positional: false },
   netstat: { flags: names("-a -b -e -f -n -o -p -q -r -s -t -x -y"), native: true, positional: "any" },
@@ -396,6 +402,28 @@ const POWERSHELL: Record<string, PsSpec> = {
   gh: { flags: "any", native: true, program: "gh" },
   docker: { flags: "any", native: true, program: "docker" },
   dotnet: { flags: "any", native: true, program: "dotnet" },
+}
+
+// The policy tests compare these specs with the independent fallback tables.
+export function readers() {
+  return {
+    bash: Object.entries(BASH).map(([name, spec]) => ({
+      name,
+      reads: spec.operands?.read === true || spec.search !== undefined,
+      flags: [
+        ...(spec.filePaths ?? []),
+        ...Object.entries(spec.flags === "any" ? {} : spec.flags).flatMap(([flag, kind]) =>
+          kind === "path" || kind === "patterns" ? [flag] : [],
+        ),
+      ],
+    })),
+    powershell: Object.entries(POWERSHELL).map(([name, spec]) => ({
+      name,
+      native: spec.native === true,
+      reads: spec.reads === true || spec.binding === true || spec.findstr === true,
+      flags: [...(spec.paths ?? [])],
+    })),
+  }
 }
 
 const COMMON = names("verbose debug erroraction warningaction informationaction progressaction errorvariable warningvariable informationvariable outvariable outbuffer pipelinevariable")
@@ -1278,8 +1306,10 @@ export function powershell(command: ShellAnalysis.Command, ctx: ShellAnalysis.Co
         const value = text.slice(flag.length + 1)
         // /G: names a file of patterns, /D: a list of folders, /C: the search text. The values are judged like any argument.
         if (flag === "/c") found.search = true
-        if ((flag === "/g" || flag === "/d") && (text.length === flag.length || value === "")) return refuse("flag")
-        if ((flag === "/g" || flag === "/d") && (namedProvider(value) || share(value, ctx) || drive(value))) return refuse("provider")
+        if (spec.paths?.has(flag)) {
+          if (!value) return refuse("flag")
+          if (namedProvider(value) || share(value, ctx) || drive(value)) return refuse("provider")
+        }
         if (flag === "/g") {
           found.search = true
           found.files.push(value)

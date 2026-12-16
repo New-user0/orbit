@@ -3,7 +3,7 @@ export * as ShellPaths from "./paths.js"
 import { FSUtil } from "@orbit/util/fs-util"
 import type { Command, Context, Word } from "./analysis.js"
 import type { PowerShellParse } from "./powershell-parse.js"
-import { CMDLETS, type Entry, READ_CLASS, READERS } from "./paths-table.js"
+import { CMDLETS, type Entry, NATIVE_READERS, READ_CLASS, READERS } from "./paths-table.js"
 import { ShellReadOnly } from "./readonly.js"
 
 // The files a shell command names, as data: which words are paths, what the command does to each, and in which places a
@@ -332,6 +332,12 @@ const OPENERS = new Set(
 
 function guessed(name: string) {
   return OPENERS.has(name) ? undefined : (true as const)
+}
+
+// Only the reader tables use this key. A path to a program does not make it eligible for automatic approval.
+export function readerName(head: string, ctx: Context) {
+  const base = head.slice(Math.max(head.lastIndexOf("/"), head.lastIndexOf("\\")) + 1)
+  return (ctx.platform === "win32" ? base.toLowerCase() : base).replace(/\.(exe|com|cmd|bat)$/, "")
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -720,10 +726,14 @@ export function bash(input: BashInput): Facts {
     state.facts.scopes[index] = { bases: [...state.bases], trails: [...state.trails], lost: state.lost }
     const verdict = verdicts[index]
     const name = headName(command.inner[0] ?? "", ctx)
-    if (verdict.ok) reads(state, index, verdict.reads, guessed(name))
-    else operands(state, index, command, ctx)
-    if (command.wrapper) refuse(state, index, "wrapper")
     const words = command.argv.slice(command.argv.length - command.inner.length + 1)
+    const at = command.inner.findIndex(
+      (item, offset, inner) => item !== "command" && item !== "exec" && !(item === "-p" && inner[offset - 1] === "command"),
+    )
+    const reader = readerName(command.inner[at] ?? "", ctx)
+    if (verdict.ok) reads(state, index, verdict.reads, guessed(reader))
+    if (!verdict.ok && at >= 0) operands(state, index, reader, at ? words.slice(at) : words)
+    if (command.wrapper) refuse(state, index, "wrapper")
     const moved = folderChange(command.inner, ctx)
     if (moved) {
       if (!(input.dropped && index === 0)) state.facts.directoryChanges++
@@ -747,26 +757,40 @@ export function bash(input: BashInput): Facts {
   return state.facts
 }
 
-// A read-class command that the read-only check does not pass still reads what it names, so a read rule or an allow rule
-// for the command must not hide it: every word that is not an option (and every word after `--`) is a read operand. `git`
-// names paths only in `diff --no-index`. The files that an output option names (`sort -o`, `find -fprint`) are writes,
-// and `rg --pre` names a program, so the command cannot be judged from its words.
-function operands(state: State, index: number, command: Command, ctx: Context) {
-  const name = headName(command.inner[0] ?? "", ctx)
-  const words = command.argv.slice(command.argv.length - command.inner.length + 1)
+// Keep operands and declared path option values even when another option is unknown. Output options such as
+// `sort -o` and `find -fprint` name writes. The separate git fallback handles `diff --no-index`.
+function operands(state: State, index: number, name: string, words: Word[]) {
   const found = outputs(name, words)
   if (found.unvalidatable) refuse(state, index, "option")
   found.writes.forEach((item) => word(state, index, "write", item))
-  const named = name === "git" ? (words.some((item) => item.value === "diff") && words.some((item) => item.value === "--no-index") ? words.slice(words.findIndex((item) => item.value === "diff") + 1) : []) : READ_CLASS.has(name) ? words : []
-  let ended = false
-  for (const item of named) {
-    if (!ended && item.value === "--") {
-      ended = true
-      continue
+  const flags = Object.hasOwn(READ_CLASS, name) ? READ_CLASS[name] : undefined
+  const diff = name === "git" && words.some((item) => item.value === "--no-index")
+    ? words.findIndex((item) => item.value === "diff")
+    : -1
+  if (!flags && diff < 0) return
+  const short = flags?.filter((flag) => flag.length === 2)
+  const named = diff < 0 ? words : words.slice(diff + 1)
+  const end = named.findIndex((item) => item.value === "--")
+  const read = (item: Word) => word(state, index, "read", item, "argument", guessed(name))
+  named.forEach((item, at) => {
+    if (found.skip.has(item)) return
+    if ((end >= 0 && at > end) || !item.value.startsWith("-")) return read(item)
+    if (!flags) return
+    if (at > 0 && flags.includes(named[at - 1].value)) read(item)
+    const guess = (value: string) => {
+      if (value) word(state, index, "read", { ...item, value, tilde: false }, "argument", true)
     }
-    if (found.skip.has(item)) continue
-    if (ended || !item.value.startsWith("-")) word(state, index, "read", item, "argument", guessed(name))
-  }
+    // A long option may be abbreviated. Its value can match a Read rule even when it also names an output.
+    if (item.value.startsWith("--")) {
+      const equals = item.value.indexOf("=")
+      if (equals > 2) guess(item.value.slice(equals + 1))
+      return
+    }
+    if (!short?.length) return
+    item.value.split("").forEach((letter, offset) => {
+      if (offset >= 1 && short.includes(`-${letter}`)) guess(item.value.slice(offset + 1))
+    })
+  })
 }
 
 type Outputs = {
@@ -993,7 +1017,7 @@ export type PowerShellInput = {
   index: Map<PowerShellParse.Command, number>
   /**
    * For each command, the reads reported by an accepting read-only verdict (possibly empty), or `undefined` if the
-   * verdict refuses it, in which case its reads come from the reader table (`READERS`) whatever its parameters.
+   * verdict refuses it, in which case the cmdlet and native reader tables supply the read candidates.
    */
   reads: (string[] | undefined)[]
 }
@@ -1010,7 +1034,15 @@ export function powershell(input: PowerShellInput): Facts {
     if (!source || source.placeholder) return
     const exact = input.reads[index]
     if (exact !== undefined) reads(state, index, exact)
-    else if (!command.dynamicHead && Object.hasOwn(READERS, command.head)) readOperands(state, index, command.head, source)
+    if (exact === undefined && !command.dynamicHead) {
+      const name = readerName(command.head, ctx)
+      const reader = Object.hasOwn(READERS, command.head)
+        ? READERS[command.head]
+        : ["cat", "type", "gc"].includes(name) ? READERS["get-content"] : undefined
+      if (reader) readOperands(state, index, reader, source)
+      if (!reader && (Object.hasOwn(NATIVE_READERS, name) || Object.hasOwn(READ_CLASS, name)))
+        nativeReads(state, index, name, source)
+    }
     const head = ctx.platform === "win32" && command.head === "mkdir" ? "new-item" : command.head
     const table = compile(head)
     if (LOCATION.has(head)) state.facts.directoryChanges++
@@ -1028,8 +1060,7 @@ export function powershell(input: PowerShellInput): Facts {
 
 // Only a named path is certain. An unknown parameter may be a switch, so its next word stays a candidate,
 // as does a value attached with a colon. A pattern or stream name that looks like a path is only a guess.
-function readOperands(state: State, index: number, head: string, source: PowerShellParse.Command) {
-  const reader = READERS[head]
+function readOperands(state: State, index: number, reader: (typeof READERS)[string], source: PowerShellParse.Command) {
   const paths = reader.paths.flatMap((name) => name.toLowerCase().split("|"))
   let named = false
   let hasPath = false
@@ -1039,16 +1070,40 @@ function readOperands(state: State, index: number, head: string, source: PowerSh
       named = paths.includes(argument.parameter?.toLowerCase() ?? "")
       if (!argument.bound) continue
     }
-    const value = argument.bound ?? argument
-    const words = value.kind === "ArrayLiteralAst" ? value.elements ?? [] : [value]
-    const candidates = words.flatMap((word) =>
-      CONSTANT.has(word.kind) && word.value !== undefined ? [ShellReadOnly.expandHome(word.value, state.ctx)] : [],
-    )
+    const candidates = constants(argument).map((value) => ShellReadOnly.expandHome(value, state.ctx))
     reads(state, index, candidates, named ? undefined : true)
     hasPath ||= named || (!parameter && reader.positional)
     named = false
   }
   if (!hasPath && reader.default) reads(state, index, [reader.default])
+}
+
+function constants(argument: PowerShellParse.Argument) {
+  const value = argument.bound ?? argument
+  const words = value.kind === "ArrayLiteralAst" ? value.elements ?? [] : [value]
+  return words.flatMap((word) => CONSTANT.has(word.kind) && word.value !== undefined ? [word.value] : [])
+}
+
+function nativeReads(state: State, index: number, name: string, source: PowerShellParse.Command) {
+  const candidates = source.arguments.flatMap((argument) => {
+    const words = constants(argument)
+    // PowerShell parses a fused native option such as `-fa` as a parameter named `fa`.
+    if (argument.kind === "CommandParameterAst" && (!argument.bound || words.length)) words.push(argument.text)
+    return words.flatMap((text) => {
+      if (!/^[-/]/.test(text)) return [text]
+      const split = text.search(/[:=]/)
+      const guesses = [text]
+      if (split >= 0) guesses.push(text.slice(split + 1))
+      if (name === "findstr" && /^\/d:/i.test(text)) guesses.push(...text.slice(3).split(";"))
+      // Any letter of the leading cluster may take the rest of the word as its value.
+      const cluster = /^-[a-z]+/i.exec(text)?.[0]
+      cluster?.split("").forEach((_, offset) => {
+        if (offset >= 1 && offset + 1 < text.length) guesses.push(text.slice(offset + 1))
+      })
+      return guesses
+    })
+  })
+  reads(state, index, candidates.map((value) => ShellReadOnly.expandHome(value, state.ctx)), true)
 }
 
 // A command that follows a pipeline element that is not a command: the piped value binds to a path parameter.
@@ -1080,14 +1135,15 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
   const bad = (reason: Reason) => refuse(state, index, reason)
   const take = (param: Param, argument: PowerShellParse.Argument, value: PowerShellParse.Argument | undefined) => {
     // The value of `-Name:value` is the parameter's bound expression; otherwise it is the argument after it.
-    const known = argument.bound ? (CONSTANT.has(argument.bound.kind) && argument.bound.value !== undefined ? { text: argument.bound.value, literal: true, escape: argument.bound.text.includes("`") } : undefined) : value && constant(value)
-    const raw = argument.bound ? argument.bound.text : value?.text ?? ""
+    const expression = argument.bound ?? value
+    const known = expression && constant(expression)
+    const raw = expression?.text ?? ""
     if (param.name === "stream") stream = true
     if (param.kind === "path" || param.kind === "leaf" || param.kind === "sibling") {
       // An array makes the paths unvalidatable; its constant elements are still reported for deny rules.
-      if (!argument.bound && value?.kind === "ArrayLiteralAst") {
+      if (expression?.kind === "ArrayLiteralAst") {
         bad("array")
-        for (const element of value.elements ?? [])
+        for (const element of expression.elements ?? [])
           if (param.kind === "path" && element.value !== undefined) found.push({ role: param.role!, value: { text: element.value, literal: true } })
         return
       }

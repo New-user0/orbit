@@ -733,3 +733,41 @@ describe("permissions-3a-p2: what a command reads never depends on the read-only
     ]),
   )
 })
+
+describe("permissions-3a-p2: every reader that the reference or Orbit's lists know meets the deny (round 17)", () => {
+  for (const [label, host] of [["PowerShell", powershell], ["pwsh", pwshHost]] as const) {
+    const hostRow = host ? it.live : it.live.skip
+    hostRow(`${label} (${host ?? "no host"}): aliases, native readers and array paths`, () =>
+      round7(
+        host!,
+        [
+          "cat plain/s.txt",
+          "type plain/s.txt",
+          "gc plain/s.txt",
+          "cat plain/s.txt -Force",
+          "type plain/s.txt -Force",
+          "Get-Content other.txt, ('plain/s.txt') -Force",
+          "Get-Content other.txt, @('plain/s.txt') -Force",
+          "Get-Content -Path:other.txt,('plain/s.txt') -Force",
+          "Get-Content ('other.txt','plain/s.txt') -Force",
+          "Get-Content @('other.txt','plain/s.txt') -Force",
+          ...(windows
+            ? ["findstr /OFF TOKEN plain\\s.txt", "findstr.exe TOKEN plain\\s.txt", "more.com plain\\s.txt"]
+            : ["/usr/bin/cat plain/s.txt", "head plain/s.txt", "grep TOKEN plain/s.txt", "more plain/s.txt", "less plain/s.txt"]),
+        ],
+        [
+          "cat other.txt",
+          "Get-Content other.txt, ('other.txt') -Force",
+          ...(windows ? ["findstr /OFF TOKEN other.txt", "more.com other.txt"] : ["head other.txt"]),
+        ].map((command) => [command, "repo/other.txt"]),
+      ),
+    )
+  }
+
+  it.live("bash: full program path and command builtin", () =>
+    round7("bash", ["/usr/bin/cat plain/s.txt", "command cat plain/s.txt", "command -p cat plain/s.txt"], [
+      ["/usr/bin/cat other.txt", "repo/other.txt"],
+      ["command cat other.txt", "repo/other.txt"],
+    ]),
+  )
+})

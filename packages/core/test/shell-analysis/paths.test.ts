@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { ShellPaths } from "../../src/shell/paths"
-import { CMDLETS, type Entry } from "../../src/shell/paths-table"
+import { CMDLETS, type Entry, NATIVE_READERS, READERS } from "../../src/shell/paths-table"
+import { ShellReadOnly } from "../../src/shell/readonly"
 import { bash, linux, nest, powershell, pwsh, pwshLinux, windows } from "./helper"
 import { pathCases } from "./path-cases"
 import win51 from "./cmdlets-win51.json"
@@ -24,19 +25,64 @@ const files = (result: ReturnType<typeof bash>) => result.paths.files.filter((it
 const reasons = (result: ReturnType<typeof bash>) => result.paths.unvalidatable.map((item): string => item.reason)
 
 describe("bash extraction", () => {
-  test("every bash reader keeps its operands with an unknown option", () => {
+  test("bash reader policy keeps operands and path flags with an unknown option", () => {
     // A relative PATH forces the fallback even for commands whose read-only list accepts every option.
     const ctx = linux({ env: { PATH: ".:/usr/bin" } })
-    const readers = [
-      "cat head tail wc stat strings hexdump od nl cut paste column tac rev fold expand unexpand fmt comm cmp diff",
-      "tsort pr df du ls realpath readlink test file sort grep rg fd fdfind sha256sum sha1sum md5sum tree base64 lsof",
-      "find uniq tr awk jq less more more.com xxd sha224sum sha384sum sha512sum b2sum cksum sum zcat bat iconv",
-    ].flatMap((group) => group.split(" "))
-    const missing = readers.filter((name) => {
-      const result = bash(`${name} --orbit-unknown plain/s.txt`, ctx)
-      return !result.paths.files.map(cell).includes("read /work/plain/s.txt")
-    })
-    expect(missing).toEqual([])
+    const extra = "find uniq tr awk jq less more more.com xxd sha224sum sha384sum sha512sum b2sum cksum sum zcat bat iconv"
+    const policy = ShellReadOnly.readers().bash
+    const names = policy.filter((spec) => spec.reads).map((spec) => spec.name)
+    const cases = [
+      ...[...names, ...extra.split(" ")].map((name) => `${name} --orbit-unknown plain/s.txt`),
+      ...policy.flatMap((spec) =>
+        spec.flags.flatMap((flag) => [
+          `${spec.name} --orbit-unknown ${flag} plain/s.txt`,
+          `${spec.name} --orbit-unknown ${flag}${flag.startsWith("--") ? "=" : ""}plain/s.txt`,
+          flag.startsWith("--")
+            ? `${spec.name} --orbit-unknown ${flag.slice(0, 6)}=plain/s.txt`
+            : `${spec.name} --orbit-unknown -${flag === "-a" ? "b" : "a"}${flag[1]}plain/s.txt`,
+        ]),
+      ),
+    ]
+    expect(cases.filter((text) => !bash(text, ctx).paths.files.map(cell).includes("read /work/plain/s.txt"))).toEqual([])
+  })
+
+  test.each([
+    "/bin/cat plain/s.txt --zz",
+    "/usr/bin/cat plain/s.txt",
+    "command cat --zz plain/s.txt",
+    "command -p cat --zz plain/s.txt",
+    "exec cat --zz plain/s.txt",
+    "command exec cat --zz plain/s.txt",
+    "man -P cat -l plain/s.txt",
+    "pgrep --pidfile=plain/s.txt --bogus",
+    "pgrep -Fplain/s.txt --bogus",
+  ])("bash reader head and flags: %s", (text) => {
+    expect(bash(text).paths.files.map(cell)).toContain("read /work/plain/s.txt")
+  })
+
+  test.each(["cat.exe --zz plain/s.txt", "more.com plain/s.txt", "'C:\\bin\\CAT.CMD' plain/s.txt", "cat.bat plain/s.txt"])(
+    "Windows bash reader head: %s",
+    (text) => {
+      const reads = bash(text, windows()).paths.files.filter((item) => !item.guess).map(cell)
+      expect(reads).toContain("read C:\\work\\plain\\s.txt")
+    },
+  )
+
+  test("bash path flags keep a following word that starts with a dash", () => {
+    expect(bash("pgrep --bogus -F -file").paths.files.map(cell)).toContain("read /work/-file")
+  })
+
+  test.each([
+    "grep --bogus -rfplain/s.txt x",
+    "man -P cat -alplain/s.txt",
+    "pgrep --bogus -xFplain/s.txt",
+    "pgrep --pidf=plain/s.txt --bogus",
+    "grep --exclude-fr=plain/s.txt --bogus",
+    "file --bogus -afplain/s.txt",
+    "cat --unknown=plain/s.txt",
+  ])("bash guesses paths in clusters and long option values: %s", (text) => {
+    const result = bash(text, linux({ env: { PATH: ".:/usr/bin" } }))
+    expect(result.paths.files.filter((item) => item.guess).map(cell)).toContain("read /work/plain/s.txt")
   })
 
   const rows: Case[] = [
@@ -129,9 +175,7 @@ describe("bash output files of read-class commands", () => {
   const rows: Case[] = [
     ["sort -o out f", ["write /work/out", "read /work/f"]],
     ["sort -oout f", ["write /work/out", "read /work/f"]],
-    ["sort --output=out f", ["write /work/out", "read /work/f"]],
     ["sort --output out f", ["write /work/out", "read /work/f"]],
-    ["sort --out=out f", ["write /work/out", "read /work/f"]],
     ["sort --o out f", ["write /work/out", "read /work/f"]],
     ["sort -ro out f", ["write /work/out", "read /work/f"]],
     ["sort -k 2 -o out f", ["write /work/out", "read /work/f"]],
@@ -155,7 +199,6 @@ describe("bash output files of read-class commands", () => {
     ["tree -ao out d", ["write /work/out", "read /work/d"]],
     ["tree -oout", ["write /work/out"]],
     ["tree --output out", ["write /work/out"]],
-    ["tree --output=out", ["write /work/out"]],
     ["tree -L 2 d", ["read /work/d"]],
     // A git output file is not recorded as a write (a follow-up), and an assignment-shaped `~` word is read literally.
     ["git -C ~ diff --output=o f1 f2", []],
@@ -190,6 +233,17 @@ describe("bash output files of read-class commands", () => {
     expect(reasons(result)).toEqual([])
   })
 
+  test.each([
+    ["sort --output=out f", ["read /work/f"]],
+    ["sort --out=out f", ["read /work/f"]],
+    ["tree --output=out", []],
+  ] as const)("long output flags keep the write and add a guessed read: %s", (text, operands) => {
+    const result = bash(text)
+    expect(cells(result)).toEqual(["write /work/out", "read /work/out", ...operands])
+    expect(result.paths.files[1].guess).toBe(true)
+    expect(reasons(result)).toEqual([])
+  })
+
   test("the write is also found with Windows path rules", () => {
     expect(cells(bash("sort -o out f", windows())).filter((item) => item.startsWith("write"))).toEqual(["write C:\\work\\out"])
   })
@@ -198,7 +252,8 @@ describe("bash output files of read-class commands", () => {
     for (const text of ["rg --pre ./x pat f", "rg --pre=./x pat f", "rg --hostname-bin ./x pat"]) {
       const result = bash(text)
       expect(reasons(result)).toEqual(["option"])
-      expect(cells(result).some((item) => item.includes("/x"))).toBe(false)
+      const program = result.paths.files.filter((item) => cell(item).includes("/x"))
+      expect(program.map((item) => [cell(item), item.guess])).toEqual(text.includes("=") ? [["read /work/x", true]] : [])
     }
     expect(reasons(bash("rg pat f"))).toEqual([])
   })
@@ -600,7 +655,48 @@ describe("fileEdit in bash", () => {
 })
 
 describe("PowerShell extraction", () => {
+  test("PowerShell reader policy covers reading cmdlets and natives", () => {
+    const missing = ShellReadOnly.readers().powershell.filter((spec) => {
+      if (!spec.reads && !spec.flags.length) return false
+      const paths = spec.native
+        ? NATIVE_READERS[spec.name]?.map((flag) => flag.toLowerCase().replace(/:$/, ""))
+        : READERS[spec.name]?.paths.flatMap((path) => path.toLowerCase().split("|"))
+      return !paths || spec.flags.some((flag) => !paths.includes(flag))
+    })
+    expect(missing).toEqual([])
+  })
+
+  test.each([
+    "cat a", "type a", "gc a", "cat a -Force", "type a -Force", "gc a -First 5", "/usr/bin/cat a",
+    "head a", "grep TOKEN a", "more a", "less a", "file --bogus a", "tree /Z a",
+  ])("Linux pwsh reader: %s", (text) => {
+    expect(powershell(text, pwshLinux()).paths.files.map(cell)).toContain("read /work/a")
+  })
+
+  test.each([
+    "cat a -Force", "type a -Force", "findstr /OFF TOKEN a", "findstr.exe TOKEN a", "findstr /G:a x",
+    "more.com a", "cat.exe a", "tree /Z a", "file --bogus a",
+  ])("Windows PowerShell reader: %s", (text) => {
+    for (const ctx of [pwsh(), windows({ shell: "powershell.exe" })])
+      expect(powershell(text, ctx).paths.files.map(cell)).toContain("read C:\\work\\a")
+  })
+
   const candidates: [string, string[], string[]][] = [
+    ["cat.exe -Path:a", ["a"], []],
+    ["type.exe -Path:a", ["a"], []],
+    ["gc.exe -Path:a", ["a"], []],
+    ["Get-Content other.txt, ('a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content other.txt, @('a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content -Path:other.txt,('a') -Force", ["other.txt", "a"], []],
+    ["Get-Content ('other.txt','a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content @('other.txt','a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content -Path:('other.txt','a') -Force", ["other.txt", "a"], []],
+    ["Get-Content -Path:@('other.txt','a') -Force", ["other.txt", "a"], []],
+    ["Get-Content ('a,b', \"c`)\")", [], ["a,b", "c)"]],
+    ["Get-Content ('a',$x) -Force", [], []],
+    ["Get-Content (,'a') -Force", [], ["a"]],
+    ["Get-Content @(,'a') -Force", [], ["a"]],
+    ["Get-Content -Path:(,'a') -Force", ["a"], []],
     ["Select-String -Pattern '\\\\d+' -Path ~/a -Exclude x", ["C:\\Users\\u\\a"], ["\\\\d+", "x"]],
     ["Get-Content -PSPath:a,$x,b -Stream ':$DATA'", ["a", "b"], [":$DATA"]],
     ["Get-Content -Force -LiteralPath a,b -Unknown:c,d -Encoding $x", ["a", "b"], ["c", "d"]],
@@ -619,6 +715,35 @@ describe("PowerShell extraction", () => {
     const reads = powershell(text, pwsh()).paths.files.filter((item) => item.role === "read")
     expect(reads.filter((item) => !item.guess).map((item) => item.spelled)).toEqual(exact)
     expect(reads.filter((item) => item.guess).map((item) => item.spelled)).toEqual(guesses)
+  })
+
+  test("PowerShell keeps unary comma expressions as one-element arrays", () => {
+    for (const text of ["Get-Content (,'a') -Force", "Get-Content @(,'a') -Force", "Get-Content -Path:(,'a') -Force"]) {
+      const arg = powershell(text, pwsh()).commands[0].source!.arguments[0]
+      expect((arg.bound ?? arg).kind).toBe("ArrayLiteralAst")
+    }
+  })
+
+  test.each([
+    ["findstr /OFF /G:a x", "/G:a"],
+    ["findstr /F:a x", "/F:a"],
+    ["findstr /OFF '/D:b;a' x", "/D:b;a"],
+    ["grep --file=a", "--file=a"],
+    ["grep -fa", "-fa"],
+    ["grep -rfa x", "-rfa"],
+    ["grep -f:a", "-f:a"],
+    ["grep -f:b,('a')", "b"],
+    ["grep b,('a')", "b"],
+  ])("native PowerShell guesses include words and option values: %s", (text, word) => {
+    const guesses = powershell(text, pwsh()).paths.files.filter((item) => item.role === "read" && item.guess)
+    expect(guesses.map((item) => item.spelled)).toContain(word)
+    expect(guesses.map(cell)).toContain("read C:\\work\\a")
+  })
+
+  test("bound array paths reach the cmdlet binder without becoming auto-allowable", () => {
+    const result = powershell("Copy-Item -Path:('other.txt','a') -Destination b", pwsh())
+    expect(reasons(result)).toContain("array")
+    expect(files(result)).toContain("source C:\\work\\a")
   })
 
   type Row = [text: string, windows: string[], linux: string[], reasons?: { windows?: string[]; linux?: string[] }]

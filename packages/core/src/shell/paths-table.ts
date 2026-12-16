@@ -1,11 +1,29 @@
 // Bash readers whose operands still count when the read-only check refuses the command.
-export const READ_CLASS = new Set(
-  [
-    "ls find tree cat head tail sort uniq wc cut paste column tr file stat diff awk strings hexdump od base64 nl grep rg jq",
-    "tac rev fold expand unexpand fmt comm cmp tsort pr df du realpath readlink test fd fdfind lsof less more more.com xxd",
+export const READ_CLASS: Record<string, string[]> = {
+  ...Object.fromEntries([
+    "ls find cat head tail sort uniq wc cut paste column tr stat awk strings hexdump od nl jq",
+    "tac rev fold expand unexpand fmt comm cmp tsort pr df realpath readlink test lsof less more more.com xxd",
     "sha256sum sha1sum md5sum sha224sum sha384sum sha512sum b2sum cksum sum zcat bat iconv",
-  ].flatMap((group) => group.split(" ")),
-)
+  ].flatMap((group) => group.split(" ").map((name) => [name, []]))),
+  base64: ["-i", "--input"],
+  date: ["-r", "--reference"],
+  diff: ["-X", "--exclude-from", "--from-file", "--to-file"],
+  du: ["-X", "--exclude-from"],
+  fd: ["--ignore-file", "--search-path", "--base-directory"],
+  fdfind: ["--ignore-file", "--search-path", "--base-directory"],
+  file: ["-f", "-m", "--magic-file"],
+  grep: ["-f", "--file", "--exclude-from"],
+  man: ["-l"],
+  pgrep: ["-F", "--pidfile"],
+  rg: ["-f"],
+  tree: ["--hintro", "--houtro", "--gitfile", "--infofile"],
+}
+
+export const NATIVE_READERS: Record<string, string[]> = {
+  findstr: ["/G:", "/D:", "/F:"],
+  tree: [],
+  file: [],
+}
 
 // PowerShell readers need only the names and aliases of path parameters. Other words can still match a deny.
 const pathReader = { paths: ["Path", "LiteralPath|LP|PSPath"], positional: true }
@@ -13,6 +31,8 @@ const fileReader = { paths: ["FilePath", "LiteralPath|LP|PSPath"], positional: t
 
 export const READERS: Record<string, { paths: string[]; positional: boolean; default?: string }> = {
   "get-content": pathReader,
+  "set-location": pathReader,
+  "push-location": pathReader,
   "select-string": pathReader,
   "get-childitem": { ...pathReader, default: "." },
   "get-item": pathReader,

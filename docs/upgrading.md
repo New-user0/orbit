@@ -4760,13 +4760,23 @@ Read deny of the file it names did not stop it. In PowerShell, a parenthesised o
 A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
 (`CDPATH=x cd sub; cat s`), as `CDPATH` in the environment already did.
 
-The read-only list decides automatic approval. When it accepts a command, Orbit checks the files the command
-reads. When it rejects a PowerShell cmdlet in the reader table, Orbit checks every constant non-option word
-against Read rules, including array elements and values attached with a colon. An unknown parameter
-(`Get-Content plain/s.txt -Force`) or a non-constant value
-(`gc plain/s.txt -Encoding $x`) no longer hides the file. This also covers aliases, module-qualified names such as
-`Microsoft.PowerShell.Management\Get-Content`, commands started by `&` or `.`, and commands in blocks, loops and
-conditions. Bash readers including `less`, `more`, `xxd` and `fd` keep their file operands even with an unknown option.
+The read-only list decides automatic approval. Orbit still checks Read deny and ask rules when a command fails
+that check. In PowerShell, listed cmdlets keep their file arguments even with unknown parameters or a variable
+in another argument. This covers aliases, module-qualified names, commands started by `&` or `.` and commands in
+blocks, loops and conditions. Native forms of `cat`, `type` and `gc` use the same rules as `Get-Content`, including
+`/usr/bin/cat` on Linux. Orbit checks colon-bound values and array elements, including parenthesised quoted
+strings and lists such as `Get-Content other.txt, ('plain/s.txt') -Force` and `Get-Content @('other.txt','plain/s.txt')`.
+A leading comma inside `(...)` or `@(...)` also counts, as in `Get-Content -Path:(,'plain/s.txt') -Force`.
+
+Both shells recognize programs in Orbit's Bash reader table by name, ignoring their folder and a final `.exe`,
+`.com`, `.cmd` or `.bat`. Bash also looks past `command`, `command -p` and `exec`. It checks file operands and declared
+path options written separately, joined or clustered, such as `man -l file`, `pgrep -Ffile` and `pgrep -xFfile`.
+The Bash fallback also checks the value of any `--name=value` option, including abbreviations such as `--pidf=file`.
+PowerShell also covers `findstr`, `tree` and `file`. When a native command such as `findstr.exe` or `more.com` needs
+the fallback, Orbit checks possible paths in its words and option values, including values attached to clustered
+short options (`grep -rfa x` checks `a`). A pattern that matches a path rule
+can therefore trigger a question or refusal. Programs outside both the reference and Orbit's lists can still
+read a denied file when bypass or a tool-wide shell allow lifts the question (FU-M6-024).
 
 **Affects** anyone whose agent runs these commands under Read or Edit deny rules. A matching deny now stops the
 command even in bypass.

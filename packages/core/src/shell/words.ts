@@ -249,10 +249,17 @@ export const CLOSING: Record<string, string> = {
  * coordinator's decision of 13 Dec after review round 8).
  */
 export function parenthesised(text: string) {
-  const inner = /^@?\(\s*([^()]*?)\s*\)$/s.exec(text)?.[1]
-  if (inner === undefined || CLOSING[inner[0] ?? ""] === undefined) return undefined
-  const words = powershell(inner)
-  return words.length === 1 && words[0]!.raw === inner && words[0]!.literal ? words[0] : undefined
+  const list = parenthesisedList(text)
+  return list && !list.array ? list.words[0] : undefined
+}
+
+// Use the same quote and escape rules as ordinary words. Only commas outside the quotes separate elements.
+export function parenthesisedList(text: string) {
+  const inner = /^@?\(\s*(,?)(.*)\)$/s.exec(text)
+  if (!inner) return
+  const words = walk(inner[2], true).words
+  if (!words.length || !words.every((word) => word.literal)) return
+  return { words, array: inner[1] === "," || words.length > 1 }
 }
 
 const POWERSHELL_ESCAPES: Record<string, string> = {
@@ -344,13 +351,14 @@ export function continued(text: string) {
   return walk(text).joins.reduceRight((out, [from, to]) => out.slice(0, from) + out.slice(to), text)
 }
 
-function walk(text: string) {
+function walk(text: string, list = false) {
   const words: Word[] = []
   const joins: [number, number][] = []
   let raw = ""
   let value = ""
   let literal = true
   let quote: string | undefined
+  let expectComma = false
   const push = () => {
     if (raw !== "") words.push({ raw, value, literal, glob: /[*?[\]]/.test(value) })
     raw = ""
@@ -362,6 +370,11 @@ function walk(text: string) {
     if (quote === undefined && /\s/.test(char)) {
       push()
       continue
+    }
+    if (list && quote === undefined) {
+      if (expectComma ? char !== "," : !CLOSING[char]) return { words: [], joins }
+      expectComma = !expectComma
+      if (char === ",") continue
     }
     const single = quote !== undefined && CLOSING[quote]!.startsWith("'")
     const escape = char === "`" && !single ? powerShellEscape(text, at, quote === undefined && raw === "") : undefined
@@ -397,6 +410,7 @@ function walk(text: string) {
     // A word that starts with a quote ends at its closing quote; one that starts unquoted keeps joining (`a'b'c`).
     if (CLOSING[raw[0]!] !== undefined) push()
   }
+  if (list && (quote !== undefined || !expectComma)) return { words: [], joins }
   push()
   return { words, joins }
 }

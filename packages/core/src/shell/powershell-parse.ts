@@ -40,7 +40,7 @@ type Expression = {
   // Set when the parser folded the argument to a constant: quotes removed and backtick escapes resolved.
   value?: string
   // ArrayLiteralAst only: each element's AST kind and constant value, as the parser sees them.
-  elements?: { kind: string; value?: string }[]
+  elements?: { kind: string; text?: string; value?: string }[]
 }
 export type Argument = Expression & {
   // CommandParameterAst only: the parameter name without its dash, and the value bound with -Name:value.
@@ -122,7 +122,7 @@ function Under($n) { @($n.FindAll({ param($x) $true }, $true)) }
 function Value($n) { if ($n -is [System.Management.Automation.Language.ConstantExpressionAst]) { return [string]$n.Value }; return $null }
 function ArgumentValue($a) {
   $arg = [ordered]@{ kind = K $a; text = $a.Extent.Text; value = Value $a }
-  if ($a -is [System.Management.Automation.Language.ArrayLiteralAst]) { $arg.elements = @($a.Elements | ForEach-Object { [ordered]@{ kind = K $_; value = Value $_ } }) }
+  if ($a -is [System.Management.Automation.Language.ArrayLiteralAst]) { $arg.elements = @($a.Elements | ForEach-Object { [ordered]@{ kind = K $_; text = $_.Extent.Text; value = Value $_ } }) }
   $arg
 }
 function Redirect($n) {
@@ -651,7 +651,7 @@ const RawValue = Schema.Struct({
   kind: Schema.String,
   text: Schema.String,
   value: optional(Schema.String),
-  elements: list(Schema.Struct({ kind: Schema.String, value: optional(Schema.String) })),
+  elements: list(Schema.Struct({ kind: Schema.String, text: optional(Schema.String), value: optional(Schema.String) })),
 })
 const RawArgument = Schema.Struct({
   ...RawValue.fields,
@@ -774,24 +774,32 @@ function command(raw: RawCommandType): Command {
   }
 }
 
-// An argument or bound value as its kind, text and constant value. A parenthesised or array expression of one quoted
-// string (`('plain')`, `@('a')`) binds as that string does, so it is that string constant (permissions-3a-p2, the
-// coordinator's decision of 13 Dec after review round 8: a deny of the file it names holds, and a folder change to it is
-// a plain literal).
+// A leading comma keeps even one quoted string inside (...) or @() in an array. The path checks see its
+// elements while the read-only check can still refuse an array path. Older recordings lack element text.
 function constant(raw: Schema.Schema.Type<typeof RawValue>): Expression {
   if (raw.kind === "ArrayLiteralAst")
     return {
       kind: raw.kind,
       text: raw.text,
-      elements: many(raw.elements).map((element) => ({
-        kind: element.kind,
-        ...(element.value !== null && element.value !== undefined ? { value: element.value } : {}),
-      })),
+      elements: many(raw.elements).flatMap((element) =>
+        quotedStrings(element.kind, element.text)?.elements ?? [
+          { kind: element.kind, text: element.text ?? undefined, value: element.value ?? undefined },
+        ],
+      ),
     }
-  const word =
-    raw.kind === "ParenExpressionAst" || raw.kind === "ArrayExpressionAst" ? ShellWords.parenthesised(raw.text) : undefined
-  if (word !== undefined) return { kind: "StringConstantExpressionAst", text: word.raw, value: word.value }
+  const list = quotedStrings(raw.kind, raw.text)
+  if (list) return list.array ? { kind: "ArrayLiteralAst", text: raw.text, elements: list.elements } : list.elements[0]
   return { kind: raw.kind, text: raw.text, ...(raw.value !== null && raw.value !== undefined ? { value: raw.value } : {}) }
+}
+
+function quotedStrings(kind: string, text: string | null | undefined) {
+  if (!text || (kind !== "ParenExpressionAst" && kind !== "ArrayExpressionAst")) return
+  const list = ShellWords.parenthesisedList(text)
+  if (!list) return
+  return {
+    array: list.array,
+    elements: list.words.map((word) => ({ kind: "StringConstantExpressionAst", text: word.raw, value: word.value })),
+  }
 }
 
 // The aliases Orbit resolves, written here rather than asked of a host, so the answer does not depend on the PowerShell
