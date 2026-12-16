@@ -5254,15 +5254,17 @@ Bun keeps what it read of a `node_modules` folder for the life of the process, s
 plugin's `node_modules` that already held other packages was not found until Orbit restarted. Before it loads a local
 plugin, the server and the terminal UI now look again for each package the plugin imports that Bun cannot find, in the
 `node_modules` folders from the importing file up to the top of the plugin's folder, and the plugin loads once the
-package is there (`core/test/watch-again.test.ts`, `tui/test/plugin-source.test.ts`). The packages that the new package
-imports are found the same way, and the package's entry is the one Bun would choose for a package that was there from
-the start (`core/test/plugin-fresh-resolve.test.ts`). The folder is the plugin's own, so this also holds for a plugin
+package is there (`core/test/watch-again.test.ts`, `tui/test/plugin-source.test.ts`). A package that the new package
+imports, installed with it, is found too, and the package's entry is the one Bun would choose for a package that was
+there from the start (`core/test/plugin-fresh-resolve.test.ts`). The folder is the plugin's own, so this also holds for a plugin
 given through a link or, on Windows, in another case, and for one whose entry is in a folder of its own.
 
 It covers only the local plugins that Orbit loads, after the trust and restriction checks, and only files whose real
 path is inside the plugin's folder: a package added above that folder, or imported from a file that a link inside the
 plugin leads out to, still needs a restart. The server stops looking in the folder of a plugin the config no longer
-names (`core/test/plugin/fresh-resolve-trust.test.ts`, `core/test/plugin/fresh-resolve-remove.test.ts`).
+names (`core/test/plugin/fresh-resolve-trust.test.ts`, `core/test/plugin/fresh-resolve-remove.test.ts`). A package
+that a package in `node_modules` imports, and that a load made while it was still being installed looked for and missed,
+still needs a restart (FU-M6-022).
 
 A file of a plugin that another loads with `require` is now watched as an imported one is, so editing it reloads the
 plugin (`plugin/test/source.test.ts`).
