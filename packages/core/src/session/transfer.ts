@@ -25,12 +25,14 @@ import { upsertProject } from "../project/sql.js"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import { Session } from "../session.js"
 import { Snapshot } from "../snapshot.js"
+import { WorkspaceTrust } from "../workspace-trust.js"
 import { Slug } from "../util/slug.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { ReminderText } from "./reminder-text.js"
 import { SessionProjector } from "./projector.js"
 import { SessionProviderContext } from "./provider-context.js"
+import { SessionTrust } from "./trust.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { StoredTitle } from "./stored-title.js"
 
@@ -80,7 +82,10 @@ export interface Interface {
   readonly import: (input: {
     data: Data
     location: Location.Ref
-  }) => Effect.Effect<Session.Info, ImportConflictError | InvalidError | MessageConflictError | Session.NotFoundError>
+  }) => Effect.Effect<
+    Session.Info,
+    ImportConflictError | InvalidError | MessageConflictError | Session.NotFoundError | WorkspaceTrust.UntrustedError
+  >
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/SessionTransfer") {}
@@ -92,6 +97,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const { db } = yield* Database.Service
     const projects = yield* Project.Service
+    const trust = yield* WorkspaceTrust.Service
     const sessions = yield* Session.Service
     const locations = yield* LocationServiceMap.Service
     const policy = yield* ManagedPolicy.Service
@@ -131,6 +137,12 @@ const layer = Layer.effect(
         const sessionID = input.data.info.id
         // The ID names the plan file and appears in reminders, so a wrong shape is refused before anything is written.
         if (!SESSION_ID.test(sessionID)) return yield* new InvalidError()
+        // The session works where it lands, so that folder is trusted before anything is read or written for it, as for a
+        // session created there (trust-first, class 12).
+        yield* SessionTrust.requireAt(input.location.directory).pipe(
+          Effect.provideService(Project.Service, projects),
+          Effect.provideService(WorkspaceTrust.Service, trust),
+        )
         const recorded = yield* db
           .select({ id: SessionTable.id })
           .from(SessionTable)
@@ -273,6 +285,7 @@ export const node = makeGlobalNode({
     PermissionMode.probeNode,
     Project.node,
     Session.node,
+    WorkspaceTrust.node,
   ],
 })
 

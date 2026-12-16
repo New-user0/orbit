@@ -357,7 +357,7 @@ export const Plugin = {
               if ((yield* jobs.get(id))?.status !== "running") return
               // A new message: the completion notice keeps the job's own ID, and the background marker stays until the
               // command really ends.
-              yield* sessions.synthetic({
+              yield* sessions.notice({
                 sessionID,
                 description: command,
                 ...ShellResult.notification({
@@ -384,7 +384,7 @@ export const Plugin = {
           : info.status === "error"
             ? (info.error ?? "Command failed")
             : "Cancelled"
-        yield* sessions.synthetic({
+        yield* sessions.notice({
           ...(info.notificationID ? { id: info.notificationID } : {}),
           sessionID,
           description: command,

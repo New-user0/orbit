@@ -9,6 +9,7 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Bus } from "./bus.js"
 import { State } from "./state.js"
+import { WorkspaceTrust } from "./workspace-trust.js"
 
 export const Info = Command.Info
 export type Info = Command.Info
@@ -50,7 +51,7 @@ export interface Interface extends State.Transformable<Editor> {
   readonly execute: (input: {
     readonly name: string
     readonly invocation: Invocation
-  }) => Effect.Effect<void, NotFoundError | ExecutionError>
+  }) => Effect.Effect<void, NotFoundError | ExecutionError | WorkspaceTrust.UntrustedError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@orbit/Command") {}
@@ -98,7 +99,14 @@ export const layer = Layer.effect(
               Effect.andThen(Effect.logDebug("command execution failed: detail", { command: input.name, error })),
             ),
           ),
-          Effect.mapError((error) => new ExecutionError({ command: input.name, message: errorMessage(error) })),
+          // A folder whose trust ended while the command ran (its inner create or prompt was refused) stays that refusal,
+          // so every door answers it as it answers any other refusal of the folder, with the folder and how to trust it
+          // (class 13), and a route answers 403, not a failed command.
+          Effect.mapError((error) =>
+            error instanceof WorkspaceTrust.UntrustedError
+              ? error
+              : new ExecutionError({ command: input.name, message: errorMessage(error) }),
+          ),
         )
       }),
     })
