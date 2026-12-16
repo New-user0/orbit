@@ -143,3 +143,23 @@ test("settled waits for a write queued while it is already waiting", async () =>
   await waiting
   expect(ran).toEqual(["repair"])
 })
+
+// Class 7. History's queued load() enqueues a repair while the lifecycle end hook awaits settled().
+// Waiting only for the first tail would let settled() return before the repair finishes.
+test("settled waits for a write that a running write queues, called before the first write is released", async () => {
+  const persistence: object = await import("../../src/util/persistence")
+  const queue = (persistence as { createWriteQueue: () => WriteQueue }).createWriteQueue()
+  const first = Promise.withResolvers<void>()
+  const ran: string[] = []
+  queue.enqueue(async () => {
+    await first.promise
+    queue.enqueue(async () => {
+      await Bun.sleep(30)
+      ran.push("repair")
+    })
+  })
+  const waiting = queue.settled()
+  first.resolve()
+  await waiting
+  expect(ran).toEqual(["repair"])
+})
