@@ -1939,6 +1939,18 @@ test("direct footer admits the model and variant together before the agent and t
   }
 })
 
+test("direct footer writes out a hostile variant name in the statusline", async () => {
+  const app = await renderFooter({ currentVariant: "hi\u001b[31mgh\u200b", state: { model: "GPT-5" }, width: 60 })
+
+  try {
+    await app.renderOnce()
+    const line = app.captureCharFrame().split("\n")[footerStatusline(app.renderer.root).y]
+    expect(line).toContain("GPT-5 [hi\\x1b[31mgh\\u{200b}]")
+  } finally {
+    app.cleanup()
+  }
+})
+
 test.each([16, 20, 24, 32])("status takeovers retain complete instructions at %i columns", async (width) => {
   for (const mono of [false, true]) {
     const app = await renderFooter({
