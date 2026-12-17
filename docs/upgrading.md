@@ -3349,12 +3349,14 @@ your notification and sound pack settings.
 
 ### A start in bypass mode shows a warning first, and `--prompt` waits for the session's folder to be trusted
 
-The terminal UI now warns once per start before a start in bypass permissions mode: when a flag asks for bypass or
-makes it available (`--dangerously-skip-permissions`, `--yolo`, `--auto`, `--permission-mode bypass` or
-`--allow-dangerously-skip-permissions`), or when the first session opened with `-s` or `--continue` is in bypass or may
-enter it. Nothing the launch asks for is sent until you answer: no session is created, no mode is selected and no
-`--prompt` is sent. When the folder in view is not trusted, its trust question comes first, then the warning, then
-the prompt. "No, exit" ends `orb` with status 1 and closing the warning with Escape ends it with status 0. "Yes, I
+The terminal UI now warns once per start before a start in bypass permissions mode, whatever chose bypass: a flag
+that asks for bypass or makes it available (`--dangerously-skip-permissions`, `--yolo`, `--auto`, `--permission-mode
+bypass` or `--allow-dangerously-skip-permissions`), a configured `permission_mode` of bypass that a session created
+from the home screen starts in (as `config.effective` reports it), or a first session opened with `-s`, `--continue`
+or `--resume`'s list that is in bypass or may enter it. Nothing the launch asks for is sent until you answer: no
+session is created or forked, no mode is selected and no `--prompt` is sent. A launch that forks (`--fork`) shows the
+home screen in the folder of the session it forks, asks there, and forks only after "Yes". When the folder in view is
+not trusted, its trust question comes first, then the warning, then the prompt. "No, exit" ends `orb` with status 1 and closing the warning with Escape ends it with status 0. "Yes, I
 accept" writes `session.bypass_accepted: true` to your own `cli.json` and the launch goes on; later starts do not ask
 again. Only `true` counts as accepted: any other value is ignored on its own, and the rest of `session` still applies
 (`packages/tui/test/component/dialog-bypass.test.tsx`; `packages/cli/test/config.test.ts`, "one bad value drops only
@@ -3366,9 +3368,21 @@ bypass off shows no warning and goes on"). When `-s` names a session that is not
 shows on the home screen the launch lands on, before anything can be sent there ("a bypass launch whose session never
 opens warns on home").
 
+When the read that decides whether the warning shows fails or does not answer within 10 seconds, the start sends
+nothing and shows "could not read the permission mode" with Retry and Exit; it goes on once a read succeeds and any
+warning has been answered; a server without the permission mode routes is read as one that cannot answer. An answer
+that does not name a mode `orb` knows, such as an older server's `config.effective` without `permissions`, shows the
+warning ("a mode read that fails waits for a retry and sends nothing", and the rows "a home start whose configured mode
+the client does not know" and "a first session whose mode state does not decode"). A "Yes" whose write to `cli.json` fails shows
+the failure and the launch goes on, and the next start asks again ("a Yes whose write fails shows the failure once and
+the launch goes on").
+
 Mini cannot show the warning. Without the key it does not start where the warning would show and prints one line
-asking you to accept the warning once in `orb`, with status 1. A Mini launch whose flags ask for bypass is refused
-before anything is selected, unless the server's settings turn bypass off
+asking you to accept the warning once in `orb`, with status 1: for a session `-s` or `--continue` names that is in
+bypass or may enter it, a new session whose configured mode is bypass, or a launch whose flags ask for bypass, unless
+the server's settings turn bypass off. A fork starts in default, so only the flags decide for `--fork`. Mini checks
+these, and the folder of the session it opens, before it selects a mode, forks or creates anything, and a read that
+fails or does not answer within 2 seconds ends it with one line saying it could not read the permission mode
 (`packages/tui/test/component/dialog-bypass.test.tsx`, the Mini rows).
 
 A `--prompt` given with `-s`, `--continue` or `--fork` used to be sent as soon as the session opened, even when the
@@ -3377,12 +3391,13 @@ still opening. It now waits in the input until that folder is trusted. "Not now"
 (`packages/tui/test/cli/tui/startup-prompt-trust.test.tsx`).
 
 `orb mini -s`, `--continue` and `--fork` used to check only the folder Mini started in. Mini now also checks the folder
-the session works in, before the terminal is handed over. When that folder is not trusted it exits with status 1 and
+the session works in, before the session's mode is selected, it is forked or the terminal is handed over. When that folder is not trusted it exits with status 1 and
 names that folder, with `orb trust <folder>` to trust it (or how to type it, when the name is not safe to print as a
 command). When both are trusted, Mini's own file walks stop at the folder the server decided trust for in the session's
 folder (`packages/tui/test/mini/frontend.trust.test.ts`).
 
-**Affects:** People who start `orb` or `orb mini` in bypass mode, or with `--prompt` into a session in another folder.
+**Affects:** People who start `orb` or `orb mini` in bypass mode, including through a configured `permission_mode`, or
+with `--prompt` into a session in another folder.
 
 **What to do:** Answer the warning once in `orb`, or add `"session": { "bypass_accepted": true }` to your own
 `cli.json` on a machine where bypass mode is expected, such as a container. Trust the session's folder with

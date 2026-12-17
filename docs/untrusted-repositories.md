@@ -1594,9 +1594,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 - Every command that starts work: `requireTrust` and `trustRefusal`, which refuse any folder that is not trusted,
   whatever it holds. `orb acp` refuses `session/new`, `session/load` and `session/resume` in an untrusted folder, and
   `orb mini` refuses before it takes the terminal (`trustRefusal` in `packages/tui/src/mini/trust.shared.ts`), first for
-  the folder it starts in and then, once its session is resolved, for the folder that session works in (`-s`,
-  `--continue`, `--fork`), whose refusal names that folder with `untrustedMessage` and whose root then bounds Mini's
-  walks (class 3). The terminal UI sends a `--prompt` only once the folder of the session in view is trusted, whichever
+  the folder it starts in and then for the folder of the session it opens (`-s`, `--continue`, `--fork`), found without
+  selecting, forking or creating anything and asked about before any of that, whose refusal names that folder with
+  `untrustedMessage`; once the session is resolved the root of its folder bounds Mini's walks (class 3). The terminal UI sends a `--prompt` only once the folder of the session in view is trusted, whichever
   folder that is (class 3, class 12). Proof: `packages/cli/test/trust.test.ts`, `packages/cli/test/trust-first.test.ts`,
   `packages/cli/test/acp/trust-first.subprocess.test.ts`, `packages/tui/test/mini/trust-first.shared.test.ts`,
   `packages/tui/test/mini/frontend.trust.test.ts` (the session-folder rows and their root control) and
