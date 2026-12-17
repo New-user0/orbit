@@ -15,6 +15,7 @@ import { Credential } from "./credential.js"
 import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@orbit/util/fs-util"
+import { replaceFileEffect, writeGlobalTemp } from "@orbit/util/replace-file"
 import { plain, plainPath } from "@orbit/util/plain"
 import { LinkShare } from "@orbit/util/link-share"
 import { Global } from "@orbit/util/global"
@@ -784,7 +785,8 @@ export const layer = (options?: Options) =>
           const directory = initial.global ?? AbsolutePath.make(globalService.config)
           const candidates = ConfigDiscovery.names.map((name) => path.join(directory, name))
           const filepath = (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "orbit.jsonc")
-          const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
+          const target = (yield* fs.real(filepath)) ?? filepath
+          const text = (yield* fs.readFileStringSafe(target)) ?? "{}\n"
           // Only the keys present in the patch change; null removes a key.
           const edits = [
             ...(["shell", "output_style", "language", "permission_mode"] as const)
@@ -808,7 +810,14 @@ export const layer = (options?: Options) =>
               ),
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
-          yield* fs.writeWithDirs(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)
+          yield* fs.ensureDir(path.dirname(target))
+          const temp = `${target}.tmp-${crypto.randomUUID()}`
+          // Uninterruptible: cleanup on an interrupt mid-write could run before the OS write lands and miss its file.
+          yield* writeGlobalTemp(fs, temp, target, updated.endsWith("\n") ? updated : `${updated}\n`).pipe(
+            Effect.andThen(replaceFileEffect(fs, temp, target)),
+            Effect.onError(() => fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+            Effect.uninterruptible,
+          )
           yield* requestReload
         },
         (effect) => updateLock.withPermit(effect),

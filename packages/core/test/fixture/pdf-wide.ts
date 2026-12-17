@@ -13,9 +13,41 @@ import { deepWidePdf, inPlaceValues, inheritedWidePdf, inheritingPdf, rawPdf } f
 // /Resources holds one-element arrays. In the "inherited <kind>" files they inherit the root's /CropBox, a string, hex
 // string, name or stream of that many random characters written in place. Report source bytes, peak RSS in MiB before
 // and after, the outcome, and the wall and CPU time of the run in ms.
+// "depth <leaves>" instead loads a one-level control and the 999-level file twice each, alternating in one process.
+// Report the deep file's bytes, all four outcomes, each file's minimum CPU ms and their ratio (deep / shallow).
 ProgramLookup.install()
 
 const [mode, shape, countText] = process.argv.slice(2)
+if (mode === "depth") {
+  const leaves = Number(shape)
+  const shallow = deepWidePdf(1, leaves)
+  const deep = deepWidePdf(999, leaves)
+  const measure = async (bytes: Uint8Array) => {
+    Bun.gc(true)
+    const start = process.cpuUsage()
+    const outcome = await run(bytes)
+    const cpu = process.cpuUsage(start)
+    return { outcome, ms: (cpu.user + cpu.system) / 1000 }
+  }
+  const shallow1 = await measure(shallow)
+  const deep1 = await measure(deep)
+  const shallow2 = await measure(shallow)
+  const deep2 = await measure(deep)
+  const shallowCpu = Math.min(shallow1.ms, shallow2.ms)
+  const deepCpu = Math.min(deep1.ms, deep2.ms)
+  console.log(
+    JSON.stringify({
+      bytes: deep.length,
+      shallow: [shallow1.outcome, shallow2.outcome],
+      deep: [deep1.outcome, deep2.outcome],
+      shallowCpu,
+      deepCpu,
+      ratio: deepCpu / shallowCpu,
+    }),
+  )
+  process.exit(0)
+}
+
 const count = Number(countText)
 const page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Wide 4 0 R /Number 5 0 R >>"
 const flat = (kids: string, wide = "", mediaBox = "") =>
@@ -58,15 +90,15 @@ Bun.gc(true)
 const before = peak()
 const started = performance.now()
 const cpuBefore = process.cpuUsage()
-const outcome = await run()
+const outcome = await run(bytes)
 const cpu = process.cpuUsage(cpuBefore)
 const ms = Math.round(performance.now() - started)
 console.log(
   JSON.stringify({ before, after: peak(), outcome, bytes: bytes.length, ms, cpu: Math.round((cpu.user + cpu.system) / 1000) }),
 )
 
-async function run() {
-  if (mode === "load")
+async function run(bytes: Uint8Array) {
+  if (mode === "load" || mode === "depth")
     return Effect.runPromise(
       PdfChild.load(bytes, "wide.pdf").pipe(
         Effect.map((loaded) => `pages:${loaded.pages.nodes.length}`),

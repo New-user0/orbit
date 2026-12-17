@@ -2165,20 +2165,29 @@ describe("counting pages raises peak memory by less than 1.2 times the increase 
 
 // Coordinator addendum (15 Dec, after review round 9), class 7: a page reads the keys it inherits from values carried
 // down the walk's stack, so counting a valid deep, wide tree costs time in its pages, not in its pages times its depth.
-// The file is a chain of 999 /Pages nodes, none of which sets an inherited key, whose last lists the leaves in place.
-// CPU ms of the count alone (pdf-wide.ts load deep), Bun 1.4.5:
-//                         1,000,000 leaves        600,000 leaves
-// Windows, idle           1390 1454               937 1046
-// Windows, loaded         1390-1735               937-1172           4 busy loops, 2 counts at a time
-// Linux Docker, loaded    1795-1904               1029-1314          4 CPUs, 2 busy loops, 2 counts at a time
-// CI ran the 650,000-page memory row 1.4 times slower than this machine (2.37 s Linux, 2.53 s Windows, run 49621385656).
-// Searching the open ancestors at each leaf (round 8's walk) took 13,391 and 7,419 ms on Windows, idle, and 11,845 and
-// 7,062 ms of CPU in this row; through Read the 1,000,000-leaf file then failed with timeout. DEEP_COUNT_CPU_MS is
-// twice the worst loaded time, 1,904 ms, rounded up to 5 s.
-const DEEP_COUNT_CPU_MS = 5_000
+// Neither tree sets inherited keys, so a search at each leaf would visit all 999 levels in one tree and just one
+// in the control. A fixed CPU bound failed on a loaded runner: the child's process CPU, which counts all its threads,
+// reached 5,047 ms against 5 s on Windows CI (run 50050031151). So the row compares equal leaf counts in one child,
+// alternating shallow and deep loads twice and taking each file's minimum CPU time.
+// Deep / shallow ratios on Windows, Bun 1.4.5. Under load, both children ran together alongside four busy loops.
+//                 leaves
+// Idle         1,000,000   1.1203 1.1638 1.1822 1.0893 1.1615 1.0260 1.0684 1.0323 1.1273 1.2942
+//                600,000   1.0000 1.0567 1.0700 1.1421 1.0412 0.8491 1.0746 1.0354 1.3097 1.1853
+// Loaded       1,000,000   1.1457 1.0981 1.0914 1.0854 1.1789 1.0423 0.9858 1.0220 1.0724 1.0542
+//                600,000   1.0792 1.1975 1.1525 1.0734 1.0283 1.0783 1.0225 0.9683 0.9889 1.0486
+// Loaded       1,000,000   1.1373 0.9741 1.0294 1.0210 1.0703 1.1398 1.1683 1.0431 1.0484 1.2040
+//                600,000   1.1955 1.0243 1.1624 1.2182 1.0535 1.1087 1.0413 1.1203 1.0900 1.0128
+// The reviewer measured 1.3155 under load, the worst ratio across all idle and loaded runs. The bound is twice
+// that ratio (2.631), rounded up to the next multiple of 0.5.
+// Round 8's walk, which searched the open ancestors at each leaf, ran one child at a time without busy loops:
+// Round 8      1,000,000   10.7220 7.1227 7.1432
+//                600,000   7.9286 8.2880 8.0116
+// It took 13,391 and 7,419 ms on Windows, idle, and 11,845 and 7,062 ms of CPU in the original fixed-time row, and Read
+// timed out on the 1,000,000-leaf file.
+const DEEP_COUNT_RATIO = 3
 describe("a valid deep, wide page tree is counted in time linear in its pages", () => {
-  test.each([1_000_000, 600_000])("%d leaves under 999 levels are counted within the measured CPU time", async (leaves) => {
-    const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), "load", "deep", String(leaves)], {
+  test.each([1_000_000, 600_000])("%d leaves under 999 levels cost about as much as under one", async (leaves) => {
+    const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), "depth", String(leaves)], {
       deadline: CORE_STALL_LIMIT - 10_000,
     })
     expect({ code: result.exitCode, stderr: result.exitCode === 0 ? "" : result.stderr.toString() }).toEqual({
@@ -2186,15 +2195,16 @@ describe("a valid deep, wide page tree is counted in time linear in its pages", 
       stderr: "",
     })
     const count = JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!) as {
-      outcome: string
+      shallow: string[]
+      deep: string[]
       bytes: number
-      cpu: number
+      ratio: number
     }
     expect(count.bytes).toBeLessThan(ReadToolFileSystem.MAX_PDF_SOURCE_BYTES)
-    expect({ leaves, outcome: count.outcome, cpu: count.cpu, within: count.cpu < DEEP_COUNT_CPU_MS }).toMatchObject({
-      outcome: `pages:${leaves}`,
-      within: true,
-    })
+    const outcomes = [`pages:${leaves}`, `pages:${leaves}`]
+    expect(count.shallow).toEqual(outcomes)
+    expect(count.deep).toEqual(outcomes)
+    expect(count.ratio).toBeLessThan(DEEP_COUNT_RATIO)
   }, CORE_STALL_LIMIT)
 
   it.live("Read counts the 1,000,000-leaf file within the count's deadline and asks for a range", () =>
