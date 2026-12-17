@@ -86,3 +86,38 @@ test("draws a category header and a footer of hostile text written out (class 9)
     app.renderer.destroy()
   }
 })
+
+// FU-M4-120, class 9: the production picker (DialogModel) and the model text that the prompt and Home draw
+// (`local.model.parsed()`) take provider and model names from the catalog; a hostile name is written out, and the same
+// rows with plain names show them unchanged (the control).
+test.each([
+  ["hostile", "Hostile\u001b]0;pwn\u0007‮\u009b​", "Prov\u001b]0;pwn\u0007‮\u009b​"],
+  ["plain", "Plain Model", "Plain Provider"],
+])("model text of the %s catalog entry reaches the picker and parsed() written out (class 9)", async (kind, name, providerName) => {
+  const { renderLocal, model } = await import("../../fixture/local")
+  const { json } = await import("../../fixture/tui-client")
+  const { DialogModel } = await import("../../../src/component/dialog-model")
+  await using app = await renderLocal({
+    models: [{ ...model("one"), name }],
+    fetch: async (url) => {
+      if (url.pathname === "/api/provider")
+        return json({ location: { directory: url.searchParams.get("location[directory]") ?? "" }, data: [{ id: "provider", name: providerName }] })
+    },
+  })
+  await app.data.location.sync()
+  const parsed = app.local.model.parsed()
+  app.dialog.replace(() => <DialogModel />)
+  await app.waitForFrame((text) => text.includes("Select model"))
+  await app.waitForVisualIdle()
+  const drawn = app.captureCharFrame()
+  expect(drawn.split("\n").join("")).not.toMatch(/\p{C}/u)
+  if (kind === "plain") {
+    expect(parsed).toMatchObject({ model: name, provider: providerName })
+    expect(drawn).toContain(name)
+    expect(drawn).not.toContain("\\x1b")
+    return
+  }
+  expect(parsed.model).toBe("Hostile\\x1b]0;pwn\\x07\\u{202e}\\x9b\\u{200b}")
+  expect(parsed.provider).not.toMatch(/\p{C}/u)
+  for (const written of ["\\x1b", "\\x07", "\\u{202e}", "\\x9b", "\\u{200b}"]) expect(drawn).toContain(written)
+})

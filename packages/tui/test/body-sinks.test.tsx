@@ -684,7 +684,7 @@ test.each(frames.filter((row) => !row.skip))("$sink", async (row) => {
 
 // A toast holds one message, so its control is the same toast raised with plain text, drawn on its own.
 const plainTitle = "plaintitle"
-const toastPlugin = async (folder: string, title: string) => {
+const toastPlugin = async (folder: string, title: string, message: string) => {
   await Bun.write(
     `${folder}/tui.ts`,
     [
@@ -699,6 +699,8 @@ const toastPlugin = async (folder: string, title: string) => {
       // A toast about a session outside the open one's family takes that session's title as its title.
       `            { bind: "f6", title: "Session toast", run: () => context.ui.toast.show({ sessionID: "ses_other", message: "plainmessage" }) },`,
       `            { bind: "f7", title: "Titled toast", run: () => context.ui.toast.show({ title: ${JSON.stringify(title)}, message: "plainmessage" }) },`,
+      // A plugin's message is the one text no producer escapes before the toast draws it (FU-M2-002).
+      `            { bind: "f8", title: "Message toast", run: () => context.ui.toast.show({ message: ${JSON.stringify(message)} }) },`,
       "          ],",
       "        }))",
       "        return null",
@@ -711,10 +713,10 @@ const toastPlugin = async (folder: string, title: string) => {
   )
 }
 
-async function toast(raise: "deleted" | "f6" | "f7", title: string) {
+async function toast(raise: "deleted" | "f6" | "f7" | "f8", title: string, message = "plainmessage") {
   await using folder = await tmpdir()
   const plugin = `${folder.path.replaceAll("\\", "/")}/toasts`
-  await toastPlugin(plugin, title)
+  await toastPlugin(plugin, title, message)
   return await screen(
     [user],
     [],
@@ -731,12 +733,14 @@ async function toast(raise: "deleted" | "f6" | "f7", title: string) {
         return
       }
       // The plugin loads after the session is drawn, so its key is pressed until the toast shows.
+      const shown = "plainmessage"
+      const key = { f6: "F6", f7: "F7", f8: "F8" }[raise]
       const deadline = Date.now() + TUI_STALL_LIMIT / 2
-      while (!app.captureCharFrame().includes("plainmessage") && Date.now() < deadline) {
-        app.mockInput.pressKey(raise === "f6" ? "F6" : "F7")
+      while (!app.captureCharFrame().includes(shown) && Date.now() < deadline) {
+        app.mockInput.pressKey(key)
         await Bun.sleep(100)
       }
-      await app.waitForFrame((frame) => frame.includes("plainmessage"))
+      await app.waitForFrame((frame) => frame.includes(shown))
     },
     title,
     undefined,
@@ -767,4 +771,48 @@ test("session-deleted, plugin and titled toasts write out hostile text", async (
   expect(await toast("deleted", plainTitle)).toContain(`Session "${plainTitle}" was deleted`)
   expect(await toast("f6", plainTitle)).toContain(plainTitle)
   expect(await toast("f7", plainTitle)).toContain(plainTitle)
+})
+
+// A plugin's own toast message reaches the toast through `bodyText` in ui/toast.tsx alone. Mutation: drawing
+// `props.toast.message` there fails the hostile row, and the plain row below still passes.
+test("a plugin's toast message is written out, and a plain one is shown unchanged", async () => {
+  expectWrittenOut(await toast("f8", plainTitle, `${framed} plainmessage`), ["plainmessage"])
+  expect(await toast("f8", plainTitle, "plainmessage")).toContain("plainmessage")
+})
+
+// FU-M4-120: the prompt's model line and the Home welcome line draw the names `local.model.parsed()` returns.
+test("the prompt's model and provider text is written out and a plain name is shown unchanged", async () => {
+  const draw = (name: string, provider: string) =>
+    screen([user], [], undefined, hostile, undefined, {
+      fetch: async (url) => {
+        const location = { directory: url.searchParams.get("location[directory]") ?? directory }
+        if (url.pathname === "/api/provider") return json({ location, data: [{ id: "test", name: provider }] })
+        if (url.pathname === "/api/agent")
+          return json({
+            location,
+            data: [{ id: "build", name: "build", mode: "primary", hidden: false, permissions: [], request: { settings: {}, headers: {}, body: {} } }],
+          })
+        if (url.pathname === "/api/model")
+          return json({
+            location,
+            data: [
+              {
+                id: "test",
+                modelID: "test",
+                providerID: "test",
+                name,
+                status: "active",
+                enabled: true,
+                capabilities: { input: ["text"], output: ["text"], tools: true },
+                cost: [],
+                limit: { context: 10000, output: 1000 },
+                time: { released: 0 },
+                variants: [],
+              },
+            ],
+          })
+      },
+    })
+  expectWrittenOut(await draw(`Model${framed}`, `Prov${framed}`), ["Model"])
+  expect(await draw("Plainmodelname", "Plainprovidername")).toContain("Plainmodelname")
 })

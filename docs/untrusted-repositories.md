@@ -4803,7 +4803,11 @@ The program-wide register of every follow-up, these gaps included, with each one
   now has a drawn frame row (task `sweep-m6-a-tui-frames`, listed in How to test). Open, with no sanitizer: the markdown
   export of a session; the prompt history search and the stash list, which draw text that the person typed or pasted.
   The provider and model names, which `ConfigTrust` withholds from an untrusted folder (`providers`), pass `plain` in the
-  Mini menu, the Mini status line and the full-screen picker's category header and flattened footer. The window title passes
+  Mini menu, the Mini status line, the full-screen picker's category header and flattened footer, `DialogModel`'s title
+  and description, and `local.model.parsed()`, which the prompt's model line and the Home welcome line draw (drawn rows:
+  `test/cli/tui/dialog-select.hostile.test.tsx` and the prompt row of `test/body-sinks.test.tsx`; the Home line shares
+  `parsed()` and has no frame row of its own). A plugin's toast message passes `bodyText` in `ui/toast.tsx` (the
+  "plugin's toast message" row of `test/body-sinks.test.tsx`). The window title passes
   `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText` when
   `clients-ux-27` lands.
 - **The `webfetch` tool and a proxy (the owner's exception, 2026-10-19, FU-M1-008).** `webfetch` asks per hop and, for a
