@@ -465,6 +465,59 @@ test("leaving the session while no request is answered sends nothing more and sa
   chat.controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
+// Two messages sent one after the other are admitted side by side, and Stop belongs to the one still waiting: the first
+// one's answer must not take Stop away from it. Forced: the first request is answered only once the second is waiting,
+// and the second is never answered. Mutation: clear the prompt being admitted when any admission ends (the second is
+// sent again after Stop, forever).
+test("Stop after an earlier message is admitted still stops the message that is waiting", async () => {
+  const real = connect()
+  const prompts: string[] = []
+  const first = Promise.withResolvers<void>()
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      prompt: async (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0].text ?? "")
+        if (args[0].text === "first") return first.promise.then(() => real.session.prompt(args[0]))
+        const signal = args[1]?.signal
+        return new Promise<never>((_, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        )
+      },
+    },
+  }
+  const items = new Map<string, Item>()
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "remove") return void items.delete(update.id)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+    { ...limits, read: 5_000, trust: 10_000, prompt: 300 },
+  )
+
+  const sentFirst = controller.send("first")
+  await until(() => (prompts.includes("first") ? true : undefined))
+  const sentSecond = controller.send("second")
+  await until(() => (prompts.includes("second") ? true : undefined))
+  first.resolve()
+  await sentFirst
+  await controller.stop()
+  const asked = prompts.length
+  // A chat that went on asking would never end its send, so the count is read after a bounded wait first.
+  await Promise.race([sentSecond, Bun.sleep(5_000)])
+  expect(prompts.length).toBe(asked)
+  await sentSecond
+
+  // The first message's reply is stopped too, and says so in its own note.
+  const notes = [...items.values()].flatMap((item) => (item.type === "note" ? [item.text] : []))
+  expect(notes).toContainEqual(expect.stringContaining("Stopped. The Orbit service did not"))
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
 test("a message with no editor context admits no synthetic message", async () => {
   const client = connect()
   const first = steps.length

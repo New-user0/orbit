@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Exit, Fiber, Layer, LayerMap } from "effect"
+import { Effect, Exit, Fiber, Layer, LayerMap, Scheduler } from "effect"
 import { eq } from "drizzle-orm"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -61,10 +61,38 @@ const hold = () => {
 const reached = Effect.promise(async () => {
   for (let turn = 0; turn < 100 && activations < 2; turn++) await Bun.sleep(1)
 })
+// Every preparation that is held has reached the gate: both of two prompts held at once.
+const bothHeld = Effect.promise(async () => {
+  while (activations < 2) await Bun.sleep(1)
+})
+const holdWake = () => {
+  const gate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+  wakeHeld = gate
+  return {
+    entered: Effect.promise(() => gate.entered.promise),
+    release: Effect.sync(() => {
+      wakeHeld = undefined
+      gate.release.resolve()
+    }),
+  }
+}
+// Yields the fiber it is given after each of its steps, and no other: a prompt's caller then gives way right after it
+// forks the admission, which runs to its end before the caller takes its next step. A fiber that resumes spends one
+// step on the resumption itself, so it yields after its third, or it would never take another.
+class CallerYields extends Scheduler.MixedScheduler {
+  constructor(readonly caller: () => unknown) {
+    super()
+  }
+  override shouldYield(fiber: Parameters<Scheduler.MixedScheduler["shouldYield"]>[0]) {
+    return fiber === this.caller() ? fiber.currentOpCount >= 3 : super.shouldYield(fiber)
+  }
+}
 const executionCalls: Session.ID[] = []
 const interruptCalls: Session.ID[] = []
 const interruptContinuations: Array<boolean | undefined> = []
 const wakeCalls: Session.ID[] = []
+// While set, the wake that follows an admission waits here, as the admission's last step.
+let wakeHeld: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined
 const activeSessions = new Set<Session.ID>()
 const execution = Layer.succeed(
   SessionExecution.Service,
@@ -82,8 +110,12 @@ const execution = Layer.succeed(
         return activeSessions.delete(sessionID)
       }),
     wake: (sessionID) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         wakeCalls.push(sessionID)
+        const gate = wakeHeld
+        if (!gate) return Effect.void
+        gate.entered.resolve()
+        return Effect.promise(() => gate.release.promise)
       }),
     hold: () => Effect.void,
     release: () => Effect.void,
@@ -292,6 +324,84 @@ describe("Session.prompt admission", () => {
         expect.objectContaining({ text: "no ID" }),
       )
       expect((yield* users(sessionID)).length).toBe(before + 1)
+    }),
+  )
+
+  // Mutation: interrupt every Session's admissions (the other Session's prompt is not admitted).
+  it.effect("interrupting a Session leaves another Session's admission in flight alone", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold()
+      const mine = SessionMessage.ID.create()
+      const theirs = SessionMessage.ID.create()
+      const stopped = yield* session.prompt({ sessionID, id: mine, text: "stopped" }).pipe(Effect.forkChild)
+      const kept = yield* session.prompt({ sessionID: otherID, id: theirs, text: "kept" }).pipe(Effect.forkChild)
+      yield* bothHeld
+
+      yield* session.interrupt(sessionID)
+      yield* gate.release
+
+      expect(Exit.hasInterrupts(yield* Fiber.await(stopped))).toBeTrue()
+      expect((yield* Fiber.join(kept)).id).toBe(theirs)
+      expect(yield* admitted(mine)).toBeUndefined()
+      expect(yield* admitted(theirs)).toMatchObject({ id: theirs, payload: { text: "kept" } })
+    }),
+  )
+
+  // Once preparation is done, the rest of the admission (the write and the wake) cannot be interrupted: an interrupt that
+  // lands then waits for it, and the caller gets its item. Mutation: fork the admission interruptible (the interrupt
+  // ends it during the wake, and the caller is interrupted although its prompt was written).
+  it.effect("interrupting the Session after a prompt's preparation lets its admission finish", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const wake = holdWake()
+      wakeCalls.length = 0
+      interruptCalls.length = 0
+      const id = SessionMessage.ID.create()
+      const caller = yield* session.prompt({ sessionID, id, text: "written" }).pipe(Effect.forkChild)
+      yield* wake.entered
+
+      // The interrupt starts at once and runs until it waits, so it has reached the admission before the wake goes on.
+      const stopping = yield* session.interrupt(sessionID).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* wake.release
+      yield* Fiber.join(stopping)
+
+      const exit = yield* Fiber.await(caller)
+      expect(Exit.isSuccess(exit) && exit.value.id).toBe(id)
+      expect(yield* admitted(id)).toMatchObject({ id, payload: { text: "written" } })
+      // The interrupt reached the execution after the admission woke it.
+      expect(wakeCalls).toEqual([sessionID])
+      expect(interruptCalls).toContain(sessionID)
+    }),
+  )
+
+  // An admission that failed is not kept, so the same ID sent again prepares anew, even when the admission ended before
+  // its caller took its next step. Forced: the caller yields right after the fork, and an output schema that cannot be
+  // compiled is refused before preparation waits on anything. Mutation: keep the admission whatever its state (the
+  // second request answers with the first one's refusal).
+  it.effect("a prompt refused at once can be sent again with its ID", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const id = SessionMessage.ID.create()
+      let caller: unknown
+      const first = yield* Effect.withFiber((fiber) => {
+        caller = fiber
+        return session.prompt({
+          sessionID,
+          id,
+          text: "again",
+          turn: { output: { schema: { type: "object", frobnicate: true } } },
+          resume: false,
+        })
+      }).pipe(Effect.provideService(Scheduler.Scheduler, new CallerYields(() => caller)), Effect.flip)
+      expect(first).toMatchObject({ _tag: "Session.OutputSchemaError" })
+      expect(yield* admitted(id)).toBeUndefined()
+
+      expect((yield* session.prompt({ sessionID, id, text: "again", resume: false })).id).toBe(id)
+      expect(yield* admitted(id)).toMatchObject({ id, payload: { text: "again" } })
     }),
   )
 })

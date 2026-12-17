@@ -85,8 +85,8 @@ describe("editor context", () => {
 
   // Review of m5-quality fix loop 1 (classes 3 and 8), and clients-ux-21 part 3 (FU-M4-35): the open file, its
   // selection and its problems all go as the prompt's editor field, which the server decides by the person's read rules
-  // and policies, never as text the extension wrote. Mutation: send the selection with the file chip off, or the problems
-  // with their chip off.
+  // and policies, never as text the extension wrote. Mutation: send the selection with the file chip off, the problems
+  // with their chip off, or a field with no file open.
   test("the send mapping: the editor field carries the file, and a chip that is off sends nothing for its part", () => {
     const file = { ...open, selection: { startLine: 3, endLine: 5, text: "SELECTED-TEXT" } }
     const diagnostic = { line: 1, column: 2, severity: "error" as const, message: "m", code: "2322", source: "ts" }
@@ -113,6 +113,8 @@ describe("editor context", () => {
     // An empty list is nothing to send for the problems chip.
     const none = outgoing({ file: false, problems: true }, { file: open, problems: { file: "src/app.ts", diagnostics: [] } })
     expect(none).toEqual({ editor: undefined, shown: undefined })
+    // With no file open there is no path to send anything under.
+    expect(outgoing({ file: true, problems: true }, { problems })).toEqual({ editor: undefined, shown: undefined })
   })
 
   // FU-M4-081: a reopened session draws the line from the stored field, so it is the line the live chat drew.
