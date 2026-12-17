@@ -4,6 +4,11 @@ import type { CliRenderer } from "@opentui/core"
 import { createRuntimeLifecycle } from "../../src/mini/runtime.lifecycle"
 import type { MiniHost } from "../../src/mini/types"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
+import { Orbit } from "@orbit/client/promise"
+import { runInteractiveDeferredMode } from "../../src/mini/runtime"
+import { stubCatalogLists } from "./fixture/catalog"
+import { createFetch } from "../fixture/tui-client"
+import { modeServer } from "../fixture/permission-mode"
 
 const noop = () => () => {}
 
@@ -433,3 +438,102 @@ describe("away summary in Mini", () => {
     expect(harness.app.renderer.isDestroyed).toBe(false)
   })
 })
+
+// clients-ux-20 T12 (§5.0 row 14, §2.9): Mini's `permission.mode.cycle` (Shift+Tab in the `mini` context) runs the same
+// ring as the terminal UI against the server's two mode routes, and its status line shows the mode after the agent when
+// it is not default (`footerStatus` after `agent X` too, and `footer.width.ts` never drops it). The real Mini runtime, its real lifecycle drawn into a test renderer, and a server that implements
+// the routes; what is asserted is the drawn status line and the requests. Mutation: draw the label without sending the
+// selection; leave the binding out of the `mini` context.
+test("Mini's Shift+Tab cycles and its status shows the mode", () => cycleMode(false))
+test("Mini keeps a Shift+Tab press before its session resolves", () => cycleMode(true))
+
+async function cycleMode(early: boolean) {
+  const target = Promise.withResolvers<void>()
+  if (!early) target.resolve()
+  const app = await createTestRendererTimed({
+    width: 120,
+    height: 24,
+    screenMode: "split-footer",
+    footerHeight: 4,
+    externalOutputMode: "capture-stdout",
+  })
+  const server = modeServer()
+  const sdk = Orbit.make({ baseUrl: "http://orbit.test", fetch: createFetch(server.handle).fetch })
+  stubCatalogLists(sdk)
+  let lifecycle: Awaited<ReturnType<typeof createRuntimeLifecycle>> | undefined
+  const task = runInteractiveDeferredMode(
+    {
+      host: host("linux"),
+      sdk,
+      directory: "/project",
+      target: async () => {
+        await target.promise
+        return {
+          sessionID: "ses_root",
+          location: { directory: "/project", project: { id: "proj", directory: "/project", canonical: "/project" } },
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: false,
+        }
+      },
+      agent: "build",
+      model: undefined,
+      variant: undefined,
+      files: [],
+      thinking: false,
+      tuiConfig: createTuiResolvedConfig(),
+    },
+    {
+      createRuntimeLifecycle: async (input) => {
+        lifecycle = await createRuntimeLifecycle({ ...input, createRenderer: async () => app.renderer as CliRenderer })
+        return lifecycle
+      },
+      streamTransport: Promise.resolve({
+        createSessionTransport: async () => ({
+          runPromptTurn: async () => {},
+          admitPromptTurn: async () => {},
+          waitForIdle: async () => {},
+          interruptActiveTurn: async () => {},
+          selectSubagent: () => {},
+          settleForm: () => {},
+          replayOnResize: async () => false,
+          close: async () => {},
+        }),
+        formatUnknownError: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+      }),
+    },
+  )
+  const until = async (found: (frame: string) => boolean, what: string) => {
+    const started = Date.now()
+    while (true) {
+      await app.renderOnce()
+      const frame = app.captureCharFrame()
+      if (found(frame)) return frame
+      if (Date.now() - started > 10_000) throw new Error(`timed out waiting for ${what}:\n${frame}`)
+      await Bun.sleep(10)
+    }
+  }
+  try {
+    // The status line names the agent first ("Build · Default model · …"); the mode comes after it.
+    const statusLine = (frame: string) => frame.split("\n").find((line) => line.startsWith("Build ·")) ?? ""
+    const before = await until((frame) => statusLine(frame) !== "", "the status line")
+    expect(before).not.toContain("accept edits on")
+    app.mockInput.pressTab({ shift: true })
+    if (early) {
+      await app.renderOnce()
+      expect(server.requests).toEqual([])
+      target.resolve()
+    }
+    const status = statusLine(
+      await until((frame) => statusLine(frame).includes("accept edits on"), "accept edits in the status line"),
+    )
+    expect(status.indexOf("accept edits on")).toBeGreaterThan(status.indexOf("Build"))
+    expect(server.sets()).toEqual([{ mode: "accept-edits" }])
+  } finally {
+    target.resolve()
+    lifecycle?.footer.close()
+    app.renderer.destroy()
+    await Promise.race([task.catch(() => undefined), Bun.sleep(2_000)])
+  }
+}

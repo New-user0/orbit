@@ -150,8 +150,8 @@ test.each([
   expect(footerRow(frame)).toContain("Model")
   // The warning reports the same figure more precisely, so the bar gives way to it.
   expect(footerRow(frame)).not.toContain("88%")
-  // The shortcuts give way to the warning when the row cannot hold both, and stay when it can.
-  expect(footerRow(frame).includes("shift")).toBe(row.width === 120)
+  // Only the 120-column footer has room for both the warning and the commands shortcut.
+  expect(footerRow(frame).includes("ctrl+p commands")).toBe(row.width === 120)
 })
 
 test.each([40, 120])("nothing is drawn at %s columns before a report arrives", async (width) => {

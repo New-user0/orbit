@@ -179,6 +179,7 @@ export type FooterState = {
   phase: FooterPhase
   status: string
   notice: string
+  permissionMode?: string
   model: string
   usage: { tokens: number; percent?: number; cost?: number } | undefined
   first: boolean
@@ -326,6 +327,7 @@ export type FooterSubagentState = {
 // transport both emit these to update footer state without reaching into
 // internal signals directly.
 export type FooterEvent =
+  | { type: "notice"; message: string }
   | {
       type: "history"
       history: RunPrompt[]

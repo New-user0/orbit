@@ -119,9 +119,12 @@ export function errorFormat(error: unknown): string {
 }
 
 export function errorMessage(error: unknown): string {
+  // A declared error carries the server's body on it, whose fields a newer server could send as any value (class 7).
   if (error instanceof Error) {
-    if (error.message) return error.message
-    if (error.name) return error.name
+    const message: unknown = error.message
+    const name: unknown = error.name
+    if (typeof message === "string" && message) return message
+    if (typeof name === "string" && name) return name
   }
 
   if (isRecord(error) && typeof error.message === "string" && error.message) {

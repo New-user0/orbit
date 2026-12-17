@@ -266,7 +266,10 @@ describe("the scan of a plugin's graph", () => {
   })
 
   describe("a read compares its snapshots once its watches settle", () => {
-    const before = 'export default "before"'
+    // The write can land while the loader reads the file. Bun's writeFile writes over the old bytes and truncates
+    // after, so a shorter text is briefly followed by the old text's tail (`export default "after""`). Both texts have
+    // one length, so every read sees one of them whole.
+    const before = 'export default "start"'
     const after = 'export default "after"'
     const opt = { "node_modules/opt/package.json": '{"type":"module","main":"main.js"}' }
     const main = { "node_modules/opt/main.js": after }
