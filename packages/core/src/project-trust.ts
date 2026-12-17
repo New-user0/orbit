@@ -87,6 +87,15 @@ export interface Interface {
    */
   readonly leads: (file: string) => Effect.Effect<string>
   /**
+   * Where an instruction file's import leads, followed only while it stays in the folders `importable` accepts. The folder
+   * that holds the import is followed to its real path; the import itself is then read as a link only while it lies in
+   * one of those folders, and a link that leads out of them is answered with the place it points at, which is not looked
+   * at: no stat, real path or link read of it. So a refused import tells nothing about its target, and costs the same
+   * whether the target is there or not. A link that leads out and back in is refused with it: the stricter answer wins.
+   * Ask `leads` for the whole real path of an import that was let in from outside (`outward`).
+   */
+  readonly reach: (file: string) => Effect.Effect<string>
+  /**
    * Whether an instruction file may import a file: `real` is where the import really leads, and `spelling` is how it was
    * written. The import must lie inside the folder the session started in or inside a project folder, the first
    * counted only when it can be trusted for good or is trusted now and the second only when it can be trusted for good,
@@ -350,6 +359,20 @@ const layer = Layer.effect(
         return yield* stays([...folders, ...real], file)
       }),
       leads: Effect.fn("ProjectTrust.leads")((file) => lead(file)),
+      reach: Effect.fn("ProjectTrust.reach")(function* (file) {
+        const roots = yield* importRoots()
+        const step = (spelled: string, depth: number): Effect.Effect<string> =>
+          Effect.gen(function* () {
+            const named = path.join(yield* lead(path.dirname(spelled)), path.basename(spelled))
+            if (!roots.some((folder) => FSUtil.contains(folder, named))) return named
+            if (depth >= LinkShare.LIMIT) return LinkShare.unresolved(named)
+            const target = yield* fs.readLink(named).pipe(Effect.orElseSucceed(() => undefined))
+            if (target === undefined) return named
+            const next = LinkShare.leadsTo(named, target, [])
+            return next.answer !== undefined ? next.answer : yield* step(next.leads, depth + 1)
+          })
+        return yield* step(path.resolve(file), 0)
+      }),
       importable: Effect.fn("ProjectTrust.importable")(function* (spelling, real) {
         const roots = yield* importRoots()
         if (!roots.some((folder) => FSUtil.contains(folder, real))) return false

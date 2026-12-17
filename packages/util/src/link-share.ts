@@ -113,9 +113,11 @@ export const ofSync = (file: string, depth = 0, reads: Reads = new Map()): strin
 /** What the links already read answered, kept for the length of one question. */
 export type Reads = Map<string, string | undefined>
 
-// Where a link at `named` with the readlink answer `target` leads, with `rest` below it: the share or device it names, or
-// the path to walk next.
-function leadsTo(named: string, target: string, rest: string[]) {
+/**
+ * Where a link at `named` with the readlink answer `target` leads, with `rest` below it: the share or device it names, or
+ * the path to walk next. A walk that reads links itself asks this, so that it names a share as every walk does.
+ */
+export function leadsTo(named: string, target: string, rest: string[]) {
   // A link to a device path (`\\?\Volume{…}\…`, `\\.\…`) reads back in the NT form `\??\…`, which `path.resolve`
   // would take for a folder named `??` on the current drive. It is named as the device path it is.
   if (target.startsWith("\\??\\")) return { answer: path.join(`\\\\?\\${target.slice(4)}`, ...rest) }

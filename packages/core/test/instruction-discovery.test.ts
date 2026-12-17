@@ -4957,57 +4957,91 @@ describe("InstructionDiscovery tells the next request of a change to a file it h
 })
 
 // sweep-m6-a-instructions I4 (FU-M4-117, class 4, rows 11 and 12): an import is decided before its target is looked at.
-// At the Location start of a project that is not trusted, the project file imports a link to a file outside the project,
-// a link to a missing file there, and a file inside the project. The first two are refused without the loader probing or
-// reading their targets, and each is named by the way the file spelled it; the file inside is read (row 12, the
-// control). The loader's own file system is `isFile` and the reads, which the counting file system records. Mutation:
-// asking `allow` after `isFile(real)` again probes both targets and names neither link.
+// At the Location start of a project that is not trusted, the project file imports, from outside the project: a link to a
+// file, a link to a missing file, a file through a link to a folder, and a file spelled by its own path. Each is refused
+// without anything of its target being asked of the file system (no stat, real path, link read, `isFile` or read), and is
+// named by the way the file spelled it; a link spelling is only read as a link. A file inside the project, reached plainly
+// and through a link inside, is read (row 12, the controls). Mutations: asking `allow` after `isFile(real)` probes every
+// target; following the import with `leads` (a stat and a real path of the whole path) before `allow` probes the targets
+// of the links; reading the import as a link once it has left the project probes them too.
 describe("sweep-m6-a-instructions: a refused import is decided before its target is probed", () => {
   ;(canLinkFile ? it.live : it.live.skip)(
-    "refuses an import through a link out of the project, or to a missing file, without probing the target, under its spelling",
+    "refuses an import out of the project, by a link or by its path, without probing the target, under its spelling",
     () =>
       Effect.gen(function* () {
         const where = yield* folders
         const elsewhere = path.join(path.dirname(where.home), "elsewhere")
-        const secret = path.join(elsewhere, "secret.md")
-        const missing = path.join(elsewhere, "missing.md")
         const inside = path.join(where.repo, "docs", "inside.md")
-        const linked = path.join(where.repo, "linked.md")
-        const dangling = path.join(where.repo, "dangling.md")
-        yield* write(secret, "SECRET MARKER")
+        const linkedInside = path.join(where.repo, "docs", "linked-inside.md")
+        const rows = [
+          { name: "a link to a file", spelling: path.join(where.repo, "linked.md"), target: path.join(elsewhere, "secret.md"), link: "file" },
+          { name: "a link to a missing file", spelling: path.join(where.repo, "dangling.md"), target: path.join(elsewhere, "missing.md"), link: "file" },
+          { name: "a link to a folder", spelling: path.join(where.repo, "folder", "secret.md"), target: path.join(elsewhere, "folder", "secret.md"), link: "folder" },
+          { name: "its own path", spelling: path.join(elsewhere, "plain.md"), target: path.join(elsewhere, "plain.md"), link: "none" },
+        ] as const
+        for (const row of rows) if (row.name !== "a link to a missing file") yield* write(row.target, `${row.name} SECRET MARKER`)
         yield* write(inside, "INSIDE MARKER")
+        yield* write(path.join(where.repo, "inside-target.md"), "LINKED INSIDE MARKER")
         yield* Effect.promise(async () => {
-          await fs.symlink(secret, linked)
-          await fs.symlink(missing, dangling)
+          await fs.symlink(rows[0].target, rows[0].spelling)
+          await fs.symlink(rows[1].target, rows[1].spelling)
+          // A link to a folder is a junction on Windows, which needs no privilege.
+          await fs.symlink(path.dirname(rows[2].target), path.dirname(rows[2].spelling), process.platform === "win32" ? "junction" : "dir")
+          await fs.symlink(path.join(where.repo, "inside-target.md"), linkedInside)
         })
-        yield* write(where.rootFile, "root\n@./linked.md\n@./dangling.md\n@./docs/inside.md")
-        const touched: string[] = []
+        yield* write(
+          where.rootFile,
+          ["root", ...rows.map((row) => `@${slashed(row.spelling)}`), "@./docs/inside.md", "@./docs/linked-inside.md"].join("\n"),
+        )
+        const asked: Array<readonly [string, string]> = []
         const counting = Layer.effect(
           FSUtil.Service,
           FSUtil.Service.pipe(
-            Effect.map((real) =>
-              FSUtil.Service.of({
+            Effect.map((real) => {
+              const count =
+                <A extends unknown[], B>(method: string, call: (target: string, ...rest: A) => B) =>
+                (target: string, ...rest: A) => (asked.push([method, target]), call(target, ...rest))
+              return FSUtil.Service.of({
                 ...real,
-                isFile: (target) => (touched.push(target), real.isFile(target)),
-                readFileStringSafe: (target) => (touched.push(target), real.readFileStringSafe(target)),
-                readFileString: (target) => (touched.push(target), real.readFileString(target)),
-              }),
-            ),
+                stat: count("stat", real.stat),
+                realPath: count("realPath", real.realPath),
+                readLink: count("readLink", real.readLink),
+                access: count("access", real.access),
+                exists: count("exists", real.exists),
+                existsSafe: count("existsSafe", real.existsSafe),
+                resolve: count("resolve", real.resolve),
+                real: count("real", real.real),
+                isFile: count("isFile", real.isFile),
+                isDir: count("isDir", real.isDir),
+                readFile: count("readFile", real.readFile),
+                readFileString: count("readFileString", real.readFileString),
+                readFileStringSafe: count("readFileStringSafe", real.readFileStringSafe),
+              })
+            }),
           ),
         ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
         const key = (file: string) => (process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file))
         yield* Effect.gen(function* () {
           const discovery = yield* start()
-          expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, inside])
-          expect(touched.filter((file) => key(file) === key(secret) || key(file) === key(missing))).toEqual([])
-          expect(touched.some((file) => key(file) === key(inside))).toBe(true)
-          const warned = (yield* discovery.warnings()).flatMap((item) =>
-            item.kind === "import" ? [[String(item.path), String(item.target), String(item.directory)]] : [],
+          expect((placesOf(yield* discovery.list()) as string[]).map(key)).toEqual(
+            [where.rootFile, inside, path.join(where.repo, "inside-target.md")].map(key),
           )
-          expect(warned).toEqual([
-            [where.rootFile, linked, where.repo],
-            [where.rootFile, dangling, where.repo],
-          ])
+          // Nothing of a refused target is asked of the file system, and a spelling is only read as a link.
+          expect(
+            rows.map((row) => ({
+              row: row.name,
+              target: asked.filter((item) => key(item[1]) === key(row.target)).map((item) => item[0]),
+              spelling: asked
+                .filter((item) => row.spelling !== row.target && key(item[1]) === key(row.spelling))
+                .map((item) => item[0])
+                .filter((method) => method !== "readLink"),
+            })),
+          ).toEqual(rows.map((row) => ({ row: row.name, target: [], spelling: [] })))
+          expect(asked.some((item) => item[0] === "readFileStringSafe" && key(item[1]) === key(inside))).toBe(true)
+          const warned = (yield* discovery.warnings()).flatMap((item) =>
+            item.kind === "import" ? [[key(String(item.target)), String(item.directory)]] : [],
+          )
+          expect(warned).toEqual(rows.map((row) => [key(row.spelling), where.repo]))
           expect((yield* readBody(yield* discovery.load())).text).not.toContain("SECRET MARKER")
         }).pipe(Effect.provide(layerFor(where, { trusted: false, filesystemLayer: counting })))
       }),
@@ -5180,4 +5214,46 @@ describe("sweep-m6-a-instructions: an outside owner's import opens with the owne
     },
     CORE_STALL_LIMIT,
   )
+
+  // Supporting (FU-M4-117, class 4): `reach` reads links, and a part that the file system resolves without reading as a
+  // link (a mount point; here a stand-in that `resolve` maps to a file outside) leads elsewhere than `reach` found. The
+  // place it really leads is asked about again before it is read, so below a home project trusted for the session, where
+  // nothing opens it, it stays out and is named; in a project trusted for good it is read (the control). Mutation:
+  // reading what `allow` let in without asking about where it really leads reads it in the first row.
+  for (const row of [
+    { name: "stays out below a home project trusted for the session", persist: false },
+    { name: "is read in a project trusted for good", persist: true },
+  ])
+    it.live(`an import that resolves out of the project without a link ${row.name}`, () =>
+      Effect.gen(function* () {
+        const base = yield* folders
+        const below = path.join(base.home, "Downloads", "x")
+        const where = row.persist ? base : { ...base, repo: base.home, directory: below, packageFile: path.join(below, "AGENTS.md") }
+        const secret = path.join(path.dirname(base.home), "elsewhere", "secret.md")
+        const notes = path.join(where.directory, "notes.md")
+        yield* write(secret, "SECRET MARKER")
+        yield* write(notes, "stand-in")
+        yield* write(where.packageFile, "PACKAGE MARKER\n@./notes.md")
+        const filesystemLayer = Layer.effect(
+          FSUtil.Service,
+          FSUtil.Service.pipe(
+            Effect.map((real) =>
+              FSUtil.Service.of({
+                ...real,
+                resolve: (input) => real.resolve(path.resolve(input) === notes ? secret : input),
+              }),
+            ),
+          ),
+        ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+        yield* Effect.gen(function* () {
+          yield* grantProject(row.persist)
+          const discovery = yield* start()
+          const files = placesOf(yield* discovery.list()) as string[]
+          expect({ secret: files.includes(secret), notes: files.includes(notes) }).toEqual({ secret: row.persist, notes: false })
+          expect(
+            (yield* discovery.warnings()).flatMap((item) => (item.kind === "import" ? [String(item.target)] : [])),
+          ).toEqual(row.persist ? [] : [notes])
+        }).pipe(Effect.provide(layerFor(where, { trusted: false, filesystemLayer })))
+      }),
+    )
 })

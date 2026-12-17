@@ -136,6 +136,7 @@ const layer = Layer.effect(
           fs,
           rules: true,
           leads: trust.leads,
+          reach: trust.reach,
           allow: (real, spelling) => trust.importable(spelling, real),
         }).pipe(
           Effect.catchCause((cause) =>

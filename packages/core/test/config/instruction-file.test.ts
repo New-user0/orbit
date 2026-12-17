@@ -804,6 +804,7 @@ describe("ConfigInstructionFile.load", () => {
       home: options.home ?? path.join(root, "home"),
       fs: fs_,
       leads: fs_.resolve,
+      reach: fs_.resolve,
       allow: options.allow ?? pass,
       platform: options.platform,
     })
@@ -870,6 +871,7 @@ describe("ConfigInstructionFile.load", () => {
         home: root,
         fs: fs_,
         leads: fs_.resolve,
+        reach: fs_.resolve,
         allow: pass,
       })
       expect(loaded?.files.map((item) => item.content)).toEqual(["B @./x.md", "X"])
@@ -995,6 +997,7 @@ describe("ConfigInstructionFile.load", () => {
         home: root,
         fs: { ...fs_, readFileStringSafe: (target) => (opened.push(path.basename(target)), fs_.readFileStringSafe(target)) },
         leads: fs_.resolve,
+        reach: fs_.resolve,
         allow: pass,
       })
       expect(names(root, loaded)).toEqual(["a.md", "b.md"])
@@ -1021,6 +1024,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(early, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       })
       expect(asked.length).toBeLessThanOrEqual(ConfigInstructionFile.MAX_IMPORTS)
@@ -1056,6 +1060,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(spread, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       }).pipe(Effect.provide(Logger.layer([logger])))
       expect(asked.length).toBeLessThanOrEqual(ConfigInstructionFile.MAX_IMPORTS)
@@ -1084,6 +1089,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(root, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       })
       // Three files and the 50 targets once, not 150 targets.
@@ -1104,6 +1110,7 @@ describe("ConfigInstructionFile.load", () => {
         home: path.join(root, "home"),
         fs: fs_,
         leads: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
+        reach: (spelling) => (asked.push(spelling), fs_.resolve(spelling)),
         allow: pass,
       })
       expect(names(root, loaded)).toEqual(["a.md"])
@@ -1167,6 +1174,7 @@ describe("ConfigInstructionFile.load", () => {
             readFileStringSafe: (file) => (touched.push(file), network(file) ? Effect.succeed(undefined) : fs_.readFileStringSafe(file)),
           },
           leads: (spelling) => (asked.push(spelling), Effect.succeed(spelling)),
+          reach: (spelling) => (asked.push(spelling), Effect.succeed(spelling)),
           allow: pass,
         })
         expect(loaded?.files).toHaveLength(1)
@@ -1194,6 +1202,7 @@ describe("ConfigInstructionFile.load", () => {
           readFileStringSafe: (file) => (touched.push(file), network(file) ? Effect.succeed(undefined) : fs_.readFileStringSafe(file)),
         },
         leads: () => Effect.succeed("\\\\server\\share\\x.md"),
+        reach: () => Effect.succeed("\\\\server\\share\\x.md"),
         allow: pass,
       })
       expect(loaded?.files).toHaveLength(1)

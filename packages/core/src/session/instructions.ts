@@ -169,6 +169,7 @@ const layer = Layer.effect(
             home,
             fs,
             leads: trust.leads,
+            reach: trust.reach,
             // A rule that waits for a read brings no imports: the plain ones are in the baseline already.
             imports: entry.patterns === undefined,
             rules: entry.rule === true || entry.patterns !== undefined,

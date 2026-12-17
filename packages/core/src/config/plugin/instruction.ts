@@ -211,6 +211,7 @@ export const Plugin = define({
           fs,
           rules: rule !== undefined,
           leads: trust.leads,
+          reach: trust.reach,
           // A project file imports what is inside the project, whatever the trust decision, and only what the trust
           // decision lets the project supply: both are asked of the real path, which is the file that is read. What is
           // outside waits for the folder that holds the importing file to be trusted (`outward`).
