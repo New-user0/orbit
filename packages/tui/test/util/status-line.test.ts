@@ -350,7 +350,8 @@ test.skipIf(process.platform !== "win32")(
       const status = createStatusLine({
         command: () => {
           runs.push(statusLineCommandCount())
-          return runs.length === 1 ? "echo first" : "ping -n 3 127.0.0.1 >nul"
+          // Ping runs until replaced or disposed, so run 2 is still registered on the third read.
+          return runs.length === 1 ? "echo first" : "ping -n 600 127.0.0.1 >nul"
         },
         interval: () => TUI_STALL_LIMIT,
         payload: () => ({}),
@@ -368,7 +369,6 @@ test.skipIf(process.platform !== "win32")(
       expect(process.listenerCount("exit")).toBe(before + 1)
       root.status.trigger()
       await until(() => runs.length === 3, by)
-      // The replacement read the command while the second run was still registered.
       expect(runs).toEqual([0, 0, 1])
     } finally {
       root.dispose()
