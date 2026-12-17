@@ -30,7 +30,7 @@ const outputModule = JSON.stringify(path.join(import.meta.dir, "../src/session/o
  * wait. Yields the exit code and what the child printed after "ready".
  */
 const afterReady = async (script: string, deadline: number, cwd?: string) => {
-  const child = Bun.spawn(["bun", "-e", script], { cwd, stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn([process.execPath, "-e", script], { cwd, stdout: "pipe", stderr: "pipe" })
   let timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
   let output = ""
   for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
@@ -518,7 +518,7 @@ describe("SessionOutput.compile", () => {
   // A reference that never reads the answer would loop forever in a naive validator; the answer is checked in a child
   // process under a deadline, because a synchronous loop would also stop this runner's own timeout.
   const inChild = async (script: string, deadline = CORE_STALL_LIMIT - 10_000) => {
-    const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
+    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
     const timer = setTimeout(() => child.kill(), deadline)
     const code = await child.exited
     clearTimeout(timer)
@@ -911,13 +911,10 @@ describe("SessionOutput.compile", () => {
       if (!result.ok) { console.log("refused"); process.exit(0) }
       console.log(JSON.stringify(result.validator.validate({ a: 1 }).map((failure) => failure.reason)))
     `
-      const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
-      const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
-      const code = await child.exited
-      clearTimeout(timer)
+      const result = await inChild(script)
 
-      expect(code).toBe(0)
-      expect(await new Response(child.stdout).text()).toMatch(
+      expect(result.code).toBe(0)
+      expect(result.out).toMatch(
         /refers to itself without reading any of the answer|refused/,
       )
     },
