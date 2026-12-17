@@ -21263,7 +21263,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Prompt.EditorProblem"
-            }
+            },
+            "maxItems": 1000
           }
         },
         "required": ["path"],

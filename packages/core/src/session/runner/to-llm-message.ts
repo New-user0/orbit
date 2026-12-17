@@ -569,8 +569,12 @@ const problemRows = (problems: NonNullable<EditorField["problems"]>) => {
       const source = item.source ? ` (${plain(item.source)})` : ""
       return `  ${item.severity} ${item.line}:${item.column} ${plain(item.message.split(/\r?\n/)[0] ?? "")}${code}${source}`
     })
-  // The running length of the rows, each with the line break before it.
-  const sizes = rows.reduce<number[]>((all, row) => [...all, (all.at(-1) ?? -1) + row.length + 1], [])
+  // The running length of the rows, each with the line break before it. One pass that never copies the list, so a field
+  // with many problems costs time in proportion to them (class 7).
+  const sizes = rows.reduce<number[]>((all, row) => {
+    all.push((all.at(-1) ?? -1) + row.length + 1)
+    return all
+  }, [])
   if ((sizes.at(-1) ?? 0) <= EDITOR_PROBLEMS_LIMIT) return rows.join("\n")
   // Room is left for the count, and the rows stop at a whole one.
   const kept = sizes.filter((size) => size <= EDITOR_PROBLEMS_LIMIT - 60).length

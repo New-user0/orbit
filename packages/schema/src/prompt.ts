@@ -80,6 +80,13 @@ export const EditorProblem = Schema.Struct({
 }).annotate({ identifier: "Prompt.EditorProblem" })
 
 /**
+ * The most problems one editor field may carry. The client sends the open file's errors and warnings, and a large
+ * generated file can report tens of thousands, each stored on the message and returned by every read of it, so a field
+ * with more is refused at decoding (class 7).
+ */
+export const EDITOR_PROBLEMS_MAX = 1000
+
+/**
  * What the person's editor showed when the prompt was sent: the file that is open and, optionally, the selected lines
  * and the problems the editor reports in that file. The client converts the editor's positions before sending: lines
  * are 1-based and inclusive, and a selection that ends at column 0 of its last line stops at the line before it. A
@@ -98,8 +105,11 @@ export const EditorContext = Schema.Struct({
     end: Line,
     text: Schema.String,
   }).pipe(optional),
-  /** The problems the editor reports in the file. With them and no selection, the model is told only about these. */
-  problems: Schema.Array(EditorProblem).pipe(optional),
+  /**
+   * The problems the editor reports in the file, at most `EDITOR_PROBLEMS_MAX`. With them and no selection, the model is
+   * told only about these.
+   */
+  problems: Schema.Array(EditorProblem).check(Schema.isMaxLength(EDITOR_PROBLEMS_MAX)).pipe(optional),
 }).annotate({ identifier: "Prompt.EditorContext" })
 
 /**

@@ -6,6 +6,7 @@
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
 import type { PromptEditorContext } from "@orbit/client"
+import { EDITOR_PROBLEMS_MAX } from "@orbit/schema/prompt"
 
 export interface Selection {
   readonly file: string
@@ -79,6 +80,8 @@ export function place(directory: string, file: string) {
   return file.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
 }
 
+const severities = ["error", "warning", "information", "hint"]
+
 export interface EditorFile {
   /** The file as the agent resolves it from the chat's folder, for the line the person reads under their message. */
   readonly file: string
@@ -101,7 +104,9 @@ function fence(language: string, text: string) {
  * their message. A chip that is off sends nothing for its part. The server reads the field only once the person's read
  * rules and policies let the file's path through, and leaves all of it out otherwise, the problems included, as it does
  * for the terminal UI's (classes 3 and 8). The problems are the open file's, so they go under its path even when the
- * file chip is off; the server then names the file only as the one the problems are in.
+ * file chip is off; the server then names the file only as the one the problems are in. The server refuses a field with
+ * more than `EDITOR_PROBLEMS_MAX` problems, so a file that reports more sends that many, its errors before its warnings
+ * (class 7).
  */
 export function outgoing(
   chips: { readonly file: boolean; readonly problems: boolean },
@@ -111,13 +116,18 @@ export function outgoing(
   },
 ) {
   const file = editor.file
-  const problems = chips.problems && editor.problems?.diagnostics.length ? editor.problems.diagnostics : undefined
+  const problems =
+    chips.problems && editor.problems?.diagnostics.length
+      ? editor.problems.diagnostics
+          .toSorted((left, right) => severities.indexOf(left.severity) - severities.indexOf(right.severity))
+          .slice(0, EDITOR_PROBLEMS_MAX)
+      : undefined
   if (!file || !(chips.file || problems)) return { editor: undefined, shown: undefined }
   const selection = chips.file ? file.selection : undefined
   const field: PromptEditorContext = {
     path: file.path,
     ...(selection && { selection: { start: selection.startLine, end: selection.endLine, text: selection.text } }),
-    ...(problems && { problems: [...problems] }),
+    ...(problems && { problems }),
   }
   return { editor: field, shown: contextLine(file.file, field) }
 }
