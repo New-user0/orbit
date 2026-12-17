@@ -26,6 +26,8 @@ import {
 } from "../../src/mini/footer.command"
 import { RunFooterView } from "../../src/mini/footer.view"
 import { RunFooter } from "../../src/mini/footer"
+import { bodyText } from "../../src/util/renderer"
+import { stringWidth } from "../../src/util/string-width"
 import { RunEntryContent } from "../../src/mini/scrollback.writer"
 import { RUN_THEME_FALLBACK, RUN_THEME_FALLBACK_LIGHT, resolveRunTheme, type RunTheme } from "../../src/mini/theme"
 import { BLOCK_SOFT_SLIDE, SEED_MONO, WORK_SPINNERS } from "../../src/ui/one-cell-motion"
@@ -2916,10 +2918,10 @@ test("subagent picker and footer write out a hostile session title", async () =>
 
 test("form row width counts the written-out label", async () => {
   // The footer is 100 columns, so a choice's label and description share a line while they fit in 100 - 5 - 1 - the
-  // form's border. The hostile label is 31 columns written out and 11 raw; its description makes the written-out row
-  // one column too wide, while the raw one would fit. The plain control fills its line exactly.
+  // form's border. The hostile label's width is counted written out (not raw); its description makes the written-out row
+  // exactly one column too wide, while the raw one would fit. The plain control fills its line exactly.
   const limit = await formLimit()
-  const description = "d".repeat(limit - 2 - 2 - 31 + 1)
+  const description = "d".repeat(limit - 2 - 2 - stringWidth(bodyText(framed)) + 1)
   const control = "plainlabel"
   const request: FormInfo = {
     id: "frm_width",
@@ -3130,6 +3132,26 @@ test("status line draws a hostile model and provider name written out and counts
     expectWrittenOut(line, framedWritten)
     // The model and the provider are each drawn once, whole, in the 160 columns.
     expect(line.split("\\x9b")).toHaveLength(3)
+  } finally {
+    app.cleanup()
+  }
+})
+
+test.each([
+  ["hostile", "v\u001bx", "[v\\x1bx]"],
+  ["plain control", "high", "[high]"],
+])("status line draws a %s model variant written out", async (_name, variant, shown) => {
+  const app = await renderFooter({
+    width: 160,
+    providers: [{ id: "acme", name: "acme", models: { m1: model({ id: "m1", name: "Model", variants: { [variant]: {} } }) } }],
+    currentModel: { providerID: "acme", modelID: "m1" },
+    currentVariant: variant,
+  })
+  try {
+    await app.renderOnce()
+    const line = app.captureCharFrame().split("\n")[footerStatusline(app.renderer.root).y]!
+    expect(line).toContain(shown)
+    expect(line).not.toContain("\u001b")
   } finally {
     app.cleanup()
   }
