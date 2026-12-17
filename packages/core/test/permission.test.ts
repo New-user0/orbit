@@ -28,6 +28,8 @@ import { ShellParse } from "@orbit/core/shell/parse"
 import { eq } from "drizzle-orm"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { read, replace, step, token, tokenFiles } from "./lib/path-rules"
+import { runner, slashed } from "./lib/permission-runner"
 
 const current = Layer.succeed(
   Location.Service,
@@ -2219,4 +2221,73 @@ describe("Permission.allowed", () => {
       yield* service.reply({ requestID: written.id, reply: "reject" })
     }),
   )
+})
+
+// permissions-3a test 18 (FU-M3-064): the absolute-place table above, with the resource each call names made by the real
+// `FileAccess.resolve` rather than written by hand. A prompt admitted through `Session.prompt` runs a Read and a Write
+// of the home key through the real `SessionRunner`, tools, `FileAccess` and `Permission`; the session starts in `repo/pkg/sub`
+// below the project's root `repo`, so a resource relative to the session folder and one relative to the root differ.
+// The person's rule is written with `~`, `$HOME` or the absolute path, expanded as the config loader expands it, as a
+// deny and as an ask. Mutation: make `FileAccess` ask relative to the project root; the rows of the first two homes
+// must fail.
+describe("the absolute-place table through FileAccess.resolve", () => {
+  // The runner builds its own server, so these rows run without the layer the rows above share.
+  const live = testEffect(Layer.empty)
+  const homes = [
+    { name: "the home folder", home: "repo/pkg/sub", file: ".ssh/id_rsa" },
+    { name: "a folder under a repository at home", home: "repo/pkg", file: "../.ssh/id_rsa" },
+    { name: "a folder outside home", home: "elsewhere", file: undefined },
+  ] as const
+  for (const where of homes)
+    live.live(
+      `denies and asks about a Read and a Write of the home key for ~, $HOME and the absolute path when the session is in ${where.name}`,
+      () =>
+        Effect.gen(function* () {
+          const key = `${where.home}/.ssh/id_rsa`
+          const s = yield* runner({
+            home: where.home,
+            directory: "repo/pkg/sub",
+            files: { ...tokenFiles([key]), "repo/pkg/sub/keep.txt": "keep\n" },
+            permissions: [{ action: "external_directory", resource: "*", effect: "allow" }],
+          })
+          const home = path.join(s.root, ...where.home.split("/"))
+          const secret = path.join(home, ".ssh", "id_rsa")
+          const named = where.file ?? secret
+          const seen: Array<readonly [string, string, string, string]> = []
+          for (const tool of ["Read", "Edit"] as const)
+            for (const spelling of ["~/.ssh/*", "$HOME/.ssh/*", `${slashed(path.join(home, ".ssh"))}/*`])
+              for (const effect of ["deny", "ask"] as const) {
+                const id = `${tool}-${seen.length}`
+                const rules = ConfigPermissionExpand.expandPermissions(
+                  [{ action: tool, resource: spelling, effect }],
+                  home,
+                )
+                const answer = yield* Effect.scoped(
+                  Effect.gen(function* () {
+                    yield* replace(s, () => true, rules)
+                    yield* Effect.promise(() => Bun.write(secret, `${token(key)}\n${id}\n`))
+                    // A Write is an Edit to the rules; it makes a new key beside the secret, named as the Read names it.
+                    const made = named.replace("id_rsa", `${id}.pub`)
+                    return (yield* step(s, [
+                      tool === "Read"
+                        ? read(id, named, token(key))
+                        : {
+                            id,
+                            name: "Write",
+                            input: { file_path: made, content: "key\n" },
+                            wrote: path.resolve(s.directory, made),
+                          },
+                    ]))[id]!
+                  }),
+                )
+                seen.push([
+                  tool,
+                  spelling.startsWith("/") || /^[A-Za-z]:/.test(spelling) ? "absolute" : spelling,
+                  effect,
+                  answer,
+                ])
+              }
+          expect(seen).toEqual(seen.map((row) => [row[0], row[1], row[2], row[2] === "deny" ? "refused" : "asked"]))
+        }),
+    )
 })

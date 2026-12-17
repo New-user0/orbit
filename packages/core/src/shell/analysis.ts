@@ -12,6 +12,7 @@ import { ShellParse } from "./parse.js"
 import { ShellPaths } from "./paths.js"
 import { PowerShellParse } from "./powershell-parse.js"
 import { ShellReadOnly } from "./readonly.js"
+import { ShellWords } from "./words.js"
 import { ShellWrappers } from "./wrappers.js"
 
 // What a shell command does, as data. The permission layers and the tool runtime read this model and decide; nothing
@@ -37,6 +38,16 @@ export type Context = {
   home: string
   /** For `cd <cwd>`. */
   cwd: string
+  /**
+   * The folders a script starts in when a command of an outer script starts it (`nest`): those of that command, both ways,
+   * and whether an earlier folder change there led somewhere unknown. The top level starts in `cwd`.
+   */
+  start?: ShellPaths.Facts["scopes"][number]
+  /**
+   * The folder a PowerShell location argument that holds a variable names, when the shell defines that variable for folders
+   * (`$HOME`, `$env:NAME`); undefined for any other. The guard supplies it; without it such a change leads somewhere unknown.
+   */
+  folder?: (text: string) => string | undefined
   env: Record<string, string | undefined>
   /** True when the shell would start `head` from the working folder. `inspect` supplies it; pure tests may omit it. */
   local?: (head: string) => boolean
@@ -101,6 +112,11 @@ export type Command = {
   readOnly: boolean
   /** The command sits under `!`, which inverts its status. */
   negated?: true
+  /**
+   * Bash: the command runs inside a loop, a condition, an `if`, a subshell or a substitution, where the order of the
+   * folder changes it makes is not the order of the text, so `ShellGuard` cannot place what follows such a change.
+   */
+  enclosed?: true
 }
 
 export type Features = {
@@ -233,7 +249,7 @@ function fail(reason: string, kind?: Opaque["class"]): never {
 // The marker for a value that is not known before the command runs. The control-character pre-check keeps it out of
 // any real command text.
 const UNKNOWN = "\u0001"
-const BRACE = /\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}/
+
 const SHELL_VARIABLES = new Set(
   "HOME PWD OLDPWD USER LOGNAME SHELL PATH HOSTNAME UID EUID PPID RANDOM SECONDS LINENO TMPDIR BASH_VERSION BASHPID SHLVL HISTFILE IFS".split(
     " ",
@@ -319,6 +335,8 @@ class BashWalk {
   sensitive = false
   // HOME is assigned somewhere in the input, so a `~` after it is not the home folder.
   homeAssigned = false
+  // CDPATH is assigned somewhere in the input, so a later `cd` may look its target up in another folder.
+  cdpathAssigned = false
 
   constructor(
     readonly source: string,
@@ -375,6 +393,7 @@ class BashWalk {
       commands: this.commands,
       ctx,
       homeChanged: this.homeAssigned,
+      lookup: this.cdpathAssigned || this.commands.some((command) => command.argv.some((word) => word.value === "cdable_vars")),
       dropped,
       sensitive: this.sensitive,
     })
@@ -414,16 +433,16 @@ class BashWalk {
         return this.redirected(node, scope, origin)
       case "subshell":
         this.feature.subshell = true
-        this.sequence(kids(node), new Map(scope), "subshell")
+        this.inside(() => this.sequence(kids(node), new Map(scope), "subshell"))
         return {}
       case "for_statement":
-        return this.loop(node, scope)
+        return this.inside(() => this.loop(node, scope))
       case "if_statement":
         this.feature.conditional = true
-        this.branches(kids(node), scope)
+        this.inside(() => this.branches(kids(node), scope))
         return {}
       case "while_statement":
-        return this.until(node, scope)
+        return this.inside(() => this.until(node, scope))
       case "declaration_command":
         return one(this.declaration(node, scope, origin))
       case "unset_command":
@@ -437,6 +456,17 @@ class BashWalk {
       default:
         return fail(`node:${node.type}`)
     }
+  }
+
+  // How many loops, conditions, `if`s, subshells and substitutions enclose the node being walked. A walk that fails is
+  // dropped whole (the input is opaque), so the count needs no restoring then.
+  enclosing = 0
+
+  inside<A>(walk: () => A) {
+    this.enclosing++
+    const walked = walk()
+    this.enclosing--
+    return walked
   }
 
   sequence(nodes: Node[], scope: Scope, origin: Command["origin"]) {
@@ -515,6 +545,7 @@ class BashWalk {
     // The variable takes the loop's words, so it changes how programs are found exactly as an assignment does.
     if (SENSITIVE.test(name.text)) this.sensitive = true
     if (name.text === "HOME") this.homeAssigned = true
+    if (name.text === "CDPATH") this.cdpathAssigned = true
     const marker = kids(node).findIndex((child) => child.type === "in")
     const body = kids(node).find((child) => child.type === "do_group")
     if (!body) fail("for:shape")
@@ -603,6 +634,7 @@ class BashWalk {
     for (const arg of args) {
       if (arg.value.startsWith("-") || !arg.literal) continue
       if (arg.value === "HOME") this.homeAssigned = true
+      if (arg.value === "CDPATH") this.cdpathAssigned = true
       const known = scope.get(arg.value)
       if (origin === "condition" && typeof known === "string") fail("read:known")
       scope.set(arg.value, null)
@@ -628,6 +660,7 @@ class BashWalk {
       application: false,
       origin,
       readOnly: false,
+      ...(this.enclosing > 0 ? { enclosed: true as const } : {}),
     }
     if (rebuilt) this.rebuilt.add(command)
     this.commands.push(command)
@@ -702,6 +735,7 @@ class BashWalk {
     const name = nameNode.text
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) fail("assign:name")
     if (name === "HOME") this.homeAssigned = true
+    if (name === "CDPATH") this.cdpathAssigned = true
     if (name === "IFS") fail("assign:ifs")
     const operator = kids(node)[1]?.type
     if (operator !== "=" && operator !== "+=") fail("assign:operator")
@@ -726,13 +760,13 @@ class BashWalk {
   word(node: Node, scope: Scope, mode: "arg" | "assign", origin: Command["origin"]): Word {
     switch (node.type) {
       case "word": {
-        if (BRACE.test(node.text)) fail("word:brace")
+        if (ShellWords.BRACE.test(node.text)) fail("word:brace")
         const bad = node.text.startsWith("~") && !/^~(?:\/|$)/.test(node.text)
         return {
-          value: node.text.replace(/\\(.)/gs, "$1"),
+          value: ShellWords.unescaped(node.text),
           literal: !bad,
           quoted: false,
-          glob: unescapedGlob(node.text),
+          glob: ShellWords.globbed(node.text),
           arithmetic: false,
           tilde: node.text.startsWith("~") && !bad,
           ...(ASSIGNMENT_TILDE.test(node.text) ? { equalsTilde: true as const } : {}),
@@ -765,7 +799,7 @@ class BashWalk {
 
   concatenation(node: Node, scope: Scope, mode: "arg" | "assign", origin: Command["origin"]): Word {
     const masked = kids(node).map((child) => (child.type === "string" || child.type === "raw_string" ? "x" : child.text)).join("")
-    if (BRACE.test(masked)) fail("word:brace")
+    if (ShellWords.BRACE.test(masked)) fail("word:brace")
     const parts = kids(node).map((child) => this.word(child, scope, mode, origin))
     const first = parts[0]
     // `~` followed by a quote is not a tilde prefix the shell expands, and not a path either.
@@ -800,7 +834,7 @@ class BashWalk {
       // The tree drops newlines between children; they come back from the gap in the source.
       out += this.source.slice(position, child.startIndex)
       position = child.endIndex
-      if (child.type === "string_content") out += child.text.replace(/\\([$`"\\])/g, "$1")
+      if (child.type === "string_content") out += ShellWords.doubleQuoted(child.text)
       else if (child.type === "$") out += "$"
       else if (child.type === "simple_expansion") out += this.variable(child, scope, "quoted")
       else if (child.type === "command_substitution") out += this.stringSubstitution(child, scope)
@@ -832,7 +866,7 @@ class BashWalk {
 
   substitution(node: Node, scope: Scope) {
     this.feature.substitution = true
-    this.sequence(kids(node), new Map(scope), "substitution")
+    this.inside(() => this.sequence(kids(node), new Map(scope), "substitution"))
   }
 
   // A `$name` with the shell's own rules for words and splitting. `mode` bare: an unquoted word.
@@ -892,7 +926,7 @@ class BashWalk {
 
   target(node: Node, scope: Scope, origin: Command["origin"]): Word {
     if (node.type === "word") {
-      if (BRACE.test(node.text)) fail("redirect:brace")
+      if (ShellWords.BRACE.test(node.text)) fail("redirect:brace")
       return this.word(node, scope, "arg", origin)
     }
     if (node.type === "number") {
@@ -933,14 +967,6 @@ function kids(node: Node) {
 
 function plain(value: string): Word {
   return { value, literal: !value.includes(UNKNOWN), quoted: false, glob: false, arithmetic: false, tilde: false }
-}
-
-function unescapedGlob(text: string) {
-  for (let index = 0; index < text.length; index++) {
-    if (text[index] === "\\") index++
-    else if ("*?[]".includes(text[index])) return true
-  }
-  return false
 }
 
 // The command as a person reads it: values substituted, a part that is not known shown as a placeholder.
@@ -1122,18 +1148,21 @@ format-hex: fhx
 const EXTENSIONS = /\.(exe|cmd|bat|com)$/i
 const PATH_START = /^([A-Za-z]:|\\\\|\.{1,2}\\)/
 
+// The name is read by the one reader of PowerShell escapes (`ShellWords.powershellName`), as pwsh reads it when it looks the
+// command up; a name it cannot read as one literal word is dynamic, so its command is asked about (class 4).
 function powershellHead(written: string, kind: Dialect, platform: NodeJS.Platform) {
-  const given = written.replace(/^(["'])(.*)\1$/s, "$2").replace(/`(.)/gs, "$1")
+  const name = ShellWords.powershellName(written)
+  const given = name.value
+  const dynamic = !name.literal
   const lower = given.toLowerCase()
-  if (lower === "where.exe") return { head: "where.exe", application: false }
+  if (lower === "where.exe") return { head: "where.exe", application: false, dynamic }
   // A module qualifier makes the name a path: only the part after it is kept, to match rules.
   const qualified = given.includes("\\") && !PATH_START.test(given) && !given.endsWith("\\")
-  const program = qualified || /[./\\]|[^\x00-\x7f]/.test(given)
-  if (program) {
-    const name = qualified ? lower.slice(lower.lastIndexOf("\\") + 1) : lower
-    return { head: /[\\/]/.test(name) ? name : name.replace(EXTENSIONS, ""), application: true }
+  if (qualified || /[./\\]|[^\x00-\x7f]/.test(given)) {
+    const program = qualified ? lower.slice(lower.lastIndexOf("\\") + 1) : lower
+    return { head: /[\\/]/.test(program) ? program : program.replace(EXTENSIONS, ""), application: true, dynamic }
   }
-  return { head: aliasTarget(lower, kind, platform) ?? lower, application: false }
+  return { head: aliasTarget(lower, kind, platform) ?? lower, application: false, dynamic }
 }
 
 /** The cmdlet a lower-case name stands for on this edition and platform, or undefined when PowerShell defines no such alias. */
@@ -1182,7 +1211,7 @@ function analyzePowerShell(ctx: Context, kind: Dialect, parse?: Parse): Analysis
       head: source.placeholder ? "" : named.head,
       inner: unwrapped.inner,
       ...(unwrapped.unanalysable ? { wrapper: "unanalysable" as const } : {}),
-      dynamicHead: source.placeholder || source.dynamic,
+      dynamicHead: source.placeholder || source.dynamic || named.dynamic,
       application: named.application,
       source,
       origin,
@@ -1250,9 +1279,19 @@ function analyzePowerShell(ctx: Context, kind: Dialect, parse?: Parse): Analysis
     ctx,
     summary,
     index,
+    // A command in a block, a loop or a condition is never read-only (`ShellReadOnly` refuses it), but it reads what it
+    // names all the same, so a Read deny meets it there too (permissions-3a-p2, review round 8: `if ($true) { Get-Content
+    // s }` read `s` with no Read check). So does a command started by `&` or `.` (review round 14: `& "Get-Content"
+    // plain/s.txt` read `plain/s.txt` with no Read check).
+    // A refused command passes `undefined`, so `ShellPaths` takes its reads from the reader table and a Read deny meets
+    // them whatever parameters, values or name spelling made the check refuse it (permissions-3a-p2, review round 16:
+    // `Get-Content plain/s.txt -Force` read `plain/s.txt` with no Read check).
     reads: commands.map((item) => {
-      const verdict = verdicts.get(item)
-      return verdict?.ok ? verdict.reads : []
+      const verdict =
+        item.source?.nested === true || item.source?.operator !== undefined
+          ? ShellReadOnly.powershell({ ...item, source: { ...item.source, nested: false, operator: undefined } }, ctx, false)
+          : verdicts.get(item)
+      return verdict?.ok ? verdict.reads : undefined
     }),
   })
   return {
@@ -1309,11 +1348,13 @@ export function nest(analysis: Analysis, ctx: Context, parse: (script: Script) =
   if (scripts.length === 0) return analysis
   if (level > NESTING) return { ...analysis, deep: true }
   const nested = scripts.map((script) => {
-    const inner: Context = { ...ctx, shell: script.program }
+    // The script starts in the folders of the command that starts it, so a `cd` before it (`cd x && bash -c 'cat y'`)
+    // places its words as it places the words of the commands beside it.
+    const inner: Context = { ...ctx, shell: script.program, start: analysis.paths.scopes[script.command] }
     const parsed = parse(script)
     const made = parsed === undefined ? opaque(dialect(script.program, ctx), { class: "unsupported", reason: "nested:parse" }) : analyze(script.text, inner, parsed)
     const commands = made.commands.map((item) => (item.origin === "top" ? { ...item, origin: "script" as const } : item))
-    return { command: script.command, text: script.text, analysis: nest({ ...made, commands }, ctx, parse, level + 1) }
+    return { command: script.command, text: script.text, analysis: nest({ ...made, commands }, inner, parse, level + 1) }
   })
   return { ...analysis, nested }
 }
