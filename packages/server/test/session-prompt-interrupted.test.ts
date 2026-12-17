@@ -17,13 +17,17 @@ setDefaultTimeout(SERVER_STALL_LIMIT)
 // the interruption reached the client as an empty 503, the answer for a server going away. Entry point: the real HTTP
 // routes over the real Session. The hook writes a line to `runs` each time it runs, then waits for `release`, so the
 // interrupt always lands while it runs. Mutations: `Session.interrupt` does not mark the admissions it ends (every row
-// answers 503 with an empty body); drop the prompt route's mapping (the prompt rows answer 500 without the tag).
+// answers 503 with an empty body); drop the prompt route's mapping (the prompt rows answer 500 without the tag); the
+// mapping swaps the session and message IDs (the prompt rows name the wrong Session and item).
 const sentence = "The session was interrupted before the message was admitted, so it was not sent."
 
 type Row = {
   readonly name: string
   readonly send: (sessionID: string, id: SessionMessage.ID) => { readonly url: string; readonly body: unknown }
-  readonly answer: { readonly status: number; readonly body: Record<string, unknown> }
+  readonly answer: (
+    sessionID: string,
+    id: SessionMessage.ID,
+  ) => { readonly status: number; readonly body: Record<string, unknown> }
   // Whether the same request is sent once more after the interrupt, with its item ID.
   readonly again: boolean
 }
@@ -32,13 +36,20 @@ const rows: Row[] = [
   {
     name: "a prompt that names its item, and the same item sent again",
     send: (sessionID, id) => ({ url: `/api/session/${sessionID}/prompt`, body: { id, text: "Interrupted prompt" } }),
-    answer: { status: 409, body: { _tag: "PromptInterruptedError", message: sentence } },
+    answer: (sessionID, id) => ({
+      status: 409,
+      body: { _tag: "PromptInterruptedError", sessionID, messageID: id, message: sentence },
+    }),
     again: true,
   },
   {
     name: "a prompt that names no item",
     send: (sessionID) => ({ url: `/api/session/${sessionID}/prompt`, body: { text: "Interrupted prompt" } }),
-    answer: { status: 409, body: { _tag: "PromptInterruptedError", message: sentence } },
+    // The server names the item it created.
+    answer: (sessionID) => ({
+      status: 409,
+      body: { _tag: "PromptInterruptedError", sessionID, messageID: expect.stringMatching(/^msg_/), message: sentence },
+    }),
     again: false,
   },
   {
@@ -47,7 +58,7 @@ const rows: Row[] = [
       url: `/api/session/${sessionID}/command`,
       body: { name: "review", text: "src/a.ts", delivery: "steer" },
     }),
-    answer: { status: 500, body: { _tag: "CommandExecutionError", command: "review", message: sentence } },
+    answer: () => ({ status: 500, body: { _tag: "CommandExecutionError", command: "review", message: sentence } }),
     again: false,
   },
 ]
@@ -118,8 +129,9 @@ for (const row of rows)
       // The interrupt waits for the admissions it ends.
       expect((yield* post(`/api/session/${server.sessionID}/interrupt`, {})).status).toBeLessThan(300)
 
-      expect(yield* Fiber.join(waiting)).toMatchObject(row.answer)
-      if (row.again) expect(yield* post(request.url, request.body)).toMatchObject(row.answer)
+      const answer = row.answer(server.sessionID, id)
+      expect(yield* Fiber.join(waiting)).toMatchObject(answer)
+      if (row.again) expect(yield* post(request.url, request.body)).toMatchObject(answer)
       expect(yield* hookRuns).toBe(1)
       expect(yield* server.rows("user")).toEqual([])
       expect(yield* server.queued(id)).toBe(false)
