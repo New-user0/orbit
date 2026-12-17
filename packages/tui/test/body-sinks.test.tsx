@@ -429,6 +429,11 @@ type Setup = {
   others?: unknown[]
   config?: Record<string, unknown>
   fetch?: FetchHandler
+  /**
+   * Draw with the renderer's guard, as the product does. The rows of a sink's own escaping draw without it, since the
+   * guard would write the same characters out in that escape's place.
+   */
+  guard?: true
 }
 
 async function screen(
@@ -470,6 +475,7 @@ async function screen(
       args: { sessionID: session.id },
       terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
       log: () => {},
+      ...(options.guard ? {} : { textGuard: false as const }),
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
@@ -529,7 +535,7 @@ test("still writes a carriage return out of a command", async () => {
 // sweep-m6-a-tui-frames (class 9, FU-M2-002): the sinks that escape their text but had no drawn frame. Each row draws a
 // hostile record beside a plain one, the control, from the place the product draws it. The hostile text adds a C1 CSI,
 // which starts an escape sequence on a terminal that takes 8-bit controls, and a zero-width space to the set above.
-const framed = "a\u001b]0;pwn\u0007b‮c\u009bd​e"
+const framed = "a\u001b]0;pwn\u0007b\u202ec\u009bd\u200be"
 const framedWritten = ["\\x1b", "\\x07", "\\u{202e}", "\\x9b"]
 // `plain` writes the zero-width space out too, where `bodyText` keeps it and the renderer draws nothing for it.
 const zeroWidthWritten = "\\u{200b}"
@@ -780,39 +786,131 @@ test("a plugin's toast message is written out, and a plain one is shown unchange
   expect(await toast("f8", plainTitle, "plainmessage")).toContain("plainmessage")
 })
 
+// The server's catalog of one provider and one model, which the build agent picks with `variant` when one is given.
+function catalog(input: { name: string; provider: string; variants?: string[]; variant?: string }): FetchHandler {
+  return async (url) => {
+    const location = { directory: url.searchParams.get("location[directory]") ?? directory }
+    if (url.pathname === "/api/provider") return json({ location, data: [{ id: "test", name: input.provider }] })
+    if (url.pathname === "/api/agent")
+      return json({
+        location,
+        data: [
+          {
+            id: "build",
+            name: "build",
+            mode: "primary",
+            hidden: false,
+            permissions: [],
+            request: { settings: {}, headers: {}, body: {} },
+            ...(input.variant ? { model: { providerID: "test", id: "test", variant: input.variant } } : {}),
+          },
+        ],
+      })
+    if (url.pathname === "/api/model")
+      return json({
+        location,
+        data: [
+          {
+            id: "test",
+            modelID: "test",
+            providerID: "test",
+            name: input.name,
+            status: "active",
+            enabled: true,
+            capabilities: { input: ["text"], output: ["text"], tools: true },
+            cost: [],
+            limit: { context: 10000, output: 1000 },
+            time: { released: 0 },
+            variants: (input.variants ?? []).map((id) => ({ id })),
+          },
+        ],
+      })
+  }
+}
+
 // FU-M4-120: the prompt's model line and the Home welcome line draw the names `local.model.parsed()` returns.
 test("the prompt's model and provider text is written out and a plain name is shown unchanged", async () => {
   const draw = (name: string, provider: string) =>
-    screen([user], [], undefined, hostile, undefined, {
-      fetch: async (url) => {
-        const location = { directory: url.searchParams.get("location[directory]") ?? directory }
-        if (url.pathname === "/api/provider") return json({ location, data: [{ id: "test", name: provider }] })
-        if (url.pathname === "/api/agent")
-          return json({
-            location,
-            data: [{ id: "build", name: "build", mode: "primary", hidden: false, permissions: [], request: { settings: {}, headers: {}, body: {} } }],
-          })
-        if (url.pathname === "/api/model")
-          return json({
-            location,
-            data: [
-              {
-                id: "test",
-                modelID: "test",
-                providerID: "test",
-                name,
-                status: "active",
-                enabled: true,
-                capabilities: { input: ["text"], output: ["text"], tools: true },
-                cost: [],
-                limit: { context: 10000, output: 1000 },
-                time: { released: 0 },
-                variants: [],
-              },
-            ],
-          })
-      },
-    })
+    screen([user], [], undefined, hostile, undefined, { fetch: catalog({ name, provider }) })
   expectWrittenOut(await draw(`Model${framed}`, `Prov${framed}`), ["Model"])
   expect(await draw("Plainmodelname", "Plainprovidername")).toContain("Plainmodelname")
+})
+
+// sweep-m6-a-tui-frames, round 4 (class 9): the TUI guards its renderer as `run` starts (`guardRendererText`), so the
+// sinks that draw a variant or a catalog model name with no escape of their own still write its control characters out.
+// Each row draws the screen as the product does, with the guard, from a hostile catalog and again from a plain one, its
+// control. Dropping the guard from `run` puts the raw characters of each hostile row on the frame.
+const framedVariant = "v\u001b]0;pwn\u0007x\u202ey\u009bz\u200bw\u2028u"
+const framedVariantWritten = "v\\x1b]0;pwn\\x07x\\u{202e}y\\x9bz\\u{200b}w\\u{2028}u"
+const framedModel = `Model${framed}`
+const framedModelWritten = `Modela\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd\\u{200b}e`
+const openVariants = async (app: App) => {
+  await app.mockInput.typeText("/variants")
+  await app.waitForFrame((frame) => frame.includes("/variants"))
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Select variant"))
+}
+const guardRows: {
+  sink: string
+  messages: unknown[]
+  act?: (app: App) => Promise<void>
+  /** The catalog's model name and the agent's variant, written out on the sink's row. */
+  name: string
+  variant: string
+  shown: string
+  /** Which row of the frame is the sink's: the prompt's model line names the provider, the variant picker's rows do not. */
+  row: (line: string) => boolean
+}[] = [
+  {
+    sink: "the prompt's variant (metadata.tsx)",
+    messages: [user],
+    name: "Plainmodelname",
+    variant: framedVariant,
+    shown: framedVariantWritten,
+    row: (line) => line.includes("Plainprovider"),
+  },
+  {
+    sink: "the variant picker's titles (DialogVariant, opened by /variants)",
+    messages: [user],
+    act: openVariants,
+    name: "Plainmodelname",
+    variant: framedVariant,
+    shown: framedVariantWritten,
+    row: (line) => !line.includes("Plainprovider"),
+  },
+  {
+    sink: "the subagent row's catalog model name",
+    messages: [user, tool("task", { input: { description: "delegated", subagent_type: "general", model: "test/test" } })],
+    name: framedModel,
+    variant: "plainvariant",
+    shown: framedModelWritten,
+    row: (line) => line.includes("Subagent — delegated"),
+  },
+]
+
+const guardDraw = (row: (typeof guardRows)[number], name: string, variant: string, options: Setup = { guard: true }) =>
+  screen(row.messages, [], row.act, name, undefined, {
+    ...options,
+    fetch: catalog({ name, provider: "Plainprovider", variants: [variant, "othervariant"], variant }),
+  })
+
+test.each(guardRows)("the renderer's guard writes out $sink", async (row) => {
+  const frame = await guardDraw(row, row.name, row.variant)
+  const lines = frame.split("\n")
+  expect(lines.join("")).not.toMatch(/\p{C}/u)
+  expect(lines.some((line) => line.includes(row.shown) && row.row(line))).toBe(true)
+  // The control: a plain catalog shows the same row unchanged and writes nothing out.
+  const plainName = row.name === framedModel ? "Plainmodelname" : row.name
+  const plainVariant = row.variant === framedVariant ? "plainvariant" : row.variant
+  const plain = (await guardDraw(row, plainName, plainVariant)).split("\n")
+  const plainShown = row.shown === framedModelWritten ? plainName : plainVariant
+  expect(plain.some((line) => line.includes(plainShown) && row.row(line))).toBe(true)
+  expect(plain.join("\n")).not.toContain("\\x1b")
+})
+
+// Without the guard the prompt's variant reaches the frame as the catalog gave it: the rows above pass only because of the
+// guard, and a test that turns it off (`textGuard: false`) sees each sink's own escaping alone.
+test("without the renderer's guard the prompt's variant is drawn as given", async () => {
+  const frame = await guardDraw(guardRows[0], "Plainmodelname", framedVariant, {})
+  expect(frame).toContain("\u001b]0;pwn")
 })

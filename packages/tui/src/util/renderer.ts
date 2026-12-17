@@ -1,4 +1,4 @@
-import type { CliRenderer } from "@opentui/core"
+import { EditorView, OptimizedBuffer, StyledText, TextBuffer, type CliRenderer } from "@opentui/core"
 import { body } from "@orbit/flow/plain"
 import { isFallbackTitle } from "@orbit/util/session-title-fallback"
 
@@ -6,10 +6,78 @@ import { isFallbackTitle } from "@orbit/util/session-title-fallback"
  * A message body for the screen: model text, a stored prompt, tool output, a question preview or a tool error. Line breaks
  * and tabs stay; control characters and bidi overrides are written out, such as `\x1b` and `\u{202e}`, so an escape
  * sequence cannot act on the terminal and an approver can see that it was there. The escaping is `plain`'s, in
- * `@orbit/flow/plain`.
+ * `@orbit/flow/plain`, and also writes out the line and paragraph separators, which the renderer draws as a space, and
+ * the word joiner and zero-width no-break space, which it draws into a cell of their own, so the character after them is
+ * lost.
  */
 export function bodyText(text: string) {
-  return body(text)
+  return body(text).replace(/[\u2028\u2029\u2060\ufeff]/g, (match) => `\\u{${match.charCodeAt(0).toString(16)}}`)
+}
+
+const drawn = {
+  setText: TextBuffer.prototype.setText,
+  append: TextBuffer.prototype.append,
+  setStyledText: TextBuffer.prototype.setStyledText,
+  drawText: OptimizedBuffer.prototype.drawText,
+  setPlaceholderStyledText: EditorView.prototype.setPlaceholderStyledText,
+}
+
+const guarded = {
+  setText(this: TextBuffer, text: string) {
+    drawn.setText.call(this, bodyText(text))
+  },
+  append(this: TextBuffer, text: string) {
+    drawn.append.call(this, bodyText(text))
+  },
+  setStyledText(this: TextBuffer, text: StyledText) {
+    drawn.setStyledText.call(this, new StyledText(writtenOut(text.chunks)))
+  },
+  drawText(this: OptimizedBuffer, ...input: Parameters<OptimizedBuffer["drawText"]>) {
+    input[0] = bodyText(input[0])
+    drawn.drawText.apply(this, input)
+  },
+  setPlaceholderStyledText(this: EditorView, chunks: Parameters<EditorView["setPlaceholderStyledText"]>[0]) {
+    drawn.setPlaceholderStyledText.call(this, writtenOut(chunks))
+  },
+}
+
+const holders = new Set<Pick<CliRenderer, "once">>()
+
+/**
+ * Writes out what `bodyText` does in every text the renderer draws, from the moment it is called until `renderer` is
+ * destroyed: the chunks of a `<text>` (and of code, Markdown and tables, which draw through the same text buffer), the
+ * text of a code block, text drawn straight into a buffer, and the placeholder of an input. Every sink that draws text
+ * Orbit did not write escapes it too; this is the guarantee for the one that forgot. The value a person edits in an
+ * input or a text area is not touched, as it is what they send.
+ *
+ * The OpenTUI text primitives are shared by every renderer of the process, so the guard holds while any renderer that
+ * asked for it lives, and the primitives are as OpenTUI made them once the last one is destroyed.
+ */
+export function guardRendererText(renderer: Pick<CliRenderer, "once">) {
+  holders.add(renderer)
+  renderer.once("destroy", () => {
+    holders.delete(renderer)
+    if (holders.size === 0) install(drawn)
+  })
+  install(guarded)
+}
+
+function install(primitives: typeof drawn) {
+  TextBuffer.prototype.setText = primitives.setText
+  TextBuffer.prototype.append = primitives.append
+  TextBuffer.prototype.setStyledText = primitives.setStyledText
+  OptimizedBuffer.prototype.drawText = primitives.drawText
+  EditorView.prototype.setPlaceholderStyledText = primitives.setPlaceholderStyledText
+}
+
+function writtenOut<Chunk extends { text: string }>(chunks: Chunk[]) {
+  return chunks.map((chunk, index) => ({
+    ...chunk,
+    // A line break written as CR LF can end one chunk and start the next, as a highlighted line comment does.
+    text: bodyText(
+      chunk.text.endsWith("\r") && chunks[index + 1]?.text.startsWith("\n") ? chunk.text.slice(0, -1) : chunk.text,
+    ),
+  }))
 }
 
 /**

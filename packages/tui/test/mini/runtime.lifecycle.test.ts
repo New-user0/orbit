@@ -537,3 +537,80 @@ async function cycleMode(early: boolean) {
     await Promise.race([task.catch(() => undefined), Bun.sleep(2_000)])
   }
 }
+
+// sweep-m6-a-tui-frames, round 4 (class 9): Mini guards its renderer as it starts (`guardRendererText`), so a sink that
+// draws a provider's model or variant name as it is still writes its control characters out. The turn summary and the
+// 'Show status' notice draw the name with no escape of their own. Each row draws a hostile name and, as its control, a
+// plain one; dropping the guard from `createRuntimeLifecycle` puts the raw characters on the frame.
+const framedName = "M\u001b]0;pwn\u0007x\u202ey\u009bz\u200bw\u2028v"
+const framedNameWritten = "M\\x1b]0;pwn\\x07x\\u{202e}y\\x9bz\\u{200b}w\\u{2028}v"
+
+function catalog(harness: Awaited<ReturnType<typeof start>>, name: string) {
+  harness.lifecycle.footer.event({
+    type: "models",
+    providers: [{ id: "acme", name: "Acme", models: { m1: { name, cost: { input: 1 }, status: "active" } } }],
+  })
+  harness.lifecycle.footer.event({ type: "model", model: name, selection: { providerID: "acme", modelID: "m1" } })
+}
+
+function scrollback(renderer: CliRenderer) {
+  // oxlint-disable-next-line no-restricted-globals -- OpenTUI does not expose its external-output queue publicly.
+  const queue = Reflect.get(renderer, "externalOutputQueue") as {
+    claim(): { snapshot: { getRealCharBytes(lines: boolean): Uint8Array; destroy(): void } }[]
+  }
+  return queue.claim().map((commit) => {
+    const text = new TextDecoder().decode(commit.snapshot.getRealCharBytes(true))
+    commit.snapshot.destroy()
+    return text
+  })
+}
+
+describe("Mini's renderer guard writes out model text that its sinks draw as they get it", () => {
+  test.each([
+    ["hostile", framedName, framedNameWritten],
+    ["plain", "Plainmodel", "Plainmodel"],
+  ])("the turn summary of a %s model name", async (_kind, name, shown) => {
+    const harness = await start("linux")
+    try {
+      catalog(harness, name)
+      harness.lifecycle.footer.event({ type: "turn.duration", duration: "2.2s" })
+      // The summary is queued behind the footer's other scrollback writes, so the queue is read until it arrives.
+      const written: string[] = []
+      const deadline = Date.now() + 10_000
+      while (!written.some((text) => text.includes("Build ·")) && Date.now() < deadline) {
+        await harness.app.renderOnce()
+        written.push(...scrollback(harness.app.renderer))
+        await Bun.sleep(10)
+      }
+      const rows = written.join("\n").split("\n")
+      expect(rows.join("")).not.toMatch(/\p{C}/u)
+      expect(rows.map((row) => row.trimEnd())).toContain(`Build · ${shown} · 2.2s`)
+    } finally {
+      harness.lifecycle.footer.destroy()
+      harness.app.renderer.destroy()
+    }
+  })
+
+  test.each([
+    ["hostile", framedName, "hi\u001b[31m\u202egh", framedNameWritten, "hi\\x1b[31m\\u{202e}gh"],
+    ["plain", "Plainmodel", "high", "Plainmodel", "high"],
+  ])("the 'Show status' notice of a %s model and variant", async (_kind, name, variant, shownName, shownVariant) => {
+    const harness = await start("linux")
+    try {
+      catalog(harness, name)
+      harness.lifecycle.footer.event({ type: "variants", variants: [variant], current: variant })
+      await harness.app.waitForFrame((frame) => frame.includes("ctrl+p"))
+      harness.app.mockInput.pressKey("p", { ctrl: true })
+      await harness.app.waitForFrame((frame) => frame.includes("Show status"))
+      await harness.app.mockInput.typeText("status")
+      await harness.app.waitForFrame((frame) => frame.includes("Show status"))
+      harness.app.mockInput.pressEnter()
+      const frame = await harness.app.waitForFrame((frame) => frame.includes("agent Build"))
+      expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+      expect(frame).toContain(`agent Build · ${shownName} ${shownVariant}`)
+    } finally {
+      harness.lifecycle.footer.destroy()
+      harness.app.renderer.destroy()
+    }
+  })
+})

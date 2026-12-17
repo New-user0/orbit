@@ -17,7 +17,7 @@ import {
   type ScrollbackWriter,
 } from "@opentui/core"
 import { isFallbackTitle } from "@orbit/util/session-title-fallback"
-import { createMiniTitle } from "../util/renderer"
+import { createMiniTitle, guardRendererText } from "../util/renderer"
 import { createTuiAttention } from "../attention"
 import { createAttentionEvents, isAttentionEvent } from "../attention-events"
 import { createRecapTrigger } from "../recap"
@@ -189,6 +189,7 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
     consoleMode: "disabled",
     clearOnShutdown: false,
   })
+  guardRendererText(renderer)
   // Created with the renderer, so the focus it records covers the start-up below: a terminal reports a blur only when
   // focus changes, and the recap trigger, created later, reads what was missed.
   const attention = createTuiAttention({ renderer, config: tuiConfig })

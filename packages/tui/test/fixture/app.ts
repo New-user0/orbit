@@ -64,6 +64,9 @@ export async function createAppFixture(
       args: input.args ?? {},
       log: input.log ?? (() => {}),
       clipboard: input.clipboard,
+      // The rows drawn through this fixture pin each sink's own escaping, which the renderer's guard (`guardRendererText`)
+      // would do in its place; the guard has its own rows in body-sinks.test.tsx and util/renderer-guard.test.tsx.
+      textGuard: false,
     }).pipe(
       Effect.provide(
         Global.layerWith({
