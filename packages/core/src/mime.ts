@@ -113,7 +113,9 @@ function jpeg(bytes: Uint8Array, view: DataView) {
     const length = view.getUint16(offset + 2)
     if (length < 2) return undefined
     if (code >= 0xc0 && code <= 0xcf && code !== 0xc4 && code !== 0xc8 && code !== 0xcc) {
-      if (offset + 9 > bytes.length) return undefined
+      // A frame header holds its precision, height, width and component count, eight bytes with the length; a shorter
+      // segment has no size of its own, and reading one would take it from whatever follows.
+      if (length < 8 || offset + 9 > bytes.length) return undefined
       return { width: view.getUint16(offset + 7), height: view.getUint16(offset + 5) }
     }
     offset += 2 + length
