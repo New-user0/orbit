@@ -11,6 +11,7 @@ import { Bus } from "@orbit/core/bus"
 import { Config } from "@orbit/core/config"
 import { FileAccess } from "@orbit/core/file-access"
 import { Location } from "@orbit/core/location"
+import { LspClient } from "@orbit/core/lsp/client"
 import { LspDiagnostics } from "@orbit/core/lsp/collector"
 import { Lsp } from "@orbit/core/lsp/index"
 import { LspPlugin } from "@orbit/core/lsp/plugin"
@@ -24,8 +25,10 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { ReminderText } from "@orbit/core/session/reminder-text"
 import type { SessionReminders } from "@orbit/core/session/reminders"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
+import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Context, Effect, Fiber, Layer, Schema, type Scope } from "effect"
+import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { attach, forwardingCollector } from "./fixture/lsp-runner"
@@ -750,7 +753,7 @@ describe("a language server that exits", () => {
     yield* settled(() => side.lsp.current([next]), (found) => (found[next]?.length ?? 0) > 0)
     expect(Number(yield* Effect.promise(() => Bun.file(side.pid).text()))).not.toBe(first)
     expect(yield* answer(s)).toContain("found HINT")
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 
   // Rule A.6: the touch after an exit is a first touch again, so its server starts in the background and the Write's
   // own result carries no inline block; once that server is up, the next touch is waited for and the block is there.
@@ -779,7 +782,7 @@ describe("a language server that exits", () => {
     expect(yield* write(s, path.join(project, "second.fake"), "an ERROR\n")).toContain(
       "Language server errors after this change",
     )
-  }, 60_000)
+  }, CORE_STALL_LIMIT)
 
   drain("control: a live server's diagnostics are drained", function* (s) {
     const project = (yield* tmpdirScoped()).path
@@ -789,6 +792,35 @@ describe("a language server that exits", () => {
     expect(yield* write(s, path.join(project, "live.fake"), "a HINT\n")).toContain("found HINT")
     expect(yield* alive(pid)).toBe(true)
   }, CORE_STALL_LIMIT)
+})
+
+// FU-M4-138 (b), rule A.3, the client's own contract: once a server's process has ended, `exited` settles only after
+// what it published was dropped, so a holder of the client reads nothing of a dead server. The server publishes one
+// file, then exits on a text the test sends (EXIT); the file it published first is the oracle. Mutation: keep
+// `published` at the exit.
+const spawned = testEffect(LayerNode.compile(CrossSpawnSpawner.node))
+describe("a language server client whose server exits", () => {
+  spawned.live("drops what the server published once its process has ended", () =>
+    Effect.gen(function* () {
+      const directory = (yield* tmpdirScoped()).path
+      const spawner = yield* ChildProcessSpawner
+      const started = yield* Effect.acquireRelease(
+        Effect.promise(() =>
+          LspClient.start({ id: "fake", command: [process.execPath, server], root: directory, spawner }),
+        ),
+        (client) => Effect.promise(() => client.shutdown().catch(() => undefined)),
+      )
+      const published = path.join(directory, "published.fake")
+      yield* Effect.promise(() => started.diagnostics(published, "a HINT\n"))
+      // The control: a live server's publication is read.
+      expect(started.current(published)?.map((item) => item.message)).toEqual(["found HINT"])
+      yield* Effect.promise(() => started.diagnostics(path.join(directory, "exit.fake"), "EXIT\n").catch(() => []))
+      const ended = yield* Effect.promise(() => started.exited).pipe(Effect.timeoutOption("10 seconds"))
+      expect(ended._tag).toBe("Some")
+      expect(started.current(published)).toBeUndefined()
+    }),
+    CORE_STALL_LIMIT,
+  )
 })
 
 // FU-M4-138 (b), row 5 through the runner, forced timing: an LSP tool call waits on a hover the fake server never

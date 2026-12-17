@@ -191,7 +191,7 @@ describe("Lsp.ignored", () => {
       // The control: every batch is clean.
       expect([...(yield* service.ignored(results(path.join(real, "src", "p60.fake"))))].sort()).toEqual(expected)
       expect([...(yield* service.ignored(results(path.join(real, "nested", "x.fake"))))].sort()).toEqual(expected)
-    }), 20_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // D1: each batch has its own time limit (5 s). A check that never answers for the second batch costs that batch only,
@@ -218,7 +218,7 @@ describe("Lsp.ignored", () => {
       )
       const expected = [0, 1, 2, 105, 110].map((index) => path.join(real, "ignored", `i${index}.fake`)).sort()
       expect([...(yield* service.ignored(results))].sort()).toEqual(expected)
-    }), 30_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // The lookup of the repository has its own time limit too, and one that never answers ignores nothing. Mutation: no
@@ -233,7 +233,7 @@ describe("Lsp.ignored", () => {
       )
       const service = yield* lsp(real, { git: stalled })
       expect([...(yield* service.ignored(Object.values(names(real, root))))]).toEqual([])
-    }), 30_000,
+    }), CORE_STALL_LIMIT,
   )
 
   it.live("asks nothing while the folder is untrusted", () =>
