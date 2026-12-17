@@ -87,7 +87,9 @@ export const Plugin = {
               const target = yield* access.authorizeRead(input.path, context)
               const file = target.absolute
               if (input.action === "diagnostics") {
-                const items = (yield* lsp.diagnostics([file]))[file]
+                const answer = yield* lsp.diagnose(file)
+                if ("refused" in answer) return { content: Lsp.REFUSED[answer.refused] }
+                const items = answer.items
                 if (items === undefined)
                   return { content: `No language server is available for ${path.basename(file)}.` }
                 return {
