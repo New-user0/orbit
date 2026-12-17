@@ -56,22 +56,30 @@ export default Runtime.handler(
 )
 
 type ConfigWriter = (file: string, text: string, options: { mode?: number }) => Promise<void>
+type ConfigIO = { read?: (file: string) => Promise<string>; write?: ConfigWriter }
 
 export function addMcpServer(
   directory: string,
   scope: "global" | "project",
   name: string,
   server: unknown,
-  write?: ConfigWriter,
+  io: ConfigIO = {},
 ) {
-  // Ctrl-C must wait for the rename or cleanup before the CLI exits.
-  return Effect.tryPromise({
-    try: async () => {
-      const file = await resolveConfigPath(directory, scope)
-      return writeMcpConfig(file, name, server, scope === "project" ? directory : undefined, write)
-    },
-    catch: (error) => new Error(plain(error instanceof Error ? error.message : String(error))),
-  }).pipe(Effect.uninterruptible)
+  const failure = (error: unknown) => new Error(plain(error instanceof Error ? error.message : String(error)))
+  return Effect.gen(function* () {
+    // Only the write and cleanup delay Ctrl-C. Resolving or reading a linked config can stall on a share.
+    const plan = yield* Effect.tryPromise({
+      try: async () => {
+        const file = await resolveConfigPath(directory, scope)
+        return planMcpConfig(file, name, server, scope === "project" ? directory : undefined, io.read)
+      },
+      catch: failure,
+    })
+    return yield* Effect.tryPromise({
+      try: () => commitMcpConfig(plan, io.write),
+      catch: failure,
+    }).pipe(Effect.uninterruptible)
+  })
 }
 
 export async function resolveConfigPath(directory: string, scope: "global" | "project" = "global") {
@@ -106,7 +114,17 @@ export async function writeMcpConfig(
   name: string,
   server: unknown,
   project: string | undefined,
-  write: ConfigWriter = writeFile,
+  io: ConfigIO = {},
+) {
+  return commitMcpConfig(await planMcpConfig(configPath, name, server, project, io.read), io.write)
+}
+
+async function planMcpConfig(
+  configPath: string,
+  name: string,
+  server: unknown,
+  project: string | undefined,
+  read = (file: string) => readFile(file, "utf8"),
 ) {
   if (project !== undefined) requireLocalPath(configPath)
   const real = await realpath(configPath).catch(missing)
@@ -118,22 +136,26 @@ export async function writeMcpConfig(
 
   // At project scope discovery creates only orbit.json in the working folder. Rename replaces a dangling link itself.
   const target = real ?? (folder === undefined ? configPath : path.join(folder, "orbit.json"))
-  const source = real === undefined ? "{}" : await readFile(real, "utf8")
+  const source = real === undefined ? "{}" : await read(real)
   const mode = real !== undefined ? (await stat(real)).mode & 0o777 : project === undefined ? 0o600 : undefined
   const edits = modify(source, ["mcp", "servers", name], server, {
     formattingOptions: { tabSize: 2, insertSpaces: true },
   })
   if (real === undefined && project === undefined) await mkdir(path.dirname(target), { recursive: true })
-  const temp = `${target}.tmp-${crypto.randomUUID()}`
-  await write(temp, applyEdits(source, edits), mode === undefined ? {} : { mode })
+  return { target, real, mode, text: applyEdits(source, edits) }
+}
+
+async function commitMcpConfig(plan: Awaited<ReturnType<typeof planMcpConfig>>, write: ConfigWriter = writeFile) {
+  const temp = `${plan.target}.tmp-${crypto.randomUUID()}`
+  await write(temp, plan.text, plan.mode === undefined ? {} : { mode: plan.mode })
     .then(async () => {
       // Creation applies the process umask, which can take away bits the replaced file had.
-      if (mode !== undefined && process.platform !== "win32") await chmod(temp, mode)
-      await replaceFile(temp, target)
+      if (plan.mode !== undefined && process.platform !== "win32") await chmod(temp, plan.mode)
+      await replaceFile(temp, plan.target)
     })
     .catch(async (error) => {
       await rm(temp, { force: true }).catch(() => undefined)
       throw error
     })
-  return real ?? realpath(target)
+  return plan.real ?? realpath(plan.target)
 }

@@ -81,12 +81,13 @@ const layer = Layer.effect(
       return yield* HttpClientRequest.get(url).pipe(
         http.execute,
         Effect.flatMap((response) => response.arrayBuffer),
+        Effect.tap(() => fs.ensureDir(path.dirname(destination))),
         Effect.flatMap((body) => {
           const temp = `${destination}.tmp-${crypto.randomUUID()}`
-          return fs.ensureDir(path.dirname(destination)).pipe(
-            Effect.andThen(fs.writeFile(temp, new Uint8Array(body))),
+          return fs.writeFile(temp, new Uint8Array(body)).pipe(
             Effect.andThen(replaceFileEffect(fs, temp, destination)),
             Effect.onError(() => fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+            Effect.uninterruptible,
           )
         }),
         Effect.as(true),

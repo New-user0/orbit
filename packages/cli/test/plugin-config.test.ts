@@ -50,12 +50,40 @@ test("MCP add keeps the old config whole during the write", async () => {
   const original = path.join(tmp.path, "original.json")
   await fs.link(file, original)
   const held = heldWrite()
-  const writing = writeMcpConfig(file, "demo", server, tmp.path, held.write)
+  const writing = writeMcpConfig(file, "demo", server, tmp.path, { write: held.write })
   const during = await Promise.all([held.read(file), writing])
   expect(during[0]).toBe(old)
   expect(await Bun.file(file).json()).toEqual({ shell: "bash", mcp: { servers: { demo: server } } })
   expect(await fs.readFile(original, "utf8")).toBe(old)
   if (process.platform !== "win32") expect((await fs.stat(file)).mode & 0o777).toBe(0o644)
+})
+
+test("MCP add stops at once when interrupted while it reads the config", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "orbit.json")
+  const old = '{"shell":"bash"}\n'
+  await fs.writeFile(file, old)
+  // Stands in for a config linked to an unreachable share or a FIFO, whose read can stay pending.
+  const started = Promise.withResolvers<void>()
+  const read = Promise.withResolvers<string>()
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const adding = yield* addMcpServer(tmp.path, "global", "demo", server, {
+        read() {
+          started.resolve()
+          return read.promise
+        },
+      }).pipe(Effect.forkChild)
+      yield* Effect.promise(() => started.promise).pipe(Effect.timeout(DEADLINE_MS))
+      yield* Fiber.interrupt(adding).pipe(
+        Effect.timeout(DEADLINE_MS),
+        Effect.ensuring(Effect.sync(() => read.resolve(old))),
+      )
+    }),
+  )
+  await Bun.sleep(100)
+  expect(await fs.readdir(tmp.path)).toEqual(["orbit.json"])
+  expect(await fs.readFile(file, "utf8")).toBe(old)
 })
 
 test("MCP add finishes the write before interruption completes", async () => {
@@ -65,7 +93,9 @@ test("MCP add finishes the write before interruption completes", async () => {
   const held = heldWrite()
   const files = await Effect.runPromise(
     Effect.gen(function* () {
-      const writing = yield* addMcpServer(tmp.path, "project", "demo", server, held.write).pipe(Effect.forkChild)
+      const writing = yield* addMcpServer(tmp.path, "project", "demo", server, { write: held.write }).pipe(
+        Effect.forkChild,
+      )
       yield* Effect.promise(() => held.started)
       const interrupted = yield* Fiber.interrupt(writing).pipe(
         Effect.andThen(Effect.promise(() => fs.readdir(tmp.path))),
@@ -86,9 +116,11 @@ test("MCP add removes the temporary file when writing fails", async () => {
   const old = '{"shell":"bash"}\n'
   await fs.writeFile(file, old)
   const failure = new Error("disk full")
-  const writing = writeMcpConfig(file, "demo", server, tmp.path, async (temp, text, options) => {
-    await fs.writeFile(temp, text.slice(0, 10), options)
-    throw failure
+  const writing = writeMcpConfig(file, "demo", server, tmp.path, {
+    async write(temp, text, options) {
+      await fs.writeFile(temp, text.slice(0, 10), options)
+      throw failure
+    },
   })
   await expect(writing).rejects.toBe(failure)
   expect(await fs.readFile(file, "utf8")).toBe(old)

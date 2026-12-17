@@ -1170,12 +1170,14 @@ Hard links to a config file or to `MEMORY.md` keep the old contents. A config sy
 keeps working. When the selected config is a dangling symlink, Orbit replaces the link with a regular file
 and leaves its missing target alone. The memory header upgrade follows symlinks within the memory folder.
 
-If you press Ctrl-C during an `orb mcp add` write, the command waits for the write or cleanup to finish before exiting.
+Ctrl-C stops `orb mcp add` while it looks up or reads the config. A pending read that finishes later leaves the
+config unchanged. Once the write starts, the command waits for the write or cleanup to finish before exiting.
 At project scope, `orb mcp add` refuses a config that leads to an existing file outside the working folder,
 including through a linked `.orbit` directory. On Windows it also refuses shares and devices. With `--global`,
 it still follows links to existing files outside the config folder. The command prints the actual file it updated.
 
-After an interrupted skill download, the next pull fetches the missing file again.
+If you interrupt a settings update, skill download or memory index upgrade while Orbit writes the temporary file,
+Orbit finishes replacing the file or cleaning up before it stops. The next skill pull fetches any missing file again.
 
 **Affects:** people who share config, downloaded skills or project memory across running sessions.
 

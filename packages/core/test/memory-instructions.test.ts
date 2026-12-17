@@ -27,6 +27,7 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { SessionSchema } from "@orbit/core/session/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { repository } from "./fixture/git"
+import { interruptDuringWrite, pendingWriteFileSystem } from "./fixture/held-write"
 import { recordedFileSystem } from "./fixture/recorded-fs"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -614,6 +615,22 @@ describe("memory written before v2", () => {
         expect(out.text).toContain("- [test-commands](test-commands.md)")
         expect(out.text).not.toContain("Memory tool")
       }),
+  )
+
+  it.live("leaves no temporary file when the memory index upgrade is interrupted mid-write", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const index = path.join(l.memory, "MEMORY.md")
+      yield* write(index, OLD_HEADER + "kept\n")
+      const held = pendingWriteFileSystem()
+      const writing = yield* MemoryInstructions.Service.pipe(
+        provide(l, [], undefined, AppNodeBuilder.build(FSUtil.node, [held.layer])),
+        Effect.forkChild,
+      )
+      yield* interruptDuringWrite(held, writing)
+      expect(yield* Effect.promise(() => fs.readdir(l.memory))).toEqual(["MEMORY.md"])
+      expect(yield* Effect.promise(() => fs.readFile(index, "utf8"))).toBe("# Project memory\n\nkept\n")
+    }),
   )
 
   it.live("leaves an index whose header the person changed exactly as it is", () =>

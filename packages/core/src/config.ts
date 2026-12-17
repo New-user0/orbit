@@ -812,9 +812,11 @@ export const layer = (options?: Options) =>
           })
           yield* fs.ensureDir(path.dirname(target))
           const temp = `${target}.tmp-${crypto.randomUUID()}`
+          // Uninterruptible: cleanup on an interrupt mid-write could run before the OS write lands and miss its file.
           yield* writeGlobalTemp(fs, temp, target, updated.endsWith("\n") ? updated : `${updated}\n`).pipe(
             Effect.andThen(replaceFileEffect(fs, temp, target)),
             Effect.onError(() => fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+            Effect.uninterruptible,
           )
           yield* requestReload
         },

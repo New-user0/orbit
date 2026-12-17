@@ -10,7 +10,7 @@ import { Global } from "@orbit/util/global"
 import { Hash } from "@orbit/util/hash"
 import type { LayerNode } from "@orbit/util/effect/layer-node"
 import { SkillDiscovery } from "@orbit/core/skill/discovery"
-import { halfWrittenFileSystem } from "./fixture/held-write"
+import { halfWrittenFileSystem, interruptDuringWrite, pendingWriteFileSystem } from "./fixture/held-write"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
@@ -111,6 +111,20 @@ describe("SkillDiscovery.pull", () => {
       expect(
         yield* Effect.promise(() => Bun.file(path.join(result.directories[0], "references", "guide.md")).text()),
       ).toBe("# Guide")
+    }),
+  )
+
+  it.live("leaves no temporary file when a skill download is interrupted mid-write", () =>
+    Effect.gen(function* () {
+      const catalog = yield* fixture
+      const root = path.join(catalog.cache, "skills", Hash.fast(catalog.base), "deploy")
+      const held = pendingWriteFileSystem()
+      const writing = yield* catalog
+        .pull([{ name: "deploy", files: ["SKILL.md"] }], { "/catalog/deploy/SKILL.md": "# Deploy" }, [held.layer])
+        .pipe(Effect.forkChild)
+      yield* interruptDuringWrite(held, writing)
+      expect(yield* Effect.promise(() => fs.readdir(root))).toEqual(["SKILL.md"])
+      expect(yield* Effect.promise(() => fs.readFile(path.join(root, "SKILL.md"), "utf8"))).toBe("# Deploy")
     }),
   )
 

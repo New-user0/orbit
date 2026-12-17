@@ -1,7 +1,7 @@
 import fs from "node:fs/promises"
 import { NodeFileSystem } from "@effect/platform-node"
 import { filesystem } from "@orbit/util/effect/app-node-platform"
-import { Effect, FileSystem, Layer } from "effect"
+import { Effect, Fiber, FileSystem, Layer } from "effect"
 
 export function halfWrittenFileSystem(halfway: Effect.Effect<void>) {
   const layer = Layer.effect(
@@ -25,6 +25,45 @@ export function halfWrittenFileSystem(halfway: Effect.Effect<void>) {
 
 // Worst of 25 runs each alongside the core suite on Windows: core 29.83 ms, CLI 13.46 ms. Double and round up to 5 s.
 export const DEADLINE_MS = 5_000
+
+export function pendingWriteFileSystem() {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const landed = Promise.withResolvers<void>()
+  // Like a write already handed to the OS, this promise keeps going after its fiber is interrupted.
+  const writeFile: FileSystem.FileSystem["writeFile"] = (target, bytes, options) =>
+    Effect.promise(async () => {
+      started.resolve()
+      await release.promise
+      await fs.writeFile(target, bytes, options)
+      landed.resolve()
+    })
+  const layer = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (real) =>
+      FileSystem.FileSystem.of({
+        ...real,
+        writeFile,
+        writeFileString: (target, text, options) => writeFile(target, new TextEncoder().encode(text), options),
+      }),
+    ),
+  ).pipe(Layer.provide(NodeFileSystem.layer))
+  return { layer: filesystem.replace(layer), started: started.promise, release: release.resolve, landed: landed.promise }
+}
+
+export function interruptDuringWrite(
+  held: ReturnType<typeof pendingWriteFileSystem>,
+  writing: Fiber.Fiber<unknown, unknown>,
+) {
+  return Effect.gen(function* () {
+    yield* Effect.promise(() => held.started)
+    const interrupted = yield* Fiber.interrupt(writing).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Effect.sleep(50)
+    held.release()
+    yield* Fiber.join(interrupted)
+    yield* Effect.promise(() => held.landed)
+  }).pipe(Effect.timeout(DEADLINE_MS), Effect.ensuring(Effect.sync(held.release)))
+}
 
 export function heldWrite() {
   const started = Promise.withResolvers<void>()

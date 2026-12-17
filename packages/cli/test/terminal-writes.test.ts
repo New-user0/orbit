@@ -844,7 +844,7 @@ const handedOn: ReadonlyArray<readonly [file: string, place: string, reason: str
   [
     "commands/handlers/mcp/add.ts",
     "writeFile()",
-    "writeMcpConfig's default writer, called with a temporary file beside the real config target or the new config",
+    "commitMcpConfig's default writer, called with a temporary file beside the real config target or the new config",
   ],
   ...[
     ["commands/handlers/plugin/add.ts", "writeFile(temporary)"],

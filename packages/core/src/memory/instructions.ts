@@ -329,6 +329,7 @@ function writeIndex(fs: FSUtil.Interface, file: string, text: string) {
   return writeGlobalTemp(fs, temp, file, text).pipe(
     Effect.andThen(replaceFileEffect(fs, temp, file)),
     Effect.onError(() => fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+    Effect.uninterruptible,
   )
 }
 

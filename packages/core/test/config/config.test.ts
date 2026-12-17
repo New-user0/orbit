@@ -29,7 +29,7 @@ import { WellKnown } from "@orbit/core/wellknown"
 import { Integration } from "@orbit/schema/integration"
 import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
 import { withEnv } from "../fixture/env"
-import { halfWrittenFileSystem, heldWrite } from "../fixture/held-write"
+import { halfWrittenFileSystem, heldWrite, interruptDuringWrite, pendingWriteFileSystem } from "../fixture/held-write"
 import { location } from "../fixture/location"
 import { recordedFileSystem } from "../fixture/recorded-fs"
 import { shortName } from "../fixture/short-name"
@@ -124,6 +124,23 @@ describe("Config", () => {
         expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe(old)
         if (process.platform !== "win32") expect((yield* Effect.promise(() => fs.stat(file))).mode & 0o777).toBe(0o644)
       }).pipe(Effect.provide(buildConfigLayer([halfWrittenFileSystem(Effect.promise(held.pause))], tmp.path, global)))
+    }),
+  )
+
+  it.live("Config.update leaves no temporary file when interrupted mid-write", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const global = path.join(tmp.path, "global")
+      const file = path.join(global, "orbit.jsonc")
+      yield* Effect.promise(() => Bun.write(file, '{"language":"English"}\n'))
+      const held = pendingWriteFileSystem()
+      yield* Effect.gen(function* () {
+        const config = yield* Config.Service
+        const writing = yield* config.update!({ language: "Japanese" }).pipe(Effect.forkChild)
+        yield* interruptDuringWrite(held, writing)
+      }).pipe(Effect.provide(buildConfigLayer([held.layer], tmp.path, global)))
+      expect(yield* Effect.promise(() => fs.readdir(global))).toEqual(["orbit.jsonc"])
+      expect(yield* Effect.promise(() => Bun.file(file).json())).toEqual({ language: "Japanese" })
     }),
   )
 
