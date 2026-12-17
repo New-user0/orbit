@@ -12,14 +12,14 @@ import {
   ProcessId,
   type ChildProcessHandle,
 } from "effect/unstable/process/ChildProcessSpawner"
-// ast-grep-ignore: no-star-import
-import * as NodeChildProcess from "node:child_process"
+import type NodeChildProcess from "node:child_process"
 import { PassThrough } from "node:stream"
 import launch from "cross-spawn"
 import { CommandSummary } from "./command-summary.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem, path } from "./effect/app-node-platform.js"
 import { Environment } from "./environment.js"
+import { ProcessTree } from "./process-tree.js"
 import { ProgramLookup } from "./program-lookup.js"
 
 const toError = (err: unknown): Error => (err instanceof globalThis.Error ? err : new globalThis.Error(String(err)))
@@ -378,14 +378,13 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     signal: NodeJS.Signals,
   ) => {
     if (globalThis.process.platform === "win32") {
-      // Run by name through a shell, taskkill would be looked for in the working folder before the system folder.
-      const taskkill = path.join(globalThis.process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe")
-      return Effect.callback<void, PlatformError.PlatformError>((resume) => {
-        NodeChildProcess.execFile(taskkill, ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true }, (err) => {
-          if (err) return resume(Effect.fail(toPlatformError("kill", toError(err), command)))
-          resume(Effect.void)
-        })
-      })
+      return Effect.flatMap(
+        Effect.promise(() => ProcessTree.stopWindows(proc)),
+        (result) =>
+          result.status === "failed"
+            ? Effect.fail(toPlatformError("kill", toError(result.error), command))
+            : Effect.void,
+      )
     }
 
     return Effect.try({

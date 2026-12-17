@@ -2794,7 +2794,22 @@ been edited or removed. Closing the terminal UI stops it as before. Until it end
 the last good line. On Windows the stop ends the processes from the last one started back to `cmd.exe`, so on a busy
 machine a command line with several steps (`a & b`) can still start its next step while it is being stopped.
 
-**Affects:** people with a `status_line` command, in particular one that can take longer than 2 s.
+On Windows, stopping a status line command or a process Orbit starts through its spawner (including shell commands,
+tools and language servers) now does nothing if the process has already ended. Otherwise Orbit holds a handle to the
+process until `taskkill` exits so Windows cannot give its ID to another process while `taskkill` is starting. If Orbit
+cannot open that handle, it stops only the process it started. When the terminal UI quits or exits with status line
+commands running or still being stopped, Orbit ends them all with one `taskkill` and waits up to about 5 seconds
+in total before the process exits.
+Under Node, Orbit checks that the process has not ended and then runs `taskkill` at once without holding a handle.
+The status line already made this check, and the spawner now does too. `taskkill` ends the tree it finds when it runs.
+A process the command starts while `taskkill` takes its snapshot, or one whose parent has already ended, can be left
+running. For this stop, Orbit uses `kernel32.dll` and `taskkill.exe` from the `System32` folder under `SystemRoot`.
+If `SystemRoot` is missing or does not start with a drive letter, a colon and a slash or backslash, Orbit uses
+`C:\Windows\System32`. The terminal (pty) uses the same
+`kernel32.dll` from that folder to enable Ctrl+C handling in the Windows console.
+
+**Affects:** people with a `status_line` command, in particular one that can take longer than 2 s, and anyone stopping
+processes through Orbit on Windows.
 
 **What to do:** Nothing. A script that relied on being stopped after 2 s should end on its own; one that runs for more
 than ten minutes is stopped.
@@ -8557,6 +8572,49 @@ while a stored hop's ask of a hit waits", and "WebFetchCache.node" in `packages/
 `experimental.allow_local_fetch` off.
 
 **What to do:** Nothing.
+
+### Language servers: why a file is refused, ignore checks in batches, and servers that exit
+
+- **Why a file gets no diagnostics.** The `LSP` tool's `diagnostics` action said "No language server is available" for
+  any file it got nothing for. For a file in a folder that is not trusted it now says that language servers stay off
+  until the folder is trusted, and for a file whose own folder is not trusted, that they stay off for that file, in the
+  words the other actions already used. "No language server is available" stays for a trusted file that no server
+  handles (`test/tool-lsp.test.ts`, "diagnostics of a refused file say why language servers stay off").
+- **A link to a share or a device.** A file that is a device spelling or a share spelling outside the project's own
+  folders, or that a link in the project leads to one, is now refused by the language-server and formatter trust check
+  before any file system call names it. Before, the check looked for the share's `.git` to find its owner
+  (`test/lsp-trust.test.ts`, "a link to a share or device is refused before any file system call", and
+  `test/tool-lsp.test.ts`, "LSP tool: a link to a share or device"). A project opened at a share keeps its language
+  servers and formatter: a share inside the project's own folders, as named or as real, is allowed as the Read tool
+  allows it, while the same share spelling of a folder outside the project stays refused, and a device is never
+  allowed (`test/lsp-trust.test.ts` and `test/tool-lsp.test.ts`, "a project opened at a share (Windows)").
+- **Ignored results in batches of 50.** Results are checked against `.gitignore` 50 paths at a time, each batch with
+  its own 5 second limit. A batch that git refuses, such as one holding a path in a nested repository, hides nothing of
+  its own paths, and the other batches still hide theirs. Before, one such path made every ignored result show
+  (`test/tool-lsp.test.ts`, "LSP tool: git-ignored results in batches"). A session folder that is a junction or link to
+  a subfolder of a repository still hides nothing, as before.
+- **A server that exits.** A request that waits on a language server when it exits or crashes now fails at once with
+  "Language server `<id>` exited"; before, it waited for good. What the server published goes with it, so a later step
+  no longer reports those problems, and the next file in its language starts a new server (`test/tool-lsp.test.ts`,
+  "LSP tool: a server that exits while a request waits", and `test/lsp-reminder.test.ts`, "a language server that
+  exits" and "an LSP tool call whose server ends or whose session stops while it waits").
+- **Late problems follow the folder's trust and the file's real path.** The reminder of late language-server problems
+  asks again, at each step, whether the folder that owns each edited file is trusted, so a file whose folder was
+  revoked since the edit is no longer reported. It finds what a server published by the file's real path, so a file
+  edited through a junction, a subst drive or an 8.3 short name gets its problems too (`test/lsp-reminder.test.ts`,
+  "the drain asks the file's folder at the drain" and "a touched file spelled another way"). An edited file that is not
+  there keeps its own spelling. An edited file whose real path cannot be read, such as one under a folder the system
+  no longer lets Orbit read, is skipped with one log line, and the problems of the other edited files are still
+  reported (`test/lsp-drain.test.ts`, "still hands over a sibling's problems when ...").
+- **A Write whose result a hook replaced.** The language-server check after a Write reads the written file from the
+  Write tool's own result. When a plugin's hook has replaced that result, no file is checked; before, the path in the
+  model's input was resolved in its place (`test/plugin/lsp-diagnostics.test.ts`, "LspPlugin through the runner").
+
+**Affects:** models and scripts that read the text of an `LSP` `diagnostics` result, projects with nested repositories
+or links to network shares, and plugins whose `execute.after` hook replaces a Write's result.
+
+**What to do:** Nothing. Run the `LSP` tool's `diagnostics` action on a file whose Write result a hook replaced to see
+its problems.
 
 ## System prompt
 
