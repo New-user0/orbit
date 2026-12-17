@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { closeSync, ftruncateSync, mkdirSync, openSync, realpathSync, writeFileSync, writeSync } from "node:fs"
+import {
+  closeSync,
+  existsSync,
+  ftruncateSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -339,6 +348,9 @@ describe("the scan of a plugin's graph", () => {
       },
     )
 
+    // The marker appeared within 21.6 ms at most in 50 held writes on Windows with the core tests running alongside;
+    // twice that, rounded up to 5 s, is the limit.
+    const MARKER_LIMIT = 5_000
     test.each([
       { name: "the writer replaces the file whole", whole: true },
       { name: "the writer writes in place", whole: false },
@@ -362,9 +374,19 @@ export default await import("./helper.ts").then((m) => m.default).finally(() => 
             // Bun's writeFile on Windows with the gap held open: the new bytes over the old ones, then the truncate.
             const fd = openSync(target, target === file ? "r+" : "w")
             writeSync(fd, text, 0)
-            while (!(await Bun.file(loaded).exists())) await new Promise((resolve) => setTimeout(resolve, 5))
+            const marker = Promise.withResolvers<boolean>()
+            const timeout = Promise.withResolvers<boolean>()
+            const poll = setInterval(() => {
+              if (existsSync(loaded)) marker.resolve(true)
+            }, 5)
+            const timer = setTimeout(() => timeout.resolve(false), MARKER_LIMIT)
+            const found = await Promise.race([marker.promise, timeout.promise])
+            clearInterval(poll)
+            clearTimeout(timer)
             ftruncateSync(fd, Buffer.byteLength(text))
             closeSync(fd)
+            if (!found)
+              throw new Error("index.ts did not write its marker within 5 s: the import of helper.ts never settled")
           }
           if (row.whole) return replace(folder, { "helper.ts": after }, held)
           await held(file, after)
