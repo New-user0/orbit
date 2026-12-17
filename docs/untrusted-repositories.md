@@ -5290,9 +5290,8 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     their end (`xargs -aplain/SECRET~1.TXT`, `xargs -a/c/x/elsewhere/s.txt`). A `\\?\` or `\\.\` prefix before a
     drive path is looked up as that path. Each real place meets the denies as a `named` fragment, and the refusal
     names the fragment as written (`lnk`). A fragment on a share, and a place a link leads to on one, is never looked
-    up (class 6). The lookups of one command have a budget of 1,024 checks (`CHECKS`); round 22 below says what each
-    costs and what happens past it. Measured on Windows, a command at the budget (1,023 one-part words) took about
-    390 ms to place instead of 35 ms, and a typical command about 5 ms more. See the round 21 table in
+    up (class 6). The scan has a budget of 1,024 checks per command (`CHECKS`). Rounds 22 and 23 below describe
+    the limit and its cost. See the round 21 table in
     `packages/core/test/permission/shell-climb.test.ts`
     ("8.3 names", "trailing dots and spaces", "links under a … deny", "an absolute value glued to an option" and, on
     Linux and macOS, "link into the isolated home's .ssh folder") and "fragments looked up on the disk (round 21)" in
@@ -5309,8 +5308,7 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     starts with a dot) against the listing of each folder reached, and each match that is not a plain file is followed
     to its real place. A place that is not there yet is the real place of its nearest folder that is, with the rest
     appended without Windows' trailing dots and spaces, so `perl -e 'open(F, ">", "lnk/n.txt")'` meets an Edit deny
-    of the folder `lnk` leads to. Each listing, each part of a word with a separator and each match that may be a link
-    costs one check; a word of one part costs one only when a listing of its folder names it (case ignored) or, on
+    of the folder `lnk` leads to. A literal word of one part costs a check only when its folder lists it (case ignored) or, on
     Windows, when it may be another spelling of a name (`~`, `:`, a trailing dot or space), so ordinary text costs
     nothing. A folder or wildcard on a share is never listed (class 6). Past the budget `ShellGuard` adds a `crowded`
     probe for Read and for Edit, which any deny of that action that names a place meets, in every mode, with a message
@@ -5320,6 +5318,17 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     pwsh, "past the budget: refused under a deny, unplaced with none" and "a long message of ordinary words keeps its
     prefix allows"), and "links resolve on every path (round 22)" and "at most 1,024 checks" in
     `packages/core/test/shell-guard.test.ts`.
+  - Round 23 (classes 4 and 6). Literal and wildcard fragments share one walk. Before opening a match that could
+    be a link, `ShellGuard` asks `ProjectTrust.leads` and drops share and unresolved targets. The Windows row
+    "a wildcard never opens a link to a share" in `packages/core/test/shell-guard.test.ts` records the calls for
+    `l*/s.txt`, `lnk/*` and `l?k/s.txt`. `Glob.name` treats leading `#` and `!` literally. After expanding `de*`,
+    the walk follows `jl` before applying `..` and also checks the path with `jl/..` removed. The round 23 rows
+    in that file and `packages/core/test/permission/shell-climb.test.ts` check the resulting places and refusals.
+    Each folder listing and each distinct disk step costs one check. A separated spelling stops spending at the
+    first missing part. The guard checks the boundary with 1,023 and 1,024 missing first parts, and the runner
+    checks a Git dry run with 120 existing files. Each entry compared against a wildcard costs one check, even
+    when it misses. The 1,000 misses in 10,000 entries exhaust the budget in a child process with a deadline.
+    The runner checks refusal under a Read deny for that input and for a single wildcard, in default and bypass.
 - **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
   reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
   Read deny and ask rules.

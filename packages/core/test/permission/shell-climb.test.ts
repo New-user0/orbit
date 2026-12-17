@@ -3,6 +3,7 @@ import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
 import { stallLimit } from "../fixture/runner-stall"
+import { fillListing, misses } from "../fixture/shell-facts"
 import { shortName } from "../fixture/short-name"
 import { testEffect } from "../lib/effect"
 import { native, replace, rooted, step, token, tokenFiles, type Call } from "../lib/path-rules"
@@ -273,6 +274,7 @@ const lifting = (shell: string, links?: Record<string, string>) =>
     links,
     files: {
       ...(links && tokenFiles(["repo/plain/secret-token.txt"])),
+      ...(links?.["repo/deep/jl"] && tokenFiles(["repo/plain/sub/child.txt"])),
       ...tokenFiles(["repo/s.txt", "repo/other.txt", "repo/deep/s.txt", "repo/deep/other.txt", "repo/[s].txt"]),
       // With LF alone Windows more.com mistakes this particular token for UTF-16.
       "repo/plain/s.txt": `${token("repo/plain/s.txt")}\r\n`,
@@ -1175,6 +1177,30 @@ describe("permissions-3a-p2: fragments that exist are also matched by real path 
   )
 })
 
+// What each call became, in each mode, with `rules` in place of the built-in allow of every tool.
+const outcomes = (
+  s: Runner,
+  shell: string,
+  rules: ReadonlyArray<ReturnType<typeof rule>>,
+  rows: ReadonlyArray<{ command: (mode: string) => string; opens: (mode: string) => string; writes?: true }>,
+  modes: ReadonlyArray<"default" | "bypass">,
+  // Call IDs are unique in a session, since a result is found by its call's ID.
+  label: string,
+) =>
+  Effect.gen(function* () {
+    const seen: unknown[] = []
+    for (const [index, item] of rows.entries())
+      for (const mode of modes) {
+        const row: Row = { command: item.command(mode), opens: item.opens(mode), writes: item.writes, expect: ["ran", "ran"] }
+        seen.push([row.command, mode, yield* under(s, shell, row, rules, mode, `${label}-${mode}-${index}`)])
+      }
+    return seen
+  })
+const fixed = (command: string, opens = "repo/plain/s.txt") => ({ command: () => command, opens: () => opens })
+const expected = (rows: ReadonlyArray<{ command: (mode: string) => string }>, modes: readonly string[], outcome: string) =>
+  rows.flatMap((item) => modes.map((mode) => [item.command(mode), mode, outcome]))
+const both = ["default", "bypass"] as const
+
 // permissions-3a-p2, the coordinator's decision of 17 Dec after review round 22 (class 4): links resolve on every path,
 // and the budget never opens the floor. A wildcard fragment is expanded on the disk from each folder the command can run
 // in, and each match that may be a link is followed to its real place; a place that is not there yet is the real place
@@ -1189,30 +1215,6 @@ describe("permissions-3a-p2: fragments that exist are also matched by real path 
 // row ran in bypass, and the long `echo` asked.
 describe("permissions-3a-p2: links resolve on every path, and the budget never opens the floor (round 22)", () => {
   const links = { "repo/lnk": "repo/plain", "repo/dlnk": "repo/deep" }
-  // What each call became, in each mode, with `rules` in place of the built-in allow of every tool.
-  const outcomes = (
-    s: Runner,
-    shell: string,
-    rules: ReadonlyArray<ReturnType<typeof rule>>,
-    rows: ReadonlyArray<{ command: (mode: string) => string; opens: (mode: string) => string; writes?: true }>,
-    modes: ReadonlyArray<"default" | "bypass">,
-    // Call IDs are unique in a session, since a result is found by its call's ID.
-    label: string,
-  ) =>
-    Effect.gen(function* () {
-      const seen: unknown[] = []
-      for (const [index, item] of rows.entries())
-        for (const mode of modes) {
-          const row: Row = { command: item.command(mode), opens: item.opens(mode), writes: item.writes, expect: ["ran", "ran"] }
-          seen.push([row.command, mode, yield* under(s, shell, row, rules, mode, `${label}-${mode}-${index}`)])
-        }
-      return seen
-    })
-  const fixed = (command: string, opens = "repo/plain/s.txt") => ({ command: () => command, opens: () => opens })
-  const expected = (rows: ReadonlyArray<{ command: (mode: string) => string }>, modes: readonly string[], outcome: string) =>
-    rows.flatMap((item) => modes.map((mode) => [item.command(mode), mode, outcome]))
-  const both = ["default", "bypass"] as const
-
   for (const shell of ["bash", ...(windows ? ["powershell"] : []), "pwsh"]) {
     const host = shell !== "pwsh" || pwshHost
     const live = host ? it.live : it.live.skip
@@ -1266,7 +1268,7 @@ describe("permissions-3a-p2: links resolve on every path, and the budget never o
     )
   }
 
-  // The reviewer's padding: a word of 1,101 parts takes the whole budget, so the link spelling after it is never looked
+  // Each distinct missing first part costs a check, so the link spelling after the padding is never looked
   // up. Under a Read deny the command is refused in default and in bypass, with the message that says why; with no deny
   // it is unplaced, so the prefix allows are set aside and it asks, and bypass lifts it.
   it.live("bash past the budget: refused under a deny, unplaced with none", () =>
@@ -1274,7 +1276,8 @@ describe("permissions-3a-p2: links resolve on every path, and the budget never o
       const s = yield* lifting("bash", links)
       const deny = rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny")
       const prefixes = [rule("Bash", "echo *", "allow"), rule("Bash", "perl *", "allow")]
-      const padded = [fixed(`echo ${"a/".repeat(1100)}b; perl -pe 1 lnk/s.txt`)]
+      const padding = Array.from({ length: 1100 }, (_, index) => `q${index}/a`).join(" ")
+      const padded = [fixed(`echo ${padding}; perl -pe 1 lnk/s.txt`)]
       // With no deny first, since the rules of one runner accumulate.
       expect(yield* outcomes(s, "bash", prefixes, padded, both, "unplaced")).toEqual([
         [padded[0]!.command(), "default", "asked"],
@@ -1300,6 +1303,74 @@ describe("permissions-3a-p2: links resolve on every path, and the budget never o
         rule("Bash", "perl *", "allow"),
       ]
       expect(yield* outcomes(s, "bash", rules, message, ["default"], "message")).toEqual(expected(message, ["default"], "ran"))
+    }),
+  )
+})
+
+// Round 23 mutations (class 4). Enabling comments or negation fails the literal # or ! rows. Joining the tail
+// after de* loses the physical climb in both shells. Charging separators up front refuses the Git dry run in
+// both modes. Free listing comparisons let the wildcard commands run in bypass under the Read deny.
+describe("permissions-3a-p2: expansion walks the disk one part at a time (round 23)", () => {
+  for (const shell of ["bash", ...(windows ? ["powershell"] : []), "pwsh"]) {
+    const live = shell === "pwsh" && !pwshHost ? it.live.skip : it.live
+    const bash = shell === "bash"
+    const read = bash ? "perl -pe 1" : "Get-Content"
+
+    live(`${shell} literal # and ! at the start of a wildcard`, () =>
+      Effect.gen(function* () {
+        const s = yield* lifting(shell, { "repo/#hl": "repo/plain", "repo/!bl": "repo/plain" })
+        const deny = rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny")
+        const rows = ["#*", "!*"].map((part) => fixed(`${read} ./${part}/s.txt`))
+        expect(yield* outcomes(s, shell, [deny], rows, both, "literal")).toEqual(expected(rows, both, "refused"))
+        const control = [fixed(`${read} d*/other.txt`, "repo/deep/other.txt")]
+        expect(yield* outcomes(s, shell, [deny], control, ["bypass"], "control")).toEqual(expected(control, ["bypass"], "ran"))
+      }),
+    )
+
+    live(`${shell} climbs after a link with and without a wildcard`, () =>
+      Effect.gen(function* () {
+        const s = yield* lifting(shell, { "repo/deep/jl": "repo/plain/sub" })
+        const deny = rule("Read", slashed(path.join(s.root, "repo/plain")) + "/**", "deny")
+        // Without a deny, Git Bash reads plain/s.txt and Windows PowerShell 5.1 reads deep/s.txt for
+        // both spellings. A deny of either reading takes precedence.
+        const rows = ["de*", "deep"].map((part) =>
+          fixed(`${read} ${part}/jl/../s.txt`, bash ? "repo/plain/s.txt" : "repo/deep/s.txt"),
+        )
+        expect(yield* outcomes(s, shell, [], rows, ["bypass"], "open")).toEqual(expected(rows, ["bypass"], "ran"))
+        expect(yield* outcomes(s, shell, [deny], rows, both, "climb")).toEqual(expected(rows, both, "refused"))
+      }),
+    )
+  }
+
+  it.live("bash git add --dry-run keeps its prefix allow for 120 files", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash")
+      // All 120 files exist. Git prints the names it would stage, while the shorter suffixes have no such folders.
+      const files = Array.from({ length: 120 }, (_, i) => `src/feature/module/f${i}.ts`)
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(s.repo, "src/feature/module"), { recursive: true })
+        await Promise.all(files.map((file) => fs.writeFile(path.join(s.repo, file), "export {}\n")))
+      })
+      const rules = [rule("Read", ".env", "deny"), rule("Bash", "git *", "allow")]
+      const row: Row = {
+        command: `git add --dry-run ${files.join(" ")}`,
+        opens: "repo/" + files[0],
+        marker: "add 'src/feature/module/f0.ts'",
+        expect: ["ran", "ran"],
+      }
+      const seen = yield* Effect.forEach(both, (mode) => under(s, "bash", row, rules, mode, `add-${mode}`))
+      expect(seen).toEqual([...row.expect])
+    }),
+  )
+
+  it.live("bash wildcard comparisons past the budget refuse the command under a Read deny", () =>
+    Effect.gen(function* () {
+      const s = yield* lifting("bash")
+      yield* Effect.promise(() => fillListing(s.repo))
+      const rows = [fixed(`${misses}; cat other.txt`, "repo/other.txt"), fixed("echo zz*q0; cat other.txt", "repo/other.txt")]
+      const rules = [rule("Read", ".env", "deny")]
+      expect(yield* outcomes(s, "bash", rules, rows, both, "list")).toEqual(expected(rows, both, "refused"))
+      expect(resultOf((yield* s.requests).at(-1), "list-bypass-1")).toContain("more paths than Orbit can check")
     }),
   )
 })

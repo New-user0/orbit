@@ -4683,22 +4683,26 @@ spelling of a denied file or folder is refused too: a link or junction into a de
 ends in after a separator (`$PWD\plain\SECRET~1.TXT`), and an option's value glued to its letters
 (`xargs -aplain/SECRET~1.TXT`). Names on a network share are never looked up.
 
-A wildcard argument is matched against the folders on disk too, and each match that may be a link or junction is
-followed, so `perl -pe 1 l*/s.txt`, `perl -pe 1 lnk/*` and `Get-Content l?k/s.txt` are refused when `lnk` leads into
-a denied folder. A path that does not exist yet is checked where it would be created: the real place of its nearest
-folder that exists, with the rest of the path added. So a new file written through a link into an Edit-denied folder is
-refused, whatever program writes it (`perl -e 'open(F, ">", "lnk/n.txt")'`, `python -c "open('lnk/n.txt','w')"`,
-PowerShell's `[IO.File]::WriteAllText("$PWD\lnk\n.txt","x")`).
+Orbit expands wildcard arguments one part at a time. A link to a network share is never followed during expansion.
+A leading `#` or `!` in a pattern is literal, so `./#*/s.txt` and `./!*/s.txt` can name a denied file through a link.
+For `de*/jl/../s.txt`, Orbit checks both where `..` leads after following the link `jl` and where it leads by
+dropping `jl` from the spelling. A deny on either path wins. A new file written through a link into an Edit-denied
+folder is still refused, including `perl -e 'open(F, ">", "lnk/n.txt")'`, `python -c "open('lnk/n.txt','w')"`
+and PowerShell's `[IO.File]::WriteAllText("$PWD\lnk\n.txt","x")`.
 
-A command gets at most 1,024 checks on disk: one for each folder listed, one for each part of each name with a
-separator, and one for each wildcard match that may be a link. A one-part word costs a check only when a folder the
-command can run in holds that name (on Windows also when it may be another spelling of a name: an 8.3 name, trailing
-dots or spaces, a data stream), so ordinary text such as a long message costs nothing. Past the budget, a command is
-refused in every mode, bypass included, while any Read or Edit deny that names a place is in force, with a message
-saying the deny rules could not be checked for that many paths. Split such a command into shorter ones. With no such
-deny, it is treated as one Orbit cannot place: it asks with no "always" option, an allow for a command prefix
-(`Bash(echo *)`) no longer applies to it, and bypass or an allow of the whole shell tool lifts that question. Input
-longer than 10,000 characters is not parsed at all, so it is treated the same way whatever its length in words.
+Orbit allows 1,024 checks per command for this scan. Listing a folder costs one check. A path with separators
+costs one check per literal name through the first missing part. Repeated steps from the same real folder are free.
+Orbit also checks suffixes after separators. A one-part word costs a check only if the listing names it or Windows
+might recognize another spelling, such as an 8.3 name, a trailing dot or space, or a data stream. A list of 120
+paths like `src/feature/module/f0.ts` in `git add --dry-run` can now stay within the budget.
+
+Each entry compared with a wildcard costs one check, even for a miss. Following a matching directory or link
+also costs a step. A wildcard compared with more than about 1,000 entries can therefore exhaust the budget on
+its own. With a Read or Edit deny that names a place, Orbit refuses a command over budget in every mode,
+including bypass. The message explains that Orbit could not check that many paths. Split the command or use
+more specific paths. With no such deny, Orbit treats the command as one it cannot place. It asks with no
+"always" option, a prefix allow like `Bash(echo *)` no longer applies, and bypass or an allow of the whole shell
+tool lifts the question. Input longer than 10,000 characters is not parsed at all.
 
 Wildcard arguments also meet a relative deny written in the older wildcard form, read from the session folder as the
 file tools read it: with `Read(plain/**)`, `cat p*/s.txt`, `cat */s.txt` and `cat pl?in/s.txt` are refused.

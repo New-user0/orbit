@@ -16,9 +16,11 @@ import { ShellGuard } from "@orbit/core/shell/guard"
 import { ShellParse } from "@orbit/core/shell/parse"
 import { PowerShellParse } from "@orbit/core/shell/powershell-parse"
 import { FSUtil } from "@orbit/util/fs-util"
+import { Glob } from "@orbit/util/glob"
 import { LinkShare } from "@orbit/util/link-share"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
+import { analyse, context, facts, fillListing, noHost, provide } from "./fixture/shell-facts"
 import { shortPath } from "./fixture/short-name"
 import { pwshStarted } from "./fixture/pwsh-started"
 import { untrustedProjectNodes } from "./fixture/project-trust"
@@ -34,51 +36,8 @@ import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 // where the account cannot make one.
 
 const win = process.platform === "win32"
-const noHost = PowerShellParse.Service.of({ parse: () => Effect.succeed({ valid: false, reason: "no-host" }) })
 const slash = (file: string) => file.replaceAll("\\", "/")
-
-const requests: Permission.AssertInput[] = []
 const sessionID = Session.ID.make("ses_shell_guard")
-
-const provide = (directory: string, trusted: boolean, recorded?: ReturnType<typeof recordedFileSystem>) =>
-  Effect.provide(
-    AppNodeBuilder.build(LayerNode.group([FileAccess.node, ProjectTrust.node, FSUtil.node, Location.node]), [
-      Location.node.replace(
-        Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
-      ),
-      Permission.node.replace(permissionLayer({ assert: (input) => Effect.sync(() => void requests.push(input)) })),
-      ...(trusted ? [] : untrustedProjectNodes),
-      ...(recorded ? [FSUtil.node.replace(recorded.layer)] : []),
-    ]),
-  )
-
-const context = (cwd: string, home: string, shell = "sh"): ShellAnalysis.Context => ({
-  shell,
-  platform: process.platform,
-  path: win ? path.win32 : path.posix,
-  home,
-  cwd,
-  env: {},
-})
-
-const analyse = (command: string, ctx: ShellAnalysis.Context) =>
-  ShellAnalysis.inspect(command, ctx, { nested: true }).pipe(Effect.provideService(PowerShellParse.Service, noHost))
-
-// The facts of a command run in `cwd`, which is a folder of the project unless a row says otherwise.
-const facts = (command: string, options: { cwd: string; home?: string; writable?: string[]; shell?: string; loose?: string[] }) =>
-  Effect.gen(function* () {
-    const ctx = context(options.cwd, options.home ?? os.homedir(), options.shell)
-    const access = yield* FileAccess.Service
-    return yield* ShellGuard.facts({
-      analysis: yield* analyse(command, ctx),
-      text: command,
-      ctx,
-      cwd: yield* access.resolve({ path: options.cwd, kind: "directory" }),
-      directories: [],
-      loose: options.loose,
-      writable: options.writable,
-    })
-  })
 
 const directories = (found: ShellGuard.Facts) => found.external.map((target) => target.externalDirectory?.directory)
 
@@ -99,12 +58,17 @@ const layout = Effect.gen(function* () {
   return { tmp, project, outside, home }
 })
 
+const placesOf = (found: ShellGuard.Facts) =>
+  found.probes
+    .filter((probe) => probe.action === "Read" && probe.spelled !== undefined)
+    .flatMap((probe) => probe.resources.map(slash))
+
 // permissions-3a-p2, the coordinators' decisions of 16 Dec after review round 21 and of 17 Dec after review round 22
 // (classes 4 and 6): each fragment of a command is looked up on the disk within a budget of 1,024 checks: each listing of
 // a folder, each part of a word walked, and a word of one part only when a listing names it. Past the budget the command
 // is unplaced, the text is still scanned, and a `crowded` probe lets a deny with a place refuse it. A fragment that names
 // a share is never looked up, and a device prefix before a drive path is looked up as that path. Mutations: no budget
-// (1,025 checks, placed); a lookup counted as one check whatever its parts (the 600-part word is placed); a word of one
+// (1,025 checks, placed); charging the entire missing tail (the 600-part word is unplaced); a word of one
 // part charged whether or not a listing names it (the 2,000 missing words are unplaced); no device prefix taken off (the
 // drive path is not looked up). A place a link leads to on a share is not looked up either ("leaves a share unresolved
 // without touching it" below).
@@ -136,7 +100,7 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
         expect(missing.unplaced).toBe(false)
         expect(recorded.calls.filter((call) => /^real .*[/\\]g\d+$/.test(call))).toEqual([])
         const deep = yield* facts(`echo ${"a/".repeat(600)}b`, { cwd: site.project })
-        expect(deep.unplaced).toBe(true)
+        expect(deep.unplaced).toBe(false)
       }).pipe(provide(site.project, true, recorded))
     }),
   )
@@ -156,15 +120,14 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
       ])
         yield* facts(command, { cwd: site.project }).pipe(provide(site.project, true, recorded))
       expect(sharesTouched(recorded.touched)).toEqual([])
-      expect(recorded.calls).toContain(`real ${path.join(site.project, "sub")}`)
+      expect(recorded.calls.filter((call) => call.startsWith("real "))).toContain(`real ${path.join(site.project, "sub")}`)
     }),
   )
 
   // Which words are looked up (test gate on c05073de): each word from each folder once, a wildcard never as written but
-  // through the listings it matches (round 22), a value glued to an option only after its first letter, and none further
-  // than a file name's length (`NAME_MAX`) from the end of its letters. Mutations: no `seen` set (sub/x, also the end of
-  // a/sub/x, is looked up twice); a wildcard looked up as written (`p*` and `s?b/x` are looked up); a glued value from the
-  // first letter on (`-sub/x` looks up sub/x); no `NAME_MAX` bound (the glued values of 256 to 299 letters are looked up).
+  // through the listings it matches, a value glued to an option only after its first letter, and none further
+  // than a file name's length (`NAME_MAX`) from the end of its letters. Check missing glued values by their
+  // probes, since the walk stops before the final x. An earlier split would add sub/x or a 256-letter value.
   it.live("looks each word up once, a wildcard only through listings, and a glued value only within its option's letters", () =>
     Effect.gen(function* () {
       const site = yield* layout
@@ -179,13 +142,13 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
         yield* facts("echo 'p*' 's?b/x'", { cwd: site.project })
         expect(looked(/[*?]/)).toEqual([])
         recorded.calls.length = 0
-        yield* facts("echo -sub/x", { cwd: site.project })
+        const glued = placesOf(yield* facts("echo -sub/x", { cwd: site.project }))
         expect(looked(/./)).not.toContain(`real ${file}`)
-        expect(looked(/./)).toContain(`real ${path.join(site.project, "ub", "x")}`)
+        expect(glued).toContain(slash(path.join(site.project, "ub", "x")))
         recorded.calls.length = 0
-        yield* facts(`echo -${"a".repeat(300)}/x`, { cwd: site.project })
-        expect(looked(/a{256}[\\/]x$/)).toHaveLength(1)
-        expect(looked(/(?<!a)a{255}[\\/]x$/)).toHaveLength(1)
+        const long = placesOf(yield* facts(`echo -${"a".repeat(300)}/x`, { cwd: site.project }))
+        expect(long.filter((place) => /a{256}\/x$/.test(place))).toHaveLength(1)
+        expect(long.filter((place) => /(?<!a)a{255}\/x$/.test(place))).toHaveLength(1)
       }).pipe(provide(site.project, true, recorded))
     }),
   )
@@ -219,15 +182,12 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
 // (`.*/sub/x` from `a` gives no place); a place that is not there yet dropped (`lnk/new/n.txt`), or kept with Windows'
 // trailing dots (`l?k/n.txt..`).
 describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
-  const placesOf = (found: ShellGuard.Facts) =>
-    found.probes.filter((probe) => probe.spelled !== undefined).flatMap((probe) => probe.resources.map(slash))
-
   it.live("a word of one part is looked up only when a listing names it, or may be another spelling on Windows", () =>
     Effect.gen(function* () {
       const site = yield* layout
       const recorded = recordedFileSystem()
       yield* facts("echo SUB nothere x~1 y. z.txt:s", { cwd: site.project }).pipe(provide(site.project, true, recorded))
-      const looked = recorded.calls.filter((call) => call.startsWith("real ")).map((call) => path.basename(call.slice(5)))
+      const looked = recorded.calls.filter((call) => call.startsWith("stat ")).map((call) => path.basename(call.slice(5)))
       expect(looked).toContain("SUB")
       expect(looked).not.toContain("nothere")
       // FileAccess names `y.` as Windows does, without its trailing dot.
@@ -250,7 +210,7 @@ describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
         expect(looked()).toContain(slash(path.join(site.project, "sub")))
         expect(looked()).not.toContain(slash(path.join(site.project, "sub", "x")))
         expect(placesOf(yield* facts("echo 'l?k/x'", { cwd: site.project }))).toContain(`${sub}/x`)
-        expect(looked()).toContain(slash(path.join(site.project, "lnk")))
+        expect(recorded.calls).toContain(`stat ${path.join(site.project, "lnk")}`)
         expect(placesOf(yield* facts("echo '.*/sub/x'", { cwd: path.join(site.project, "a") }))).toContain(`${sub}/x`)
       }).pipe(provide(site.project, true, recorded))
     }),
@@ -267,6 +227,118 @@ describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
         if (win) expect(placesOf(yield* facts("echo 'l?k/n.txt..'", { cwd: site.project }))).toContain(`${sub}/n.txt`)
       }).pipe(provide(site.project, true))
     }),
+  )
+})
+
+// Round 23 mutations (classes 4 and 6). Calling real before checking a match fails "a wildcard never opens
+// a link to a share". Enabling comments or negation fails the #* or !* matcher row. Joining the literal tail
+// loses plain/s.txt in "a climb after a wildcard". Charging separators up front fails "a missing first part".
+// Free comparisons leave "1,000 wildcard misses" without either crowded probe.
+describe("ShellGuard.facts: expansion walks the disk one part at a time (round 23)", () => {
+  const windows = win ? it.live : it.live.skip
+  windows("a wildcard never opens a link to a share", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const lnk = path.join(site.project, "lnk")
+      const made = yield* Effect.promise(() =>
+        fs.symlink("\\\\192.0.2.201\\share\\x", lnk, "dir").then(
+          () => true,
+          () => false,
+        ),
+      )
+      if (!made) return
+      const recorded = recordedFileSystem()
+      yield* Effect.gen(function* () {
+        for (const word of ["l*/s.txt", "lnk/*", "l?k/s.txt"]) {
+          const found = yield* facts(`echo ${word}`, { cwd: site.project })
+          // Nothing under the link is opened, so nothing waits on the host: the reviewer's 21 s came from those calls.
+          const opened = recorded.calls.filter((call) => /^(real|stat|readDirectoryEntries) /.test(call))
+          expect(opened.filter((call) => call.includes(lnk))).toEqual([])
+          expect(sharesTouched(recorded.touched)).toEqual([])
+          const resources = found.probes.flatMap((probe) => probe.resources.map(slash))
+          expect(resources.filter((place) => place.startsWith(slash(lnk)) || place.startsWith("//"))).toEqual([])
+        }
+      }).pipe(provide(site.project, true, recorded))
+    }),
+    CORE_STALL_LIMIT,
+  )
+
+  for (const [pattern, hit, miss] of [
+    ["#*", "#hl", "hl"],
+    ["!*", "!bl", "bl"],
+    ["s*", "SUB", "x"],
+    ["*", ".dot", ""],
+  ] as const)
+    it.live(`a wildcard name ${pattern} matches ${hit} literally`, () =>
+      Effect.sync(() => {
+        const matches = Glob.name(pattern)
+        expect(matches(hit)).toBe(true)
+        expect(matches(miss)).toBe(false)
+      }),
+    )
+
+  it.live("a climb after a wildcard keeps the physical and lexical places", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(site.project, "plain/sub"), { recursive: true })
+        await fs.mkdir(path.join(site.project, "deep"))
+        await fs.writeFile(path.join(site.project, "plain/s.txt"), "physical")
+        await fs.writeFile(path.join(site.project, "deep/s.txt"), "lexical")
+        await link(path.join(site.project, "plain/sub"), path.join(site.project, "deep/jl"))
+      })
+      const found = yield* facts("echo de*/jl/../s.txt", { cwd: site.project }).pipe(provide(site.project, true))
+      for (const dir of ["plain", "deep"])
+        expect(placesOf(found)).toContain(slash(path.join(site.project, dir, "s.txt")))
+    }),
+  )
+
+  it.live("a missing first part costs one check and its tail costs nothing", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      yield* Effect.gen(function* () {
+        const paths = Array.from({ length: 120 }, (_, i) => `src/feature/module/f${i}.ts`)
+        const add = yield* facts(`git add --dry-run ${paths.join(" ")}`, { cwd: site.project })
+        expect(add.probes.some((probe) => probe.crowded)).toBe(false)
+        for (const count of [1023, 1024]) {
+          const words = Array.from({ length: count }, (_, i) => `q${i}/a0`).join(" ")
+          const found = yield* facts(`echo ${words}`, { cwd: site.project })
+          expect(found.probes.some((probe) => probe.crowded)).toBe(count === 1024)
+        }
+      }).pipe(provide(site.project, true))
+    }),
+  )
+
+  it.live("1,000 wildcard misses in 10,000 entries reach the budget within the deadline", () =>
+    Effect.gen(function* () {
+      const folder = (yield* tmpdirScoped()).path
+      yield* Effect.promise(async () => {
+        await fillListing(folder)
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            "-e",
+            `import { Effect } from "effect"
+import { facts, misses, provide } from "./fixture/shell-facts"
+const cwd = process.argv.at(-1)
+const found = await Effect.runPromise(facts(misses, { cwd }).pipe(provide(cwd, true)))
+console.log(JSON.stringify(found.probes.filter((probe) => probe.crowded).map((probe) => probe.action)))`,
+            folder,
+          ],
+          { cwd: import.meta.dir, stdout: "pipe", stderr: "pipe" },
+        )
+        // Measured on Windows at about 1.3 s for the guard (3.6 s with the listing made), where free comparisons took
+        // 23.7 s. The kill is the stall limit, as for every child here, so a stalled runner never fails the row; the
+        // crowded probes are what a free comparison loses.
+        const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
+        const [out, error] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
+        await child.exited
+        clearTimeout(timer)
+        expect(child.exitCode, error).toBe(0)
+        expect(out.trim().split(/\r?\n/).at(-1)).toBe('["Read","Edit"]')
+      })
+    }),
+    CORE_STALL_LIMIT,
   )
 })
 
