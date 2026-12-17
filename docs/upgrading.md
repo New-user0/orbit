@@ -3413,6 +3413,13 @@ the chat say it cannot tell whether the message arrived. Interrupting a session 
 it is still admitting. A caller that sends a prompt without an ID still ends that prompt's admission when it stops
 waiting, as before. The log says "The message was not sent" only when the server refused it.
 
+A prompt whose admission a session interrupt ended, from this chat, another client or the API, now gets a typed
+answer: the prompt route answers 409 with a `PromptInterruptedError` (`sessionID`, `messageID` and the sentence "The
+session was interrupted before the message was admitted, so it was not sent."), and so does the same ID sent again
+while the server keeps that end. It used to answer an empty 503, the answer for a server that is going away, which a
+client could take as a reason to retry. A command whose prompt is interrupted that way answers its usual
+`CommandExecutionError` with the same sentence. A chat that did not press Stop itself now shows that sentence.
+
 The muted line about the editor context under your message is now drawn from what the server admitted, so a file your
 read rules deny, whose context the server drops, gets no line, and the line matches the one drawn when you open the
 session from history. Opening a session from history draws that line under each message again, from what the server
@@ -3422,10 +3429,13 @@ A slash command's prompt delivered while the agent is still working no longer ge
 its task had begun, since running a command is not a remark about the task under way.
 
 **Affects:** VS Code users; clients and SDK callers that send or read a prompt's `editor` field (it may now hold
-`problems`), or send a prompt with an `id` and then abort the request or interrupt the session; scripts that steer a
-command into a running session.
+`problems`), or send a prompt with an `id` and then abort the request or interrupt the session; clients and SDK
+callers that treat a 503 from the prompt route as a reason to send it again; scripts that steer a command into a
+running session.
 
-**What to do:** Nothing. A server older than this ignores `problems`, so update the server with the extension.
+**What to do:** Nothing. A server older than this ignores `problems`, so update the server with the extension. A
+client that handled the prompt route's 503 should handle `PromptInterruptedError` instead; it must not send the
+message again under a new ID unless the person asks.
 
 ## Permissions
 
