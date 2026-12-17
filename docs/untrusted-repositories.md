@@ -4140,7 +4140,7 @@ that held nothing but a file called `git` with `#!/usr/bin/env node` on its firs
 under Node, wherever the Git service asked git something while git was on no `PATH` (`Project.resolve`, Snapshot, the
 worktree listing). A `git.exe` beside it hides the file, because the first lookup finds the `.exe` and the spawn of the
 bare name then fails, which is why the decoys of the other kinds never showed it. The fallback is no longer a bare name.
-The same lookup serves every other bare name that is on no `PATH` (Known gaps).
+The same lookup served every other bare name that was on no `PATH`, until M6 closed it in the spawner.
 
 **In M6:** a probe of that lookup (`sweep-m6-a-spawn`, FU-M4-001) showed it was wider than a program missing from
 `PATH`: because cross-spawn tries the working folder first, a `whoami.cmd` with a `#!/usr/bin/env bun` line in the folder
