@@ -9,10 +9,12 @@ import { Config } from "@orbit/core/config"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { ManagedPolicy } from "@orbit/core/managed-policy"
 import { ManagedSettings } from "@orbit/core/managed-settings"
 import { Permission } from "@orbit/core/permission"
 import { PermissionMode } from "@orbit/core/permission/mode"
+import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
@@ -170,6 +172,16 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     /** Selects the session's permission mode, as a client does. */
     select: (mode: PermissionSchema.Mode) =>
       inLocation(PermissionMode.Service.use((modes) => modes.select({ sessionID, mode, source: "api" }))),
+    /**
+     * Trusts the project of the Location at `folder`, as the Location trust route (`POST /api/location/trust`) and
+     * `orb trust <folder>` do: through that Location's own `ProjectTrust`, which publishes the decision to every Location.
+     */
+    trustFolder: (folder: string, persist = true) =>
+      ProjectTrust.Service.use((trust) => trust.grant({ persist, via: "test" })).pipe(
+        Effect.provide(
+          Context.get(context, LocationServiceMap.Service).get(Location.Ref.make({ directory: AbsolutePath.make(folder) })),
+        ),
+      ),
     /** The server's managed layer, which `Permission` reads the managed rules from. */
     policy: Context.get(context, ManagedPolicy.Service),
     /** The server's managed settings files, as it last read them, and the snapshot after each reload. */

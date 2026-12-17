@@ -729,3 +729,112 @@ test("a user or project file made from its row is focused the next time, now lis
   expect(recorded.posted).toEqual([{ type: "scope", scope: "project" }, fileTarget(agents)])
   expect(editor.edited).toEqual([agents, agents])
 })
+
+// sweep-m6-a-instructions I6 (FU-M4-118, classes 3 and 9, rows 6 to 8): a warning that an import waits for a folder to be
+// trusted is lifted from `/memory`. Choosing it asks the server which folder it would trust for the warning's folder
+// (`GET /api/location/trust`); the question names the folder the server answered, written out through `plain`, and yes
+// posts that same folder (`POST /api/location/trust`), never the warning's own. Choosing any other row asks nothing about
+// trust (row 8, the control). Mutations: `if (row.type === "warning") return` back fails rows 6 and 7; posting the
+// warning's folder instead of the server's fails row 7.
+function trusting(recorded: ReturnType<typeof server>, answer: (directory: string) => string) {
+  const asked: string[] = []
+  const posted: { directory: string | null; body: unknown }[] = []
+  const fetch = async (url: URL, request: Request) => {
+    if (url.pathname === "/api/location/trust" && request.method === "GET") {
+      const directory = url.searchParams.get("location[directory]") ?? ""
+      asked.push(directory)
+      return json({ directory: answer(directory), trusted: false, persistent: true, withheld: [] })
+    }
+    if (url.pathname === "/api/location/trust" && request.method === "POST") {
+      const body = await request.clone().json()
+      posted.push({ directory: url.searchParams.get("location[directory]"), body })
+      return json({ directory: url.searchParams.get("location[directory]") ?? "", trusted: true, persistent: true, withheld: [] })
+    }
+    return recorded.fetch(url, request)
+  }
+  return { asked, posted, fetch }
+}
+
+async function frameWith(setup: Awaited<ReturnType<typeof renderLocal>>, text: string) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await Bun.sleep(30)
+    await setup.renderOnce()
+    const frame = setup.captureCharFrame()
+    if (flat(frame).includes(text)) return frame
+  }
+  return setup.captureCharFrame()
+}
+
+function heldImport(dir: string, directory: string) {
+  const agents = path.join(dir, "AGENTS.md")
+  return listing(dir, {
+    files: [{ path: agents, kind: "project", chars: 1, role: "project", exists: true, target: fileTarget(agents) }],
+    warnings: [
+      {
+        path: agents,
+        type: "import-untrusted",
+        target: path.join(directory, "style.md"),
+        directory,
+        message: "Left out an import that waits for its folder.",
+      },
+    ],
+    folders: [],
+  })
+}
+
+test("a held import's warning asks to trust the folder the server names, written out, and yes trusts that folder", async () => {
+  await using tmp = await project()
+  const hostile = path.join(path.parse(tmp.dir).root, "t\u001b]0;x\u0007")
+  const recorded = server(tmp.dir, { listing: () => heldImport(tmp.dir, hostile) })
+  const trust = trusting(recorded, (directory) => directory)
+  await using setup = await renderLocal({ directory: tmp.dir, url: "http://127.0.0.1:4096", fetch: trust.fetch })
+  show(setup, () => <DialogMemory open={async () => {}} />)
+  await until(setup, "Left out an import")
+  setup.mockInput.pressArrow("down")
+  setup.mockInput.pressEnter()
+  const frame = await frameWith(setup, "t\\x1b]0;x\\x07")
+  expect(trust.asked).toEqual([hostile])
+  expect(flat(frame)).toContain("t\\x1b]0;x\\x07")
+  expect(frame).not.toContain("\u001b")
+  expect(frame).not.toContain("\u0007")
+  setup.mockInput.pressEnter()
+  await wait(() => trust.posted.length > 0)
+  expect(trust.posted).toEqual([{ directory: hostile, body: { trust: true } }])
+  expect(recorded.posted).toEqual([])
+})
+
+test("a held import's warning names and trusts the server's folder when it is not the warning's own", async () => {
+  await using tmp = await project()
+  const root = path.join(path.parse(tmp.dir).root, "granted-root")
+  const asked = path.join(root, "asked-sub")
+  const recorded = server(tmp.dir, { listing: () => heldImport(tmp.dir, asked) })
+  const trust = trusting(recorded, () => root)
+  await using setup = await renderLocal({ directory: tmp.dir, url: "http://127.0.0.1:4096", fetch: trust.fetch })
+  show(setup, () => <DialogMemory open={async () => {}} />)
+  await until(setup, "Left out an import")
+  setup.mockInput.pressArrow("down")
+  setup.mockInput.pressEnter()
+  const frame = flat(await frameWith(setup, "granted-root"))
+  expect(trust.asked).toEqual([asked])
+  expect(frame).toContain("granted-root")
+  expect(frame).not.toContain("asked-sub")
+  setup.mockInput.pressEnter()
+  await wait(() => trust.posted.length > 0)
+  expect(trust.posted).toEqual([{ directory: root, body: { trust: true } }])
+})
+
+test("choosing a file row beside a held import's warning asks nothing about trust", async () => {
+  await using tmp = await project()
+  const editor = editing()
+  const recorded = server(tmp.dir, { listing: () => heldImport(tmp.dir, path.join(path.parse(tmp.dir).root, "team")) })
+  const trust = trusting(recorded, (directory) => directory)
+  await using setup = await renderLocal({ directory: tmp.dir, url: "http://127.0.0.1:4096", fetch: trust.fetch })
+  show(setup, () => <DialogMemory edit={editor.edit} open={async () => {}} />)
+  await until(setup, "Left out an import")
+  setup.mockInput.pressEnter()
+  await wait(() => editor.edited.length > 0)
+  expect(editor.edited).toEqual([path.join(tmp.dir, "AGENTS.md")])
+  expect(recorded.posted).toEqual([fileTarget(path.join(tmp.dir, "AGENTS.md"))])
+  expect(trust.asked).toEqual([])
+  expect(trust.posted).toEqual([])
+})

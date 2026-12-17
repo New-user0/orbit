@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { DateTime, Deferred, Effect, Layer, Logger } from "effect"
+import { DateTime, Deferred, Effect, Layer, Logger, Schedule } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Agent } from "@orbit/core/agent"
 import { FileLedger } from "@orbit/core/file-ledger"
@@ -49,6 +49,7 @@ import { Document, Info } from "@orbit/schema/config"
 import { scriptedMarkdown } from "./fixture/front-matter"
 import { location, tempLocationLayer } from "./fixture/location"
 import { canLinkFile } from "./fixture/symlink"
+import { shortPath } from "./fixture/short-name"
 import { makePdf } from "./lib/pdf"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
@@ -1369,6 +1370,89 @@ describe("SessionInstructions keeps a project at the home folder from opening th
   }
 })
 
+// sweep-m6-a-instructions I1 (FU-M4-44, class 1, row 14): a session started at a filesystem root. The root is the real one
+// of the drive (or `/`) that holds the test's temporary folder, so no root is made and no privilege is needed: a drive made
+// with `subst` is not a root to Orbit, which trusts the folder behind it (`WorkspaceTrust` names the native path). A root
+// is never trusted for good, so nothing below it loads until a person trusts it for the session, and then the nested file
+// and its import load. A session below the root, in a project at the root trusted for the session, is bounded by its own
+// folder: the nested file there imports a file beside it and not one elsewhere under the root. Only booleans are
+// asserted, because the walk up from the temporary folder passes through folders of the machine. Mutation: `importRoots`
+// treating a root as persistent opens the root to the import from below it, and fails the second row.
+describe("SessionInstructions at a filesystem root", () => {
+  const atRoot = (place: (tmp: string, root: string) => { directory: string; project: string }) =>
+    testEffect(
+      Layer.unwrap(
+        Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+        ).pipe(
+          Effect.map((tmp) =>
+            sessionLayer(Config.testLayer(), false, undefined, {
+              home: path.join(tmp.path, "home"),
+              ...place(tmp.path, path.parse(tmp.path).root),
+            }),
+          ),
+        ),
+      ),
+    )
+  const grant = (granted: boolean) =>
+    Effect.gen(function* () {
+      const trust = yield* ProjectTrust.Service
+      if (granted) yield* trust.grant({ persist: true, via: "test" })
+      const status = yield* trust.status()
+      expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({ trusted: granted, persistent: false })
+    })
+
+  for (const granted of [false, true]) {
+    const root = atRoot((_, root) => ({ directory: root, project: root }))
+    root.live(`with the session at a filesystem root, a nested file and its import load only once the root is trusted (${granted ? "trusted for the session" : "not trusted"})`, () =>
+      Effect.gen(function* () {
+        const dir = (yield* Location.Service).directory
+        expect(path.dirname(dir)).toBe(dir)
+        yield* grant(granted)
+        const tmp = path.dirname((yield* Global.Service).home)
+        const folder = path.join(tmp, "nested")
+        yield* nested(folder, "AGENTS.md", "ROOT NESTED MARKER\n@./notes.md")
+        yield* writeAgents(path.join(folder, "sub", "notes.md"), "ROOT IMPORT MARKER")
+        const registry = yield* Tool.Service
+        const sessionID = yield* sessionIn(dir)
+
+        yield* executeTool(registry, readCall(sessionID, "call-nested", path.join(folder, "sub", "file.txt")))
+
+        const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+        expect({ nested: text.includes("ROOT NESTED MARKER"), imported: text.includes("ROOT IMPORT MARKER") }).toEqual({
+          nested: granted,
+          imported: granted,
+        })
+      }),
+    )
+  }
+
+  const below = atRoot((tmp, root) => ({ directory: path.join(tmp, "x"), project: root }))
+  below.live("with the session below a root project trusted for the session, an import from elsewhere under the root is left out", () =>
+    Effect.gen(function* () {
+      yield* grant(true)
+      const dir = (yield* Location.Service).directory
+      yield* mkdir(dir)
+      const elsewhere = path.join(path.dirname(dir), "elsewhere.md")
+      yield* writeAgents(elsewhere, "ROOT FILE MARKER")
+      yield* nested(dir, "AGENTS.md", `BELOW NESTED MARKER\n@${elsewhere.replaceAll("\\", "/")}\n@../../elsewhere.md\n@./notes.md`)
+      yield* writeAgents(path.join(dir, "sub", "notes.md"), "BELOW IMPORT MARKER")
+      const registry = yield* Tool.Service
+      const sessionID = yield* sessionIn(dir)
+
+      yield* executeTool(registry, readCall(sessionID, "call-below", "sub/file.txt"))
+
+      const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+      expect({
+        nested: text.includes("BELOW NESTED MARKER"),
+        imported: text.includes("BELOW IMPORT MARKER"),
+        elsewhere: text.includes("ROOT FILE MARKER"),
+      }).toEqual({ nested: true, imported: true, elsewhere: false })
+    }),
+  )
+})
+
 // The files that a read brings are found by `InstructionTriggers`: the folders below the folder the session started in,
 // outermost first, and only for what the read returned.
 // A session in a temporary home folder, started in the folder `directory` names below it. The project is the home folder,
@@ -1682,6 +1766,105 @@ describe("InstructionTriggers", () => {
       expect(yield* synthetics(sessionID)).toHaveLength(0)
       yield* executeTool(registry, readCall(sessionID, "call-3", "sub"))
       expect((yield* synthetics(sessionID)).map((message) => message.metadata)).toEqual([{ instruction: { paths: [sub] } }])
+    }),
+  )
+})
+
+// sweep-m6-a-instructions I3 (FU-M4-46, class 4, row 13): the folder the session started in bounds the nested files by its
+// real path, whatever spelling the read hands over. The start folder's own file is the baseline's, so a read of a file
+// in it, a listing of it, or a read of a nested folder's own instruction file brings nothing, in another case, with a
+// doubled separator or by its 8.3 short name; a file one level down still brings the file of its folder (the control of
+// each spelling). The same spelling is the oracle. Mutations: `real === root`, `folder !== root` or `item.real !== real`
+// back in `InstructionTriggers.walk`, one at a time, fails the listing, the top file or the nested file's own read in the
+// other case.
+describe("InstructionTriggers bounds the started folder by its real path, whatever the read's spelling", () => {
+  const started = placed((home) => path.join(home, "Repo Folder"))
+  started.live("brings no file of the started folder for another spelling of it, and the nested file one level down", () =>
+    Effect.gen(function* () {
+      const dir = (yield* Location.Service).directory
+      yield* mkdir(dir)
+      yield* writeAgents(path.join(dir, "AGENTS.md"), "ROOT MARKER")
+      yield* writeAgents(path.join(dir, "top.txt"), "top")
+      yield* nested(dir, "AGENTS.md", "SUB MARKER")
+      const short = shortPath(dir)
+      const spellings = [
+        { name: "the same spelling", folder: dir },
+        { name: "a trailing separator", folder: `${dir}${path.sep}` },
+        ...(process.platform === "win32"
+          ? [
+              { name: "another case", folder: dir.toUpperCase() },
+              { name: "another case with a trailing separator", folder: `${dir.toLowerCase()}${path.sep}` },
+            ]
+          : []),
+        ...(short !== undefined && short !== dir ? [{ name: "its 8.3 short name", folder: short }] : []),
+      ]
+      expect(spellings.length).toBeGreaterThanOrEqual(process.platform === "win32" ? 4 : 2)
+      const registry = yield* Tool.Service
+      for (const spelling of spellings) {
+        const sessionID = yield* sessionIn(dir)
+        const at = (...parts: string[]) => `${spelling.folder}${path.sep}${parts.join(path.sep)}`
+        yield* executeTool(registry, readCall(sessionID, "call-top", at("top.txt")))
+        yield* executeTool(registry, readCall(sessionID, "call-list", spelling.folder))
+        yield* executeTool(registry, readCall(sessionID, "call-own", at("sub", "AGENTS.md")))
+        expect({ spelling: spelling.name, texts: (yield* synthetics(sessionID)).map((message) => message.text) }).toEqual({
+          spelling: spelling.name,
+          texts: [],
+        })
+        yield* executeTool(registry, readCall(sessionID, "call-sub", at("sub", "file.txt")))
+        const texts = (yield* synthetics(sessionID)).map((message) => message.text)
+        expect({ spelling: spelling.name, count: texts.length, sub: texts.join("\n").includes("SUB MARKER") }).toEqual({
+          spelling: spelling.name,
+          count: 1,
+          sub: true,
+        })
+        expect(texts.join("\n")).not.toContain("ROOT MARKER")
+      }
+    }),
+  )
+
+  // Supporting row: the read tool re-anchors every target under the Location's own spelling (`FileAccess.resolve`), and
+  // a compaction's rehydration resolves through it as well, so today no production caller hands the triggers another
+  // spelling (FU-M4-46: "safe today"). The triggers themselves must not depend on that: the same spellings handed to
+  // `touched` directly bring nothing of the started folder, and the file one level down still brings hers.
+  started.live("brings no file of the started folder when the triggers are handed another spelling of it directly", () =>
+    Effect.gen(function* () {
+      const dir = (yield* Location.Service).directory
+      yield* mkdir(dir)
+      yield* writeAgents(path.join(dir, "AGENTS.md"), "ROOT MARKER")
+      yield* writeAgents(path.join(dir, "top.txt"), "top")
+      yield* nested(dir, "AGENTS.md", "SUB MARKER")
+      const short = shortPath(dir)
+      const spellings = [
+        { name: "the same spelling", folder: dir },
+        { name: "a trailing separator", folder: `${dir}${path.sep}` },
+        ...(process.platform === "win32"
+          ? [
+              { name: "another case", folder: dir.toUpperCase() },
+              { name: "another case with a trailing separator", folder: `${dir.toLowerCase()}${path.sep}` },
+            ]
+          : []),
+        ...(short !== undefined && short !== dir ? [{ name: "its 8.3 short name", folder: short }] : []),
+      ]
+      const triggers = yield* InstructionTriggers.Service
+      for (const spelling of spellings) {
+        const sessionID = yield* sessionIn(dir)
+        const at = (...parts: string[]) => `${spelling.folder}${path.sep}${parts.join(path.sep)}`
+        yield* triggers.touched({ sessionID, targets: [{ path: at("top.txt") }] })
+        yield* triggers.touched({ sessionID, targets: [{ path: spelling.folder, listing: true }] })
+        yield* triggers.touched({ sessionID, targets: [{ path: at("sub", "AGENTS.md") }] })
+        expect({ spelling: spelling.name, texts: (yield* synthetics(sessionID)).map((message) => message.text) }).toEqual({
+          spelling: spelling.name,
+          texts: [],
+        })
+        yield* triggers.touched({ sessionID, targets: [{ path: at("sub", "file.txt") }] })
+        const texts = (yield* synthetics(sessionID)).map((message) => message.text)
+        expect({ spelling: spelling.name, count: texts.length, sub: texts.join("\n").includes("SUB MARKER") }).toEqual({
+          spelling: spelling.name,
+          count: 1,
+          sub: true,
+        })
+        expect(texts.join("\n")).not.toContain("ROOT MARKER")
+      }
     }),
   )
 })
@@ -2695,6 +2878,161 @@ describe("permissions-3-p2: instruction imports and Read rules (D8)", () => {
         yield* s.push(calls({ id: "file", name: "Read", input: { file_path: "proj/file.txt" } }), done())
         yield* s.prompt("read it")
         expect(requestText((yield* s.requests)[1])).toContain("SSH CONFIG MARKER")
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions I2 (FU-M1-023, class 8, row 15): the `instructions` config key is declared and classified but not
+// read, as the reference has no such key. A person's global config and a trusted project's config each name a marker
+// file outside the project, by a relative path and by `~`; the project's own instruction file is the control, and
+// reaches the request. Mutation: wiring the key into the walk without the real-path guard sends the markers.
+describe("sweep-m6-a-instructions: the instructions config key stays dormant", () => {
+  const live = testEffect(Layer.empty)
+
+  live.live(
+    "sends no file that the instructions key names, in the global config or a trusted project's",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          user: { instructions: ["../outside/global.md", "~/notes/global.md"] },
+          project: { instructions: ["../outside/project.md", "~/notes/project.md", "notes.md"] },
+          files: {
+            "outside/global.md": "GLOBAL KEY MARKER\n",
+            "outside/project.md": "PROJECT KEY MARKER\n",
+            "home/notes/global.md": "GLOBAL HOME KEY MARKER\n",
+            "home/notes/project.md": "PROJECT HOME KEY MARKER\n",
+            "repo/notes.md": "INSIDE KEY MARKER\n",
+            "repo/AGENTS.md": "PROJECT FILE MARKER\n",
+          },
+        })
+        yield* s.push(done())
+        yield* s.prompt("hello")
+        const text = requestText((yield* s.requests)[0])
+        expect(text).toContain("PROJECT FILE MARKER")
+        for (const marker of ["GLOBAL KEY MARKER", "PROJECT KEY MARKER", "GLOBAL HOME KEY MARKER", "PROJECT HOME KEY MARKER", "INSIDE KEY MARKER"])
+          expect({ marker, sent: text.includes(marker) }).toEqual({ marker, sent: false })
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions I9 (FU-M4-220, classes 1, 3 and 4, rows 16 to 18): the walk above a trusted project is the
+// reference's (owner, 29 Nov: "Q4,Q8 do as refrence does"). The project `inner` sits in `home/a/b`, below the home folder.
+// `b/AGENTS.md` and `b/ORBIT.local.md` are links to marker files outside every folder of the walk; `a/AGENTS.md` is a plain
+// file that imports a file beside it. Untrusted, no step runs and neither linked target is read (row 17). Trusted, both
+// linked markers reach the request with no "skipped" warning (row 16), while the import in `a/AGENTS.md` waits for `a`
+// to be trusted and arrives at the next prompt once it is (row 18). Mutations: asking `outward(real)` for a linked walk
+// file above the project fails row 16; dropping `reachable` from the walk fails row 17.
+describe("sweep-m6-a-instructions: instruction files above a trusted project follow their links", () => {
+  const live = testEffect(Layer.empty)
+  const reads: string[] = []
+  const recording = Layer.effect(
+    FSUtil.Service,
+    FSUtil.Service.pipe(
+      Effect.map((fs) =>
+        FSUtil.Service.of({
+          ...fs,
+          isFile: (target) => (reads.push(target), fs.isFile(target)),
+          readFileStringSafe: (target) => (reads.push(target), fs.readFileStringSafe(target)),
+          readFileString: (target) => (reads.push(target), fs.readFileString(target)),
+        }),
+      ),
+    ),
+  ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+  const setup = {
+    home: "home",
+    directory: "home/a/b/inner",
+    files: {
+      "elsewhere/agents.md": "LINKED AGENTS MARKER\n",
+      "elsewhere/local.md": "LINKED LOCAL MARKER\n",
+      "home/a/AGENTS.md": "OUTER FILE MARKER\n@./team.md\n",
+      "home/a/team.md": "OUTER IMPORT MARKER\n",
+      "home/a/b/inner/AGENTS.md": "INNER FILE MARKER\n",
+    },
+    links: { "home/a/b/AGENTS.md": "elsewhere/agents.md", "home/a/b/ORBIT.local.md": "elsewhere/local.md" },
+    replace: [
+      WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+      FSUtil.node.replace(recording),
+    ],
+  }
+  const key = (file: string) => (process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file))
+  const touched = (root: string) =>
+    reads.filter((file) => key(file).startsWith(key(path.join(root, "elsewhere")) + path.sep)).length
+
+  ;(canLinkFile ? live.live : live.live.skip)(
+    "reads no linked file above a project that is not trusted, and runs no step",
+    () =>
+      Effect.gen(function* () {
+        reads.length = 0
+        const s = yield* runner(setup)
+        yield* s.push(done())
+        yield* Effect.exit(s.prompt("hello"))
+        const text = (yield* s.requests).map(requestText).join("\n")
+        expect({ agents: text.includes("LINKED AGENTS MARKER"), local: text.includes("LINKED LOCAL MARKER") }).toEqual({
+          agents: false,
+          local: false,
+        })
+        expect(touched(s.root)).toBe(0)
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  ;(canLinkFile ? live.live : live.live.skip)(
+    "sends the files that links above a trusted project lead to, and holds an import there until its folder is trusted",
+    () =>
+      Effect.gen(function* () {
+        reads.length = 0
+        const s = yield* runner(setup)
+        yield* s.inLocation(
+          Effect.gen(function* () {
+            const trust = yield* ProjectTrust.Service
+            yield* trust.grant({ persist: true, via: "test" })
+            expect(yield* trust.trusted()).toBe(true)
+          }),
+        )
+        const warnings = s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return (yield* discovery.warnings()).map((item) => ({
+              kind: item.kind,
+              path: String(item.path),
+              ...(item.kind === "import" ? { directory: String(item.directory) } : {}),
+            }))
+          }),
+        )
+        yield* s.push(done("first"))
+        yield* s.prompt("first")
+        const first = requestText((yield* s.requests).at(-1))
+        expect({
+          inner: first.includes("INNER FILE MARKER"),
+          agents: first.includes("LINKED AGENTS MARKER"),
+          local: first.includes("LINKED LOCAL MARKER"),
+          outer: first.includes("OUTER FILE MARKER"),
+          imported: first.includes("OUTER IMPORT MARKER"),
+        }).toEqual({ inner: true, agents: true, local: true, outer: true, imported: false })
+        const outer = path.join(s.root, "home", "a")
+        expect(yield* warnings).toEqual([
+          { kind: "import", path: path.join(outer, "AGENTS.md"), directory: outer },
+        ])
+
+        yield* s.trustFolder(outer)
+        yield* s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            yield* discovery.list().pipe(
+              Effect.repeat({
+                until: (files) => Array.isArray(files) && files.some((file) => path.basename(file.path) === "team.md"),
+                schedule: Schedule.spaced("20 millis"),
+              }),
+              Effect.timeout("20 seconds"),
+            )
+          }),
+        )
+        yield* s.push(done("second"))
+        yield* s.prompt("second")
+        expect(requestText((yield* s.requests).at(-1))).toContain("OUTER IMPORT MARKER")
+        expect(yield* warnings).toEqual([])
       }),
     CORE_STALL_LIMIT,
   )
