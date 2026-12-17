@@ -27,6 +27,7 @@ import { SimulationSemantics } from "../../simulation/semantics"
 import { Hanging, hangingLead } from "../../component/hanging"
 import { PatchDiff } from "../../component/patch-diff"
 import { useToast } from "../../ui/toast"
+import { putOwn } from "../../util/put"
 
 type PermissionStage = "permission" | "reject"
 /**
@@ -904,7 +905,7 @@ function RejectPrompt(props: {
         group: "Permission",
         run(_input, event) {
           if (event?.ctrl && event.name === "c" && input.plainText) {
-            input.setText("")
+            putOwn(input, "")
             return
           }
           props.onCancel()

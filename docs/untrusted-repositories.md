@@ -3904,13 +3904,21 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   field's default and an account label, a plugin's prompt value, and a form field's default (`formInitialValues`,
   `bodyText`, for both the full-screen form and Mini's). A mention of a file whose name holds such characters is
   inserted written out. A route's prompt is Orbit's alone: a plugin's route reaches the router without one, since the
-  plugin API has no prompt field. `packages/tui/test/value-sources.test.ts` reads every file in `packages/tui/src` with
-  TypeScript's parser and lists every mention of a name that puts a value in an input or a text area (OpenTUI's
-  `insertText`, `setText` and `initialValue`, and Orbit's functions, fields and components that hand a value on to them),
-  every assignment to `value`, every `<input>` and `<textarea>` and what each is drawn with, each with its source (the
-  person's, foreign, Orbit's own, or the forwarder it hands its value to). It reads names, not call spellings, so an
-  optional call, a bracket, a destructure, an alias or a function handed on is found as well, and its spelling rows pin
-  each of those; a new mention fails until it is classified. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
+  plugin API has no prompt field. Every change to an input or a text area in the full-screen UI and Mini goes through
+  one of two functions in `packages/tui/src/util/put.ts`: `putOwn` puts the text byte for byte, and `putForeign` writes it
+  out with `bodyText` and then puts it. Each caller chooses which, and the forwarders (`fillPrompt`, `pasteInputText`,
+  Mini's `fill`, `restore` and `pastePrompt`, `replacePrompt`) take the function from their caller or call `putOwn`.
+  `packages/tui/test/value-sources.test.ts` closes the class by symbol: it asks the TypeScript checker for every call,
+  assignment, alias and destructuring in `packages/tui/src` that resolves to a member of OpenTUI's `EditBuffer`,
+  `EditBufferRenderable`, `TextareaRenderable` or `InputRenderable` that takes text in (`insertText`, `insertChar`,
+  `setText`, `setTextOwned`, `replaceText`, `replaceTextOwned`, `handlePaste`, `deleteRange`, an input's `value` and
+  `initialValue`), and fails for one outside `util/put.ts`. The members are read from those types' declarations, so a
+  member that a later OpenTUI adds and that takes a string or a paste event fails until it is classified there. The
+  same test lists every caller of `putOwn` and `putForeign`, every forwarder, every assignment to `value`, every
+  `<input>` and `<textarea>` and what each is drawn with, each with its source (the person's, foreign, Orbit's own, or
+  the forwarder it hands its value to), and fails for a row whose source disagrees with the function it calls. A
+  caller that is not listed fails, and so does one whose source disagrees with the function it calls; the spelling
+  rows pin each way of writing a call. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
   unchanged through `run` with the guard on, mention offsets included; each foreign insert holds and sends the
   written-out text beside a plain control), `packages/tui/test/mini/footer.values.test.tsx` (the same for Mini),
   `packages/tui/test/rewind-command.test.tsx` (a skill rewound), `packages/tui/test/cli/tui/dialog-integration.test.tsx`

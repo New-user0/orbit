@@ -14,6 +14,7 @@ import { getScrollAcceleration } from "../util/scroll"
 import { useConfig } from "../config"
 import type { TuiKeybind } from "../config/keybind"
 import { moveSelection, reconcileSelection } from "./select-controller"
+import { putOwn } from "../util/put"
 
 export interface DialogSelectProps<T> {
   /** The keybindings context of the dialog's keys, for a dialog that has keys of its own. Defaults to dialog. */
@@ -553,7 +554,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
     },
     setFilter(value) {
       if (input) {
-        input.value = value
+        putOwn(input, value, "value")
         return
       }
       if (value === store.filter) return
@@ -675,7 +676,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
               ref={(r) => {
                 input = r
                 input.traits = { status: "FILTER" }
-                if (props.initialFilter) input.value = props.initialFilter
+                if (props.initialFilter) putOwn(input, props.initialFilter, "value")
                 setTimeout(() => {
                   if (!input) return
                   if (r.isDestroyed) return

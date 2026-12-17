@@ -27,6 +27,7 @@ import { stringWidth } from "../../util/string-width"
 import { parseFileLineRange, stripFileLineRange } from "../../prompt/parse"
 import { moveSelection, reconcileSelectionWindow, revealSelectionOffset } from "../../ui/select-controller"
 import { directoryAutocomplete, slashArgumentAutocomplete } from "../../prompt/directory-completion"
+import { putForeign, putOwn } from "../../util/put"
 
 export type AutocompleteRef = {
   onInput: (value: string) => void
@@ -179,8 +180,7 @@ export function Autocomplete(props: {
     input.cursorOffset = currentCursorOffset
     const endCursor = input.logicalCursor
 
-    input.deleteRange(startCursor.row, startCursor.col, endCursor.row, endCursor.col)
-    input.insertText(append)
+    putForeign(input, append, { replace: [startCursor.row, startCursor.col, endCursor.row, endCursor.col] })
 
     const virtualText = prefix + shown
     const extmarkStart = store.index
@@ -328,8 +328,7 @@ export function Autocomplete(props: {
     const start = input.logicalCursor
     input.cursorOffset = cursorOffset
     const end = input.logicalCursor
-    input.deleteRange(start.row, start.col, end.row, end.col)
-    input.insertText(plain(directory))
+    putForeign(input, plain(directory), { replace: [start.row, start.col, end.row, end.col] })
   }
 
   const [files] = createResource(
@@ -478,8 +477,7 @@ export function Autocomplete(props: {
   function insertSlash(name: string) {
     const newText = `/${plain(name)} `
     const cursor = props.input().logicalCursor
-    props.input().deleteRange(0, 0, cursor.row, cursor.col)
-    props.input().insertText(newText)
+    putForeign(props.input(), newText, { replace: [0, 0, cursor.row, cursor.col] })
     props.input().cursorOffset = stringWidth(newText)
   }
 
@@ -677,8 +675,9 @@ export function Autocomplete(props: {
     input.cursorOffset = currentCursorOffset
     const endCursor = input.logicalCursor
 
-    input.deleteRange(startCursor.row, startCursor.col, endCursor.row, endCursor.col)
-    input.insertText("@" + plain(selectedPath) + "/")
+    putForeign(input, "@" + plain(selectedPath) + "/", {
+      replace: [startCursor.row, startCursor.col, endCursor.row, endCursor.col],
+    })
 
     setStore("selected", 0)
   }
@@ -775,7 +774,7 @@ export function Autocomplete(props: {
       const start = input.logicalCursor
       input.cursorOffset = cursorOffset
       const end = input.logicalCursor
-      input.deleteRange(start.row, start.col, end.row, end.col)
+      putOwn(input, "", { replace: [start.row, start.col, end.row, end.col] })
       // Sync the prompt store immediately since onContentChange is async
       props.setPrompt((draft) => {
         draft.text = input.plainText

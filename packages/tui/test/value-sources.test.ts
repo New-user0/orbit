@@ -3,36 +3,40 @@ import { Glob } from "bun"
 import path from "node:path"
 import ts from "typescript"
 
-// sweep-m6-a-tui-frames, rounds 6 and 7 (class 9): every place the terminal UI and Mini put a value into an input or a
-// text area, with where that value comes from and what is done to it. An editable value is what Enter sends, so the
-// renderer's guard leaves it alone (util/renderer.ts):
+// sweep-m6-a-tui-frames, rounds 6 to 8 (class 9): every place the terminal UI and Mini put a value into an input or a text
+// area, with where that value comes from and what is done to it. An editable value is what Enter sends, so the renderer's
+// guard leaves it alone (util/renderer.ts). Every change to one goes through `putOwn` or `putForeign` (util/put.ts), and the
+// caller chooses which:
 //
 // - own: the person wrote it (typed, pasted, history, the stash, a draft, a failed send, their editor, a queued prompt, a
-//   message they sent). Put back byte for byte.
-// - foreign: a folder, a server, a plugin, a model or another client chose it. Written out with `plain` or `bodyText`
-//   before it is put there, so the field never holds a control or format character the person did not put there.
+//   message they sent) or Orbit did (a label, an empty field). `putOwn` puts it back byte for byte.
+// - foreign: a folder, a server, a plugin, a model or another client chose it. `putForeign` writes it out with `bodyText`
+//   first, so the field never holds a control or format character the person did not put there.
 // - orbit: Orbit's own text (a constant, an empty field, a label it makes), no value at all, or a mention that puts
 //   nothing in a field (a definition, a type, a signal of the same name).
 // - via a forwarder: the value is the caller's, handed on. Every caller of a forwarder is found by its name, so each has a
 //   row of its own here.
 //
-// The census reads names, not spellings. TypeScript's own parser reads each file, so a comment cannot hide code from it,
-// and it finds every mention of a name below however it is written: `a.x(`, `a?.x(`, `a!.x(`, `a["x"](`, `const { x } =`,
-// `{ x: y }`, `.then(x)`, `x.call(`, an import or export under another name. A name that reaches an editable under a new
-// name is mentioned where it gets that name, and that row names the new one as a forwarder, so the chain is followed to
-// its end. A new mention fails this test until it is listed here with its source; a foreign one also needs a drawn row
-// (the test named in its entry) that fails when its escape is dropped.
+// Two censuses close the class. The symbol census (the bottom of this file) asks the TypeScript checker for every call,
+// assignment, alias and destructuring that resolves to a member of OpenTUI's editable types that takes text in
+// (`insertText`, `insertChar`, `setText`, `handlePaste`, `replaceText`, `deleteRange`, an input's `value` and the rest), and
+// fails for one outside util/put.ts. That is the guarantee: a new spelling, or a new name for a forwarder, cannot reach a
+// field without it. The name census (this table) lists the callers of `putOwn` and `putForeign`, the forwarders that
+// hand a value on to them and the props that carry a value to an input, each with its source, so that a caller using
+// `putOwn` for text the person did not write is a row that says so. TypeScript's own parser reads each file, so a comment
+// cannot hide code from it, and it finds every mention of a name below however it is written: `a.x(`, `a?.x(`, `a!.x(`,
+// `a["x"](`, `const { x } =`, `{ x: y }`, `.then(x)`, `x.call(`, an import or export under another name. A new mention fails
+// this test until it is listed here with its source; a foreign one also needs a drawn row (the test named in its entry)
+// that fails when its escape is dropped.
 
-// The names that put a value in an input or a text area: OpenTUI's own, and Orbit's functions, methods and fields that
-// hand a value on to them. A forwarder whose name is common elsewhere has a name of its own (`replacePrompt`,
-// `initialPrompt`), so that every mention is one of it.
+// The names that carry a value on: the two functions every change to an editable goes through (util/put.ts), and Orbit's
+// functions, methods and fields that hand a value on to them. A forwarder whose name is common elsewhere has a name of its
+// own (`replacePrompt`, `initialPrompt`), so that every mention is one of it. OpenTUI's own mutators (`setText`,
+// `insertText`, `insertChar`, `handlePaste`, `deleteRange` and the rest) are not names here: the symbol census below finds
+// them by what they resolve to, so a new one, or a new spelling of one, fails the test with no name to forget.
 const names = {
-  // OpenTUI's edit buffer and text area.
-  insertText: "src",
-  setText: "src",
-  setTextOwned: "src",
-  replaceText: "src",
-  replaceTextOwned: "src",
+  putOwn: "src",
+  putForeign: "src",
   initialValue: "src",
   // The full-screen prompt's ref (component/prompt/index.tsx) and Mini's prompt (mini/footer.prompt.tsx).
   replacePrompt: "src",
@@ -41,8 +45,11 @@ const names = {
   // A select's filter (ui/dialog-select.tsx).
   setFilter: "src",
   // Functions of one file: not exported, so every caller is in that file.
+  fillPrompt: "component/prompt/index.tsx",
+  pasteInputText: "component/prompt/index.tsx",
   restore: "mini/footer.prompt.tsx",
   fill: "mini/footer.prompt.tsx",
+  pastePrompt: "mini/footer.prompt.tsx",
   textAnswer: "component/dialog-integration.tsx",
 } as const
 
@@ -77,39 +84,10 @@ const sites: [string, string, Source, string][] = [
   ["ui/dialog-select.tsx", "<input", "orbit", "an editable: a select's filter"],
   // The full-screen prompt (component/prompt/index.tsx).
   ["component/prompt/index.tsx", "replacePrompt(prompt: PromptInfo): void", "orbit", "PromptRef's type"],
-  ["component/prompt/index.tsx", "input.insertText(bodyText(evt.data.text))", "foreign", "another client's text (tui.prompt.append): bodyText; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.setText(normalized)", "own", "the person's editor (/editor); prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.insertText(text + \" \")", "foreign", "a skill's name from /skills, `@${plain(skill)}`; prompt-values.test.tsx"],
   ["component/prompt/index.tsx", "replacePrompt(prompt) {", "orbit", "PromptRef.replacePrompt: its callers are its rows"],
-  ["component/prompt/index.tsx", "input.setText(prompt.text)", "via replacePrompt", "PromptRef.replacePrompt"],
-  ["component/prompt/index.tsx", "input.setText(saved.prompt.text)", "own", "the tab's draft; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.setText(entry.prompt.text)", "own", "Stash pop; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.setText(entry.prompt.text)", "own", "Stash list; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.setText(item.text)", "own", "history, up arrow; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.setText(item.text)", "own", "history, down arrow; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.setText(item.text)", "own", "history search; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.setText(entry.text)", "own", "a refused send put back; prompt-values.test.tsx"],
-  ["component/prompt/index.tsx", "input.insertText(virtualText + \" \")", "orbit", "the `[Pasted ~N lines]` label"],
-  ["component/prompt/index.tsx", "input.insertText(part.text)", "own", "the person's paste, expanded"],
-  ["component/prompt/index.tsx", "if (attachments.rest) input.insertText(attachments.rest)", "own", "the person's paste"],
-  ["component/prompt/index.tsx", "input.insertText(normalizedText)", "own", "the person's paste"],
-  ["component/prompt/index.tsx", "input.insertText(textToInsert)", "orbit", "the `[Image N]` label"],
-  ["component/prompt/index.tsx", "input.setText(text)", "foreign", "a next-prompt suggestion (fillPrompt), plain in `ghost`; prompt-suggestion.test.tsx"],
   // The prompt's text area wraps its own setText and insertText to end a Vim selection; the wrapper passes the value on.
-  ["component/prompt/index.tsx", "const setText = r.setText.bind(r)", "orbit", "keeps OpenTUI's setText for the wrapper"],
-  ["component/prompt/index.tsx", "const insertText = r.insertText.bind(r)", "orbit", "keeps OpenTUI's insertText for the wrapper"],
-  ["component/prompt/index.tsx", "setText: (text: string) => {", "orbit", "the wrapper: its callers are the `input.setText` rows"],
-  ["component/prompt/index.tsx", "setText(text)", "orbit", "the wrapper, handing its caller's text on"],
-  ["component/prompt/index.tsx", "insertText: (text: string) => {", "orbit", "the wrapper: its callers are the `input.insertText` rows"],
-  ["component/prompt/index.tsx", "insertText(text)", "orbit", "the wrapper, handing its caller's text on"],
-  ["component/prompt/vim-adapter.ts", "| \"insertText\"", "orbit", "a type: the methods the Vim adapter uses"],
-  ["component/prompt/vim-adapter.ts", "input.insertText(edit.insert)", "own", "a Vim edit of the person's text"],
   // The @ and / lists (component/prompt/autocomplete.tsx).
-  ["component/prompt/autocomplete.tsx", "input.insertText(append)", "foreign", "a file, folder, agent, skill or reference name: plain; prompt-values.test.tsx"],
-  ["component/prompt/autocomplete.tsx", "input.insertText(plain(directory))", "foreign", "a folder for /cd: plain; prompt-values.test.tsx"],
   ["component/prompt/autocomplete.tsx", "initialValue: {", "orbit", "a resource's first value, not a field"],
-  ["component/prompt/autocomplete.tsx", "props.input().insertText(newText)", "foreign", "a command's name: plain; prompt-values.test.tsx"],
-  ["component/prompt/autocomplete.tsx", "input.insertText(\"@\" + plain(selectedPath) + \"/\")", "foreign", "a folder opened with Tab: plain; prompt-values.test.tsx"],
   // PromptRef.replacePrompt's callers.
   ["routes/home.tsx", "if (startup) r.replacePrompt({ text: startup, files: [], agents: [], pasted: [] })", "own", "--prompt"],
   ["routes/home.tsx", "untrack(() => composer.replacePrompt(prompt))", "via initialPrompt", "a route's prompt"],
@@ -135,7 +113,6 @@ const sites: [string, string, Source, string][] = [
   ["routes/session/index.tsx", "if (seeded || !route.initialPrompt || !r) return", "orbit", "reads whether there is one"],
   // DialogPrompt (ui/dialog-prompt.tsx) and the values it is given.
   ["ui/dialog-prompt.tsx", "export function DialogPrompt(props: DialogPromptProps) {", "orbit", "its definition"],
-  ["ui/dialog-prompt.tsx", "textarea.setText(next)", "own", "the person's editor (ctrl+g)"],
   ["ui/dialog-prompt.tsx", "initialValue={props.value}", "via DialogPrompt", "`value`: each `value=` row of a DialogPrompt"],
   ["component/dialog-agent-create.tsx", "<NameStep value={draft.name} taken={props.taken} onSubmit={(value) => (setDraft(\"name\", value), move(1))} onBack={() => move(-1)} />", "own", "the agent's name, as the person typed it"],
   ["component/dialog-agent-create.tsx", "value={draft.prompt}", "own", "the agent's prompt, as the person wrote it"],
@@ -156,8 +133,6 @@ const sites: [string, string, Source, string][] = [
   ["ui/dialog-select.tsx", "export function DialogSelect<T>(props: DialogSelectProps<T>) {", "orbit", "its definition"],
   ["ui/dialog-select.tsx", "setFilter(value: string): void", "orbit", "DialogSelectRef's type"],
   ["ui/dialog-select.tsx", "setFilter(value) {", "orbit", "DialogSelectRef.setFilter: its callers are its rows"],
-  ["ui/dialog-select.tsx", "input.value = value", "via setFilter", "DialogSelectRef.setFilter"],
-  ["ui/dialog-select.tsx", "if (props.initialFilter) input.value = props.initialFilter", "via DialogSelect", "`initialFilter`"],
   ["component/dialog-open.tsx", "select?.setFilter(next.filter)", "own", "the person's filter, put back when they go back a step"],
   ["component/dialog-open.tsx", "const [filter, setFilter] = createSignal(\"\")", "orbit", "a signal of the same name"],
   ["component/dialog-open.tsx", "onFilter={setFilter}", "orbit", "the signal, given what the person types"],
@@ -167,28 +142,14 @@ const sites: [string, string, Source, string][] = [
   ["component/dialog-session-list.tsx", "setFilter(query)", "orbit", "the signal, given what the person types"],
   ["app.tsx", "if (args.resume !== undefined) dialog.replace(() => <DialogSessionList initialSearch={args.resume} />)", "own", "--resume"],
   // Forms: a field's default enters through formInitialValues (util/form.ts), which writes it out.
-  ["routes/session/form.tsx", "textarea.insertText(value)", "own", "the person's paste"],
-  ["routes/session/form.tsx", "textarea?.insertText(value)", "own", "the person's paste"],
-  ["routes/session/form.tsx", "textarea?.setText(\"\")", "orbit", "empty"],
   ["routes/session/form.tsx", "initialValue={", "foreign", "a field's default, written out by formInitialValues; form.test.tsx"],
-  ["routes/session/form.tsx", "val.setText(input())", "own", "the person's custom answer, put back; form.test.tsx"],
   ["routes/session/form.tsx", "initialValue={input()}", "own", "the person's custom answer, or a default written out by formInitialValues"],
-  ["mini/footer.form.tsx", "area.setText(value)", "own", "the person's answer, or a default written out by formInitialValues"],
   ["mini/footer.form.tsx", "initialValue={formInput(state(), current())}", "foreign", "a field's default, written out by formInitialValues; mini/footer.values.test.tsx"],
   // Mini's prompt (mini/footer.prompt.tsx).
   ["mini/footer.prompt.tsx", "replacePrompt: (prompt: RunPrompt, cursor?: number) => void", "orbit", "the composer's type"],
   ["mini/footer.prompt.tsx", "replacePrompt: restore,", "via restore", "the composer's replacePrompt is restore: its callers are its rows"],
-  ["mini/footer.prompt.tsx", "const [text, setText] = createSignal(\"\")", "orbit", "a signal of the same name"],
-  ["mini/footer.prompt.tsx", "setText(area?.plainText ?? \"\")", "orbit", "the signal, given the field's text"],
-  ["mini/footer.prompt.tsx", "setText(area?.plainText ?? \"\")", "orbit", "the signal, given the field's text"],
   ["mini/footer.prompt.tsx", "{ initialValue: [] as Auto[] },", "orbit", "a resource's first value, not a field"],
   ["mini/footer.prompt.tsx", "copy.source.text.value = text", "own", "a mention's text, read from the prompt"],
-  ["mini/footer.prompt.tsx", "const restore = (value: RunPrompt, cursor = stringWidth(value.text)) => {", "orbit", "restore: its callers are its rows"],
-  ["mini/footer.prompt.tsx", "area.setText(value.text)", "via restore", "restore"],
-  ["mini/footer.prompt.tsx", "const fill = (value: string, edit: boolean) => {", "orbit", "fill: its callers are its rows"],
-  ["mini/footer.prompt.tsx", "fill(shown.value, true)", "foreign", "a next-prompt suggestion, plain in `ghost`; mini/prompt-suggestion.test.tsx"],
-  ["mini/footer.prompt.tsx", "fill(shown.value, false)", "foreign", "a next-prompt suggestion, plain in `ghost`; mini/prompt-suggestion.test.tsx"],
-  ["mini/footer.prompt.tsx", "restore(shellMode ? { text: value.slice(1), parts: [], mode: \"shell\" } : { text: value, parts: [] })", "via fill", "fill"],
   ["mini/footer.prompt.tsx", "restore(draft)", "own", "the person's draft"],
   ["mini/footer.prompt.tsx", "restore(draft)", "own", "the person's draft"],
   ["mini/footer.prompt.tsx", "restore(value, next.cursor)", "own", "history; mini/footer.values.test.tsx"],
@@ -196,33 +157,79 @@ const sites: [string, string, Source, string][] = [
   ["mini/footer.prompt.tsx", "restore(current)", "own", "the person's draft, after the editor failed"],
   ["mini/footer.prompt.tsx", "restore(next)", "own", "a refused send put back; mini/footer.values.test.tsx"],
   ["mini/footer.view.tsx", "composer.replacePrompt(next, promptOffsetWidth(next.text))", "own", "the person's queued prompt, undone; mini/footer.values.test.tsx"],
-  ["mini/footer.prompt.tsx", "area.setText(\"\")", "orbit", "empty"],
-  ["mini/footer.prompt.tsx", "area.insertText(value + \" \")", "orbit", "the `[Image N]` label"],
-  ["mini/footer.prompt.tsx", "if (resolved?.rest) target.insertText(resolved.rest)", "own", "the person's paste"],
-  ["mini/footer.prompt.tsx", "if (!resolved) target.insertText(normalized)", "own", "the person's paste"],
-  ["mini/footer.prompt.tsx", "area.insertText(text)", "foreign", "a command's name: plain; mini/footer.values.test.tsx"],
-  ["mini/footer.prompt.tsx", "area.insertText(append)", "foreign", "a file, folder or agent name: plain; mini/footer.values.test.tsx"],
   ["mini/footer.prompt.tsx", "part.source.text.value = text", "foreign", "the mention's text, as inserted"],
-  ["mini/footer.prompt.tsx", "area.insertText(\"@\" + plain(next.value))", "foreign", "a folder opened: plain; mini/footer.values.test.tsx"],
   ["mini/footer.permission.tsx", "export function RejectField(props: {", "orbit", "its definition"],
-  ["mini/footer.permission.tsx", "area.setText(props.text)", "via RejectField", "`text`"],
   ["mini/footer.permission.tsx", "text={state().message}", "own", "the person's reject reason; mini/footer.values.test.tsx"],
-  ["mini/footer.command.tsx", "field?.setText(\"\")", "orbit", "empty"],
   // Other inputs.
-  ["component/dialog-worktree-name.tsx", "input.value = Slug.create()", "orbit", "a name Orbit makes"],
-  ["ui/dialog.tsx", "if (editor instanceof InputRenderable) editor.value = \"\"", "orbit", "empty"],
-  ["ui/dialog.tsx", "else editor.setText(\"\")", "orbit", "empty"],
-  ["routes/session/permission.tsx", "input.setText(\"\")", "orbit", "empty"],
   ["component/retry-provider.tsx", "if (options.value) this.value = options.value", "orbit", "not text"],
   ["component/retry-provider.tsx", "node.value = props.value", "orbit", "not text"],
   ["simulation/semantics.ts", "Object.defineProperty(renderable, key, { value: definition, configurable: true })", "orbit", "a property's definition, not a field's value"],
   // Buffers that measure or draw and are never a field.
-  ["prompt/display.ts", "probe.setText(grapheme)", "orbit", "measures a grapheme's width"],
-  ["mini/footer.view.tsx", "buffer.setText(text)", "orbit", "measures the status line, a drawn text the guard covers"],
-  ["util/renderer.ts", "setText: TextBuffer.prototype.setText,", "orbit", "the guard of drawn text, not an editable"],
-  ["util/renderer.ts", "setText(this: TextBuffer, text: string) {", "orbit", "the guard of drawn text, not an editable"],
-  ["util/renderer.ts", "drawn.setText.call(this, bodyText(text))", "orbit", "the guard of drawn text, not an editable"],
-  ["util/renderer.ts", "TextBuffer.prototype.setText = primitives.setText", "orbit", "the guard of drawn text, not an editable"],
+  ["component/dialog-worktree-name.tsx", "putOwn(input, Slug.create(), \"value\")", "orbit", "a name Orbit makes"],
+  ["component/prompt/autocomplete.tsx", "putForeign(input, \"@\" + plain(selectedPath) + \"/\", {", "foreign", "a folder opened with Tab: plain; prompt-values.test.tsx"],
+  ["component/prompt/autocomplete.tsx", "putForeign(input, append, { replace: [startCursor.row, startCursor.col, endCursor.row, endCursor.col] })", "foreign", "a file, folder, agent, skill or reference name: plain, then written out; prompt-values.test.tsx"],
+  ["component/prompt/autocomplete.tsx", "putForeign(input, plain(directory), { replace: [start.row, start.col, end.row, end.col] })", "foreign", "a folder for /cd: plain; prompt-values.test.tsx"],
+  ["component/prompt/autocomplete.tsx", "putForeign(props.input(), newText, { replace: [0, 0, cursor.row, cursor.col] })", "foreign", "a command's name: plain; prompt-values.test.tsx"],
+  ["component/prompt/autocomplete.tsx", "putOwn(input, \"\", { replace: [start.row, start.col, end.row, end.col] })", "orbit", "takes the typed range out of the field"],
+  ["component/prompt/index.tsx", "async function pasteInputText(text: string, changed: () => boolean) {", "orbit", "pasteInputText: its callers are its rows"],
+  ["component/prompt/index.tsx", "await pasteInputText(content.data, changed)", "own", "the person's clipboard paste"],
+  ["component/prompt/index.tsx", "fillPrompt(shown.value, false, putForeign)", "foreign", "a next-prompt suggestion, plain in `ghost`; prompt-suggestion.test.tsx"],
+  ["component/prompt/index.tsx", "fillPrompt(shown.value, true, putForeign)", "foreign", "a next-prompt suggestion, plain in `ghost`; prompt-suggestion.test.tsx"],
+  ["component/prompt/index.tsx", "function fillPrompt(value: string, edit: boolean, put: Put) {", "orbit", "fillPrompt: each caller names the function that puts its text"],
+  ["component/prompt/index.tsx", "if (attachments.rest) putOwn(input, attachments.rest, \"insert\")", "own", "the person's paste"],
+  ["component/prompt/index.tsx", "putForeign(input, evt.data.text, \"insert\")", "foreign", "another client's text (tui.prompt.append): written out by putForeign; prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putForeign(input, text + \" \", \"insert\")", "foreign", "a skill's name from /skills, `@${plain(skill)}`; prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, entry.prompt.text)", "own", "Stash pop and list; prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, entry.prompt.text)", "own", "Stash pop and list; prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, entry.text)", "own", "a refused send put back; prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, item.text)", "own", "history (up, down, search); prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, item.text)", "own", "history (up, down, search); prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, item.text)", "own", "history (up, down, search); prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, normalized)", "own", "the person's editor (/editor); prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, normalizedText, \"insert\")", "own", "the person's paste"],
+  ["component/prompt/index.tsx", "putOwn(input, part.text, \"insert\")", "own", "the person's paste, expanded"],
+  ["component/prompt/index.tsx", "putOwn(input, prompt.text)", "via replacePrompt", "PromptRef.replacePrompt: its callers are its rows"],
+  ["component/prompt/index.tsx", "putOwn(input, saved.prompt.text)", "own", "the tab's draft; prompt-values.test.tsx"],
+  ["component/prompt/index.tsx", "putOwn(input, textToInsert, \"insert\")", "orbit", "the `[Image N]` label"],
+  ["component/prompt/index.tsx", "putOwn(input, virtualText + \" \", \"insert\")", "orbit", "the `[Pasted ~N lines]` label"],
+  ["component/prompt/index.tsx", "void enqueuePaste((changed) => pasteInputText(normalizedText, changed))", "own", "the person's paste"],
+  ["component/prompt/vim-adapter.ts", "putOwn(input, edit.insert, \"insert\")", "own", "a Vim edit of the person's text"],
+  ["mini/footer.command.tsx", "if (field) putOwn(field, \"\")", "orbit", "empty"],
+  ["mini/footer.form.tsx", "putOwn(area, value)", "own", "the person's answer, or a default written out by formInitialValues"],
+  ["mini/footer.permission.tsx", "putOwn(area, props.text)", "via RejectField", "`text`"],
+  ["mini/footer.prompt.tsx", "const fill = (value: string, edit: boolean, put: Put) => {", "orbit", "fill: each caller names the function that puts its text"],
+  ["mini/footer.prompt.tsx", "const pastePrompt = (text?: string) => {", "orbit", "pastePrompt: its callers are its rows"],
+  ["mini/footer.prompt.tsx", "const restore = (value: RunPrompt, cursor = stringWidth(value.text), put: Put = putOwn) => {", "orbit", "restore: its callers are its rows; `put` is putOwn unless fill gives putForeign"],
+  ["mini/footer.prompt.tsx", "fill(shown.value, false, putForeign)", "foreign", "a next-prompt suggestion, plain in `ghost`; mini/prompt-suggestion.test.tsx"],
+  ["mini/footer.prompt.tsx", "fill(shown.value, true, putForeign)", "foreign", "a next-prompt suggestion, plain in `ghost`; mini/prompt-suggestion.test.tsx"],
+  ["mini/footer.prompt.tsx", "if (!resolved) putOwn(target, normalized, \"insert\")", "own", "the person's paste"],
+  ["mini/footer.prompt.tsx", "if (resolved?.rest) putOwn(target, resolved.rest, \"insert\")", "own", "the person's paste"],
+  ["mini/footer.prompt.tsx", "putForeign(area, \"@\" + plain(next.value), { replace: [start.row, start.col, end.row, end.col] })", "foreign", "a folder opened: plain; mini/footer.values.test.tsx"],
+  ["mini/footer.prompt.tsx", "putForeign(area, append, { replace: [start.row, start.col, end.row, end.col] })", "foreign", "a file, folder or agent name: plain; mini/footer.values.test.tsx"],
+  ["mini/footer.prompt.tsx", "putForeign(area, text, { replace: [start.row, start.col, end.row, end.col] })", "foreign", "a command's name: plain; mini/footer.values.test.tsx"],
+  ["mini/footer.prompt.tsx", "putOwn(area, \"\")", "orbit", "empty"],
+  ["mini/footer.prompt.tsx", "putOwn(area, \"\", { replace: [start.row, start.col, end.row, end.col] })", "orbit", "takes the typed range out of the field"],
+  ["mini/footer.prompt.tsx", "putOwn(area, value + \" \", \"insert\")", "orbit", "the `[Image N]` label"],
+  ["mini/footer.prompt.tsx", "restore(", "via fill", "fill, which hands restore the function that puts its text"],
+  ["mini/footer.prompt.tsx", "return pastePrompt(event.bytes.length ? decodePasteBytes(event.bytes) : undefined)", "own", "the person's paste"],
+  ["mini/footer.prompt.tsx", "run: () => pastePrompt(),", "own", "the person's paste"],
+  ["prompt/display.ts", "putOwn(probe, grapheme)", "orbit", "measures a grapheme's width"],
+  ["routes/session/form.tsx", "if (textarea) putOwn(textarea, \"\")", "orbit", "empty"],
+  ["routes/session/form.tsx", "if (textarea) putOwn(textarea, value, \"insert\")", "own", "the person's paste"],
+  ["routes/session/form.tsx", "putOwn(textarea, value, \"insert\")", "own", "the person's paste"],
+  ["routes/session/form.tsx", "putOwn(val, input())", "own", "the person's custom answer, put back; form.test.tsx"],
+  ["routes/session/permission.tsx", "putOwn(input, \"\")", "orbit", "empty"],
+  ["ui/dialog-prompt.tsx", "putOwn(textarea, next)", "own", "the person's editor (ctrl+g)"],
+  ["ui/dialog-select.tsx", "if (props.initialFilter) putOwn(input, props.initialFilter, \"value\")", "via DialogSelect", "`initialFilter`"],
+  ["ui/dialog-select.tsx", "putOwn(input, value, \"value\")", "via setFilter", "DialogSelectRef.setFilter"],
+  ["ui/dialog.tsx", "else putOwn(editor, \"\")", "orbit", "empty"],
+  ["ui/dialog.tsx", "if (editor instanceof InputRenderable) putOwn(editor, \"\", \"value\")", "orbit", "empty"],
+  ["util/put.ts", ";(target as Field).value = text", "orbit", "the one place an input's value is assigned"],
+  ["util/put.ts", "export function putOwn(target: Area | Field, text: string, where: Where | \"value\" = \"set\") {", "orbit", "the two functions' own signatures"],
+  ["util/put.ts", "export function putOwn(target: Area, text: string, where?: Where): void", "orbit", "the two functions' own signatures"],
+  ["util/put.ts", "export function putOwn(target: Field, text: string, where: \"value\"): void", "orbit", "the two functions' own signatures"],
+  ["util/put.ts", "export function putForeign(target: Area, text: string, where?: Where) {", "orbit", "the two functions' own signatures"],
+  ["util/put.ts", "putOwn(target, bodyText(text), where)", "orbit", "putForeign: writes the text out, then putOwn puts it"],
 ]
 
 /**
@@ -304,12 +311,26 @@ test("every place that puts a value in an input or a text area is listed with it
   expect(found.toSorted()).toEqual(sites.map(([file, line]) => `${file} | ${line}`).toSorted())
 })
 
-test("every forwarder a row hands its value to is followed, and each has a caller", () => {
+test("every forwarder is followed to the call of one of the two functions, and each has a caller", () => {
   const via = new Set(sites.flatMap(([, , source]) => (source.startsWith("via ") ? [source.slice(4)] : [])))
-  const forwarders = [...Object.keys(names), ...Object.keys(components)].filter(
-    (name) => !["insertText", "setText", "setTextOwned", "replaceText", "replaceTextOwned", "initialValue"].includes(name),
-  )
-  expect([...via].toSorted()).toEqual(forwarders.toSorted())
+  const forwarders = Object.keys(names).filter((name) => !["putOwn", "putForeign", "initialValue"].includes(name))
+  // A name a row hands its value to has a row that is its caller, and a row marked `via` names only what is followed.
+  expect(forwarders.filter((name) => !sites.some(([, line, source]) => source !== "orbit" && line.includes(name)))).toEqual([])
+  expect([...via].filter((name) => ![...forwarders, ...Object.keys(components)].includes(name))).toEqual([])
+  expect(Object.keys(components).filter((name) => !via.has(name))).toEqual([])
+})
+
+// A row that calls `putForeign` says its text is foreign (the drawn row that pins it is named in the row), and one that
+// calls `putOwn` says it is the person's own, Orbit's or a forwarder's. A caller that picks the wrong one is a row that says so.
+test("a row's source agrees with the function it calls", () => {
+  const calls = sites.filter(([, line]) => /\bput(Own|Foreign)\b/.test(line) && !/^(import |(export )?function )/.test(line))
+  expect(
+    calls.flatMap(([file, line, source]) =>
+      (/\bputForeign\b/.test(line) ? source === "foreign" : source !== "foreign")
+        ? []
+        : [`${file} | ${line} is ${source}`],
+    ),
+  ).toEqual([])
 })
 
 // Round 7: the census read call spellings (`r.set(`, `restore(`), so `target?.set({` (/undo) and
@@ -331,8 +352,9 @@ test.each([
   ["an export under another name", "export { replacePrompt as put }"],
   ["a field", "navigate({ type: 'home', initialPrompt: value })"],
   ["a shorthand field", "navigate({ type: 'home', initialPrompt })"],
-  ["a primitive, optional", "area?.insertText(value)"],
-  ["a primitive, bound", "const put = area.setText.bind(area)"],
+  ["a function of the two, optional", "area?.putOwn(value)"],
+  ["a function of the two, handed on", "const put = putForeign"],
+  ["a function of the two, handed on", "load().then(putOwn)"],
   ["a value assigned", "input.value = value"],
   ["a value assigned with ??=", "input.value ??= value"],
   ["a value assigned through a bracket", 'input["value"] = value'],
@@ -348,6 +370,17 @@ test.each([
   expect(census("spelling.tsx", `const a = 1\n${line}\nconst b = 2\n`)).toContain(line)
 })
 
+// Round 8: the forwarders that round 7 left out, each found in the one file whose function it is.
+test.each([
+  ["the full-screen prompt's fillPrompt", "component/prompt/index.tsx", "fillPrompt(evt.data.text, true, putOwn)"],
+  ["the full-screen prompt's pasteInputText", "component/prompt/index.tsx", "load().then(pasteInputText)"],
+  ["Mini's paste", "mini/footer.prompt.tsx", "pastePrompt(value)"],
+  ["Mini's fill", "mini/footer.prompt.tsx", "fill(value, true, putOwn)"],
+  ["Mini's restore", "mini/footer.prompt.tsx", "restore(value)"],
+])("the census finds %s", (_, file, line) => {
+  expect(census(file, `const a = 1\n${line}\nconst b = 2\n`)).toContain(line)
+})
+
 test.each([
   ["a comment", "// ref.replacePrompt(value)"],
   ["a longer name", "ref.replacePromptLater(value)"],
@@ -359,3 +392,241 @@ test.each([
 ])("the census passes over %s", (_, line) => {
   expect(census("spelling.tsx", `const a = 1\n${line}\nconst b = 2\n`)).toEqual([])
 })
+
+// Round 8: the census by symbol. Names missed one forwarder after another (`target?.set`, `replacePrompt`, `fillPrompt`,
+// `pasteInputText`, `insertChar`, `handlePaste`), so the primitive is closed instead: the TypeScript checker resolves
+// every property access, element access and destructuring to the declaration it means, and the test fails for any that
+// resolves to a member of OpenTUI's editable types that takes text in, outside util/put.ts, which holds the only calls.
+// The members are read from the types' own declarations, so one that a later OpenTUI adds fails until it is classified.
+const editables = ["EditBuffer", "EditBufferRenderable", "TextareaRenderable", "InputRenderable"]
+
+// Members that put text in, or take a range out of what the field holds. Every use is in util/put.ts.
+const puts = [
+  "setText",
+  "setTextOwned",
+  "replaceText",
+  "replaceTextOwned",
+  "insertChar",
+  "insertText",
+  "handlePaste",
+  "deleteRange",
+  "value",
+  "initialValue",
+]
+
+// Members that take a string or an event and put nothing in the field's value: an id, a tab marker or a placeholder (drawn
+// text, which the renderer's guard covers), a lookup by id, a paste handler that is set, and the event emitter's own
+// registrations.
+const notPuts = [
+  "_defaultOptions",
+  "_id",
+  "_tabIndicator",
+  "id",
+  "tabIndicator",
+  "placeholder",
+  "findDescendantById",
+  "getRenderable",
+  "onPaste",
+  "pasteHandler",
+  "addListener",
+  "emit",
+  "listenerCount",
+  "listeners",
+  "off",
+  "on",
+  "once",
+  "prependListener",
+  "prependOnceListener",
+  "rawListeners",
+  "removeAllListeners",
+  "removeListener",
+]
+
+const spellingRows = [
+  ["a call", "area.insertText(x)"],
+  ["an optional call", "area?.insertText(x)"],
+  ["a non-null call", "area!.insertText(x)"],
+  ["a bracket", 'area["insertText"](x)'],
+  ["a template bracket", "area[`insertText`](x)"],
+  ["a destructure", "const { insertText } = area"],
+  ["a destructure under another name", "const { insertText: put } = area"],
+  ["an alias", "const put = area.setText"],
+  ["a bound method", "const put = area.setText.bind(area)"],
+  ["a function handed on", "[x].forEach(area.insertText)"],
+  ["setText on a buffer", "buffer.setText(x)"],
+  ["setTextOwned", "buffer.setTextOwned(x)"],
+  ["replaceText", "area.replaceText(x)"],
+  ["replaceTextOwned", "buffer.replaceTextOwned(x)"],
+  ["insertChar on a text area", "area.insertChar(x)"],
+  ["insertChar on a buffer", "buffer.insertChar(x)"],
+  ["handlePaste on a text area", "area.handlePaste(event)"],
+  ["handlePaste on an input", "input.handlePaste(event)"],
+  ["deleteRange", "area.deleteRange(0, 0, 0, 1)"],
+  ["an input's value assigned", "input.value = x"],
+  ["an input's value assigned with ??=", "input.value ??= x"],
+  ["an input's value assigned through a bracket", 'input["value"] = x'],
+  ["an input's value appended to", "input.value += x"],
+  ["initialValue assigned", "area.initialValue = x"],
+] as const
+
+const spellingControls = [
+  ["a value read", "const v = input.value"],
+  ["a text read", "const v = area.plainText"],
+  ["a buffer's text read", "const v = buffer.getText()"],
+  ["a cursor moved", "area.cursorOffset = 1"],
+  ["a map's set", "map.set(x, x)"],
+  ["a method of the same name on another object", "const v = { setText(text: string) { return text } }.setText(x)"],
+] as const
+
+const virtualFile = path.join(root, "__spelling.tsx")
+
+const spellings = [
+  'import type { EditBuffer, InputRenderable, PasteEvent, TextareaRenderable } from "@opentui/core"',
+  ...[...spellingRows, ...spellingControls].map(
+    ([, line], index) =>
+      `export function row${index}(area: TextareaRenderable, input: InputRenderable, buffer: EditBuffer, x: string, event: PasteEvent, map: Map<string, string>) {\n${line}\n}`,
+  ),
+].join("\n")
+
+let building: ReturnType<typeof build> | undefined
+const checked = () => (building ??= build())
+async function build() {
+  const config = ts.getParsedCommandLineOfConfigFile(
+    path.join(import.meta.dir, "..", "tsconfig.json"),
+    {},
+    {
+      ...ts.sys,
+      onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
+        throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
+      },
+    },
+  )
+  const host = ts.createCompilerHost(config!.options)
+  const real = { exists: host.fileExists, read: host.readFile, source: host.getSourceFile }
+  const isVirtual = (name: string) => path.normalize(name) === path.normalize(virtualFile)
+  host.fileExists = (name) => isVirtual(name) || real.exists.call(host, name)
+  host.readFile = (name) => (isVirtual(name) ? spellings : real.read.call(host, name))
+  host.getSourceFile = (name, options, onError, create) =>
+    isVirtual(name) ? ts.createSourceFile(name, spellings, options) : real.source.call(host, name, options, onError, create)
+  const files = await Array.fromAsync(new Glob("**/*.{ts,tsx}").scan({ cwd: root, absolute: true }))
+  const created = ts.createProgram([...files, virtualFile], config!.options, host)
+  return { program: created, checker: created.getTypeChecker() }
+}
+
+const inOpenTui = (file: ts.SourceFile) => file.fileName.replaceAll("\\", "/").includes("/@opentui/core/")
+
+function editableMembers(checker: ts.TypeChecker, program: ts.Program) {
+  return program
+    .getSourceFiles()
+    .filter(inOpenTui)
+    .flatMap((file) => file.statements.filter(ts.isClassDeclaration))
+    .filter((node) => node.name && editables.includes(node.name.text))
+    .flatMap((node) =>
+      checker
+        .getPropertiesOfType(checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(node.name!)!))
+        .map((property) => ({ owner: node.name!.text, property })),
+    )
+}
+
+// A member takes text in when a parameter of it, or a setter's value, is a string or a paste event.
+function takesText(checker: ts.TypeChecker, property: ts.Symbol) {
+  const declaration = property.declarations?.[0]
+  if (!declaration) return false
+  const type = checker.getTypeOfSymbolAtLocation(property, declaration)
+  const written = property.declarations?.some(
+    (item) => ts.isSetAccessor(item) || ts.isPropertyDeclaration(item) || ts.isPropertySignature(item),
+  )
+    ? [type]
+    : type
+        .getCallSignatures()
+        .flatMap((signature) =>
+          signature.getParameters().map((parameter) => checker.getTypeOfSymbolAtLocation(parameter, declaration)),
+        )
+  return written.some((item) => /\b(string|PasteEvent)\b/.test(checker.typeToString(item)))
+}
+
+/** The lines of `file` that name a text-putting member of an editable, by what the name resolves to. */
+function mutatorCalls(checker: ts.TypeChecker, file: ts.SourceFile) {
+  const lines = new Set<number>()
+  const isPut = (symbol: ts.Symbol | undefined) =>
+    !!symbol &&
+    puts.includes(symbol.name) &&
+    (symbol.declarations ?? []).some(
+      (declaration) =>
+        inOpenTui(declaration.getSourceFile()) &&
+        ts.isClassDeclaration(declaration.parent) &&
+        editables.includes(declaration.parent.name?.text ?? ""),
+    )
+  // `value` and `initialValue` are read all over; only a write puts text in.
+  const written = (node: ts.Node) => {
+    const target = ts.isPropertyAccessExpression(node.parent) || ts.isElementAccessExpression(node.parent) ? node.parent : undefined
+    const outer = target?.parent
+    return (
+      !!outer &&
+      ((ts.isBinaryExpression(outer) &&
+        outer.left === target &&
+        outer.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        outer.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+        ((ts.isPrefixUnaryExpression(outer) || ts.isPostfixUnaryExpression(outer)) &&
+          (outer.operator === ts.SyntaxKind.PlusPlusToken || outer.operator === ts.SyntaxKind.MinusMinusToken)))
+    )
+  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
+      const parent = node.parent
+      const symbols =
+        ts.isBindingElement(parent) && ts.isObjectBindingPattern(parent.parent)
+          ? [checker.getTypeAtLocation(parent.parent)].flatMap((type) =>
+              (type.isUnion() ? type.types : [type]).map((item) =>
+                item.getProperty((parent.propertyName ?? parent.name).getText(file)),
+              ),
+            )
+          : [checker.getSymbolAtLocation(node)]
+      if (symbols.some(isPut) && (!["value", "initialValue"].includes(node.text) || written(node)))
+        lines.add(file.getLineAndCharacterOfPosition(node.getStart(file)).line)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return [...lines].toSorted((a, b) => a - b).map((line) => file.text.split("\n")[line].trim())
+}
+
+test("every member of an editable that takes text in is classified, read from the types' own declarations", async () => {
+  const { checker, program } = await checked()
+  const members = editableMembers(checker, program)
+  const named = new Set(members.map((member) => member.property.name))
+  expect([...puts, ...notPuts].filter((name) => !named.has(name))).toEqual([])
+  expect(
+    members
+      .filter(({ property }) => takesText(checker, property))
+      .map(({ owner, property }) => `${owner}.${property.name}`)
+      .filter((name) => ![...puts, ...notPuts].includes(name.split(".")[1]))
+      .toSorted(),
+  ).toEqual([])
+}, 120_000)
+
+test("nothing outside util/put.ts puts text in an editable", async () => {
+  const { checker, program } = await checked()
+  const found = program
+    .getSourceFiles()
+    .filter((file) => file.fileName.startsWith(root.replaceAll("\\", "/")) || file.fileName.startsWith(root))
+    .filter((file) => file.fileName !== virtualFile.replaceAll("\\", "/") && !isVirtualName(file.fileName))
+    .map((file) => [path.relative(root, file.fileName).replaceAll("\\", "/"), file] as const)
+    .filter(([name]) => name !== "util/put.ts")
+    .flatMap(([name, file]) => mutatorCalls(checker, file).map((line) => `${name} | ${line}`))
+  expect(found).toEqual([])
+}, 120_000)
+
+function isVirtualName(name: string) {
+  return path.normalize(name) === path.normalize(virtualFile)
+}
+
+test.each(spellingRows)("the symbol census finds %s", async (_, line) => {
+  const { checker, program } = await checked()
+  expect(mutatorCalls(checker, program.getSourceFile(virtualFile)!)).toContain(line)
+}, 120_000)
+
+test.each(spellingControls)("the symbol census passes over %s", async (_, line) => {
+  const { checker, program } = await checked()
+  expect(mutatorCalls(checker, program.getSourceFile(virtualFile)!)).not.toContain(line)
+}, 120_000)

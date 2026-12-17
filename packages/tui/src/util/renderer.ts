@@ -51,9 +51,9 @@ const holders = new Set<Pick<CliRenderer, "once">>()
  *
  * The value of an input or a text area is not a drawn text but what Enter sends, so the guard leaves it alone: what the
  * person typed, pasted or wrote before (history, the stash, a draft, a failed send, their editor) is kept byte for byte.
- * Code that puts a value there from a source the person did not write (a file or command name, a form default, a
- * plugin's or another client's text) writes it out itself with `plain` or `bodyText` before it calls `insertText` or
- * `setText`; `test/value-sources.test.ts` lists every such call.
+ * Code that puts a value there goes through `putOwn` or `putForeign` (`util/put.ts`), the only two callers of OpenTUI's
+ * mutators: the first keeps the text, the second writes it out with `bodyText` before it puts a file or command name, a
+ * form default, a plugin's or another client's text. `test/value-sources.test.ts` finds every other call by symbol.
  *
  * The OpenTUI text primitives are shared by every renderer of the process, so the guard holds while any renderer that
  * asked for it lives, and the primitives are as OpenTUI made them once the last one is destroyed.

@@ -49,7 +49,7 @@ import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./a
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { Locale } from "../../util/locale"
 import { plain } from "@orbit/util/plain"
-import { bodyText } from "../../util/renderer"
+import { beforePut, putForeign, putOwn, type Put } from "../../util/put"
 import { errorMessage } from "../../util/error"
 import { createColors, createFrames } from "../../ui/spinner"
 import { useDialog } from "../../ui/dialog"
@@ -439,7 +439,7 @@ export function Prompt(props: PromptProps) {
     if (!input || input.isDestroyed) return
     // Another client's text (an editor extension, an SDK caller), which the person did not type here: written out
     // before it is put in the prompt, so the prompt never holds a control or format character they did not put there.
-    input.insertText(bodyText(evt.data.text))
+    putForeign(input, evt.data.text, "insert")
     setTimeout(() => {
       // setTimeout is a workaround and needs to be addressed properly
       if (!input || input.isDestroyed) return
@@ -684,7 +684,7 @@ export function Prompt(props: PromptProps) {
           if (!content) return
           const normalized = normalizePromptContent(content)
 
-          input.setText(normalized)
+          putOwn(input, normalized)
 
           setStore("prompt", {
             ...realignPromptInputMentions(normalized, editorPrompt),
@@ -708,7 +708,7 @@ export function Prompt(props: PromptProps) {
                 // A skill's name is the folder's to choose (class 9), so it is written out before it is put in the prompt.
                 const text = `@${plain(skill)}`
                 const start = input.cursorOffset
-                input.insertText(text + " ")
+                putForeign(input, text + " ", "insert")
                 const extmarkId = input.extmarks.create({
                   start,
                   end: start + promptOffsetWidth(text, renderer.widthMethod),
@@ -808,7 +808,7 @@ export function Prompt(props: PromptProps) {
       setStore("mode", mode)
     },
     replacePrompt(prompt) {
-      input.setText(prompt.text)
+      putOwn(input, prompt.text)
       setStore("prompt", prompt)
       restoreExtmarksFromPrompt(prompt)
       input.gotoBufferEnd()
@@ -837,7 +837,7 @@ export function Prompt(props: PromptProps) {
     const saved = takeDraft(stashSessionID)
     if (store.prompt.text) return
     if (saved && saved.prompt.text) {
-      input.setText(saved.prompt.text)
+      putOwn(input, saved.prompt.text)
       setStore("prompt", saved.prompt)
       restoreExtmarksFromPrompt(saved.prompt)
       input.cursorOffset = saved.cursor
@@ -1066,7 +1066,7 @@ export function Prompt(props: PromptProps) {
         run: () => {
           const entry = stash.pop()
           if (entry) {
-            input.setText(entry.prompt.text)
+            putOwn(input, entry.prompt.text)
             setStore("prompt", entry.prompt)
             restoreExtmarksFromPrompt(entry.prompt)
             input.gotoBufferEnd()
@@ -1083,7 +1083,7 @@ export function Prompt(props: PromptProps) {
           dialog.replace(() => (
             <DialogStash
               onSelect={(entry) => {
-                input.setText(entry.prompt.text)
+                putOwn(input, entry.prompt.text)
                 setStore("prompt", entry.prompt)
                 restoreExtmarksFromPrompt(entry.prompt)
                 input.gotoBufferEnd()
@@ -1260,7 +1260,7 @@ export function Prompt(props: PromptProps) {
 
             const item = history.move(-1, input.plainText)
             if (!item) return false
-            input.setText(item.text)
+            putOwn(input, item.text)
             setStore("prompt", item)
             setStore("mode", item.mode ?? "normal")
             restoreExtmarksFromPrompt(item)
@@ -1286,7 +1286,7 @@ export function Prompt(props: PromptProps) {
 
             const item = history.move(1, input.plainText)
             if (!item) return false
-            input.setText(item.text)
+            putOwn(input, item.text)
             setStore("prompt", item)
             setStore("mode", item.mode ?? "normal")
             restoreExtmarksFromPrompt(item)
@@ -1325,7 +1325,7 @@ export function Prompt(props: PromptProps) {
                 }
                 if (item.pasted.some((part) => part.text === PASTE_NOT_SAVED))
                   toast.show({ message: "A large paste in this prompt was not kept in history", variant: "warning" })
-                input.setText(item.text)
+                putOwn(input, item.text)
                 setStore("prompt", item)
                 setStore("mode", item.mode ?? "normal")
                 restoreExtmarksFromPrompt(item)
@@ -1369,7 +1369,7 @@ export function Prompt(props: PromptProps) {
     // the reference, Enter never takes a leading `!` into shell mode, so the next Enter does not run it as a command.
     const shown = ghost()
     if (shown) {
-      fillPrompt(shown.value, false)
+      fillPrompt(shown.value, false, putForeign)
       if (!shown.whole) return false
     }
     // Typed, a slash command that takes no argument runs from the list that opens on it, which a filled input does not
@@ -1457,7 +1457,7 @@ export function Prompt(props: PromptProps) {
     }
     const restoreEntry = () => {
       if (disposed || input.isDestroyed || input.plainText !== "") return
-      input.setText(entry.text)
+      putOwn(input, entry.text)
       setStore("prompt", entry)
       setStore("mode", entry.mode ?? "normal")
       restoreExtmarksFromPrompt(entry)
@@ -1676,7 +1676,7 @@ export function Prompt(props: PromptProps) {
     const extmarkStart = currentOffset
     const extmarkEnd = extmarkStart + promptOffsetWidth(virtualText, renderer.widthMethod)
 
-    input.insertText(virtualText + " ")
+    putOwn(input, virtualText + " ", "insert")
 
     const extmarkId = input.extmarks.create({
       start: extmarkStart,
@@ -1707,7 +1707,7 @@ export function Prompt(props: PromptProps) {
 
     input.extmarks.delete(extmarkId)
     input.setSelection(extmark.start, extmark.end)
-    input.insertText(part.text)
+    putOwn(input, part.text, "insert")
     return true
   }
 
@@ -1718,7 +1718,7 @@ export function Prompt(props: PromptProps) {
     if (changed()) return
     if (attachments) {
       attachments.files.forEach(pasteAttachment)
-      if (attachments.rest) input.insertText(attachments.rest)
+      if (attachments.rest) putOwn(input, attachments.rest, "insert")
       return
     }
 
@@ -1737,7 +1737,7 @@ export function Prompt(props: PromptProps) {
       return
     }
 
-    input.insertText(normalizedText)
+    putOwn(input, normalizedText, "insert")
 
     setTimeout(() => {
       if (!input || input.isDestroyed) return
@@ -1753,7 +1753,7 @@ export function Prompt(props: PromptProps) {
     const extmarkEnd = extmarkStart + virtualText.length
     const textToInsert = virtualText + " "
 
-    input.insertText(textToInsert)
+    putOwn(input, textToInsert, "insert")
 
     const extmarkId = input.extmarks.create({
       start: extmarkStart,
@@ -1890,11 +1890,11 @@ export function Prompt(props: PromptProps) {
   })
   // Puts a suggestion in the input with the cursor at its end. To be edited, a leading `!` takes the prompt into shell
   // mode with the command after it, as typing it would; to be sent, the text stays as it is, a prompt to the model.
-  function fillPrompt(value: string, edit = true) {
+  function fillPrompt(value: string, edit: boolean, put: Put) {
     const shell = edit && value.startsWith("!")
     const text = shell ? value.slice(1) : value
     if (shell) setStore("mode", "shell")
-    input.setText(text)
+    put(input, text)
     setStore("prompt", "text", text)
     input.gotoBufferEnd()
   }
@@ -1909,7 +1909,7 @@ export function Prompt(props: PromptProps) {
       run: () => {
         const shown = ghost()
         if (!shown) return false
-        fillPrompt(shown.value)
+        fillPrompt(shown.value, true, putForeign)
       },
     })),
   }))
@@ -2217,23 +2217,9 @@ export function Prompt(props: PromptProps) {
               }}
               ref={(r: TextareaRenderable) => {
                 input = r
-                const setText = r.setText.bind(r)
-                const clear = r.clear.bind(r)
-                const insertText = r.insertText.bind(r)
+                beforePut(r, endVimSelection)
                 Object.assign(r, {
                   getClipboardText: (text: string) => expandPastedTextPlaceholders(text, store.prompt.pasted),
-                  setText: (text: string) => {
-                    endVimSelection(true)
-                    setText(text)
-                  },
-                  clear: () => {
-                    endVimSelection(true)
-                    clear()
-                  },
-                  insertText: (text: string) => {
-                    endVimSelection(false)
-                    insertText(text)
-                  },
                 })
                 setInputTarget(r)
                 if (promptPartTypeId === 0) {

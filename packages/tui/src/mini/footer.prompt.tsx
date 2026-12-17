@@ -72,6 +72,7 @@ import type {
   RunTuiConfig,
 } from "./types"
 import { EmptyBorder } from "../ui/border"
+import { putForeign, putOwn, type Put } from "../util/put"
 
 const AUTOCOMPLETE_ROWS = FOOTER_MENU_ROWS
 
@@ -742,7 +743,7 @@ export function createPromptState(input: PromptInput): PromptState {
     })
   }
 
-  const restore = (value: RunPrompt, cursor = stringWidth(value.text)) => {
+  const restore = (value: RunPrompt, cursor = stringWidth(value.text), put: Put = putOwn) => {
     revision += 1
     draft = promptCopy(value)
     setShell(value.mode === "shell")
@@ -751,7 +752,7 @@ export function createPromptState(input: PromptInput): PromptState {
     }
 
     hide()
-    area.setText(value.text)
+    put(area, value.text)
     restoreParts(value.parts)
     area.cursorOffset = Math.min(cursor, stringWidth(area.plainText))
     scheduleRows()
@@ -760,16 +761,20 @@ export function createPromptState(input: PromptInput): PromptState {
 
   // Puts a suggestion in the input with the cursor at its end. To be edited, a leading `!` takes the prompt into shell
   // mode with the command after it, as typing it would; to be sent, the text stays as it is, a prompt to the model.
-  const fill = (value: string, edit: boolean) => {
+  const fill = (value: string, edit: boolean, put: Put) => {
     const shellMode = edit && value.startsWith("!")
-    restore(shellMode ? { text: value.slice(1), parts: [], mode: "shell" } : { text: value, parts: [] })
+    restore(
+      shellMode ? { text: value.slice(1), parts: [], mode: "shell" } : { text: value, parts: [] },
+      undefined,
+      put,
+    )
     setText(area?.plainText ?? "")
   }
 
   const resetDraft = () => {
     revision += 1
     if (area && !area.isDestroyed) {
-      area.setText("")
+      putOwn(area, "")
     }
 
     clearParts()
@@ -887,7 +892,7 @@ export function createPromptState(input: PromptInput): PromptState {
     if (!area || area.isDestroyed) return
     syncDraft()
     const value = promptAttachmentLabel(attachments(), { uri: file.uri, name: file.filename })
-    area.insertText(value + " ")
+    putOwn(area, value + " ", "insert")
     const end = area.cursorOffset - 1
     const start = end - stringWidth(value)
     const id = area.extmarks.create({ start, end, virtual: true, typeId: type })
@@ -902,7 +907,7 @@ export function createPromptState(input: PromptInput): PromptState {
     syncDraft()
   }
 
-  const paste = (text?: string) => {
+  const pastePrompt = (text?: string) => {
     const next = (pasteQueue ?? Promise.resolve())
       .then(async () => {
         const target = area
@@ -937,8 +942,8 @@ export function createPromptState(input: PromptInput): PromptState {
         applyingPaste = true
         try {
           resolved?.files.forEach(pasteAttachment)
-          if (resolved?.rest) target.insertText(resolved.rest)
-          if (!resolved) target.insertText(normalized)
+          if (resolved?.rest) putOwn(target, resolved.rest, "insert")
+          if (!resolved) putOwn(target, normalized, "insert")
         } finally {
           applyingPaste = false
         }
@@ -961,7 +966,7 @@ export function createPromptState(input: PromptInput): PromptState {
 
   const onPaste = (event: PasteEvent) => {
     event.preventDefault()
-    return paste(event.bytes.length ? decodePasteBytes(event.bytes) : undefined)
+    return pastePrompt(event.bytes.length ? decodePasteBytes(event.bytes) : undefined)
   }
 
   const push = (value: RunPrompt) => {
@@ -1040,7 +1045,7 @@ export function createPromptState(input: PromptInput): PromptState {
     const start = area.logicalCursor
     area.cursorOffset = cursor
     const end = area.logicalCursor
-    area.deleteRange(start.row, start.col, end.row, end.col)
+    putOwn(area, "", { replace: [start.row, start.col, end.row, end.col] })
     area.cursorOffset = startOffset
     hide()
     syncDraft()
@@ -1111,8 +1116,7 @@ export function createPromptState(input: PromptInput): PromptState {
         shell() || !head ? cursor : local ? stringWidth(area.plainText) : stringWidth(area.plainText.slice(0, head.end))
       const end = area.logicalCursor
 
-      area.deleteRange(start.row, start.col, end.row, end.col)
-      area.insertText(text)
+      putForeign(area, text, { replace: [start.row, start.col, end.row, end.col] })
       area.cursorOffset = stringWidth(text)
       hide()
       syncDraft()
@@ -1136,8 +1140,7 @@ export function createPromptState(input: PromptInput): PromptState {
     const start = area.logicalCursor
     area.cursorOffset = cursor
     const end = area.logicalCursor
-    area.deleteRange(start.row, start.col, end.row, end.col)
-    area.insertText(append)
+    putForeign(area, append, { replace: [start.row, start.col, end.row, end.col] })
 
     const text = shown
     const startOffset = at()
@@ -1197,8 +1200,7 @@ export function createPromptState(input: PromptInput): PromptState {
     const start = area.logicalCursor
     area.cursorOffset = cursor
     const end = area.logicalCursor
-    area.deleteRange(start.row, start.col, end.row, end.col)
-    area.insertText("@" + plain(next.value))
+    putForeign(area, "@" + plain(next.value), { replace: [start.row, start.col, end.row, end.col] })
     syncDraft()
     refresh()
   }
@@ -1239,7 +1241,7 @@ export function createPromptState(input: PromptInput): PromptState {
         id: "prompt.paste",
         title: "Paste",
         group: "Prompt",
-        run: () => paste(),
+        run: () => pastePrompt(),
       },
       {
         id: "session.interrupt",
@@ -1340,7 +1342,7 @@ export function createPromptState(input: PromptInput): PromptState {
       run() {
         const shown = ghost()
         if (!shown) return false
-        fill(shown.value, true)
+        fill(shown.value, true, putForeign)
       },
     })),
   }))
@@ -1531,7 +1533,7 @@ export function createPromptState(input: PromptInput): PromptState {
     // the reference, Enter never takes a leading `!` into shell mode, so the next Enter does not run it as a command.
     const shown = ghost()
     if (shown) {
-      fill(shown.value, false)
+      fill(shown.value, false, putForeign)
       if (!shown.whole) return
       // A suggestion that is only a command's name runs from the list, as typing it and pressing Enter does. Sent as a
       // prompt, a command that runs only from the list, such as `/editor`, would reach the model as text instead.
