@@ -813,7 +813,12 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   top-level section that an output style would cut at. Proof: `test/plugin/prompt-config.test.ts` (the separator table)
   and `test/session-system-prompt.test.ts`.
 - Instruction files (`AGENTS.md`, `ORBIT.md`): `ProjectTrust.reachable`, asked by `ConfigInstructionPlugin` and
-  `SessionInstructions`. Both then process every file with `ConfigInstructionFile.parse` (class 11). Its front matter is
+  `SessionInstructions`. A walk file in a folder above a trusted project is read wherever its links lead, as the
+  reference reads it (owner, 29 Nov), even though that folder was never trusted; an import in it still waits for its own
+  folder to be trusted. Until the project is trusted, nothing of the walk is read, the targets of such links included.
+  Proof: "sends the files that links above a trusted project lead to, and holds an import there until its folder is
+  trusted" and "reads no linked file above a project that is not trusted, and runs no step" in
+  `test/session-instructions.test.ts`. Both readers then process every file with `ConfigInstructionFile.parse` (class 11). Its front matter is
   taken off by `ConfigMarkdown.split`, which finds the delimiter lines and parses and evaluates nothing, so a `---js`
   opener is not front matter and its text is kept as written, and a bare block is removed whatever it holds. Its comment
   blocks are found by a scanner that reads the file once, line by line, because the block lexer of a Markdown library
@@ -850,8 +855,12 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   readers. `SessionInstructions` (the files a read brings, found by `InstructionTriggers`) asks `ProjectTrust.importable`
   on the file's real path just before it reads it instead, so a nested file that a link leads out of the project's
   folders sends nothing in a trusted project as well, and a session at the home folder has no root until that folder is
-  trusted. A filesystem root is treated the same way by `ProjectTrust`, but no test here pins a session started at one
-  (FU-M4-44). Proof: `test/session-instructions.test.ts` ("a symlink to, trusted or not", "InstructionTriggers"). A
+  trusted. A filesystem root is treated the same way: a session started at the root of the drive that holds the test's
+  temporary folder loads a nested file and its import only once the root is trusted for the session, and a session below
+  a root project trusted for the session is bounded by its own folder. The started folder is compared with the touched
+  path on real paths that may differ in spelling (`same()` in `InstructionTriggers.walk`: another letter case, a trailing
+  separator, an 8.3 name). Proof: `test/session-instructions.test.ts` ("a symlink to, trusted or not", "InstructionTriggers",
+  "SessionInstructions at a filesystem root", "InstructionTriggers bounds the started folder by its real path"). A
   project's or local file's list is withheld while the folder is not trusted (`ConfigTrust`, kind `settings`): the lists
   of every scope are added up, so a repository's would hide the user's own files from the model. One pass follows at most
   256 import tokens (`MAX_IMPORTS`) over all the files of it, with one warning, because each token costs a walk of its path
@@ -874,9 +883,14 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 - The managed instruction file (`ORBIT.md` in the folder the `ManagedSettings` snapshot was read from): the folder is
   the administrator's, so the file loads whatever the project's trust decision is and `instructions_exclude` never
   applies to it or to what it imports. Its imports inside the project load as a project file's do; an import outside the
-  project waits for the project itself to be trusted, and a refused one is an import warning for the project root
-  (class 1, 3, 7). A file that is there and cannot be read makes the source unavailable, so policy text already admitted
-  stays. Proof: the "loads the managed instruction file" block of `test/instruction-discovery.test.ts`.
+  project waits for the project under the rule a project file's import meets (`ProjectTrust.bounded`: the project is
+  trusted, and can be trusted for good or is the folder the session started in), so a home project trusted for the
+  session does not open it to a session below home. A refused one is an import warning for the project root when a grant
+  of it would open the import, and names no folder when none would (class 1, 3, 7). A file that is there and cannot be
+  read makes the source unavailable, so policy text already admitted stays. Proof: the "loads the managed instruction
+  file" block and the "managed file is bounded" rows of `test/instruction-discovery.test.ts`, and "SessionInstructions
+  holds an administrator's import from outside to the project's rule" in `test/session-instructions.test.ts` for a file a
+  read brings.
 - Rule files (`rules` folders: `<folder>/.orbit/rules` in each folder of the walk, the vendor's `rules` folder in a root of
   another product while compatibility is on, `rules` in the config folder, and `rules` beside the managed file; read by
   `ConfigInstructionRules.scan` and loaded by `ConfigInstructionPlugin` and, for the folders a read passes through, by
@@ -1005,8 +1019,11 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   really lie (real paths, whatever the trust decision) inside a project folder that can be trusted for good, or inside the folder
   the session started in when that folder can be or is trusted now; the home directory and a filesystem root can count only once a person trusts them for the session, and then only as the folder the session started in, so a session or repository at `~` that nobody trusted does not open the home
   folder to a downloaded folder's `@~/.ssh/id_rsa` (`ProjectTrust.importable`), and be accepted by
-  `ProjectTrust.reachable`. An import that fails that rule is skipped with one `ImportWarning` per importer and target
-  unless the folder that holds the importing file opens it (`ProjectTrust.outward`, asked only after `importable` refused,
+  `ProjectTrust.reachable`. That rule is asked before the target is statted or read, so nothing of a refused target is
+  looked at (proof: "refuses an import through a link out of the project, or to a missing file, without probing the
+  target" in `test/instruction-discovery.test.ts`, with a file system that counts the loader's stats and reads). An import
+  that fails it is skipped with one `ImportWarning` per importer and spelling, named by that spelling and not by where a
+  link in it leads, unless the folder that holds the importing file opens it (`ProjectTrust.outward`, asked only after `importable` refused,
   and kept for one pass). A file in the project's folders is held by the project, the canonical root's decision and not
   the folder the session started in, so a grant for a subfolder opens nothing and a linked worktree follows its
   repository; it opens when that is trusted now and can be trusted for good, or is the folder the session started in, so a
@@ -1015,9 +1032,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   finds an owner), which must be trusted now and able to be trusted for good, and the project must open as well; a home
   directory or a filesystem root never holds. A chain does not inherit: what `~/team/rules.md` imports waits for
   `~/team`. The warning carries the `directory` whose trust would lift it, unset when no grant made from this session
-  could. A user-level file's import is gated by the network refusal alone, and the network refusal holds in every scope,
+  could, and its text names that folder through `plain` and the command that trusts it (`trustCommand`: `orb trust` with
+  the folder quoted for a shell, or the words to type when no quoting is safe), because a bare `orb trust` trusts the
+  shell's own folder (classes 3 and 9). In the TUI `/memory`, choosing the warning asks the server which folder it would
+  trust for that `directory` (`GET /api/location/trust`), names the server's answer through `plain`, and on yes posts
+  that same folder (`POST /api/location/trust`); the warning's own text is never what is granted. The grant publishes
+  `Trust.Event.Updated`, the instruction plugin refreshes, and the next request carries the import with no restart; a
+  grant that lands while a refresh runs is seen by the refresh after it. Proof: the I5 rows of
+  `packages/server/test/session-instructions.test.ts` (through the Location trust route), the held-import rows of
+  `packages/tui/test/component/dialog-memory.test.tsx`, and "a grant of the import's owner that lands while a pass is
+  held is not lost" in `test/instruction-discovery.test.ts`. A user-level file's import is gated by the network refusal alone, and the network refusal holds in every scope,
   trusted or not. A file the model's reads load later imports only from where `ProjectTrust.importable` accepts, which includes the folder the session started in while it is trusted: a session started at home, with home trusted for the session, reads a nested file's import of `~/.ssh/config`, as the reference reads an include inside the folder it started in (`test/session-instructions.test.ts`, "a nested file's import of a file in a home session is read"). No instruction file or import is held to the Read rules, as in the reference ("an import of a file under a Read deny is read"). `instructions_exclude` is asked before the file is opened, a name outside the text extensions and
-  a NUL in the text are refused, and a missing target, a folder or a pipe is skipped silently. The watch set is the real
+  a NUL in the text are refused, and a missing target that the rule allows, a folder or a pipe is skipped silently. The watch set is the real
   path of each import that was read, and nothing refused is ever subscribed. The managed and local files have their own
   rows above; the managed file's imports from outside wait for the project to be trusted. Proof: the `imports` and `load` blocks of
   `test/config/instruction-file.test.ts`, the "follows @imports", "keeps a project's imports inside the project until its holder is trusted" and "lets a trusted
@@ -5156,7 +5182,10 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   all (the Snapshot entry of the inventory), so they no longer run there; in a trusted folder they run as for any git
   command the person starts.
 - **The dormant `instructions` config key** needs the same real-path guard when it is wired in (M4). The `@path` imports
-  of prompts-context-9b do not wire it; it stays unread and its guard waits for whichever task wires it.
+  of prompts-context-9b do not wire it; it stays unread and its guard waits for whichever task wires it. Its schema
+  description says it is not read yet, and "sends no file that the instructions key names, in the global config or a
+  trusted project's" in `test/session-instructions.test.ts` pins that no file it names reaches the request; that test
+  changes with the task that wires the key.
 - **Tests that skip.** The hook-executing tests skip on win32 and the real-symlink tests skip without the privilege, and
   CI could not run in M1, so neither kind has run yet. Run them on Linux and in Git Bash before a milestone closes.
 - **Lint noise.** `bun run lint:effect-patterns` carries 27 standing diagnostics, so a new violation of the AGENTS.md

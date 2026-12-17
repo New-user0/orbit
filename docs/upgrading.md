@@ -221,15 +221,17 @@ it and never on a network share, so a repository cannot pull a secret or another
 model provider. A reference that is not expanded stays in the text as it was written, and expands once the folder is
 trusted.
 
-Instruction files are held to the folder in the same way. While the project is untrusted, `ORBIT.md`, `AGENTS.md` and
-another product's instruction file load only when the file, and the file it links to, are inside the project's folders.
-A repository that ships `AGENTS.md` as a symlink to an SSH key or a credentials file used to have it read into the
-first request to your model provider; the link is now skipped. So is an instruction file in a folder above the project,
-because the project does not vouch for what surrounds it, and one that the model's reads find in a folder of the
-project, whose link leads out of it. Each file that is skipped is logged once, as a warning that says `instruction file
+Instruction files are held to the folder in the same way: nothing a folder supplies is read until the folder is
+trusted, and that includes `ORBIT.md`, `AGENTS.md`, `ORBIT.local.md` and another product's instruction file. A
+repository that ships `AGENTS.md` as a symlink to an SSH key or a credentials file used to have it read into the first
+request to your model provider; until you trust the project, nothing of it is read. Once the project is trusted, these
+files are read in the project's folders and in each folder above it up to your home folder, wherever their links lead,
+as the reference does; the rules in those folders are read the same way. A link in an instruction file of a project at
+your home folder or a filesystem root still has to stay inside folders you trusted, and so does a file that the model's
+reads find in a folder of the project. An import that leads outside the project still waits for the folder that holds
+the importing file to be trusted. Each file that is skipped is logged once, as a warning that says `instruction file
 skipped` and names the file, and it loads when the project is trusted, without a restart, and goes again when the trust
-is taken away. Instruction files in your own config directory are never held back, and nothing changes once the project
-is trusted, so a symlinked `AGENTS.md` that you rely on works as before.
+is taken away. Instruction files in your own config directory are never held back.
 
 Everything else that a repository can point at is held to its folder in the same way, because each of these goes to the
 model provider as well. Until the project is trusted, an agent file, a command file, a skill and an output style that a
@@ -7499,6 +7501,31 @@ The field or the part is left out with the same log line as any other unreadable
 **Affects:** editor clients and SDK callers that send a device path as editor context or as a mentioned file.
 
 **What to do:** Nothing.
+
+### Lift an import warning for an outside folder from `/memory`
+
+An import in an instruction file that leads outside the project waits for the folder that holds the importing file to
+be trusted, and `/memory` lists a warning for it. Choosing that warning now asks the server which folder a grant would
+trust, names that folder, with its control characters written out, and trusts it when you answer yes. The import is
+sent from the next message on, with no restart. The warning's text names `orb trust` with that folder, quoted for a
+shell, for a client that has no such question; before, it said to run a bare `orb trust` in it.
+
+A refused import is now decided before its target is looked at, and is named as the instruction file wrote it, not by
+where a link in it leads. An import that a project not yet trusted may not reach is no longer checked for being there,
+so one that names a missing file outside the project gets a warning too. Two spellings of one refused file each get a
+warning of their own.
+
+The managed instruction file's imports from outside the project follow the rule a project file's import follows. A
+project at your home folder or at a filesystem root that is trusted for this session only does not open them to a
+session started in a folder below it, and that warning names no folder, since no grant from the session would open it.
+
+The `instructions` config key is still not read; its description now says so.
+
+**Affects:** people whose instruction files import files from outside the project, and clients that read the
+instruction status's `target`.
+
+**What to do:** Nothing. To send such an import, trust the folder the warning names, from `/memory` or with the command
+it gives.
 
 ## Shell sandbox
 
