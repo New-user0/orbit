@@ -3377,7 +3377,10 @@ problems name it.
 The message and its context are now one request, which carries an ID the chat chooses. Once a prompt request that
 names its ID reaches the server, the server finishes admitting it, running its `UserPromptSubmit` hooks and waiting for
 plugins still being installed, even if the client stops waiting or the connection drops. The same ID sent again waits
-for that admission, or gets the message it admitted, so the hooks run once and the message is admitted once. When the
+for that admission, or gets how it ended: the message it admitted, or, for five minutes after the admission ended, its
+refusal or its interruption, whether or not any request was still waiting when it ended. So the hooks run once and the
+message is admitted at most once. The server keeps those refusals and interruptions in memory only, the newest 1,000
+for each session; once one has expired, or the server has restarted, the same ID is prepared as a new message. When the
 server has not answered within 10 seconds, the chat sends the message again under the same ID until the server
 answers, and says meanwhile that the message is still being admitted. It then shows the message as sent, or the
 server's reason for refusing it. Stop while a message is being admitted interrupts the session, which ends the

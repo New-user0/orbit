@@ -539,7 +539,7 @@ export class Controller {
     if ("left" in answer) return
     this.busy(false)
     // Stopped while the server was still admitting it, and the server ended the admission: nothing was admitted. Only when
-    // it then answers no more in time is the outcome not known, as the chat cannot ask again without admitting it anew.
+    // it then answers no more in time is the outcome not known.
     if (admitting.stopped)
       return this.update({
         type: "note",
@@ -557,9 +557,10 @@ export class Controller {
    * Asks the server to admit a prompt until it answers. Once the request reaches the server, admitting it is the server's
    * work, which no client time limit cancels: a UserPromptSubmit hook or a plugin install may take far longer than
    * `limits.prompt`. So an answer that is late is not an outcome. The same ID is sent again, which waits for the admission
-   * in flight or answers with the item admitted, and runs no hook twice, and the chat says the message is still being
-   * admitted, with Stop to cancel it (classes 7 and 13). After Stop, or once the chat has left the session, nothing is
-   * sent again: the first would admit the prompt anew, and the second needs no answer.
+   * in flight or answers with how it ended: the item admitted, or the refusal or interruption the server keeps for that
+   * ID for `promptOutcomeMillis` (five minutes) in `Session.prompt`. So no hook runs twice, and the chat says the message
+   * is still being admitted, with Stop to cancel it (classes 7 and 13). After Stop, or once the chat has left the
+   * session, nothing is sent again: Stop's interrupt ends the admission, and a session left needs no answer.
    */
   private async admit(
     request: Parameters<OrbitClient["session"]["prompt"]>[0] & { readonly id: string },
