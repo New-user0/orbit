@@ -297,8 +297,9 @@ describe("InstructionDiscovery", () => {
   )
 
   // sweep-m6-a-instructions (FU-M4-118, classes 3 and 9): a held import's warning names its folder and the command that
-  // trusts it, and a clone picks both names, so they are written out. Mutation: dropping `plain` from the target or the
-  // folder puts the escape sequence into the message.
+  // trusts it, and a clone picks both names, so they are written out; so is the target of an import that no grant could
+  // open (`import-external`), which names no folder. Mutation: dropping `plain` from the target of either kind, or from
+  // the folder, puts the escape sequence into the message.
   it.effect("writes out the names in a held import's warning, and names the command that trusts its folder", () =>
     Effect.gen(function* () {
       const discovery = yield* InstructionDiscovery.Service
@@ -310,22 +311,26 @@ describe("InstructionDiscovery", () => {
           ["/t\u001b]0;x\u0007/style.md", "/repo"],
           ["/repo/style.md", "/t\u001b]0;x\u0007"],
           [path.join(plainFolder, "style.md"), plainFolder],
+          ["/t\u001b]0;x\u0007/external.md", undefined],
         ])
           editor.warn(
             new InstructionDiscovery.ImportWarning({
               path: AbsolutePath.make("/repo/AGENTS.md"),
               kind: "import",
-              target: AbsolutePath.make(target),
-              directory: AbsolutePath.make(directory),
+              target: AbsolutePath.make(target!),
+              ...(directory === undefined ? {} : { directory: AbsolutePath.make(directory) }),
             }),
           )
       })
-      const messages = (yield* discovery.status()).warnings.map((item) => item.message)
-      expect(messages.map((message) => /[\u0000-\u001f]/.test(message))).toEqual([false, false, false])
+      const warnings = (yield* discovery.status()).warnings
+      const messages = warnings.map((item) => item.message)
+      expect(warnings.map((item) => item.type)).toEqual(["import-untrusted", "import-untrusted", "import-untrusted", "import-external"])
+      expect(messages.map((message) => /[\u0000-\u001f]/.test(message))).toEqual([false, false, false, false])
       expect(messages[0]).toContain("/t\\x1b]0;x\\x07/style.md")
       expect(messages[1]).toContain("/t\\x1b]0;x\\x07")
       expect(messages[1]).toContain("by typing `orb trust` and the folder")
       expect(messages[2]).toContain(`\`orb trust ${shellArgument(plainFolder)}\``)
+      expect(messages[3]).toContain("/t\\x1b]0;x\\x07/external.md")
     }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([InstructionDiscovery.node, Bus.node])))),
   )
 

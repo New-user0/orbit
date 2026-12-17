@@ -390,7 +390,7 @@ function status(data: Data) {
         // trusts the shell's own folder, which need not be this one (class 3). A clone picks the names (class 9).
         message:
           warning.directory === undefined
-            ? `The import of ${warning.target} was left out because it leads outside what this project may supply.`
+            ? `The import of ${plain(warning.target)} was left out because it leads outside what this project may supply.`
             : `The import of ${plain(warning.target)} was left out. The folder ${plain(warning.directory)} has to be trusted before the import is read: trust it ${trustCommand(warning.directory)}, or choose this warning in /memory.`,
       })
     }),
