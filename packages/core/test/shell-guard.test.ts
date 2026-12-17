@@ -302,25 +302,38 @@ describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
   )
 
   // A folder that is there but cannot be listed may hold any name, so each word of one part is looked up from it; one that
-  // is not there names none, though input Orbit cannot place may change to it. Mutations: a folder that cannot be listed
-  // names nothing (`y` is not looked up from `sub`); a folder that is not there names anything (`y` is looked up from
-  // `nothere`).
+  // is not there, or a file, names none, though input Orbit cannot place may change to it, and a word from a folder that
+  // is not there is a new file in it, named as Windows names it (test gate on 3a8405c9). Mutations: a folder that cannot
+  // be listed names nothing (`y` is not looked up from `sub`); a place that is not a folder names anything (each of 1,030
+  // words from `sfile` costs a check, past the budget); a folder that is not there yet names no place (`nothere/y.` is
+  // not one), or keeps the trailing dot Windows drops.
   it.live("a folder that cannot be listed may name any word of one part, and one that is not there none", () =>
     Effect.gen(function* () {
       const site = yield* layout
       const sub = path.join(site.project, "sub")
+      const sfile = path.join(site.project, "sfile")
+      yield* Effect.promise(() => fs.writeFile(sfile, "s"))
       for (const unlistable of [[], [sub]]) {
-        const recorded = recordedFileSystem(unlistable)
+        const recorded = recordedFileSystem({ readDirectoryEntries: unlistable })
         yield* facts("cd sub && echo y", { cwd: site.project }).pipe(provide(site.project, true, recorded))
         expect(recorded.calls.includes(`real ${path.join(sub, "y")}`)).toBe(unlistable.length > 0)
       }
       const recorded = recordedFileSystem()
-      const found = yield* facts("for i in 1; do cd nothere; cat y; done", { cwd: site.project }).pipe(
+      const found = yield* facts("for i in 1; do cd nothere; cat y.; done", { cwd: site.project }).pipe(
         provide(site.project, true, recorded),
       )
       expect(found.unplaced).toBe(true)
       expect(recorded.calls).toContain(`isDir ${path.join(site.project, "nothere")}`)
-      expect(recorded.calls).not.toContain(`real ${path.join(site.project, "nothere", "y")}`)
+      expect(recorded.calls).not.toContain(`real ${path.join(site.project, "nothere", "y.")}`)
+      expect(placesOf(found).filter((place) => place.endsWith("/nothere/y.") || place.endsWith("/nothere/y"))).toEqual([
+        slash(path.join(site.project, "nothere", win ? "y" : "y.")),
+      ])
+      const words = Array.from({ length: 1030 }, (_, i) => `w${i}`).join(" ")
+      const filed = yield* facts(`for i in 1; do cd sfile; done; echo ${words}`, { cwd: site.project }).pipe(
+        provide(site.project, true, recorded),
+      )
+      expect(recorded.calls).toContain(`readDirectoryEntries ${sfile}`)
+      expect(filed.probes.filter((probe) => probe.crowded)).toEqual([])
     }),
   )
 
@@ -428,6 +441,38 @@ describe("ShellGuard.facts: expansion walks the disk one part at a time (round 2
       const found = yield* facts("echo de*/jl/../s.txt", { cwd: site.project }).pipe(provide(site.project, true))
       for (const dir of ["plain", "deep"])
         expect(placesOf(found)).toContain(slash(path.join(site.project, dir, "s.txt")))
+    }),
+  )
+
+  // Test gate on 3a8405c9: the round-23 rules a mutation left unpinned. Mutations, each failing the row named: a part a
+  // listing does not name asked of the disk (`real …nothere` is called); a step whose `realpath` is refused ending the
+  // walk (`sub/x` gives no place); a missing place kept with the trailing dot Windows drops (`dl` gives `sub/new.`); an
+  // absolute word's climb read lexically only (`…/jl/../s.txt` misses `plain/s.txt`); a chain of links that ProjectTrust
+  // cannot follow asked of the disk (a `too-many-links` place, on Linux).
+  it.live("a missing part is not asked of the disk, a refused realpath does not end the walk, and an absolute climb is physical", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const sub = path.join(site.project, "sub")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(site.project, "plain/sub"), { recursive: true })
+        await fs.writeFile(path.join(site.project, "plain/s.txt"), "physical")
+        await fs.writeFile(path.join(sub, "x"), "x")
+        await link(path.join(site.project, "plain/sub"), path.join(site.project, "jl"))
+        await link(path.join(site.project, "loop2"), path.join(site.project, "loop1"))
+        await link(path.join(site.project, "loop1"), path.join(site.project, "loop2"))
+        if (win) await link(path.join(sub, "new."), path.join(site.project, "dl"))
+      })
+      const recorded = recordedFileSystem({ real: [sub] })
+      yield* Effect.gen(function* () {
+        yield* facts("echo nothere/x", { cwd: site.project })
+        expect(recorded.calls.filter((call) => call.includes(path.join(site.project, "nothere")))).toEqual([])
+        expect(placesOf(yield* facts("echo sub/x", { cwd: site.project }))).toContain(slash(path.join(sub, "x")))
+        const climb = placesOf(yield* facts(`echo '${slash(path.join(site.project, "jl"))}/../s.txt'`, { cwd: site.project }))
+        expect(climb).toContain(slash(path.join(site.project, "plain", "s.txt")))
+        const loop = placesOf(yield* facts("echo loop1/x", { cwd: site.project }))
+        expect(loop.filter((place) => place.includes("too-many-links"))).toEqual([])
+        if (win) expect(placesOf(yield* facts("echo dl", { cwd: site.project }))).toContain(slash(path.join(sub, "new")))
+      }).pipe(provide(site.project, true, recorded))
     }),
   )
 
