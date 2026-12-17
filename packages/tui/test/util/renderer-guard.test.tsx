@@ -116,6 +116,30 @@ test("the guard keeps a CR LF line break that two chunks share as one line break
   }
 })
 
+// Only a CR that ends one chunk while the next starts with an LF is half of a line break: a chunk that merely ends where
+// the next begins with a line break keeps its last character, and a CR before anything else is written out.
+test("the guard drops a chunk's last character only for a CR that the next chunk's LF completes", async () => {
+  const app = await guarded(() => (
+    <box flexDirection="column">
+      <text>
+        <span>{"keep"}</span>
+        <span>{"\nnext"}</span>
+      </text>
+      <text>
+        <span>{"lone\r"}</span>
+        <span>{"after"}</span>
+      </text>
+    </box>
+  ))
+  try {
+    const frame = await app.waitForFrame((frame) => frame.includes("after"))
+    const rows = frame.split("\n").map((row) => row.trimEnd())
+    expect(rows.slice(0, 3)).toEqual(["keep", "next", "lone\\x0dafter"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 // The text primitives are the process's, shared by every renderer: the guard lasts while any renderer that asked for it
 // lives, and OpenTUI's own primitives are back once the last is destroyed, so a later renderer draws as OpenTUI does.
 test("the guard holds until the last renderer that asked for it is destroyed", async () => {
