@@ -75,6 +75,22 @@ export class PromptConflictError extends Schema.TaggedError<PromptConflictError>
   messageID: SessionMessage.ID,
 }) {}
 
+/**
+ * A Session interrupt ended a prompt's admission while it was still being prepared (its UserPromptSubmit hooks or a
+ * plugin install), so nothing was admitted. Kept for the item ID as its admission's end, like a refusal.
+ */
+export class PromptInterruptedError extends Schema.TaggedError<PromptInterruptedError>()(
+  "Session.PromptInterruptedError",
+  {
+    sessionID: SessionSchema.ID,
+    messageID: SessionMessage.ID,
+  },
+) {
+  override get message() {
+    return "The session was interrupted before the message was admitted, so it was not sent."
+  }
+}
+
 export class SyntheticConflictError extends Schema.TaggedError<SyntheticConflictError>()(
   "Session.SyntheticConflictError",
   {

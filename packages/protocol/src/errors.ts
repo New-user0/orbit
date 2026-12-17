@@ -58,6 +58,20 @@ export class SessionBusyError extends Schema.TaggedError<SessionBusyError>()(
 ) {}
 
 /**
+ * A session interrupt ended a prompt's admission while it was still being prepared, so nothing was admitted. A request
+ * that names the same message ID again gets this answer while the server keeps it. The message is a fixed sentence.
+ */
+export class PromptInterruptedError extends Schema.TaggedError<PromptInterruptedError>()(
+  "PromptInterruptedError",
+  {
+    sessionID: Schema.String,
+    messageID: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
+/**
  * A code-only rewind that cannot put a prompt's files back: the folder takes no snapshots (`disabled`), the message has
  * no checkpoint (`no-checkpoint`), or the restore failed (`failed`). The message is a fixed sentence.
  */

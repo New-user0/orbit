@@ -3,6 +3,7 @@
   "files": {
     "test/approval-link.test.ts": 45,
     "test/approval-matrix.test.ts": 252,
+    "test/context-problems-cap.test.ts": 490,
     "test/context.test.ts": 17,
     "test/controller.test.ts": 53520,
     "test/diff-review.test.ts": 115393,
@@ -20,6 +21,7 @@
     "test/permission-save.test.ts": 7,
     "test/present.test.ts": 11,
     "test/program.test.ts": 1088,
+    "test/prompt-admission.test.ts": 15883,
     "test/recovery.test.ts": 33651,
     "test/runs.test.ts": 20762,
     "test/shown-sinks.test.ts": 5437,

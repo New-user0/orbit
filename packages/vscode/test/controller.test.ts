@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
+import { outgoing, place } from "../src/context"
 import { Controller, limits, type Update } from "../src/controller"
 import { createNoticeTracker } from "../src/notify"
 import type { Item, ModeView } from "../src/protocol"
@@ -254,8 +255,6 @@ test("a chat shows the reply, surfaces the edit with its patch, and applies it o
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
-const editor = "<system-reminder>\nThe person has this file open: src/app.ts\n</system-reminder>"
-
 function connect() {
   return Orbit.make({ baseUrl: server.url ?? "", headers: { authorization: `Basic ${btoa("orbit:secret")}` } })
 }
@@ -279,92 +278,118 @@ async function chat(client: ReturnType<typeof connect>) {
   return { controller, items, logs, busy }
 }
 
-test("editor context is admitted as a hidden message before the prompt, and replays as nothing", async () => {
-  const client = connect()
-  const first = steps.length
-  const { controller, items, busy } = await chat(client)
-
-  await controller.send("What does this do?", editor, "2 lines selected in src/app.ts")
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
-
-  const sessionID = (await controller.sessions())[0]?.id ?? ""
-  const history = (await client.message.list({ sessionID, limit: 50, order: "asc" })).data
-  const kinds = history.map((message) => message.type)
-  // The context is a durable synthetic message with no description, and it comes first.
-  expect(kinds.indexOf("synthetic")).toBeGreaterThanOrEqual(0)
-  expect(kinds.indexOf("synthetic")).toBeLessThan(kinds.indexOf("user"))
-  const synthetic = history.find((message) => message.type === "synthetic")
-  expect(synthetic).toMatchObject({ text: editor, metadata: { context: "editor" } })
-  expect(synthetic).not.toHaveProperty("description")
-  // The person's message is exactly what they typed, with the line about what went with it.
-  expect([...items.values()].find((item) => item.type === "user")).toMatchObject({
-    text: "What does this do?",
-    context: "2 lines selected in src/app.ts",
-  })
-
-  // The model reads the context in the user turn right before the prompt.
-  const messages = (steps[first] as { messages: Array<{ role: string; content: unknown }> }).messages
-  const prompt = messages.findLastIndex((message) => JSON.stringify(message.content).includes("What does this do?"))
-  expect(prompt).toBeGreaterThan(0)
-  const before = messages.slice(0, prompt).findLast((message) => message.role === "user")
-  expect(JSON.stringify(before?.content ?? messages[prompt]?.content)).toContain("The person has this file open")
-
-  // Opening the session in another chat shows the user message and the reply, and nothing for the context.
-  const replayed = new Map<string, Item>()
-  const other = new Controller(
+// clients-ux-21 P3-T4, matrix row 24, FU-M4-083 (class 14): the stalled-route row. Trust reads have a wait of their own,
+// `wait.trust`, beside `wait.read`, so a trust read that is slow under load does not refuse the send before the row
+// reaches the route it stalls. Forced: every trust read is held 1 s while `wait.read` is 300 ms, and the stalled route is
+// the prompt's, which only ends when the chat gives up on it. On the base the trust reads take `wait.read`, time out, and
+// the message is refused as "the server's trust could not be reached" before any prompt goes out. Mutation: read trust
+// with `wait.read` again.
+test("a trust read slower than the read wait still reaches the stalled route, through wait.trust", async () => {
+  const real = connect()
+  const reached = Promise.withResolvers<void>()
+  const client: typeof real = {
+    ...real,
+    location: {
+      ...real.location,
+      trust: {
+        ...real.location.trust,
+        get: async (...args: Parameters<typeof real.location.trust.get>) => {
+          await held(1_000, args[1]?.signal)
+          return real.location.trust.get(...args)
+        },
+      },
+    } as typeof real.location,
+    session: {
+      ...real.session,
+      prompt: (_input: unknown, options?: { signal?: AbortSignal }) => {
+        reached.resolve()
+        return new Promise<never>((_, reject) =>
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true }),
+        )
+      },
+    } as typeof real.session,
+  }
+  const logs: string[] = []
+  // Built apart from the call, so the base, whose limits have no `trust`, still takes it.
+  const wait = { ...limits, read: 300, grant: 10_000, trust: 10_000 }
+  const controller = new Controller(
     client,
     workspace,
     (update) => {
-      if (update.type === "item") replayed.set(update.item.id, update.item)
+      if (update.type === "log") logs.push(update.text)
     },
     neverAsked,
+    wait,
   )
-  await other.open(sessionID)
-  expect([...replayed.values()].map((item) => item.type)).toEqual(["user", "text"])
-  other.dispose()
+
+  void controller.send("Held trust")
+  const arrived = await Promise.race([reached.promise.then(() => true), Bun.sleep(20_000).then(() => false)])
+
+  expect(logs.filter((line) => line.includes("could not read workspace trust"))).toEqual([])
+  expect(arrived).toBe(true)
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
-test("the context does not start a step by itself: no step begins before the prompt is admitted", async () => {
+// FU-M4-083, the review's folder read: the review of a session's changes reads the trust of the chat's folder and of the
+// session's folder, and both reads take `wait.trust` too. Forced as P3-T4: every trust read is held 1 s while
+// `wait.read` is 300 ms. Mutation: read either folder's trust with `wait.read`, and the folders are refused as
+// unavailable.
+test("the folders of a review read trust through wait.trust", async () => {
   const real = connect()
-  const first = steps.length
-  let before = -1
-  // The prompt is held back; a context admitted with resume would start a step in the meantime.
+  const client: typeof real = {
+    ...real,
+    location: {
+      ...real.location,
+      trust: {
+        ...real.location.trust,
+        get: async (...args: Parameters<typeof real.location.trust.get>) => {
+          await held(1_000, args[1]?.signal)
+          return real.location.trust.get(...args)
+        },
+      },
+    } as typeof real.location,
+  }
+  const session = await real.session.create({ location: { directory: workspace } })
+  const controller = new Controller(client, workspace, () => undefined, neverAsked, {
+    ...limits,
+    read: 300,
+    trust: 10_000,
+  })
+
+  const folders = await controller.folders(session.id)
+
+  expect(folders).not.toHaveProperty("refused")
+  expect(folders).toHaveProperty("folders")
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// FU-M4-080 and the coordinator decision of 17 Dec (classes 7 and 13), forced: an answer that never comes is not an
+// outcome, since the server goes on admitting the prompt (prompt-admission.test.ts drives that through a real hook). The
+// chat sends the prompt again under the same ID until the server answers, and says meanwhile that the message is still
+// being admitted. The stand-in leaves the first `silent` requests unanswered and hands the rest to the server. Rows:
+// answered on the third request; Stop while no request is answered, after which nothing is sent again and the chat
+// says it cannot tell (the one case left, as asking again would admit the prompt anew); and leaving the session, after
+// which nothing is sent again or said. Mutations: a new ID on a retry; one retry and then "may or may not" (the first
+// row); asking again after Stop; asking again after leaving.
+function silent(count: number) {
+  const real = connect()
+  const prompts: Array<Parameters<typeof real.session.prompt>[0]> = []
   const client: typeof real = {
     ...real,
     session: {
       ...real.session,
-      prompt: async (...args: Parameters<typeof real.session.prompt>) => {
-        await Bun.sleep(2_000)
-        before = steps.length
-        return real.session.prompt(...args)
+      prompt: (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0])
+        if (prompts.length > count) return real.session.prompt(...args)
+        const signal = args[1]?.signal
+        return new Promise<never>((_, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        )
       },
     },
   }
-  const { controller, busy } = await chat(client)
-
-  await controller.send("Wait for me", editor)
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
-
-  expect(before).toBe(first)
-  controller.dispose()
-}, VSCODE_STALL_LIMIT)
-
-test("a context that the server is too slow to admit is dropped after the time limit, and the prompt still goes", async () => {
-  const real = connect()
-  const first = steps.length
-  // A synthetic route that only ends when the caller gives up.
-  const client: typeof real = {
-    ...real,
-    session: {
-      ...real.session,
-      synthetic: (_input: unknown, options?: { signal?: AbortSignal }) =>
-        new Promise<never>((_, reject) =>
-          options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
-        ),
-    } as typeof real.session,
-  }
   const items = new Map<string, Item>()
+  const drawn: Item[] = []
   const logs: string[] = []
   const busy: boolean[] = []
   const controller = new Controller(
@@ -373,18 +398,123 @@ test("a context that the server is too slow to admit is dropped after the time l
     (update) => {
       if (update.type === "busy") return void busy.push(update.busy)
       if (update.type === "log") return void logs.push(update.text)
+      if (update.type === "remove") return void items.delete(update.id)
+      if (update.type !== "item") return
+      items.set(update.item.id, update.item)
+      drawn.push(update.item)
+    },
+    neverAsked,
+    { ...limits, read: 5_000, trust: 10_000, prompt: 300 },
+  )
+  const notes = () => [...items.values()].flatMap((item) => (item.type === "note" ? [item] : []))
+  const admitting = () => drawn.some((item) => item.type === "note" && item.id.startsWith("admitting:"))
+  return { real, controller, prompts, items, drawn, logs, busy, notes, admitting }
+}
+
+test("a prompt with no answer is sent again under the same ID until the server answers", async () => {
+  const chat = silent(2)
+
+  await chat.controller.send("No answer twice")
+
+  const id = chat.prompts[0]?.id
+  expect(id).toBeString()
+  expect(chat.prompts.map((prompt) => prompt.id)).toEqual([id, id, id])
+  expect(chat.drawn).toContainEqual(expect.objectContaining({ id: `admitting:${id}`, tone: "muted" }))
+  expect(chat.notes()).toEqual([])
+  expect([...chat.items.values()].find((item) => item.type === "user")).toMatchObject({ messageID: id })
+  const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+  const history = (await chat.real.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const pending = await chat.real.session.inbox.list({ sessionID })
+  expect([...history, ...pending].filter((message) => message.id === id)).toHaveLength(1)
+  expect(chat.logs.filter((line) => line.includes("not sent"))).toEqual([])
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+test("Stop while no request is answered sends nothing more and says the outcome is not known", async () => {
+  const chat = silent(Number.POSITIVE_INFINITY)
+
+  const sent = chat.controller.send("Stopped unanswered")
+  await until(() => (chat.admitting() ? true : undefined))
+  await chat.controller.stop()
+  const asked = chat.prompts.length
+  // A chat that went on asking would never end its send, so the count is read after a bounded wait first.
+  await Promise.race([sent, Bun.sleep(5_000)])
+  expect(chat.prompts.length).toBe(asked)
+  await sent
+
+  expect(chat.notes().map((note) => note.text)).toEqual([expect.stringContaining("Stopped. The Orbit service did not")])
+  expect(chat.busy.at(-1)).toBe(false)
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+test("leaving the session while no request is answered sends nothing more and says nothing", async () => {
+  const chat = silent(Number.POSITIVE_INFINITY)
+
+  const sent = chat.controller.send("Left unanswered")
+  await until(() => (chat.admitting() ? true : undefined))
+  chat.controller.reset()
+  const asked = chat.prompts.length
+  const busy = chat.busy.length
+  await Promise.race([sent, Bun.sleep(5_000)])
+  expect(chat.prompts.length).toBe(asked)
+  await sent
+
+  // Starting over clears the chat's view itself (`Chat.reset` in extension.ts); nothing is drawn for the session it left.
+  expect(chat.notes().filter((note) => note.tone === "error")).toEqual([])
+  expect(chat.busy.length).toBe(busy)
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// Two messages sent one after the other are admitted side by side, and Stop belongs to the one still waiting: the first
+// one's answer must not take Stop away from it. Forced: the first request is answered only once the second is waiting,
+// and the second is never answered. Mutation: clear the prompt being admitted when any admission ends (the second is
+// sent again after Stop, forever).
+test("Stop after an earlier message is admitted still stops the message that is waiting", async () => {
+  const real = connect()
+  const prompts: string[] = []
+  const first = Promise.withResolvers<void>()
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      prompt: async (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0].text ?? "")
+        if (args[0].text === "first") return first.promise.then(() => real.session.prompt(args[0]))
+        const signal = args[1]?.signal
+        return new Promise<never>((_, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        )
+      },
+    },
+  }
+  const items = new Map<string, Item>()
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "remove") return void items.delete(update.id)
       if (update.type === "item") items.set(update.item.id, update.item)
     },
     neverAsked,
-    { read: 300, grant: 10_000 },
+    { ...limits, read: 5_000, trust: 10_000, prompt: 300 },
   )
-  await Bun.sleep(500)
 
-  await controller.send("Slow context", editor)
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+  const sentFirst = controller.send("first")
+  await until(() => (prompts.includes("first") ? true : undefined))
+  const sentSecond = controller.send("second")
+  await until(() => (prompts.includes("second") ? true : undefined))
+  first.resolve()
+  await sentFirst
+  await controller.stop()
+  const asked = prompts.length
+  // A chat that went on asking would never end its send, so the count is read after a bounded wait first.
+  await Promise.race([sentSecond, Bun.sleep(5_000)])
+  expect(prompts.length).toBe(asked)
+  await sentSecond
 
-  expect(logs.filter((line) => line.includes("Editor context was not sent"))).toHaveLength(1)
-  expect([...items.values()].find((item) => item.type === "user")).toMatchObject({ text: "Slow context" })
+  // The first message's reply is stopped too, and says so in its own note.
+  const notes = [...items.values()].flatMap((item) => (item.type === "note" ? [item.text] : []))
+  expect(notes).toContainEqual(expect.stringContaining("Stopped. The Orbit service did not"))
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
@@ -398,28 +528,6 @@ test("a message with no editor context admits no synthetic message", async () =>
 
   const sessionID = (await controller.sessions())[0]?.id ?? ""
   const history = (await client.message.list({ sessionID, limit: 50, order: "asc" })).data
-  expect(history.map((message) => message.type)).not.toContain("synthetic")
-  controller.dispose()
-}, VSCODE_STALL_LIMIT)
-
-test("a context the server will not admit costs only itself: one log line, and the prompt still goes", async () => {
-  const real = connect()
-  const first = steps.length
-  // A client whose synthetic route rejects.
-  const client: typeof real = {
-    ...real,
-    session: { ...real.session, synthetic: () => Promise.reject(new Error("no synthetic")) },
-  }
-  const { controller, items, logs, busy } = await chat(client)
-
-  await controller.send("Still sent", editor)
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
-
-  expect(logs).toEqual([expect.stringContaining("Editor context was not sent")])
-  expect([...items.values()].find((item) => item.type === "user")).toMatchObject({ text: "Still sent" })
-  const sessionID = (await controller.sessions())[0]?.id ?? ""
-  const history = (await real.message.list({ sessionID, limit: 50, order: "asc" })).data
-  expect(history.map((message) => message.type)).toContain("user")
   expect(history.map((message) => message.type)).not.toContain("synthetic")
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
@@ -438,7 +546,7 @@ test.each([
     const first = steps.length
     const { controller, busy } = await chat(client)
 
-    await controller.send("What is selected?", undefined, "1 line selected", {
+    await controller.send("What is selected?", {
       path: path.join(workspace, file),
       selection: { start: 1, end: 1, text: "SELECTED-MARKER" },
     })
@@ -448,6 +556,279 @@ test.each([
     expect(sent).toContain("What is selected?")
     if (kept) expect(sent).toContain("SELECTED-MARKER")
     else expect(sent).not.toContain("SELECTED-MARKER")
+    controller.dispose()
+  },
+  VSCODE_STALL_LIMIT,
+)
+
+// clients-ux-21 part 3 (§2.3, §2a.2; FU-M4-35, -079, -080, -081). The editor's whole context, the open file with its
+// selection and the problems VS Code reports in it, goes with the prompt in one request, in its `editor` field, so the
+// server's read rules decide all of it and a failed or retried prompt leaves nothing behind. The rows send as the chat's
+// `send` case does (`extension.ts`): the editor's state through `outgoing`, with both chips on, and what it returns to
+// the controller. That one step changes with the case; extension-review.test.ts pins that the case hands `outgoing`'s
+// result to the controller.
+function fromEditor(controller: Controller, text: string, file: string, marker: string) {
+  const sent = outgoing(
+    { file: true, problems: true },
+    {
+      file: {
+        path: file,
+        language: "plaintext",
+        selection: { startLine: 1, endLine: 1, text: `${marker}-SELECTION` },
+      },
+      problems: {
+        file: place(workspace, file),
+        diagnostics: [{ line: 1, column: 1, severity: "error", message: `${marker}-PROBLEM` }],
+      },
+    },
+  )
+  return controller.send(text, sent)
+}
+
+// A client on the server above that writes down every synthetic admission the chat asks for.
+function recording() {
+  const real = connect()
+  const synthetic: unknown[] = []
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      synthetic: (...args: Parameters<typeof real.session.synthetic>) => {
+        synthetic.push(args[0])
+        return real.session.synthetic(...args)
+      },
+    },
+  }
+  return { client, synthetic }
+}
+
+// P3-T1, matrix rows 20 and 21 (FU-M4-35, class 8): a file the person's read rules deny, and a path that names a share
+// or a device, are dropped by the server with everything that goes with them: the selection, the file's name and its
+// problems. No hidden synthetic message carries any of it past the read rules. That the share or device spelling is
+// refused before any disk access is sweep-m6-a-tools' row (ownership row 56, core's session-prompt-editor.test.ts); here
+// the VS Code door reaches it. Control: a file nothing denies sends its selection and its problems to the model, in the
+// same request and with no synthetic message either. On the base the problems go as a synthetic message the read rules
+// never see. Mutation: send the problems as a synthetic message again (rows 20 and 21 see the marker and the call).
+// The fourth column is the name that must not reach the model with a dropped field; /dev/zero's is a common word.
+test.each([
+  ["a file a Read rule denies (row 20)", path.join(workspace, "secret", "secret.env"), "DENIED", "secret.env"],
+  [
+    "a share or device spelling (row 21)",
+    process.platform === "win32" ? "\\\\host\\share\\device.env" : "/dev/zero",
+    "DEVICE",
+    process.platform === "win32" ? "device.env" : "DEVICE-PROBLEM",
+  ],
+  ["a file nothing denies (control)", path.join(workspace, "src", "allowed.ts"), "ALLOWED", undefined],
+])(
+  "editor context goes in the prompt's field and the read rules apply: %s",
+  async (_, file, marker, hidden) => {
+    const recorded = recording()
+    const first = steps.length
+    const { controller, busy } = await chat(recorded.client)
+
+    await fromEditor(controller, `What is wrong? ${marker}`, file, marker)
+    await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+
+    expect(recorded.synthetic).toEqual([])
+    const sent = JSON.stringify(steps[first])
+    expect(sent).toContain(`What is wrong? ${marker}`)
+    if (hidden === undefined) {
+      expect(sent).toContain(`${marker}-SELECTION`)
+      expect(sent).toContain(`${marker}-PROBLEM`)
+    }
+    if (hidden !== undefined) {
+      expect(sent).not.toContain(`${marker}-SELECTION`)
+      expect(sent).not.toContain(`${marker}-PROBLEM`)
+      expect(sent).not.toContain(hidden)
+    }
+    const sessionID = (await controller.sessions())[0]?.id ?? ""
+    const history = (await recorded.client.message.list({ sessionID, limit: 50, order: "asc" })).data
+    expect(history.map((message) => message.type)).not.toContain("synthetic")
+    controller.dispose()
+  },
+  VSCODE_STALL_LIMIT,
+)
+
+// P3-T3, matrix row 23 (FU-M4-079, class 7): a prompt the server answers with an error admits nothing, so its context is
+// not left waiting for the next message, which may be about another file. The stand-in turns the first prompt into one
+// the server refuses (an editor field with an empty path fails decoding, 400); the person then sends again and the
+// server accepts it. One user message holds the context, the model reads it once, and one log line says the first was
+// not sent. On the base the first message's context was admitted on its own, with resume off, before the prompt failed,
+// and goes to the model with the second's. Mutation: admit the context apart from the prompt again.
+test("a failed prompt leaves no context behind", async () => {
+  const recorded = recording()
+  const real = recorded.client
+  const prompts: unknown[] = []
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      prompt: (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0])
+        if (prompts.length === 1) return real.session.prompt({ ...args[0], editor: { path: "" } }, args[1])
+        return real.session.prompt(...args)
+      },
+    },
+  }
+  const first = steps.length
+  const { controller, busy, logs } = await chat(client)
+
+  await fromEditor(controller, "First try FAILED-ONE", path.join(workspace, "src", "one.ts"), "FAILED-ONE")
+  await fromEditor(controller, "Second try SENT-TWO", path.join(workspace, "src", "two.ts"), "SENT-TWO")
+  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+
+  expect(prompts).toHaveLength(2)
+  expect(recorded.synthetic).toEqual([])
+  const sent = JSON.stringify(steps[first])
+  expect(sent).not.toContain("FAILED-ONE")
+  expect(sent.split("SENT-TWO-PROBLEM")).toHaveLength(2)
+  const sessionID = (await controller.sessions())[0]?.id ?? ""
+  const history = (await real.message.list({ sessionID, limit: 50, order: "asc" })).data
+  expect(history.map((message) => message.type)).not.toContain("synthetic")
+  const users = history.filter((message) => message.type === "user")
+  expect(users.map((message) => message.text)).toEqual(["Second try SENT-TWO"])
+  expect(users[0]).toMatchObject({ editor: { path: path.join(workspace, "src", "two.ts") } })
+  expect(logs.filter((line) => line.includes("not sent"))).toHaveLength(1)
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P3-T3, matrix row 23 (FU-M4-080, classes 7 and 14), forced: the server admits the first prompt but its answer never
+// reaches the chat, which gives up on it at its time limit and sends the prompt again with the same client-chosen ID.
+// The server keeps the first admission (V2 Session Core), so one user message stands, with the ID both requests carried,
+// and the chat never says the message was not sent, because the server answered no error. The stand-in releases the
+// held answer only once the first admission is done, so the retry is always the duplicate. On the base the prompt
+// carries no ID and has no time limit, so it waits for the held answer for ever. Mutation: a new ID on the retry (two
+// user messages).
+test("a prompt whose answer is late is sent again with the same ID and admitted once", async () => {
+  const real = connect()
+  const prompts: Array<Parameters<typeof real.session.prompt>[0]> = []
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      prompt: (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0])
+        if (prompts.length > 1) return real.session.prompt(...args)
+        const admitted = real.session.prompt(args[0])
+        const signal = args[1]?.signal
+        return new Promise<never>((_, reject) =>
+          signal?.addEventListener(
+            "abort",
+            () => void admitted.then(() => reject(signal.reason), () => reject(signal.reason)),
+            { once: true },
+          ),
+        )
+      },
+    },
+  }
+  const items = new Map<string, Item>()
+  const logs: string[] = []
+  // Every limit of the chat is short, so the held answer is given up on soon, except the trust reads'.
+  const wait = {
+    ...limits,
+    ...Object.fromEntries(Object.keys(limits).map((key) => [key, 1_000])),
+    read: 5_000,
+    trust: 10_000,
+  }
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "log") return void logs.push(update.text)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+    wait,
+  )
+
+  void fromEditor(controller, "Late answer LATE-ONE", path.join(workspace, "src", "late.ts"), "LATE-ONE")
+  await until(() => (prompts.length > 0 ? true : undefined))
+  const id = prompts[0]?.id
+  expect(id).toBeString()
+  await until(() =>
+    prompts.length > 1 && [...items.values()].some((item) => item.type === "user" && item.messageID === id)
+      ? true
+      : undefined,
+  )
+
+  expect(prompts.map((prompt) => prompt.id)).toEqual([id, id])
+  const sessionID = (await controller.sessions())[0]?.id ?? ""
+  const history = (await real.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const users = history.filter((message) => message.type === "user")
+  expect(users.map((message) => [message.id, message.text])).toEqual([[String(id), "Late answer LATE-ONE"]])
+  expect(logs.filter((line) => line.includes("not sent"))).toEqual([])
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P3-T5, matrix row 25 (FU-M4-081, parity): reopening a session draws the muted line about the editor context under each
+// user message whose stored `editor` field holds it, from that field, as it was drawn when the message was sent. Control:
+// a message sent with no editor context gets no line. On the base `open()` draws no line at all. Mutation: drop the
+// line in `open()`.
+test("reopening draws the context line", async () => {
+  const client = connect()
+  const first = steps.length
+  const { controller, items, busy } = await chat(client)
+  await fromEditor(controller, "With context REOPEN", path.join(workspace, "src", "reopen.ts"), "REOPEN")
+  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+  const live = [...items.values()].find((item) => item.type === "user")
+  expect(live).toMatchObject({ context: "1 line selected in src/reopen.ts · 1 problem in src/reopen.ts" })
+  const second = steps.length
+  await controller.send("Without context")
+  await until(() => (busy.at(-1) === false && steps.length > second ? true : undefined))
+  const sessionID = (await controller.sessions())[0]?.id ?? ""
+
+  const replayed = new Map<string, Item>()
+  const other = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "item") replayed.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  await other.open(sessionID)
+  const users = [...replayed.values()].flatMap((item) => (item.type === "user" ? [[item.text, item.context]] : []))
+  expect(users).toEqual([
+    ["With context REOPEN", live?.type === "user" ? live.context : "missing"],
+    ["Without context", undefined],
+  ])
+  other.dispose()
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P3-T5, matrix row 25, the denied rows (review round 1 of p3; coordinator decision of 17 Dec, parity): the live line is
+// drawn from the field the server admitted, as the reopened one is, so a file the read rules deny (row 20) and a share
+// or device spelling (row 21), whose whole field the server drops, get no line live or reopened. The allowed row above
+// is the control. Before the fix the live chat drew the extension's own line, naming the selection and the problems the
+// model never got. Mutation: draw the line from what was asked (`shown`) again.
+test.each([
+  ["a file a Read rule denies (row 20)", path.join(workspace, "secret", "secret.env")],
+  ["a share or device spelling (row 21)", process.platform === "win32" ? "\\\\host\\share\\device.env" : "/dev/zero"],
+])(
+  "the live line equals the reopened line, and there is none, for %s",
+  async (_, file) => {
+    const client = connect()
+    const first = steps.length
+    const { controller, items, busy } = await chat(client)
+    await fromEditor(controller, "Dropped context DROPPED", file, "DROPPED")
+    await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+    const live = [...items.values()].flatMap((item) => (item.type === "user" ? [[item.text, item.context]] : []))
+    const sessionID = (await controller.sessions())[0]?.id ?? ""
+
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    const reopened = [...replayed.values()].flatMap((item) => (item.type === "user" ? [[item.text, item.context]] : []))
+    expect(live).toEqual([["Dropped context DROPPED", undefined]])
+    expect(reopened).toEqual(live)
+    other.dispose()
     controller.dispose()
   },
   VSCODE_STALL_LIMIT,
@@ -487,6 +868,21 @@ test("reopening a session shows a slash command's prompt as its command and a pl
   other.dispose()
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
+
+// Waits `ms`, or rejects with the signal's reason once it aborts first, as a request held on the way does.
+function held(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer)
+        reject(signal.reason)
+      },
+      { once: true },
+    )
+  })
+}
 
 // The server of this file trusts every folder (ORBIT_TRUST_PROJECT in `isolatedEnv`), so nothing may ask about trust.
 function neverAsked(): never {

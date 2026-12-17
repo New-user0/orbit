@@ -3305,11 +3305,18 @@
             }
           },
           "409": {
-            "description": "ConflictError",
+            "description": "ConflictError | PromptInterruptedError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PromptInterruptedErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -21258,9 +21265,44 @@
             },
             "required": ["start", "end", "text"],
             "additionalProperties": false
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prompt.EditorProblem"
+            },
+            "maxItems": 1000
           }
         },
         "required": ["path"],
+        "additionalProperties": false
+      },
+      "Prompt.EditorProblem": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["error", "warning", "information", "hint"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": ["line", "column", "severity", "message"],
         "additionalProperties": false
       },
       "Prompt.FileAttachment": {
@@ -21382,6 +21424,26 @@
           }
         },
         "required": ["id"],
+        "additionalProperties": false
+      },
+      "PromptInterruptedErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["PromptInterruptedError"]
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "messageID": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "sessionID", "messageID", "message"],
         "additionalProperties": false
       },
       "Provider.Compaction": {

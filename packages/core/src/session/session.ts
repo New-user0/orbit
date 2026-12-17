@@ -1,6 +1,6 @@
 export * as Session from "./session.js"
 
-import { DateTime, Effect, Fiber, Scope } from "effect"
+import { Cause, Clock, DateTime, Effect, Exit, Fiber, Scope } from "effect"
 import type { Agent } from "@orbit/schema/agent"
 import type { Model } from "@orbit/schema/model"
 import { Permission } from "@orbit/schema/permission"
@@ -18,6 +18,7 @@ import {
   MessageNotFoundError,
   NotFoundError,
   PromptConflictError,
+  PromptInterruptedError,
   SyntheticConflictError,
 } from "./error.js"
 import { SessionEvent } from "./event.js"
@@ -37,6 +38,17 @@ type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
   resume?: boolean
 }
+
+// Set by a Session interrupt before it interrupts the admission it marks.
+type Stop = { interrupted: boolean }
+
+/**
+ * How long the server keeps a prompt admission's refusal or interruption, in milliseconds, for a request that names the
+ * same item again. Five minutes is far past the VS Code chat's 10 s prompt wait, after which it sends the item again.
+ */
+export const promptOutcomeMillis = 5 * 60_000
+/** How many of those outcomes the server keeps for one Session; past it the oldest is dropped. */
+export const promptOutcomesPerSession = 1_000
 
 /**
  * Build once in the host Scope: `const sessions = yield* Session.make()`.
@@ -145,40 +157,133 @@ export const make = Effect.fn("Session.make")(function* () {
     (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => mutatePending(sessionID, inboxID, admission.queue),
     Effect.uninterruptible,
   )
-  const prompt = Effect.fn("Session.prompt")((sessionID: SessionSchema.ID, input: PromptRequest) =>
-    Effect.uninterruptibleMask((restore) =>
+  // Prompt admissions still running, by item ID. Once a request that names its item reaches the server, the admission is
+  // the server's: a client that gives up on the answer, or a request that drops, never cancels it, and the same ID sent
+  // again waits for the one in flight, so its hooks run once per item. Interrupting the Session and closing the host
+  // Scope still end it. `stop` says that a Session interrupt, not the host Scope or the caller's own interruption, is what
+  // ends it.
+  const admitting = new Map<
+    SessionMessage.ID,
+    {
+      readonly sessionID: SessionSchema.ID
+      readonly stop: Stop
+      readonly fiber: Fiber.Fiber<
+        Effect.Success<ReturnType<typeof admitPrompt>>,
+        Effect.Error<ReturnType<typeof admitPrompt>>
+      >
+    }
+  >()
+  // How each admission that was refused or interrupted ended, by Session and item ID, oldest first. An admitted item is
+  // durable and found by `admission.reconcile`; these are not, so a request that names the item after its admission
+  // ended, with no request connected to see the end, gets that end instead of preparing it again and running its hooks
+  // a second time. Kept `promptOutcomeMillis`, at most `promptOutcomesPerSession` for a Session, and only in memory.
+  const ended = new Map<
+    SessionSchema.ID,
+    Map<
+      SessionMessage.ID,
+      {
+        readonly exit: Exit.Failure<
+          Effect.Success<ReturnType<typeof admitPrompt>>,
+          Effect.Error<ReturnType<typeof admitPrompt>>
+        >
+        readonly at: number
+      }
+    >
+  >()
+  // Drops every Session's outcomes that have expired by `now`, oldest first, so `ended` holds only what a request may
+  // still ask for. Every request runs it before it reads `ended`, and a request starts every admission that writes it.
+  const expire = (now: number) =>
+    ended.forEach((items, sessionID) => {
+      for (const [messageID, item] of items) {
+        if (now - item.at < promptOutcomeMillis) break
+        items.delete(messageID)
+      }
+      if (items.size === 0) ended.delete(sessionID)
+    })
+  const admitPrompt = (session: SessionSchema.Info, messageID: SessionMessage.ID, input: PromptRequest, stop: Stop) =>
+    Effect.gen(function* () {
+      const admitted = yield* Effect.gen(function* () {
+        const existing = yield* admission.reconcile({
+          id: messageID,
+          sessionID: session.id,
+          type: "user",
+          delivery: input.delivery ?? "steer",
+        })
+        if (existing) return existing
+        // Only preparation can be interrupted: the admission runs uninterruptible, so a write that began finishes. One a
+        // Session interrupt ended is a typed end that every client can show and that is kept for the ID (class 13); any
+        // other interruption stays one.
+        const prepared = yield* Effect.interruptible(
+          SessionPrompt.prepare({ session, messageID, input }).pipe(
+            Effect.provideService(Instance.Service, instances),
+            Effect.provideService(FSUtil.Service, fs),
+          ),
+        ).pipe(Effect.exit)
+        if (Exit.isFailure(prepared) && stop.interrupted && Cause.hasInterruptsOnly(prepared.cause))
+          return yield* new PromptInterruptedError({ sessionID: session.id, messageID })
+        const item = yield* prepared
+        // Commit a staged revert only after preparation succeeds, before admitting new work.
+        if (session.revert) yield* SessionRevert.commit(bus, session)
+        return yield* admission.admit({
+          id: messageID,
+          sessionID: session.id,
+          item,
+        })
+      }).pipe(
+        Effect.catchTag(
+          "SessionInbox.LifecycleConflict",
+          () => new PromptConflictError({ sessionID: session.id, messageID }),
+        ),
+      )
+      if (input.resume !== false) yield* execution.wake(session.id)
+      return admitted
+    })
+  const prompt = Effect.fn("Session.prompt")(function* (sessionID: SessionSchema.ID, input: PromptRequest) {
+    const session = yield* get(sessionID)
+    const messageID = input.id ?? SessionMessage.ID.create()
+    const now = yield* Clock.currentTimeMillis
+    const running = yield* Effect.uninterruptible(
       Effect.gen(function* () {
-        const session = yield* get(sessionID)
-        const messageID = input.id ?? SessionMessage.ID.create()
-        const admitted = yield* Effect.gen(function* () {
-          const existing = yield* admission.reconcile({
-            id: messageID,
-            sessionID: session.id,
-            type: "user",
-            delivery: input.delivery ?? "steer",
-          })
-          if (existing) return existing
-          const item = yield* restore(
-            SessionPrompt.prepare({ session, messageID, input }).pipe(
-              Effect.provideService(Instance.Service, instances),
-              Effect.provideService(FSUtil.Service, fs),
+        const found = admitting.get(messageID)
+        if (found) return found
+        expire(now)
+        const outcome = ended.get(sessionID)?.get(messageID)
+        if (outcome) return { sessionID, exit: outcome.exit }
+        const stop = { interrupted: false }
+        const fiber = yield* admitPrompt(session, messageID, input, stop).pipe(
+          // The end is kept in the same step that leaves `admitting`, so a request that names the item finds one or the
+          // other.
+          Effect.onExit((exit) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((at) => {
+                admitting.delete(messageID)
+                if (Exit.isSuccess(exit)) return
+                const items = ended.get(sessionID) ?? new Map()
+                items.set(messageID, { exit, at })
+                if (items.size > promptOutcomesPerSession) items.delete(items.keys().next().value)
+                ended.set(sessionID, items)
+              }),
             ),
-          )
-          // Commit a staged revert only after preparation succeeds, before admitting new work.
-          if (session.revert) yield* SessionRevert.commit(bus, session)
-          return yield* admission.admit({
-            id: messageID,
-            sessionID: session.id,
-            item,
-          })
-        }).pipe(
-          Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
+          ),
+          Effect.forkIn(scope, { uninterruptible: true }),
         )
-        if (input.resume !== false) yield* execution.wake(sessionID)
-        return admitted
+        const started = { sessionID, stop, fiber }
+        // The runtime may yield between the fork and this line, and the fiber may run and end meanwhile; its `onExit`
+        // has then run already, so an ended fiber is not kept, and its end is in `ended`.
+        if (fiber.pollUnsafe() === undefined) admitting.set(messageID, started)
+        return started
       }),
-    ),
-  )
+    )
+    // The same ID in flight for another Session is a conflict, as it is once admitted.
+    if (running.sessionID !== sessionID) return yield* new PromptConflictError({ sessionID, messageID })
+    // A refusal or interruption kept from an admission that ended is this request's answer.
+    if ("exit" in running) return yield* running.exit
+    // A caller that names no item cannot ask for it again, so its admission stays its own: interrupting the caller ends
+    // the preparation, as it always did (a subagent's prompt when its parent stops).
+    if (input.id === undefined)
+      return yield* Fiber.join(running.fiber).pipe(Effect.onInterrupt(() => Fiber.interrupt(running.fiber)))
+    return yield* Fiber.join(running.fiber)
+  })
   const shell = Effect.fn("Session.shell")(function* (
     sessionID: SessionSchema.ID,
     input: { id?: SessionMessage.ID; command: string },
@@ -321,7 +426,17 @@ export const make = Effect.fn("Session.make")(function* () {
   )
   const interrupt = Effect.fn("Session.interrupt")(
     (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) =>
-      Effect.uninterruptible(execution.interrupt(sessionID, options)),
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          // A prompt still being admitted is this Session's work too: interrupting ends its preparation, so it admits
+          // nothing, and its admission ends with `PromptInterruptedError`. One that already began writing finishes, and
+          // the execution it woke is interrupted below.
+          const stopped = [...admitting.values()].filter((running) => running.sessionID === sessionID)
+          stopped.forEach((running) => (running.stop.interrupted = true))
+          yield* Fiber.interruptAll(stopped.map((running) => running.fiber))
+          return yield* execution.interrupt(sessionID, options)
+        }),
+      ),
   )
   const stage = Effect.fn("Session.revert.stage")(function* (
     sessionID: SessionSchema.ID,

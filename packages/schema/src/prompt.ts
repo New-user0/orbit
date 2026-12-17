@@ -64,12 +64,37 @@ export const SkillAttachment = Schema.Struct({
 const Line = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
 /**
- * What the person's editor showed when the prompt was sent: the file that is open and, optionally, the selected lines.
- * The client converts the editor's positions before sending: lines are 1-based and inclusive, and a selection that ends
- * at column 0 of its last line stops at the line before it. A selection that ends before it starts
- * is dropped at admission, and the prompt is admitted without the field. A command (`session.command`) accepts the field
- * but does not carry it on. A steer delivered while the agent is still working is stored with the field, but the model
- * is not shown it: only a prompt sent while idle carries the editor context.
+ * One problem the editor reports in the open file, as its language tools gave it. Every string came from the repository
+ * or a tool that read it, so the server writes each on one line, as data, outside its own note.
+ */
+export interface EditorProblem extends Schema.Schema.Type<typeof EditorProblem> {}
+export const EditorProblem = Schema.Struct({
+  /** 1-based. */
+  line: Line,
+  /** 1-based. */
+  column: Line,
+  severity: Schema.Literals(["error", "warning", "information", "hint"]),
+  message: Schema.String,
+  code: Schema.String.pipe(optional),
+  source: Schema.String.pipe(optional),
+}).annotate({ identifier: "Prompt.EditorProblem" })
+
+/**
+ * The most problems one editor field may carry. The client sends the open file's errors and warnings, and a large
+ * generated file can report tens of thousands, each stored on the message and returned by every read of it, so a field
+ * with more is refused at decoding (class 7).
+ */
+export const EDITOR_PROBLEMS_MAX = 1000
+
+/**
+ * What the person's editor showed when the prompt was sent: the file that is open and, optionally, the selected lines
+ * and the problems the editor reports in that file. The client converts the editor's positions before sending: lines
+ * are 1-based and inclusive, and a selection that ends at column 0 of its last line stops at the line before it. A
+ * selection that ends before it starts is dropped at admission, and the prompt is admitted without the field. The read
+ * rules decide the whole field by its path, so a file they refuse sends neither its selection nor its problems. A
+ * command (`session.command`) accepts the field but does not carry it on. A steer delivered while the agent is still
+ * working is stored with the field, but the model is not shown it: only a prompt sent while idle carries the editor
+ * context.
  */
 export interface EditorContext extends Schema.Schema.Type<typeof EditorContext> {}
 export const EditorContext = Schema.Struct({
@@ -80,6 +105,11 @@ export const EditorContext = Schema.Struct({
     end: Line,
     text: Schema.String,
   }).pipe(optional),
+  /**
+   * The problems the editor reports in the file, at most `EDITOR_PROBLEMS_MAX`. With them and no selection, the model is
+   * told only about these.
+   */
+  problems: Schema.Array(EditorProblem).check(Schema.isMaxLength(EDITOR_PROBLEMS_MAX)).pipe(optional),
 }).annotate({ identifier: "Prompt.EditorContext" })
 
 /**
