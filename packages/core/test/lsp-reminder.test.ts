@@ -396,6 +396,19 @@ describe("the language-server reminder", () => {
     }),
   )
 
+  // A file that no language server handles is not recorded for the drain, so it takes none of the 500 places; a served
+  // file is the control. Mutation: give such a file an empty list in `Lsp.diagnostics` (index.ts).
+  it.live("records no file that no language server handles", () =>
+    Effect.gen(function* () {
+      const h = yield* setup()
+      const session = yield* h.create()
+      yield* h.edit(session.id, "plain.txt", "a HINT\n")
+      expect(yield* h.collector.size(session.id)).toBe(0)
+      yield* h.edit(session.id, "served.fake", "a HINT\n")
+      expect(yield* h.collector.size(session.id)).toBe(1)
+    }),
+  )
+
   it.live("finds a problem the server published under another spelling of the address", () =>
     Effect.gen(function* () {
       const h = yield* setup(["--encoded-uris"])
