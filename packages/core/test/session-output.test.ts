@@ -13,7 +13,7 @@ import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
 import { Tool } from "@orbit/schema/tool"
 import { WorkerDeadline } from "@orbit/util/worker-deadline"
-import { scenario, sessionID } from "./lib/runner"
+import { scenario, sessionID, type Scenario } from "./lib/runner"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const compiled = (schema: unknown) => {
@@ -30,7 +30,7 @@ const outputModule = JSON.stringify(path.join(import.meta.dir, "../src/session/o
  * wait. Yields the exit code and what the child printed after "ready".
  */
 const afterReady = async (script: string, deadline: number, cwd?: string) => {
-  const child = Bun.spawn(["bun", "-e", script], { cwd, stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn([process.execPath, "-e", script], { cwd, stdout: "pipe", stderr: "pipe" })
   let timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
   let output = ""
   for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
@@ -498,6 +498,15 @@ describe("SessionOutput.compile", () => {
     expect(second).toBe(first)
   })
 
+  // sweep-m6-a-tools T5 (FU-M3-218 b, class 10): the child rows of this file start the Bun that runs the tests
+  // (`process.execPath`), never a `bun` looked up on PATH, where Windows looks in the working folder first. The scan
+  // reads this file itself. Mutation: any child row spawns a bare "bun" again.
+  test("starts every child through process.execPath, never a bare bun", async () => {
+    const source = await Bun.file(import.meta.path).text()
+
+    expect(source.match(/Bun\.spawn\(\s*\[\s*["'`]bun["'`]/g) ?? []).toEqual([])
+  })
+
   test("never builds code from a schema", async () => {
     for (const file of ["output.ts", "output-validator.ts", "output-worker.ts"]) {
       const source = await Bun.file(path.join(import.meta.dir, "../src/session", file)).text()
@@ -509,7 +518,7 @@ describe("SessionOutput.compile", () => {
   // A reference that never reads the answer would loop forever in a naive validator; the answer is checked in a child
   // process under a deadline, because a synchronous loop would also stop this runner's own timeout.
   const inChild = async (script: string, deadline = CORE_STALL_LIMIT - 10_000) => {
-    const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
+    const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe" })
     const timer = setTimeout(() => child.kill(), deadline)
     const code = await child.exited
     clearTimeout(timer)
@@ -902,13 +911,10 @@ describe("SessionOutput.compile", () => {
       if (!result.ok) { console.log("refused"); process.exit(0) }
       console.log(JSON.stringify(result.validator.validate({ a: 1 }).map((failure) => failure.reason)))
     `
-      const child = Bun.spawn(["bun", "-e", script], { stdout: "pipe", stderr: "pipe" })
-      const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
-      const code = await child.exited
-      clearTimeout(timer)
+      const result = await inChild(script)
 
-      expect(code).toBe(0)
-      expect(await new Response(child.stdout).text()).toMatch(
+      expect(result.code).toBe(0)
+      expect(result.out).toMatch(
         /refers to itself without reading any of the answer|refused/,
       )
     },
@@ -1468,6 +1474,90 @@ describe("SessionOutput.progress", () => {
       yield* s.db.delete(SessionMessageTable).where(eq(SessionMessageTable.id, id)).run().pipe(Effect.orDie)
     }
   })
+})
+
+// sweep-m6-a-tools T7 (FU-M3-218 d, classes 7 and 6, D3): a `$ref` that names the root's own `$id` before its fragment
+// points into the same schema, as Ajv reads it, so it is admitted and checked through a runner hand-in: a bad answer is
+// rejected with its pointer and a good one accepted. A `$ref` to any other URI is still refused when the prompt is
+// admitted, with the existing message, and nothing is fetched. A fragment `$ref` is the control. Ajv drops an empty
+// fragment that ends the root `$id`, so an `$id` written as `urn:ex:x#` or `http://e.com/s.json#` names the same schema
+// (fix round 1, class 7 spellings). Mutations: drop the `$id` prefix strip in the schema check (the own-$id rows are
+// refused at admission), then in the walk (the bad answer is accepted, because the reference reads as pointing at
+// nothing); drop the trailing `#` strip of the `$id` (the `#`-ended rows are refused at admission).
+describe("a reference to the schema's own $id", () => {
+  const schema = (id: string, ref: string) => ({
+    $id: id,
+    type: "object",
+    properties: { a: { $ref: ref } },
+    required: ["a"],
+    additionalProperties: false,
+    $defs: { a: { type: "integer" } },
+  })
+  const handIns = (s: Scenario) =>
+    s.context.pipe(
+      Effect.map((messages) =>
+        messages.flatMap((message) =>
+          message.type === "assistant"
+            ? message.content.flatMap((part) =>
+                part.type === "tool" && part.name === SessionOutput.NAME
+                  ? [
+                      {
+                        status: part.state.status,
+                        error: part.state.status === "error" ? part.state.error?.message : undefined,
+                      },
+                    ]
+                  : [],
+              )
+            : [],
+        ),
+      ),
+    )
+
+  for (const [name, id, ref] of [
+    ["the root's own $id", "urn:x", "urn:x#/$defs/a"],
+    ["the root's own http $id", "http://e.com/s.json", "http://e.com/s.json#/$defs/a"],
+    ["the root's own $id written with an empty fragment", "urn:ex:x#", "urn:ex:x#/$defs/a"],
+    ["the root's own http $id written with an empty fragment", "http://e.com/s.json#", "http://e.com/s.json#/$defs/a"],
+    ["a fragment (control)", "urn:x", "#/$defs/a"],
+  ] as const)
+    scenario(`checks a hand-in through a reference by ${name}`, function* (s) {
+      s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+      yield* s.session.prompt({
+        sessionID,
+        text: "Answer",
+        turn: { output: { schema: schema(id, ref) } },
+        resume: false,
+      })
+      yield* s.llm.push(
+        TestLLM.tool("own-id-bad", SessionOutput.NAME, { a: "x" }),
+        TestLLM.tool("own-id-good", SessionOutput.NAME, { a: 1 }),
+        TestLLM.stop(),
+      )
+
+      yield* s.resume
+
+      const calls = yield* handIns(s)
+      expect(calls.map((call) => call.status)).toEqual(["error", "completed"])
+      expect(calls[0]?.error).toContain("/a: must be an integer")
+      expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toEqual({ latest: "accepted", rejected: 1 })
+    })
+
+  for (const [name, id, ref] of [
+    ["another URI", "urn:x", "urn:y#/$defs/a"],
+    ["a relative URI", "urn:x", "other.json#/$defs/a"],
+    ["the root's $id without a fragment mark", "urn:x", "urn:x/$defs/a"],
+    ["another URI under an $id written with an empty fragment", "urn:x#", "urn:y#/$defs/a"],
+    ["an $id written with an empty fragment, without a fragment mark", "urn:x#", "urn:x/$defs/a"],
+  ] as const)
+    scenario(`refuses a reference to ${name} when the prompt is admitted`, function* (s) {
+      const error = yield* s.session
+        .prompt({ sessionID, text: "Answer", turn: { output: { schema: schema(id, ref) } }, resume: false })
+        .pipe(Effect.flip)
+
+      expect(error).toMatchObject({ _tag: "Session.OutputSchemaError" })
+      expect(error.message).toContain(`is "${ref}", which points outside the schema.`)
+      expect(s.requests).toHaveLength(0)
+    })
 })
 
 describe("turn output options", () => {

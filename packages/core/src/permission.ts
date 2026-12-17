@@ -16,7 +16,10 @@ import { SessionScratchpad } from "./session/scratchpad.js"
 import { SessionStore } from "./session/store.js"
 import { ToolNames } from "./tool/names.js"
 import { PermissionMatch } from "./permission/match.js"
+import { PathRules } from "./permission/rules.js"
+import { PermissionNative } from "./permission/native.js"
 import { PermissionMode } from "./permission/mode.js"
+import { PermissionWitness } from "./permission/witness.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -116,6 +119,32 @@ export const AssertInput = Schema.Struct({
   // with arguments read before it runs, and every place it names inside the working directories. It stays off the public
   // Request.
   fileEdit: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a shell command whose words it cannot place: a folder change or code it runs is in a construct
+  // whose order or folder Orbit does not model (`ShellGuard.Facts.unplaced`). Its first resource is the whole text. The
+  // owner's rule of 14 Oct decides it: a deny of the whole text or a fragment denies; else an exact rule for the whole
+  // text decides it; else an allow decides only when it is the tool's own (`*`, no specifier), and the ask that remains
+  // is the question nobody wrote, which bypass lifts and a prefix allow does not. Its question offers no "always". It
+  // stays off the public Request.
+  unplaced: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a deny-only check (`probe`) whose resources are relative words of a shell command that may open
+  // them from a folder that cannot be told. A deny meets such a word as a trailing path: one that denies a place ending
+  // in the word's parts (a deny of `repo/plain/s.txt` meets `s.txt` and `plain/s.txt`). It stays off the public Request.
+  trailing: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a deny-only check of fragments from any shell command. A fragment must name a place
+  // covered by a Read or Edit deny, even if the command only mentions it. It stays off the public Request.
+  named: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard beside a `named` check of real places: the fragment of the command each resource is the real place
+  // of, which a refusal names. It stays off the public Request.
+  spelled: Schema.Array(Schema.String).pipe(Schema.optional),
+  // Set by ShellGuard on a deny-only check whose resources are shell words that are still wildcards once read (`s*`),
+  // which the shell matches against the disk. A deny meets such a word where it could name a file the deny names: each
+  // wildcard part is filled with a name that both the word and the deny's part name (`PermissionWitness`). It stays off
+  // the public Request.
+  glob: Schema.Boolean.pipe(Schema.optional),
+  // Set by ShellGuard on a deny-only check with no resources, made when a shell command names more places than it may
+  // look up on the disk. Any Read or Edit deny of its action that names a place then refuses the command, in every mode,
+  // since the real places of its words are not all known; with none it decides nothing. It stays off the public Request.
+  crowded: Schema.Boolean.pipe(Schema.optional),
 }).annotate({ identifier: "Permission.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 export type Traits = NonNullable<AssertInput["traits"]>
@@ -205,6 +234,68 @@ export class RevisionError extends Schema.TaggedError<RevisionError>()("Permissi
 }
 
 export type Error = BlockedError | CorrectedError
+
+// For a shell command Orbit cannot place (`AssertInput.unplaced`), an allow decides only when it is the tool's own, with
+// no specifier (`Bash` or `shell`, and the built-in `* *` that names every tool), or when it names the whole text
+// exactly (a rule, a saved grant or a session's approval of that command). A prefix allow (`Bash(git *)`) is set aside,
+// so what it would have allowed is the question nobody wrote, which bypass lifts (the owner's rule of 14 Oct).
+function placeable(input: Whole, rule: Permission.Rule) {
+  return input.unplaced !== true || rule.effect !== "allow" || rule.resource === "*" || exact(input, rule)
+}
+
+// For a shell command Orbit cannot place, a rule that names its whole text exactly (the first resource) decides it
+// alone; otherwise every resource's decision counts.
+function exactly<A extends Permission.Rule | undefined>(input: Whole, decisions: A[]) {
+  const first = decisions[0]
+  return input.unplaced === true && first !== undefined && exact(input, first) ? [first] : decisions
+}
+
+type Whole = Pick<AssertInput, "unplaced" | "resources" | "powershell" | "mcp" | "tool">
+
+// Whether `rule` names the whole text of a shell request exactly: a legacy rule whose pattern is the text, or a native
+// one with no wildcard (`*` that is not escaped, which `prefix:*` and a trailing ` *` hold) that meets it.
+function exact(input: Whole, rule: Permission.Rule) {
+  const whole = input.resources[0]
+  if (whole === undefined) return false
+  if (rule.origin?.syntax !== "native") return rule.resource === whole
+  return !/(?<!\\)\*/.test(rule.resource.replaceAll("\\\\", "")) && PermissionNative.content(rule, whole, factsOf(input))
+}
+
+// The parts of a relative shell word that name a file wherever it is opened from: those after its last `..`, without
+// `.` and empty parts.
+function trailingParts(word: string) {
+  const parts = word.split(process.platform === "win32" ? /[\\/]/ : "/")
+  return parts.slice(parts.lastIndexOf("..") + 1).filter((part) => part !== "" && part !== ".")
+}
+
+// The coordinator's decisions of 16 Dec after review rounds 20 and 21: both separators alike on every host, and only the
+// tails of at most `limit` parts, the longest place a deny names. A rule part lines up only with one of a tail's last
+// parts, and its samples stand for the parts before them, so a longer tail meets no deny a shorter one does not, and the
+// work stays linear in the fragment.
+function fragmentTails(fragment: string, limit: number) {
+  const word = fragment.replaceAll("\\", "/")
+  const parts = trailingParts(word)
+  const tails = Array.from({ length: Math.min(limit, parts.length) }, (_, index) => parts.slice(parts.length - index - 1))
+  const dashes = /^-+/.exec(word)?.[0].length
+  if (!dashes) return tails
+  const delimiter = word.search(/[:=]/)
+  const value = delimiter >= 0 ? trailingParts(word.slice(delimiter + 1)) : []
+  if (value.length <= limit) tails.push(value)
+  // Glued options share every suffix after the first separator. A file name is at most `NAME_MAX` long, so a longer
+  // suffix of the option names no file.
+  const first = parts[0]
+  if (!first || first !== word.split("/", 1)[0] || parts.length > limit) return tails
+  const rest = parts.slice(1)
+  const from = Math.max(dashes, first.length - NAME_MAX)
+  return tails.concat(
+    Array.from({ length: first.length - from }, (_, index) => first.slice(from + index))
+      .filter((name) => name !== "." && name !== "..")
+      .map((name) => [name, ...rest]),
+  )
+}
+
+// The longest name of one file or folder on the file systems Orbit runs on (255 bytes, or UTF-16 units on NTFS).
+const NAME_MAX = 255
 
 // A shell command that changes how its program is found or loaded (a PATH, LD_*, DYLD_*, BASH_ENV, ENV or IFS assignment,
 // or an `env` option) is lifted by a saved approval only when that approval is its exact text, so a grant saved for the
@@ -305,11 +396,11 @@ export interface Check {
   readonly effect: Permission.Effect
   readonly stage: Stage
   readonly rule?: Permission.Rule
+  readonly message?: string
 }
 
 /** What one evaluation decided, the stage and rule that decided it, and, for an ask, the mode it was asked in. */
 interface Result extends Check {
-  readonly message?: string
   readonly rules: Permission.Ruleset
   readonly mode?: Permission.Mode
   /** An ask that no grant lifts: one that someone wrote held over every allow, or a managed ask binds. */
@@ -330,6 +421,7 @@ interface Pending {
   readonly original?: AssertInput["original"]
   readonly traits?: AssertInput["traits"]
   readonly fileEdit?: AssertInput["fileEdit"]
+  readonly unplaced?: AssertInput["unplaced"]
   readonly deferred: Deferred.Deferred<Revision | void, DeclinedError | CorrectedError>
   // The tool call that was executing when the request was made, for deciding and explaining it. Never on the public Request.
   readonly call?: ToolCurrentCall.Call
@@ -376,15 +468,165 @@ const layer = Layer.effect(
     const orbitReal = yield* Effect.forEach(orbitSpelled, realOf)
     // What the anchors of a native path rule stand for in this Location (`PathRules`).
     const anchors = { directory: location.directory, config: global.config, home: global.home }
+    // A relative resource is a place under the session folder, never under the server's own working folder.
     const respelled = (action: string, resource: string) => {
       const canonical = ToolNames.canonical(action)
       if (canonical !== "external_directory" && canonical !== "Read" && canonical !== "Edit") return []
+      const place = path.resolve(location.directory, resource)
       return orbitReal.flatMap((folder, index) => {
-        const inside = path.relative(folder, resource)
+        const inside = path.relative(folder, place)
         return inside === "" || inside.startsWith("..") || path.isAbsolute(inside)
           ? []
           : [path.join(orbitSpelled[index]!, inside)]
       })
+    }
+    // The places a deny may name for a shell word whose folder cannot be told (`AssertInput.trailing`): the word from the
+    // session folder, and for each deny of its action, the place the deny names with its last parts replaced by the
+    // word's, so a deny of `repo/plain/s.txt` meets `s.txt` and `plain/s.txt`, one of `**/.env` meets `.env`, and one of
+    // `secret/**` meets `a/b.txt` (the coordinator's decision of 12 Dec after review round 6 of permissions-3a-p2; the
+    // last case from its test gate).
+    //
+    // The deny's place is filled in where its pattern does not name its own spelling (`x/[ab]/s.txt` names `x/a/s.txt`),
+    // and a word that is still a wildcard (`AssertInput.glob`) has each wildcard part filled with a name that both it and
+    // the deny's part it stands in for name (`s*` against `s.txt` is `s.txt`), so the deny's own matcher decides a place
+    // the word could name (the decision after review round 7).
+    const trailed = (input: Pick<AssertInput, "action" | "resources" | "powershell" | "mcp" | "tool" | "glob">, rules: Permission.Ruleset) => [
+      ...new Set(
+        input.resources.flatMap((word) => {
+          const parts = trailingParts(word)
+          if (parts.length === 0) return []
+          return [
+            filled(parts, [], input.glob === true).join("/"),
+            ...denials(input, rules).flatMap((denial) => aligned(parts, denial, input)),
+          ]
+        }),
+      ),
+    ]
+    // The places a deny may name for a shell word that is still a wildcard where its folder is known (`AssertInput.glob`
+    // without `trailing`): the word with each wildcard part filled with a name that both it and the part of the deny's
+    // place it stands against name, the parts read from the start up to the deny's first `**` and from the end after it.
+    // A relative wildcard rule (`plain/**`) is read from the session folder, as the file tools name a place inside it, so
+    // a word inside that folder is read from there for it (the coordinator's note after the gate on 207173b9); every
+    // other deny, and a word outside it, from the root.
+    const patterned = (input: Pick<AssertInput, "action" | "resources" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) => [
+      ...new Set(
+        input.resources.flatMap((word) => {
+          const place = path.resolve(location.directory, word)
+          const inside = path.relative(location.directory, place)
+          const rooted = place.replaceAll("\\", "/").split("/")
+          const relative = inside.startsWith("..") || path.isAbsolute(inside) ? undefined : inside.replaceAll("\\", "/").split("/")
+          return [
+            filled(word.split("/"), [], true).join("/"),
+            ...denials(input, rules).map((denial) => {
+              const written = deniedPlace(denial.rule)
+              const parts = path.isAbsolute(FSUtil.windowsPath(written)) || written.startsWith("~") ? rooted : (relative ?? rooted)
+              const deep = denial.place.indexOf("**")
+              const against = parts.map((_, at) =>
+                deep === -1 || at < deep ? denial.place[at] : denial.place[denial.place.length - (parts.length - at)],
+              )
+              return filled(parts, against.map((part) => part && denial.pattern(part)), true).join("/")
+            }),
+          ]
+        }),
+      ),
+    ]
+    // Each deny of the input's action, with its place split into parts, how a part is read as a pattern in
+    // `PermissionWitness`'s spelling, and a name the part names. A native path rule has `*`, `?` and classes; a wildcard
+    // rule `*` and `?` alone; a literal rule none.
+    const denials = (input: Pick<AssertInput, "action" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) =>
+      rules.flatMap((rule) => {
+        if (rule.effect !== "deny" || !PermissionMatch.names(input.action, rule, factsOf(input))) return []
+        const native = rule.origin?.syntax === "native" && ["Read", "Edit"].includes(ToolNames.canonical(rule.action))
+        const literal = native && rule.resource.startsWith(PathRules.LITERAL)
+        const pattern = (part: string) =>
+          literal ? part.replace(/[*?[\\]/g, "\\$&") : native ? part : part.replace(/[[\\]/g, "\\$&")
+        return [{ rule, place: deniedPlace(rule).split(/[\\/]/), sample: (part: string) => PermissionWitness.sample(pattern(part)), pattern }]
+      })
+    const literalPart = (part: string) => /[^*]/.test(part)
+    // Replace each possible number of final parts. A trailing word can stand entirely under a wildcard folder.
+    // A named fragment must overlap a literal part, even for a one-part legacy pattern such as *.env.
+    const aligned = (
+      parts: string[],
+      denial: ReturnType<typeof denials>[number],
+      input: Pick<AssertInput, "glob" | "named">,
+      end = denial.place.length,
+    ) =>
+      parts.slice(0, end).flatMap((_, index) => {
+        const place = denial.place
+        const keep = end - index - 1
+        if (keep < 1 && !(input.named && end === 1)) return []
+        const replaced = place.slice(keep, end)
+        const against = parts.map((_, at) => replaced[replaced.length - (parts.length - at)])
+        if (input.named && !against.some((part, at) => part && literalPart(part) && /[^*?]/.test(parts[at]!))) return []
+        return [
+          [
+            ...place.slice(0, keep).map(denial.sample),
+            ...filled(parts, against.map((part) => part && denial.pattern(part)), input.glob === true),
+            ...place.slice(end).map(denial.sample),
+          ].join("/"),
+        ]
+      })
+    // Native anchors can give even a tool-wide rule a directory. Stars alone still name no place.
+    const placed = (input: Pick<AssertInput, "action" | "powershell" | "mcp" | "tool">, rules: Permission.Ruleset) =>
+      denials(input, rules).filter(
+        (denial) => !Agent.isModeRule(denial.rule) && denial.place.some(literalPart) && !/^\*+$/.test(denial.rule.resource),
+      )
+    const named = (input: AssertInput, rules: Permission.Ruleset) => {
+      const places = placed(input, rules)
+      if (places.length === 0) return []
+      const facts = factsOf(input)
+      const limit = Math.max(...places.map((denial) => denial.place.length))
+      return input.resources.flatMap((fragment, at) => {
+        const direct = /^~(?:[\\/]|$)/.test(fragment) || path.isAbsolute(FSUtil.windowsPath(fragment))
+        const tails = fragmentTails(fragment, limit)
+        return places.flatMap((denial) => {
+          const folder = denial.place.findLastIndex((part) => part !== "**") + 1
+          const candidates = new Set([
+            ...(direct ? [fragment] : []),
+            ...tails.flatMap((parts) => [
+              ...aligned(parts, denial, input),
+              // Test a child of the named folder against the original rule.
+              ...(folder < denial.place.length ? aligned(parts, denial, input, folder) : []),
+            ]),
+          ])
+          return [...candidates].flatMap((resource) => {
+            // A different deny (especially "*") cannot turn this alignment into a match.
+            const verdict = PermissionMatch.verdict(
+              input.action,
+              subjectsOf(input, resource),
+              leadsOf(input, resource),
+              [[denial.rule]],
+              anchors,
+              facts,
+            )
+            return verdict?.effect === "deny"
+              ? [{ fragment: input.spelled?.[at] ?? fragment, resource, rule: denial.rule }]
+              : []
+          })
+        })
+      })
+    }
+    // A word's parts with each wildcard part filled: with a name it shares with the part it stands against, or else with
+    // a name of its own. A word that is no pattern keeps its parts.
+    const filled = (parts: readonly string[], against: readonly (string | undefined)[], glob: boolean) =>
+      parts.map((part, at) => {
+        if (!glob || !PermissionWitness.glob(part)) return part
+        const other = against[at]
+        return (other === undefined ? undefined : PermissionWitness.meet(part, other)) ?? PermissionWitness.sample(part)
+      })
+    // The place a deny names, as its matcher reads it: a wildcard rule's pattern as written, which its matcher compares
+    // with the spelling it is given; a native path rule's pattern below its anchor (the root, a drive, the home folder, its
+    // document's folder or the session folder, `PathRules`). A `!` rule gives a place nothing matches.
+    const deniedPlace = (rule: Permission.Rule) => {
+      const pattern = rule.resource
+      if (rule.origin?.syntax !== "native" || !["Read", "Edit"].includes(ToolNames.canonical(rule.action))) return pattern
+      // A literal (`=/c/x`) and a `//` pattern are read from the root, a Windows drive as the first part.
+      const rooted = pattern.startsWith(PathRules.LITERAL) || pattern.startsWith("//") ? pattern.slice(1) : undefined
+      if (rooted !== undefined)
+        return process.platform === "win32" ? rooted.replace(/^\/([a-z])(?=\/|$)/i, "$1:") : rooted
+      if (pattern.startsWith("~/")) return global.home + pattern.slice(1)
+      if (pattern.startsWith("/")) return PathRules.rootOf(rule.origin, anchors) + pattern
+      return `${location.directory}/${pattern.replace(/^\.\//, "")}`
     }
     const pending = new Map<ID, Pending>()
     // Each `session.directories.updated` this Permission has taken, counted, and for each root the count at its last one.
@@ -408,6 +650,25 @@ const layer = Layer.effect(
         ? [path.resolve(location.directory, resource)]
         : []
     }
+    // A file tool's place in the session folder or the worktree, under that folder's real spelling, when the session
+    // started through another one (a link, a junction, an 8.3 short name or a drive made with `subst`). A deny or an ask
+    // written for where the file really is must decide it, but an allow is for the place as named (class 3), so this is
+    // one more lead, in every spelling a rule may give it (`leadSpellings`), never a subject.
+    const unspelled = (action: string, resource: string) => {
+      const canonical = ToolNames.canonical(action)
+      if (canonical !== "Read" && canonical !== "Edit") return []
+      const place = path.resolve(location.directory, resource)
+      return spelled.flatMap((folder, index) =>
+        FSUtil.contains(folder, place) && !FSUtil.contains(real[index]!, place)
+          ? [leadSpellings(path.join(real[index]!, path.relative(folder, place)))]
+          : [],
+      )
+    }
+    // The spellings of every place a resource leads to: the request's leads, and its place under the real folder.
+    const leadsOf = (input: Pick<AssertInput, "action" | "leads">, resource: string) => [
+      ...(input.leads?.[resource] ?? []).map(leadSpellings),
+      ...unspelled(input.action, resource),
+    ]
     const fileAction = (action: string) => {
       const canonical = ToolNames.canonical(action)
       return canonical === "external_directory" || canonical === "Read" || canonical === "Edit"
@@ -449,6 +710,16 @@ const layer = Layer.effect(
       )
       return inside.startsWith("..") || path.isAbsolute(inside) ? [] : [path.join(memory.folder, inside)]
     }
+    const subjectsOf = (input: Pick<AssertInput, "action" | "aliases" | "named">, resource: string) => {
+      const place = input.named ? FSUtil.windowsPath(resource.replace(/^~(?=[\\/]|$)/, () => global.home)) : resource
+      return [
+        resource,
+        ...(input.aliases?.[resource] ?? []),
+        ...(place === resource ? [] : [place]),
+        ...resolved(input.action, place),
+        ...respelled(input.action, place),
+      ]
+    }
     // What the lists of rules decide about one resource. In each list (the agent's own, each config document's, the
     // session's, the saved approvals) the last matching rule speaks, as in one list it always did, and the lists combine
     // so that no list lifts a deny or a written ask of another. The places a link leads to are decided by the lists
@@ -458,19 +729,14 @@ const layer = Layer.effect(
       folders: readonly MemoryTeam.Folder[],
       input: Pick<
         AssertInput,
-        "action" | "aliases" | "escaped" | "leads" | "shell" | "probe" | "powershell" | "mcp" | "tool"
+        "action" | "aliases" | "escaped" | "leads" | "shell" | "probe" | "named" | "powershell" | "mcp" | "tool" | "unplaced" | "resources"
       >,
       resource: string,
       lists: ReadonlyArray<Permission.Ruleset>,
     ) => {
       const facts = factsOf(input)
-      const subjects = [
-        resource,
-        ...(input.aliases?.[resource] ?? []),
-        ...resolved(input.action, resource),
-        ...respelled(input.action, resource),
-      ]
-      const leads = (input.leads?.[resource] ?? []).map(leadSpellings)
+      const subjects = subjectsOf(input, resource)
+      const leads = leadsOf(input, resource)
       // The deny-only checks a shell command makes for the files it names skip a mode's rules (`probe`).
       const used = lists.map((rules) => (input.probe ? rules.filter((rule) => !Agent.isModeRule(rule)) : rules))
       // A memory folder is written and read without a question, as the reference's file tools do: no ask of the
@@ -516,7 +782,8 @@ const layer = Layer.effect(
       const usable = (rule: Permission.Rule) =>
         contained(rule) &&
         !(input.escaped?.includes(resource) && Agent.isOwnFolder(rule)) &&
-        !(steers && rule.origin?.source === "saved" && (rule.resource !== resource || /[*?]/.test(rule.resource)))
+        !(steers && rule.origin?.source === "saved" && (rule.resource !== resource || /[*?]/.test(rule.resource))) &&
+        placeable(input, rule)
       return PermissionMatch.decide(
         input.action,
         subjects,
@@ -596,29 +863,28 @@ const layer = Layer.effect(
     // leaves the resource to the hooks and the rest.
     function managedRule(
       folders: readonly MemoryTeam.Folder[],
-      input: Pick<AssertInput, "action" | "aliases" | "escaped" | "leads" | "shell" | "powershell" | "mcp" | "tool">,
+      input: Pick<
+        AssertInput,
+        "action" | "aliases" | "escaped" | "leads" | "shell" | "named" | "powershell" | "mcp" | "tool" | "unplaced" | "resources"
+      >,
       resource: string,
-      written: Permission.Ruleset,
+      top: Permission.Ruleset,
       agent: Permission.Ruleset,
     ) {
+      const written = top.filter((rule) => placeable(input, rule))
+      const forAgent = agent.filter((rule) => placeable(input, rule))
       // A managed ask does not reach a memory folder either; a managed deny does, by either spelling of the folder.
       const memoryFolder = inMemory(folders, input, resource)
       const reaching = (rules: Permission.Ruleset) =>
         memoryFolder === undefined ? rules : rules.filter((rule) => rule.effect !== "ask")
       return PermissionMatch.managedVerdict(
         input.action,
-        [
-          resource,
-          ...resolved(input.action, resource),
-          ...respelled(input.action, resource),
-          ...(memoryFolder === undefined ? [] : memorySpelled(memoryFolder, resource)),
-          ...(input.aliases?.[resource] ?? []),
-        ],
-        (input.leads?.[resource] ?? []).map(leadSpellings),
+        [...subjectsOf(input, resource), ...(memoryFolder === undefined ? [] : memorySpelled(memoryFolder, resource))],
+        leadsOf(input, resource),
         reaching(written),
         anchors,
         factsOf(input),
-        reaching(agent),
+        reaching(forAgent),
       )
     }
 
@@ -691,7 +957,7 @@ const layer = Layer.effect(
         ...(input.aliases?.[resource] ?? []),
         ...resolved(input.action, resource),
       ]),
-      leads: byResource(input.resources, (resource) => (input.leads?.[resource] ?? []).map(leadSpellings)),
+      leads: byResource(input.resources, (resource) => leadsOf(input, resource)),
     })
 
     // The configuration policies' refusal for a check that runs no plugin hook (`denied`, `allowed`): the policy plugin's
@@ -729,22 +995,60 @@ const layer = Layer.effect(
     }
 
     // `hooked` false leaves the plugin hooks out, for a check that must not reach plugin code (`check`).
-    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput, hooked = true) {
+    const evaluateInput = Effect.fnUntraced(function* (given: AssertInput, hooked = true) {
       const current = managed.current()
       const only = current.restrictions.managed_permissions_only === true
-      const configuredRules = yield* configured(input.sessionID, input.agent)
+      const configuredRules = yield* configured(given.sessionID, given.agent)
       // Saved approvals are grants; managed_permissions_only ignores every one of them.
       const approvals = only ? [] : yield* savedRules()
       const rules = configuredRules.lists.flat()
       const all = [...rules, ...approvals]
+      // The managed layer, which runs last (`decided` below). A managed file's rules for the agent are decided apart from
+      // its top-level rules, so neither lifts the other's deny.
+      const forAgent = configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])
+      const layer = [...current.rules, ...forAgent]
+      // A command whose places could not all be looked up meets every deny that names a place (`AssertInput.crowded`).
+      if (given.crowded) {
+        const held = placed(given, [...all, ...layer])[0]?.rule
+        if (held === undefined) return { effect: "allow" as const, stage: "allow" as const, rules }
+        return {
+          effect: "deny" as const,
+          stage: "floor" as const,
+          rule: held,
+          message:
+            `Permission denied: the command names more paths than Orbit can check against the ${given.action} deny rule ` +
+            `"${plain(held.resource)}". Orbit refuses such a command in every mode while a Read or Edit deny is in force. ` +
+            "Split it into shorter commands or use a narrower pattern.",
+          rules,
+        }
+      }
+      // Keep the fragment beside each candidate while all the lists decide it, including any later allow.
+      const candidates = given.named ? named(given, [...all, ...layer]) : undefined
+      if (candidates?.length === 0) return { effect: "allow" as const, stage: "allow" as const, rules }
+      const input = candidates
+        ? { ...given, resources: candidates.map((candidate) => candidate.resource) }
+        : given.trailing === true
+          ? { ...given, resources: trailed(given, [...all, ...layer]) }
+          : given.glob === true
+            ? { ...given, resources: patterned(given, [...all, ...layer]) }
+            : given
+      const reason = (index: number, rule: Permission.Rule) => {
+        const candidate = candidates?.[index]
+        if (!candidate) return undefined
+        return `Permission denied: the command names "${plain(candidate.fragment)}", which the ${input.action} deny rule "${plain(rule.resource)}" covers. Orbit refuses a shell command that names a file under a Read or Edit deny, even one it only mentions. Reword the command if it does not open that file.`
+      }
       const folders = yield* memoryFolders(input.action)
-      const decisions = input.resources.map((resource) =>
+      const each = input.resources.map((resource) =>
         decide(folders, input, resource, [...configuredRules.lists, approvals]),
       )
-      yield* reportFolded(input.action, decisions)
+      yield* reportFolded(input.action, each)
       // The floor: a deny of any list denies, and nothing after it is asked.
-      const floor = decisions.find((rule) => rule.effect === "deny")
-      if (floor !== undefined) return { effect: "deny" as const, stage: "floor" as const, rule: floor, rules }
+      const floor = each.find((rule) => rule.effect === "deny")
+      if (floor !== undefined)
+        return { effect: "deny" as const, stage: "floor" as const, rule: floor, message: reason(each.indexOf(floor), floor), rules }
+      // A rule that names the whole text of a shell command Orbit cannot place decides it alone, once no deny of a
+      // fragment did (the owner's rule of 14 Oct).
+      const decisions = exactly(input, each)
       // An ask that a rule wrote (yours, the project's, an agent's built-in `.env` ask, a mode's) is explicit, and so is a
       // lead onto such a rule (a grant's lead onto the person's ask). A lead onto the built-in default ask is not.
       // The built-in `external_directory * ask` of every agent is the default question, so it counts like the fallthrough,
@@ -785,10 +1089,10 @@ const layer = Layer.effect(
       const event = yield* judge(effect)
       // The managed layer runs last and in core, so no plugin hook (nor a later classifier) can override it. Order:
       // configured deny > managed rule > plugin hooks > grants and config rules > default ask.
-      // A managed file's rules for the agent are decided apart from its top-level rules, so neither lifts the other's deny.
-      const forAgent = configuredRules.agent === undefined ? [] : (current.agentRules[configuredRules.agent] ?? [])
-      const layer = [...current.rules, ...forAgent]
-      const decided = input.resources.map((resource) => managedRule(folders, input, resource, current.rules, forAgent))
+      const decided = exactly(
+        input,
+        input.resources.map((resource) => managedRule(folders, input, resource, current.rules, forAgent)),
+      )
       const blocked =
         current.organization === undefined
           ? "Blocked by managed settings"
@@ -881,7 +1185,7 @@ const layer = Layer.effect(
           effect: "deny" as const,
           stage: "managed" as const,
           rule: refusal,
-          message: blocked,
+          message: reason(decided.indexOf(refusal), refusal) ?? blocked,
           rules: [...all, ...layer],
         }
       return yield* settle(effect, event)
@@ -902,8 +1206,13 @@ const layer = Layer.effect(
 
     const check = Effect.fn("Permission.check")(function* (input: AssertInput) {
       if (closed) return { effect: "deny" as const, stage: "closed" as const }
-      const result = yield* evaluateInput(input, false)
-      return { effect: result.effect, stage: result.stage, ...(result.rule === undefined ? {} : { rule: result.rule }) }
+      const result: Result = yield* evaluateInput(input, false)
+      return {
+        effect: result.effect,
+        stage: result.stage,
+        ...(result.rule === undefined ? {} : { rule: result.rule }),
+        ...(input.named && result.message !== undefined ? { message: result.message } : {}),
+      }
     })
 
     // A refusal of don't-ask mode is the mode's answer to a question, not a deny of the rules.
@@ -944,6 +1253,7 @@ const layer = Layer.effect(
       tool: item.tool,
       traits: item.traits,
       fileEdit: item.fileEdit,
+      unplaced: item.unplaced,
     })
 
     const allowed = Effect.fn("Permission.allowed")(function* (input: AssertInput) {
@@ -1005,8 +1315,12 @@ const layer = Layer.effect(
         action: input.action,
         resources: input.resources,
         // An "always" reply would save a grant, which lifts neither an ask that someone wrote nor a managed ask, whatever
-        // stage reports it, and managed_permissions_only ignores grants, so none of them offers one.
-        save: result.lasting || managed.current().restrictions.managed_permissions_only ? undefined : input.save,
+        // stage reports it, and managed_permissions_only ignores grants, so none of them offers one. Nor does a shell
+        // command Orbit cannot place: only a grant of its exact text would decide it (the owner's rule of 14 Oct).
+        save:
+          result.lasting || input.unplaced === true || managed.current().restrictions.managed_permissions_only
+            ? undefined
+            : input.save,
         metadata: input.metadata,
         source: input.source,
         message: result.message,
@@ -1030,6 +1344,7 @@ const layer = Layer.effect(
         | "original"
         | "traits"
         | "fileEdit"
+        | "unplaced"
       >,
     ) =>
       Effect.uninterruptible(
@@ -1048,6 +1363,7 @@ const layer = Layer.effect(
             original: input.original,
             traits: input.traits,
             fileEdit: input.fileEdit,
+            unplaced: input.unplaced,
             deferred,
             call: yield* ToolCurrentCall.Current,
           }

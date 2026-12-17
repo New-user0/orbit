@@ -1,5 +1,7 @@
 export * as ShellScan from "./scan.js"
 
+import { powerShellEscape } from "./words.js"
+
 export type OpaqueReason =
   | "command-substitution"
   | "compound-command"
@@ -1515,10 +1517,9 @@ function scanPowerShellNested(input: string, depth: number, budget: { remaining:
       continue
     }
     if (char === "`") {
-      const escape = powerShellEscape(input, index)
+      const escape = powerShellEscape(input, index, !started)
       if (!escape) return { kind: "opaque", reason: "unterminated-escape" }
-      // At a token boundary escaped whitespace is trivia, not a new argument.
-      if (started || /\S/.test(escape.value)) {
+      if (escape.value !== "") {
         started = true
         word += escape.value
       }
@@ -1763,9 +1764,9 @@ function powerShellBlock(input: string, start: number, depth: number): { source:
       continue
     }
     if (char === "`") {
-      const escape = powerShellEscape(input, index)
+      const escape = powerShellEscape(input, index, !started)
       if (!escape) return
-      if (started || /\S/.test(escape.value)) {
+      if (escape.value !== "") {
         started = true
         token += escape.value
       }
@@ -1869,34 +1870,6 @@ function powerShellBlock(input: string, start: number, depth: number): { source:
     started = true
     token += char
   }
-}
-
-const POWERSHELL_ESCAPES: Record<string, string> = {
-  "0": "\0",
-  a: "\x07",
-  b: "\b",
-  e: "\x1b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
-  v: "\v",
-}
-
-function powerShellEscape(input: string, start: number) {
-  const char = input[start + 1]
-  if (char === undefined) return
-  if (char === "\r" || char === "\n")
-    return {
-      value: char === "\r" && input[start + 2] === "\n" ? "\r\n" : char,
-      end: start + (char === "\r" && input[start + 2] === "\n" ? 2 : 1),
-    }
-  if (char === "u" && input[start + 2] === "{") {
-    const code = /^u\{([0-9a-f]{1,6})\}/i.exec(input.slice(start + 1))
-    if (!code || Number.parseInt(code[1], 16) > 0x10ffff) return
-    return { value: String.fromCodePoint(Number.parseInt(code[1], 16)), end: start + code[0].length }
-  }
-  return { value: POWERSHELL_ESCAPES[char] ?? char, end: start + 1 }
 }
 
 function powerShellExpression(input: string) {

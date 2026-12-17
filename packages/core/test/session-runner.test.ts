@@ -10356,6 +10356,124 @@ describe("SessionRunnerLLM", () => {
       expect(s.requests).toHaveLength(1)
     })
 
+    // sweep-m6-a-tools T6 (FU-M3-218 c, class 7, D4; spec §2a A): a steer that waits when the agent's step allowance ends
+    // is delivered before the output requirement is checked, so the turn does not fail `output.missing`. The steer is
+    // promoted at the next boundary and its turn starts at step one (row 61, `sweep-m6-b-runner-1`): with an allowance
+    // of two its first request still offers tools, where a third step would ask for the hand-in alone. The turn it
+    // starts keeps the output requirement, and is checked at its own allowance end by the same rule. A compaction or a
+    // move steer does not count as waiting, so the turn fails `output.missing` as it does with nothing waiting (the
+    // oracle above). Each input lands while the turn's last step streams. Mutations: run `requireOutput` before the steer
+    // check (the person's and the notice's rows fail `output.missing`); count a compaction steer as waiting (the
+    // compaction row does not fail).
+    const atAllowanceEnd = (s: Scenario, admit: (s: Scenario) => Effect.Effect<unknown, unknown>, ...after: ReadonlyArray<TestLLM.Response>) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(Agent.ID.make("build"), (agent) => {
+            agent.steps = 2
+          }),
+        )
+        yield* admitOutput(s)
+        yield* s.llm.push(
+          TestLLM.tool("call-first", "echo", { text: "first" }),
+          TestLLM.text("Prose at the allowance", "allowance-prose"),
+          ...after,
+        )
+        const tools = yield* s.blockTools()
+        const run = yield* s.resume.pipe(Effect.forkChild)
+        yield* tools.started
+        // Holds the second step, the last one the allowance gives, while the input is admitted.
+        const gate = yield* s.llm.gate
+        yield* tools.release
+        yield* gate.started
+        yield* admit(s)
+        yield* gate.release
+        const exit = yield* Fiber.await(run)
+        if (Exit.isSuccess(exit)) return "completed"
+        const error = Cause.squash(exit.cause)
+        return error instanceof StepFailedError ? error.error.type : String(error)
+      })
+    const steered = [
+      [
+        "the person's steer",
+        "Also check the tests",
+        (s: Scenario) => s.session.prompt({ sessionID, text: "Also check the tests", resume: false }),
+      ],
+      [
+        "a finished subagent's notice",
+        "NOTICE-subagent",
+        (s: Scenario) =>
+          SubagentCompletion.deliver(
+            s.session,
+            { completeBackground: () => Effect.void },
+            {
+              status: "completed",
+              output: "NOTICE-subagent",
+              recovery: {
+                kind: "subagent",
+                parentSessionID: sessionID,
+                childSessionID: Session.ID.create(),
+                agent: "explore",
+                description: "Look around",
+              },
+            },
+          ),
+      ],
+    ] as const
+
+    for (const [name, marker, admit] of steered)
+      scenario(`delivers ${name} that waits at the allowance end before the output requirement`, function* (s) {
+        expect(yield* atAllowanceEnd(s, admit, handIn(good), TestLLM.stop())).toBe("completed")
+
+        expect(s.requests).toHaveLength(4)
+        expect(userTexts(s.requests[2]).join("\n")).toContain(marker)
+        // The steer's turn starts at step one of two, so its first request is not the hand-in-only last step.
+        expect(s.requests[2]?.toolChoice).toBeUndefined()
+        expect((yield* handIns(s)).map((call) => call.status)).toEqual(["completed"])
+        expect(s.executions).toEqual(["first"])
+      })
+
+    scenario("fails output.missing when the turn a steered notice starts also ends at its allowance on prose", function* (s) {
+      const admit = steered[1][2]
+      expect(
+        yield* atAllowanceEnd(
+          s,
+          admit,
+          TestLLM.tool("call-notice", "echo", { text: "notice" }),
+          TestLLM.text("Prose again", "allowance-prose-again"),
+        ),
+      ).toBe("output.missing")
+
+      expect(s.requests).toHaveLength(4)
+      expect(userTexts(s.requests[2]).join("\n")).toContain("NOTICE-subagent")
+      expect(s.executions).toEqual(["first", "notice"])
+    })
+
+    for (const [name, admit] of [
+      ["a compaction", (s: Scenario) => s.session.compact({ sessionID, delivery: "steer" })],
+      [
+        "a move",
+        (s: Scenario) =>
+          s.sessionInbox.admit({
+            id: SessionMessage.ID.create(),
+            sessionID,
+            item: {
+              type: "move",
+              payload: {
+                location: Location.Ref.make({ directory: AbsolutePath.make("/moved") }),
+                projectID: Project.ID.global,
+              },
+              delivery: "steer",
+            },
+          }),
+      ],
+    ] as const)
+      scenario(`fails output.missing at the allowance end when only ${name} steer waits`, function* (s) {
+        expect(yield* atAllowanceEnd(s, admit)).toBe("output.missing")
+
+        expect(s.requests).toHaveLength(2)
+      })
+
     scenario("advertises the turn's own key order, not that of an equal schema compiled earlier", function* (s) {
       const first = { type: "object", properties: { reasoning: { type: "string" }, answer: { type: "string" } } }
       const second = { type: "object", properties: { answer: { type: "string" }, reasoning: { type: "string" } } }

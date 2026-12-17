@@ -164,14 +164,15 @@ const readableEditor = Effect.fn("SessionPrompt.readableEditor")(function* (
 })
 
 // Why the read rules, and through them the configuration policies, refuse `file` to the model at admission, where no
-// tool reads it, or the place they let through, which is the one to read. It resolves the path with the read tool's own
-// resolver, asks nobody and opens nothing. A place outside the project is decided as the read tool decides it: the read
+// tool reads it, or the place they let through, which is the one to read. It locates the path as the read tool does, so
+// a share or device spelling is refused before anything of it is looked at on disk (class 4), asks nobody and opens
+// nothing. A place outside the project is decided as the read tool decides it: the read
 // rules, and a deny for the folder it is in (`external_directory`), the folder itself for a folder (classes 3 and 8).
 const readCheck = Effect.fn("SessionPrompt.readCheck")(function* (session: Session.Info, file: string) {
   const access = yield* FileAccess.Service
   const permission = yield* Permission.Service
-  const target = yield* access.resolve({ path: file }).pipe(Effect.option)
-  if (target._tag === "None") return { refused: "path could not be resolved" }
+  const target = yield* access.locate(file).pipe(Effect.option)
+  if (target._tag === "None") return { refused: "path names a device or a share, or could not be resolved" }
   const base = { sessionID: session.id, agent: session.agent }
   const external = access.externalRequest([target.value], base)
   const [read, folder] = yield* Effect.forEach(

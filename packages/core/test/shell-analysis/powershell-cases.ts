@@ -49,9 +49,17 @@ export const readOnly = [
   "findstr /D:sub foo C:\\x\\f",
   "findstr /D:sub foo \\x\\f",
   "findstr /D:sub foo C:x",
+  "findstr /D:lnk foo ..\\leak",
 ]
 
 export const notReadOnly = [
+  "Select-String -Pattern '\\\\d+' -Path ~/a -Exclude x",
+  "Get-Content -PSPath:a,$x,b -Stream ':$DATA'",
+  "Get-Content -Force -LiteralPath a,b -Unknown:c,d -Encoding $x",
+  "Import-Csv -Path:a -Other:b",
+  "Get-AuthenticodeSignature -FilePath a",
+  "Get-WinEvent -Path a -Bogus b",
+  "Test-Json -LiteralPath a",
   "Get-Content $env:SECRET",
   "Get-Process -Name:$x",
   "Get-Process ($x)",
@@ -78,6 +86,9 @@ export const notReadOnly = [
   "Join-Path a b -Resolve",
   "Get-ChildItem -Rec",
   "Get-ChildItem -Bogus",
+  "Get-ChildItem -Bogus a",
+  "Get-ChildItem -Path:a -Bogus",
+  "Get-Content -Bogus -Path a b",
   "scripts\\Get-Process",
   "Microsoft.PowerShell.Management\\Get-ChildItem",
   "& $cmd",
@@ -115,6 +126,8 @@ export const notReadOnly = [
   "findstr /G:\\\\evil\\share\\p a",
   "findstr '/D:\\\\evil\\share' foo f",
   "findstr /D: foo f",
+  "findstr /G:env:x a",
+  "findstr /D:temp:x foo f",
   "rg foo",
   "grep foo a",
   "sed -n 1p a",
@@ -216,6 +229,10 @@ export const arrayAndNetworkOk = ["Get-Date -Format HH:mm", "Get-Date -Format:HH
 // Texts that only pwsh 7 can parse: `&&` and `||` chains. powershell-7.json is recorded with pwsh 7 in Docker, the rest
 // with Windows PowerShell 5.1.
 export const chain = ["Get-ChildItem && Get-Content a", "Get-Content a || Get-Content b", "Get-ChildItem && Get-ChildItem"]
+
+// Command names whose escapes pwsh 7 reads as it reads a word's (review round 14 of permissions-3a-p2). Recorded with pwsh 7
+// only: Windows PowerShell 5.1 reads `` `u `` as `u` and the brace as a script block.
+export const escapedNames = ["Invoke-Expressio`u{6e} 'x'", "i`u{65}x $s"]
 
 // git, gh, docker and dotnet (shell-safety-5): the validators judge the argv that PowerShell hands the program.
 export const toolReadOnly = [
@@ -325,6 +342,9 @@ export const safety = [
   // the security checks
   "iex $s",
   "Invoke-Expression 'x'",
+  // A command name the one escape reader cannot read is dynamic (review round 14 of permissions-3a-p2): Windows PowerShell
+  // 5.1 parses it as the string `Get-Contenu{zz}`, while pwsh refuses to parse it.
+  '& "Get-Conten`u{zz}" x',
   "& ('i'+'ex') x",
   "pwsh -c x",
   "powershell.exe -e AAAA",
