@@ -21,9 +21,10 @@ export function DialogBypass(props: { onAccept: () => Promise<void>; onDecline: 
 
   dialog.setCentered(true)
 
-  const accept = async () => {
+  // Locked from Yes until the warning closes, which `onAccept` does once the answer is recorded.
+  const accept = () => {
     setPending(true)
-    await props.onAccept().finally(() => setPending(false))
+    void props.onAccept()
   }
 
   return (

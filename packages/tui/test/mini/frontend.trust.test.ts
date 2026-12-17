@@ -401,6 +401,64 @@ test("a session whose folder is trusted starts the Mini, bounded by the root the
   expect(bounds).toEqual(["/projects/other"])
 })
 
+// Added by the test gate (class 3): the session the target resolves to is asked about once more, through the client it
+// was resolved with, and a folder that is not trusted ends the Mini before anything is drawn, though the start folder
+// was trusted. Mutation: go on with the target whatever its folder's answer (the Mini draws).
+test("a target whose folder is not trusted ends the Mini before anything is drawn", async () => {
+  const written = { stdout: [] as string[], stderr: [] as string[] }
+  const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+  stubCatalogLists(sdk)
+  startsInDefault(sdk)
+  spyOn(sdk.location.trust, "get").mockImplementation((async (input: { location: { directory: string } }) => {
+    const trusted = input.location.directory === "/projects/app"
+    return {
+      directory: input.location.directory,
+      trusted,
+      persistent: true,
+      withheld: [],
+      ...(trusted ? { source: "saved" } : {}),
+    }
+  }) as never)
+  const order: string[] = []
+
+  const result = await runMiniFrontend(
+    {
+      host: host(written),
+      sdk,
+      directory: "/projects/app",
+      target: async () => {
+        order.push("target")
+        return {
+          sessionID: "ses_elsewhere",
+          location: {
+            directory: "/projects/other",
+            project: { id: "pro-2", directory: "/projects/other", canonical: "/projects/other" },
+          },
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: true,
+        }
+      },
+      agent: "build",
+      model: undefined,
+      variant: undefined,
+      files: [],
+    },
+    {
+      createRuntimeLifecycle: async () => {
+        order.push("lifecycle")
+        throw new Error("nothing is drawn for a session whose folder is not trusted")
+      },
+    },
+  ).catch((error: Error) => ({ error: error.message }))
+
+  expect(result).toEqual({ exitCode: 1 })
+  expect(order).toEqual(["target"])
+  expect(written.stdout).toEqual([])
+  expect(written.stderr.join("")).toContain("/projects/other is not trusted")
+})
+
 // Added by the build: a target resolved after a reconnect brings the client it was resolved with, and the session's folder
 // is asked about through that client, as the Mini goes on with it. Mutation: ask the first client, whose server no longer
 // answers for the session's folder (the Mini refuses, unable to learn whether it is trusted).

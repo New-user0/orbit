@@ -70,6 +70,8 @@ type Launch = {
    * is set: a launch whose bypass was dropped on home asks only for its other mode, which the server takes.
    */
   takesOtherModes?: boolean
+  /** The terminal's height in rows; 30 unless set. */
+  height?: number
 }
 
 // The session a fork of `ses_root` makes: it starts in default, as every fork does (`PermissionMode.starting`).
@@ -118,7 +120,7 @@ async function start(launch: Launch) {
   const setup = await createAppFixture({
     state: state.path,
     width: 120,
-    height: 30,
+    height: launch.height ?? 30,
     config: config as never,
     update: async (change) => {
       await write?.promise
@@ -436,7 +438,8 @@ for (const row of [
 // never skips it. The start shows "could not read the permission mode" with Retry, sends nothing, and goes on only once
 // a read succeeds: a start that does not call for the warning then sends its prompt, and one that does shows it.
 // Mutation: skip the warning on a failed read (each row sends its prompt, or for the bypass launch shows no question
-// first).
+// first). Added by the test gate: retry the session's read in place of the one that failed, or forget which one failed
+// (the row into a session in default sends its selection without the warning).
 for (const row of [
   { name: "home's read of the configured mode fails", launch: { args: { prompt: "hi" } }, down: "effective" as const, warns: false },
   {
@@ -448,6 +451,14 @@ for (const row of [
   {
     name: "the read of whether a bypass launch can use bypass fails",
     launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch }, bypass: true },
+    down: "effective" as const,
+    warns: true,
+  },
+  {
+    // Added by the test gate: the retry makes that read again, not the session's, which for a session in default would
+    // settle the warning without asking.
+    name: "the read of whether a bypass launch can use bypass fails, into a session in default",
+    launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch } },
     down: "effective" as const,
     warns: true,
   },
@@ -778,6 +789,55 @@ for (const row of [
     })
   }, TUI_STALL_LIMIT)
 
+// Added by the test gate: a session the server does not have decides nothing, so home decides from its configured mode,
+// and a home whose configured mode is default shows no warning. Mutation: take a session that is not there as an answer
+// that does not decode (the warning shows on home).
+test("a launch whose session is not found shows no warning on a home in default", async () => {
+  await using run = await start({ args: { sessionID: "ses_missing" } })
+
+  await run.until((frame) => frame.includes("Welcome"), "home")
+  await run.setup.flush()
+  await Bun.sleep(1_000)
+  await run.until(() => true, "the frame after home")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  expect(run.setup.renderer.isDestroyed).toBe(false)
+}, TUI_STALL_LIMIT)
+
+// Added by the test gate, forced timing: a bypass launch that forks keeps home in the folder it started in until the
+// session it forks has been read, and the warning waits for home in that session's folder. The read is held, and nothing
+// shows meanwhile. Mutation: let home warn while the launch's session is still opening (the warning shows during the
+// held read).
+test("a bypass fork shows no warning until the session it forks has been read", async () => {
+  await using run = await start({
+    args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassLaunch },
+    holdRoot: true,
+  })
+
+  await run.until(() => run.rootReads.length > 0, "the read of the session it forks")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await run.until(() => true, "the frame while the read is held")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  run.root!.resolve()
+  await warned(run)
+}, TUI_STALL_LIMIT)
+
+// Added by the test gate: the warning and the could-not-read question are drawn in the middle of the terminal, not in
+// its upper part where other dialogs open. Mutation: drop either dialog's centering (its rows sit in the upper half).
+for (const row of [
+  { name: "the bypass warning", launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch } } as Launch, title: "Bypass permissions mode", last: accept },
+  { name: "the could-not-read question", launch: { args: { sessionID: "ses_root", prompt: "hi" }, down: { mode: true } } as Launch, title: "Permission mode", last: "Exit" },
+])
+  test(`${row.name} is drawn in the middle of the terminal`, async () => {
+    await using run = await start({ ...row.launch, height: 60 })
+
+    const frame = await run.until((frame) => frame.includes(row.title) && frame.includes(row.last), row.name, 25_000)
+    const lines = frame.split("\n")
+    const top = lines.findIndex((line) => line.includes(row.title))
+    const bottom = lines.findLastIndex((line) => line.includes(row.last))
+    expect(Math.abs((top + bottom) / 2 - lines.length / 2)).toBeLessThanOrEqual(3)
+  }, TUI_STALL_LIMIT)
+
 // Added by the gate (§2a.4, FU-M2-091): a `--prompt` from home in a folder that is not trusted waits for the question,
 // and goes once the folder is trusted. Mutation: drop the wait for trust (the prompt fires while the question is open,
 // where the prompt refuses it, and is not sent after Trust).
@@ -1031,6 +1091,13 @@ const miniRows: MiniRow[] = [
   // starts nothing.
   { name: "a new session whose configured mode the client does not know", effective: permits("future-mode"), outcome: bypassLine },
   { name: "a new session on a server that does not report permissions", effective: { compatibility: true, plugins: {} }, outcome: bypassLine },
+  // Added by the test gate: an answer that says whether bypass is available but names no mode reports a default start,
+  // as the terminal UI's home reads it. Mutation: take a missing mode as bypass (the row is refused).
+  {
+    name: "a new session on a server that names no mode (default, control)",
+    effective: { compatibility: true, plugins: {}, permissions: { bypass: true, always: true } },
+    outcome: "starts",
+  },
   { name: "a new session whose configured mode cannot be read", effective: "fails", outcome: unreadLine },
   { name: "a new session whose configured mode is not read in time", effective: "hangs", outcome: unreadLine },
   { name: "a session whose mode cannot be read", existing: { fork: false }, read: "fails", outcome: unreadLine },

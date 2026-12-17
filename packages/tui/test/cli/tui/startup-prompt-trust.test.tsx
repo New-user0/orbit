@@ -30,8 +30,10 @@ function status(folder: string, trusted: boolean): TrustStatus {
 
 // The session routes of `permission-mode.ts`, with the session in view working in `elsewhere`, and a trust route that
 // trusts every folder but `elsewhere` until it is granted.
-function startup(input: { trusted: boolean }) {
+function startup(input: { trusted: boolean; hold?: boolean }) {
   const server = modeServer()
+  // Holds every read of the session folder's trust until the row releases it.
+  const held = input.hold ? { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() } : undefined
   const prompts: string[] = []
   const forks: string[] = []
   const routes = sessionRoutes({ server, prompts })
@@ -51,10 +53,15 @@ function startup(input: { trusted: boolean }) {
     prompts,
     forks,
     trust,
+    held,
     fetch: async (url: URL, request: Request) => {
       if (url.pathname === "/api/location/trust") {
         const folder = url.searchParams.get("location[directory]") ?? ""
         if (request.method === "POST") trust.granted = true
+        if (held && folder === elsewhere && request.method === "GET") {
+          held.reached.resolve()
+          await held.release.promise
+        }
         return json(status(folder, folder !== elsewhere || trust.granted))
       }
       // The catalogs answer for the folder asked about, so the session's folder has its agents and models.
@@ -72,6 +79,8 @@ function startup(input: { trusted: boolean }) {
       if (url.pathname === `/api/session/${session.id}/fork` && request.method === "POST") {
         forks.push(url.pathname)
         await Bun.sleep(1_000)
+        // The fork starts in default, as every fork does (`PermissionMode.starting`), and its mode is read as the server's.
+        server.adopt("ses_fork", { mode: "default", allow_bypass: false })
         return json({ data: { ...session, id: "ses_fork" } })
       }
       if (url.pathname === "/api/session/ses_fork" && request.method === "GET")
@@ -81,7 +90,13 @@ function startup(input: { trusted: boolean }) {
   }
 }
 
-async function start(input: { trusted: boolean; state: string; mode?: TuiInput["args"]["mode"]; fork?: boolean }) {
+async function start(input: {
+  trusted: boolean
+  state: string
+  mode?: TuiInput["args"]["mode"]
+  fork?: boolean
+  hold?: boolean
+}) {
   const fixture = startup(input)
   const setup = await createAppFixture({
     state: input.state,
@@ -198,3 +213,31 @@ for (const fork of [false, true])
     },
     TUI_STALL_LIMIT,
   )
+
+// Added by the test gate (class 3), forced timing: a trust status read for one folder says nothing about the next one in
+// view, so while the read of the session's folder is out no question opens for it, though the read of the folder home
+// showed has settled. Both folders are trusted, and the read of the session's folder is held until the row releases it.
+// Mutation: let the settled read of the last folder stand for the next one (the question opens for the session's
+// folder while its read is held).
+test("no question opens for a session's folder while its read is out", async () => {
+  await using state = await tmpdir()
+  const run = await start({ trusted: true, state: state.path, fork: true, hold: true })
+  await using _setup = run.setup
+  const frames: string[] = []
+  const seen = async (found: (frame: string) => boolean, what: string) =>
+    run.until((frame) => {
+      frames.push(frame)
+      return found(frame)
+    }, what)
+
+  await run.held!.reached.promise
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await seen(() => true, "the frame while the read is held")
+  expect(frames.some((frame) => frame.includes(title))).toBe(false)
+  expect(run.prompts).toEqual([])
+  run.held!.release.resolve()
+  await seen(() => run.prompts.length > 0, "the prompt once the folder is read")
+  expect(frames.some((frame) => frame.includes(title))).toBe(false)
+  expect(run.prompts).toEqual(["ses_fork"])
+}, TUI_STALL_LIMIT)

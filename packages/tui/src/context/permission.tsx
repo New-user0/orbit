@@ -37,7 +37,7 @@ export function createModeState(input: {
   const initial = input.accepted ? "clear" : args.mode?.allowBypass ? "policy" : "check"
   const [warning, setWarning] = createSignal<"policy" | "check" | "ask" | "failed" | "clear">(initial)
   // Which read a retry makes again once the one that decides the warning failed.
-  let failed: "policy" | "check" = initial === "policy" ? "policy" : "check"
+  let failed: "policy" | "check" = "check"
   const fail = (read: "policy" | "check") => {
     failed = read
     setWarning("failed")
