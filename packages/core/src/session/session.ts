@@ -1,6 +1,6 @@
 export * as Session from "./session.js"
 
-import { DateTime, Effect, Fiber, Scope } from "effect"
+import { Clock, DateTime, Effect, Exit, Fiber, Scope } from "effect"
 import type { Agent } from "@orbit/schema/agent"
 import type { Model } from "@orbit/schema/model"
 import { Permission } from "@orbit/schema/permission"
@@ -37,6 +37,14 @@ type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
   resume?: boolean
 }
+
+/**
+ * How long the server keeps a prompt admission's refusal or interruption, in milliseconds, for a request that names the
+ * same item again. Five minutes is far past the VS Code chat's 10 s prompt wait, after which it sends the item again.
+ */
+export const promptOutcomeMillis = 5 * 60_000
+/** How many of those outcomes the server keeps for one Session; past it the oldest is dropped. */
+export const promptOutcomesPerSession = 1_000
 
 /**
  * Build once in the host Scope: `const sessions = yield* Session.make()`.
@@ -159,6 +167,33 @@ export const make = Effect.fn("Session.make")(function* () {
       >
     }
   >()
+  // How each admission that was refused or interrupted ended, by Session and item ID, oldest first. An admitted item is
+  // durable and found by `admission.reconcile`; these are not, so a request that names the item after its admission
+  // ended, with no request connected to see the end, gets that end instead of preparing it again and running its hooks
+  // a second time. Kept `promptOutcomeMillis`, at most `promptOutcomesPerSession` for a Session, and only in memory.
+  const ended = new Map<
+    SessionSchema.ID,
+    Map<
+      SessionMessage.ID,
+      {
+        readonly exit: Exit.Failure<
+          Effect.Success<ReturnType<typeof admitPrompt>>,
+          Effect.Error<ReturnType<typeof admitPrompt>>
+        >
+        readonly at: number
+      }
+    >
+  >()
+  // Drops every Session's outcomes that have expired by `now`, oldest first, so `ended` holds only what a request may
+  // still ask for. Every request runs it before it reads `ended`, and a request starts every admission that writes it.
+  const expire = (now: number) =>
+    ended.forEach((items, sessionID) => {
+      for (const [messageID, item] of items) {
+        if (now - item.at < promptOutcomeMillis) break
+        items.delete(messageID)
+      }
+      if (items.size === 0) ended.delete(sessionID)
+    })
   const admitPrompt = (session: SessionSchema.Info, messageID: SessionMessage.ID, input: PromptRequest) =>
     Effect.gen(function* () {
       const admitted = yield* Effect.gen(function* () {
@@ -195,23 +230,42 @@ export const make = Effect.fn("Session.make")(function* () {
   const prompt = Effect.fn("Session.prompt")(function* (sessionID: SessionSchema.ID, input: PromptRequest) {
     const session = yield* get(sessionID)
     const messageID = input.id ?? SessionMessage.ID.create()
+    const now = yield* Clock.currentTimeMillis
     const running = yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const found = admitting.get(messageID)
         if (found) return found
+        expire(now)
+        const outcome = ended.get(sessionID)?.get(messageID)
+        if (outcome) return { sessionID, exit: outcome.exit }
         const fiber = yield* admitPrompt(session, messageID, input).pipe(
-          Effect.ensuring(Effect.sync(() => admitting.delete(messageID))),
+          // The end is kept in the same step that leaves `admitting`, so a request that names the item finds one or the
+          // other.
+          Effect.onExit((exit) =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((at) => {
+                admitting.delete(messageID)
+                if (Exit.isSuccess(exit)) return
+                const items = ended.get(sessionID) ?? new Map()
+                items.set(messageID, { exit, at })
+                if (items.size > promptOutcomesPerSession) items.delete(items.keys().next().value)
+                ended.set(sessionID, items)
+              }),
+            ),
+          ),
           Effect.forkIn(scope, { uninterruptible: true }),
         )
         const started = { sessionID, fiber }
-        // The runtime may yield between the fork and this line, and the fiber may run and end meanwhile; its `ensuring`
-        // has then run already, so an ended fiber is not kept.
+        // The runtime may yield between the fork and this line, and the fiber may run and end meanwhile; its `onExit`
+        // has then run already, so an ended fiber is not kept, and its end is in `ended`.
         if (fiber.pollUnsafe() === undefined) admitting.set(messageID, started)
         return started
       }),
     )
     // The same ID in flight for another Session is a conflict, as it is once admitted.
     if (running.sessionID !== sessionID) return yield* new PromptConflictError({ sessionID, messageID })
+    // A refusal or interruption kept from an admission that ended is this request's answer.
+    if ("exit" in running) return yield* running.exit
     // A caller that names no item cannot ask for it again, so its admission stays its own: interrupting the caller ends
     // the preparation, as it always did (a subagent's prompt when its parent stops).
     if (input.id === undefined)

@@ -166,6 +166,9 @@ type InboxItemRef = { readonly sessionID: SessionSchema.ID; readonly inboxID: Se
 
 export { DestinationNotFoundError, DestinationNotDirectoryError, DestinationUnavailableError }
 export { TurnRangeError }
+/** How long, in milliseconds, and how many per Session the server keeps a prompt admission's refusal or interruption. */
+export const promptOutcomeMillis = Session.promptOutcomeMillis
+export const promptOutcomesPerSession = Session.promptOutcomesPerSession
 
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<{

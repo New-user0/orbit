@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Fiber, Layer, LayerMap, Scheduler } from "effect"
+import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { Database } from "@orbit/core/database/database"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
@@ -33,18 +34,30 @@ import { processNativeLayer } from "./fixture/native-watcher"
 import { permissionLayer } from "./lib/permission"
 
 // Every preparation of a prompt passes `activation` once, so its count is how many times a prompt's hooks ran. A row
-// holds preparation there until it releases it, to act while a prompt is being admitted.
+// holds preparation there until it releases it, to act while a prompt is being admitted. Preparation runs in the
+// admission's own fiber, so the gate also hands the row that fiber, whose end is the end of the admission.
 let activations = 0
-let held: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined
-const activation = Effect.suspend(() => {
+let held:
+  | {
+      entered: PromiseWithResolvers<void>
+      release: PromiseWithResolvers<void>
+      admission: PromiseWithResolvers<Fiber.Fiber<unknown, unknown>>
+    }
+  | undefined
+const activation = Effect.withFiber((fiber) => {
   activations += 1
   const gate = held
   if (!gate) return Effect.void
+  gate.admission.resolve(fiber)
   gate.entered.resolve()
   return Effect.promise(() => gate.release.promise)
 })
 const hold = () => {
-  const gate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+  const gate = {
+    entered: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+    admission: Promise.withResolvers<Fiber.Fiber<unknown, unknown>>(),
+  }
   held = gate
   activations = 0
   return {
@@ -53,6 +66,8 @@ const hold = () => {
       held = undefined
       gate.release.resolve()
     }),
+    // Waits until the held admission has ended, with no request connected to it.
+    ended: Effect.promise(() => gate.admission.promise).pipe(Effect.flatMap(Fiber.await)),
   }
 }
 // Lets a request just forked go as far as it can while preparation is held: to its wait for the admission in flight, or,
@@ -377,31 +392,123 @@ describe("Session.prompt admission", () => {
     }),
   )
 
-  // An admission that failed is not kept, so the same ID sent again prepares anew, even when the admission ended before
-  // its caller took its next step. Forced: the caller yields right after the fork, and an output schema that cannot be
-  // compiled is refused before preparation waits on anything. Mutation: keep the admission whatever its state (the
-  // second request answers with the first one's refusal).
-  it.effect("a prompt refused at once can be sent again with its ID", () =>
+  // An admission that ends before its caller takes its next step still keeps its end. Forced: the caller yields right
+  // after the fork, and an output schema that cannot be compiled is refused before preparation waits on anything, so the
+  // admission has ended before the caller could record it in flight. Once the kept end expires, the ID prepares anew.
+  // Mutations: keep no end (the second request is admitted); keep the end past `promptOutcomeMillis` (the third request
+  // is refused); count an end as expired at `promptOutcomeMillis - 1` (the second request is admitted).
+  it.effect("a prompt refused at once answers its ID with the refusal until the refusal expires", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* Session.Service
       const id = SessionMessage.ID.create()
+      const refused = {
+        sessionID,
+        id,
+        text: "again",
+        turn: { output: { schema: { type: "object", frobnicate: true } } },
+      }
       let caller: unknown
       const first = yield* Effect.withFiber((fiber) => {
         caller = fiber
-        return session.prompt({
-          sessionID,
-          id,
-          text: "again",
-          turn: { output: { schema: { type: "object", frobnicate: true } } },
-          resume: false,
-        })
+        return session.prompt({ ...refused, resume: false })
       }).pipe(Effect.provideService(Scheduler.Scheduler, new CallerYields(() => caller)), Effect.flip)
       expect(first).toMatchObject({ _tag: "Session.OutputSchemaError" })
+
+      yield* TestClock.adjust(Session.promptOutcomeMillis - 1)
+      const again = yield* session.prompt({ sessionID, id, text: "again", resume: false }).pipe(Effect.flip)
+      expect(again).toMatchObject({ _tag: "Session.OutputSchemaError" })
       expect(yield* admitted(id)).toBeUndefined()
 
+      yield* TestClock.adjust(1)
       expect((yield* session.prompt({ sessionID, id, text: "again", resume: false })).id).toBe(id)
       expect(yield* admitted(id)).toMatchObject({ id, payload: { text: "again" } })
+    }),
+  )
+
+  // Coordinator decision of 17 Dec, after review round 2: an item's outcome outlives its request. The client gave up
+  // (its request was interrupted) while a hook ran, the admission was then refused with no request connected, and the
+  // client's same-ID request comes after. Mutation: keep no end (preparation runs again: two activations).
+  it.effect("an item refused after its caller gave up answers the same ID with the refusal, with one hook run", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold()
+      const id = SessionMessage.ID.create()
+      const request = { sessionID, id, text: "refused", files: [{ uri: "data:not-a-data-url" }], resume: false }
+      const caller = yield* session.prompt(request).pipe(Effect.forkChild)
+      yield* gate.entered
+
+      yield* Fiber.interrupt(caller)
+      yield* gate.release
+      yield* gate.ended
+
+      const again = yield* session.prompt(request).pipe(Effect.flip)
+      expect(again).toMatchObject({ _tag: "Session.AttachmentError" })
+      expect(activations).toBe(1)
+      expect(yield* admitted(id)).toBeUndefined()
+    }),
+  )
+
+  // The same decision: a Session interrupt ended the admission after its caller gave up, and the same-ID request that
+  // comes after gets the interruption, not a new admission. Mutation: keep no end (the item is prepared again and
+  // admitted, with two activations).
+  it.effect(
+    "an item interrupted after its caller gave up answers the same ID with the interruption, with one hook run",
+    () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* Session.Service
+        const gate = hold()
+        const id = SessionMessage.ID.create()
+        const request = { sessionID, id, text: "interrupted", resume: false }
+        const caller = yield* session.prompt(request).pipe(Effect.forkChild)
+        yield* gate.entered
+
+        yield* Fiber.interrupt(caller)
+        // `interrupt` waits for the admissions it ends.
+        yield* session.interrupt(sessionID)
+        yield* gate.release
+
+        const again = yield* session.prompt(request).pipe(Effect.exit)
+        expect(Exit.hasInterrupts(again)).toBeTrue()
+        expect(activations).toBe(1)
+        expect(yield* admitted(id)).toBeUndefined()
+      }),
+  )
+
+  // The kept ends of one Session are bounded: past `promptOutcomesPerSession` the oldest is dropped, so its ID prepares
+  // anew, while the next oldest is still answered with its refusal. Mutations: no bound (the oldest is still refused);
+  // drop the newest instead (the oldest is still refused).
+  it.effect("a Session keeps the newest refusals up to its bound", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const ids = Array.from({ length: Session.promptOutcomesPerSession + 1 }, () => SessionMessage.ID.create())
+      const refuse = (id: SessionMessage.ID) =>
+        session
+          .prompt({
+            sessionID,
+            id,
+            text: "bounded",
+            turn: { output: { schema: { type: "object", frobnicate: true } } },
+            resume: false,
+          })
+          .pipe(Effect.flip)
+      // The two oldest end first, in order; the rest end in any order after them.
+      yield* refuse(ids[0])
+      yield* refuse(ids[1])
+      yield* Effect.forEach(ids.slice(2), refuse, { discard: true, concurrency: "unbounded" })
+
+      const oldest = ids[0]
+      const next = ids[1]
+      expect((yield* session.prompt({ sessionID, id: oldest, text: "bounded", resume: false })).id).toBe(oldest)
+      expect(
+        yield* session.prompt({ sessionID, id: next, text: "bounded", resume: false }).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "Session.OutputSchemaError",
+      })
+      expect(yield* admitted(next)).toBeUndefined()
     }),
   )
 })
