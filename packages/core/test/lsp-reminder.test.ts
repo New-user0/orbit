@@ -32,8 +32,8 @@ import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { attach, forwardingCollector } from "./fixture/lsp-runner"
-import { runProgram } from "./fixture/run-program"
 import { shortName } from "./fixture/short-name"
+import { substDrive } from "./fixture/subst-drive"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -935,14 +935,5 @@ const spell = (name: string, root: string, folder: string) =>
       if (short === undefined) return yield* Effect.die(new Error("no 8.3 name"))
       return path.join(root, short)
     }
-    const free = yield* Effect.promise(async () => {
-      for (const letter of "QRSTUVWXYZ")
-        if (await fs.stat(`${letter}:\\`).then(() => false, () => true)) return letter
-      return undefined
-    })
-    if (free === undefined) return yield* Effect.die(new Error("no free drive letter for subst"))
-    const drive = `${free}:`
-    expect((yield* Effect.promise(() => runProgram(["subst", drive, folder]))).exitCode).toBe(0)
-    yield* Effect.addFinalizer(() => Effect.promise(() => runProgram(["subst", drive, "/D"])))
-    return `${drive}\\`
+    return `${yield* substDrive(folder)}\\`
   })
