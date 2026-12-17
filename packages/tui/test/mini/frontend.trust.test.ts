@@ -1,5 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { Orbit } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
 import { runMiniFrontend } from "../../src/mini/index"
 import type { MiniHost } from "../../src/mini/types"
 import { createApi, json } from "../fixture/tui-client"
@@ -234,4 +235,155 @@ test("a launch settles once the folder is trusted and before anything is drawn, 
   expect(outcomes).toEqual(
     rows.map((row) => ({ name: row.name, order: [...row.order], outcome: row.outcome, stdout: [] })),
   )
+})
+
+// clients-ux-20-p2 T10 (§5.0 row 22, §2.10, FU-M2-092, class 3, class 9 and class 12): `orb mini -s <session>` (and
+// `--continue` or `--fork`) works in the session's folder, so that folder is asked about as well as the start folder, and
+// the Mini ends with status 1 before the terminal is handed over when either is not trusted. The notice names the
+// session's folder, written out through `plain` (a clone picks its own name), with the advice of the M6 ownership row 48
+// (`orb trust <folder>`, or the words to type when no quoting makes the name safe to paste). Control: with both folders
+// trusted the Mini starts, and the folder the server decided trust for in the session's folder bounds its walks.
+// Before: only the start folder was asked about. Mutations: ask about the start folder alone (the refusal rows start, and
+// the control's root is the start folder's); name the start folder in the notice; print the folder without `plain`.
+const sessionTrustRows = [
+  { name: "-s or --continue, a folder name carrying a terminal sequence", folder: "/projects/other\x1b]0;x\x07", resume: true },
+  { name: "--fork, a plain folder name", folder: "/projects/other", resume: false },
+]
+
+for (const row of sessionTrustRows)
+  test(`a session whose folder is not trusted ends the Mini, naming that folder: ${row.name}`, async () => {
+    const written = { stdout: [] as string[], stderr: [] as string[] }
+    const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+    stubCatalogLists(sdk)
+    const asked: string[] = []
+    spyOn(sdk.location.trust, "get").mockImplementation((async (input: { location: { directory: string } }) => {
+      asked.push(input.location.directory)
+      const trusted = input.location.directory === "/projects/app"
+      return {
+        directory: input.location.directory,
+        trusted,
+        persistent: true,
+        withheld: [],
+        ...(trusted ? { source: "saved" } : {}),
+      }
+    }) as never)
+    const lifecycles: string[] = []
+
+    const result = await runMiniFrontend(
+      {
+        host: host(written),
+        sdk,
+        directory: "/projects/app",
+        target: async () => ({
+          sessionID: "ses_elsewhere",
+          location: {
+            directory: row.folder,
+            project: { id: "pro-2", directory: row.folder, canonical: row.folder },
+          },
+          agent: "build",
+          model: undefined,
+          variant: undefined,
+          resume: row.resume,
+        }),
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        files: [],
+      },
+      {
+        createRuntimeLifecycle: async () => {
+          lifecycles.push("lifecycle")
+          throw new Error("nothing is drawn for a session whose folder is not trusted")
+        },
+      },
+    ).catch((error: Error) => ({ error: error.message }))
+
+    expect(result).toEqual({ exitCode: 1 })
+    expect(lifecycles).toEqual([])
+    expect(written.stdout).toEqual([])
+    expect(asked).toContain("/projects/app")
+    expect(asked).toContain(row.folder)
+    const notice = written.stderr.join("")
+    expect(notice).toEndWith("\n")
+    expect(notice).toContain(`${plain(row.folder)} is not trusted`)
+    expect(notice).not.toContain("/projects/app is not trusted")
+    // Written out: nothing in the notice acts on the terminal.
+    expect(notice).not.toContain("\x1b")
+    expect(notice).not.toContain("\x07")
+    expect(notice).toContain(
+      row.folder === "/projects/other"
+        ? "`orb trust /projects/other`"
+        : "by typing `orb trust` and the folder (its name is not printed as a command because a shell could act on it)",
+    )
+  })
+
+test("a session whose folder is trusted starts the Mini, bounded by the root the server decided for that folder (control)", async () => {
+  const written = { stdout: [] as string[], stderr: [] as string[] }
+  const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
+  stubCatalogLists(sdk)
+  const roots: Record<string, string> = { "/projects/app": "/projects/app", "/projects/other/web": "/projects/other" }
+  spyOn(sdk.location.trust, "get").mockImplementation((async (input: { location: { directory: string } }) => ({
+    directory: roots[input.location.directory] ?? input.location.directory,
+    trusted: true,
+    persistent: true,
+    source: "saved",
+    withheld: [],
+  })) as never)
+  const api = createFooterApiFixture({ events: [] }).api
+  const bounds: Array<string | undefined> = []
+
+  const result = await runMiniFrontend(
+    {
+      host: host(written),
+      sdk,
+      directory: "/projects/app",
+      target: async () => ({
+        sessionID: "ses_elsewhere",
+        location: {
+          directory: "/projects/other/web",
+          project: { id: "pro-2", directory: "/projects/other", canonical: "/projects/other" },
+        },
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        resume: true,
+      }),
+      agent: "build",
+      model: undefined,
+      variant: undefined,
+      files: [],
+    },
+    {
+      createRuntimeLifecycle: async (input) => {
+        bounds.push(input.root)
+        return {
+          footer: api,
+          onResize: () => () => {},
+          refreshTheme: () => {},
+          setTitle: () => {},
+          resetForReplay: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        }
+      },
+      streamTransport: Promise.resolve({
+        createSessionTransport: async () => {
+          api.close()
+          return {
+            runPromptTurn: async () => {},
+            admitPromptTurn: async () => {},
+            waitForIdle: async () => {},
+            interruptActiveTurn: async () => {},
+            selectSubagent: () => {},
+            replayOnResize: async () => false,
+            close: async () => {},
+          }
+        },
+        formatUnknownError: (error: unknown) => String(error),
+      }),
+    },
+  )
+
+  expect(result).toEqual({ exitCode: 0 })
+  expect(written.stderr).toEqual([])
+  expect(bounds).toEqual(["/projects/other"])
 })

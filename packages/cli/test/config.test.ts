@@ -716,6 +716,43 @@ test("one bad value drops only its own setting: a retired session.permissions of
   }
 })
 
+// clients-ux-20-p2 (§2.8, §5.0 row 26, row 81 of the M6 ownership table, class 7): `session.bypass_accepted` records that
+// the person accepted the bypass warning, in their own cli.json. `true` is kept; a value of another type costs only itself
+// (it reads as not accepted) and the other `session` settings and the rest of cli.json apply, from the file and from
+// ORBIT_CLI_CONFIG_CONTENT. Mutations: leave the key out of the schema (the accepted row loses it, so the warning asks on
+// every start); type it as a plain boolean in the `session` struct (the bad row drops the whole `session` key).
+test("one bad value drops only its own setting: session.bypass_accepted", async () => {
+  const rows = [
+    { name: "accepted", value: true, accepted: true },
+    { name: "a string", value: "yes", accepted: undefined },
+    { name: "a number", value: 1, accepted: undefined },
+  ]
+  for (const row of rows) {
+    const config = { theme: { name: "kept" }, session: { bypass_accepted: row.value, thinking: "hide" } }
+    for (const source of ["file", "ORBIT_CLI_CONFIG_CONTENT"] as const) {
+      await using directory = await tmpdir()
+      if (source === "file") await Bun.write(path.join(directory.path, "cli.json"), JSON.stringify(config))
+      const read = await withContent(source === "file" ? undefined : JSON.stringify(config), () =>
+        runLogged(
+          directory.path,
+          Effect.gen(function* () {
+            const service = yield* Config.Service
+            return yield* service.get()
+          }),
+        ),
+      )
+      const session = read.value.session as { thinking?: string; bypass_accepted?: unknown } | undefined
+      expect({
+        row: row.name,
+        source,
+        theme: read.value.theme,
+        thinking: session?.thinking,
+        accepted: session?.bypass_accepted,
+      }).toEqual({ row: row.name, source, theme: { name: "kept" }, thinking: "hide", accepted: row.accepted })
+    }
+  }
+})
+
 test("one bad value drops only its own setting: a valid file decodes whole, and one that is not JSON gives the defaults", async () => {
   await using valid = await tmpdir()
   const whole = { theme: { name: "kept" }, attention: { volume: 0.5 }, animations: false }

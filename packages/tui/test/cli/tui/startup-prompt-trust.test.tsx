@@ -1,0 +1,147 @@
+// clients-ux-20-p2 T9 (§5.0 rows 20 and 21, §2.10, §2a.4, FU-M2-091, class 3 and class 12): a `--prompt` is submitted
+// only once the folder of the session in view is trusted. `orb --prompt <text> -s <session>` where the session works in
+// a folder that is not trusted and is not the folder the terminal UI started in: the trust question opens for the
+// session's folder, and the startup prompt waits in the input while it does. Trusting the folder (here with `orb trust`,
+// whose `trust.updated` the server publishes) sends it once; "Not now" leaves it in the input, unsent. Control: a session
+// whose folder is trusted sends it at once. Each row starts the real app with its `args`.
+//
+// Before: the session route gated the startup prompt on `typing()`, which is open for any folder that is not the start
+// folder, so the prompt was sent while the question about the session's folder was opening. Mutation: gate on `typing()`
+// again (rows "trusted after the question" and "Not now" send the prompt while the question is open).
+import { expect, test } from "bun:test"
+import type { TrustStatus } from "@orbit/client"
+import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
+import { createAppFixture } from "../../fixture/app"
+import { tmpdir } from "../../fixture/fixture"
+import { modeServer, sessionRoutes } from "../../fixture/permission-mode"
+import { json } from "../../fixture/tui-client"
+
+const title = "Trust this folder?"
+// The session's folder: not the folder the terminal UI started in, and not the server's default location (`/work`).
+const elsewhere = "/elsewhere/app"
+const marker = "STARTUP_PROMPT_WAITS_FOR_TRUST"
+
+function status(folder: string, trusted: boolean): TrustStatus {
+  return trusted
+    ? { directory: folder, trusted: true, persistent: true, source: "saved", withheld: [] }
+    : { directory: folder, trusted: false, persistent: true, withheld: [] }
+}
+
+// The session routes of `permission-mode.ts`, with the session in view working in `elsewhere`, and a trust route that
+// trusts every folder but `elsewhere` until it is granted.
+function startup(input: { trusted: boolean }) {
+  const server = modeServer()
+  const prompts: string[] = []
+  const routes = sessionRoutes({ server, prompts })
+  const trust = { granted: input.trusted }
+  const session = {
+    id: "ses_root",
+    title: "Session elsewhere",
+    projectID: "proj",
+    location: { directory: elsewhere },
+    agent: "build",
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 0, updated: 0 },
+  }
+  return {
+    server,
+    prompts,
+    trust,
+    fetch: async (url: URL, request: Request) => {
+      if (url.pathname === "/api/location/trust") {
+        const folder = url.searchParams.get("location[directory]") ?? ""
+        if (request.method === "POST") trust.granted = true
+        return json(status(folder, folder !== elsewhere || trust.granted))
+      }
+      // The catalogs answer for the folder asked about, so the session's folder has its agents and models.
+      const asked = url.searchParams.get("location[directory]")
+      const location = { directory: asked ?? "/work", project: { id: "proj", directory: asked ?? "/work" } }
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "provider", name: "Provider" }] })
+      if (url.pathname === "/api/model")
+        return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
+      if (url.pathname === "/api/session" && request.method === "GET") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}` && request.method === "GET") return json({ data: session })
+      return routes(url, request)
+    },
+  }
+}
+
+async function start(input: { trusted: boolean; state: string }) {
+  const fixture = startup(input)
+  const setup = await createAppFixture({
+    state: input.state,
+    width: 120,
+    height: 30,
+    config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+    args: { sessionID: "ses_root", prompt: marker },
+    fetch: fixture.fetch,
+  })
+  fixture.server.attach((event) => setup.events.emit(event))
+  await setup.ready
+  const until = async (found: (frame: string) => boolean, what: string, limit = 15_000) => {
+    const started = Date.now()
+    while (true) {
+      await setup.renderOnce()
+      const frame = setup.captureCharFrame()
+      if (found(frame)) return frame
+      if (Date.now() - started > limit) throw new Error(`timed out waiting for ${what}:\n${frame}`)
+      await Bun.sleep(10)
+    }
+  }
+  return { ...fixture, setup, until }
+}
+
+for (const answer of ["trusted after the question", "Not now"] as const)
+  test(`a --prompt into a session whose folder is not trusted waits for the question: ${answer}`, async () => {
+    await using state = await tmpdir()
+    const run = await start({ trusted: false, state: state.path })
+    await using _setup = run.setup
+
+    const asked = await run.until((frame) => frame.includes(title), "the question about the session's folder")
+    expect(asked).toContain(elsewhere)
+    // Whatever else the terminal UI is ready for, nothing is sent while the question is open.
+    await run.until((frame) => frame.includes("Model"), "the prompt behind the question")
+    await run.setup.flush()
+    await Bun.sleep(500)
+    expect(run.prompts).toEqual([])
+
+    if (answer === "Not now") {
+      run.setup.mockInput.pressEscape()
+      const left = await run.until((frame) => !frame.includes(title), "the question to close")
+      await run.setup.flush()
+      await Bun.sleep(500)
+      // The text waits in the input, unsent, as the reference leaves nothing to run before the question is answered.
+      expect(run.prompts).toEqual([])
+      expect(left).toContain(marker)
+      expect(run.setup.renderer.currentFocusedEditor?.plainText).toBe(marker)
+      return
+    }
+
+    // `orb trust` in another terminal: the server publishes the change and the terminal UI reads the folder again.
+    run.trust.granted = true
+    run.setup.events.emit({
+      id: "evt_trust_elsewhere",
+      created: 1,
+      type: "trust.updated",
+      data: { directory: elsewhere, trusted: true },
+    } as never)
+    await run.until((frame) => !frame.includes(title) && run.prompts.length > 0, "the prompt after trust")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.prompts).toEqual(["ses_root"])
+  }, TUI_STALL_LIMIT)
+
+test("a --prompt into a session whose folder is trusted is sent at once (control)", async () => {
+  await using state = await tmpdir()
+  const run = await start({ trusted: true, state: state.path })
+  await using _setup = run.setup
+
+  const frame = await run.until(() => run.prompts.length > 0, "the startup prompt")
+  expect(frame).not.toContain(title)
+  await run.setup.flush()
+  await Bun.sleep(300)
+  expect(run.prompts).toEqual(["ses_root"])
+}, TUI_STALL_LIMIT)
