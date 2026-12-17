@@ -607,6 +607,22 @@ test("text fields retain default paste behavior", async () => {
   }
 })
 
+// The clipboard shortcut puts the clipboard's text in a text field at the cursor, as the person copied it (form.tsx
+// pasteClipboard). Mutation: drop the putOwn call there and the field stays as it was.
+test("the clipboard shortcut inserts the clipboard's text in a text field at the cursor", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [{ key: "notes", type: "string" }], 20, "from the clipboard")
+  try {
+    await prompt.app.mockInput.typeText("see: ")
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "see: ")
+    prompt.app.mockInput.pressKey("v", { ctrl: true })
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "see: from the clipboard")
+    expect(prompt.replies).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
 test("ctrl+c clears a text field before cancelling its form", async () => {
   await using tmp = await tmpdir()
   const prompt = await mountForm(tmp.path, 80, [{ key: "notes", type: "string" }])

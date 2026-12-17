@@ -444,3 +444,27 @@ async function renderMove(input: {
     },
   }
 }
+
+// Tab in the worktree name dialog replaces what the field holds with a generated name, and Enter sends that name
+// (dialog-worktree-name.tsx generate). Mutation: drop the putOwn call there and the field keeps the typed text.
+test("the generate shortcut in the worktree name dialog replaces the field with a generated name", async () => {
+  const fixture = await renderMove({ directory: clone, unavailable: "location", showMissingLocation: true })
+  try {
+    await fixture.app.waitForFrame((frame) => frame.includes("Session location unavailable"))
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitForFrame((frame) => frame.includes("Worktrees") && frame.includes(linked))
+    fixture.app.mockInput.pressKey("a", { ctrl: true })
+    await fixture.app.waitForFrame((frame) => frame.includes("Name worktree"))
+    await fixture.app.waitFor(() => fixture.app.renderer.currentFocusedEditor instanceof InputRenderable)
+    await fixture.app.mockInput.typeText("typed")
+    fixture.app.mockInput.pressTab()
+    await fixture.app.waitFor(() => /^[a-z]+-[a-z]+$/.test(fixture.app.renderer.currentFocusedEditor?.plainText ?? ""))
+    const generated = fixture.app.renderer.currentFocusedEditor!.plainText
+    expect(generated).not.toContain("typed")
+    fixture.app.mockInput.pressEnter()
+    await fixture.app.waitFor(() => fixture.requests.length === 1)
+    expect(fixture.requests[0]).toEqual({ payload: { projectID: "proj_test", name: generated }, directory: null })
+  } finally {
+    fixture.app.renderer.destroy()
+  }
+})

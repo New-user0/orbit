@@ -483,3 +483,19 @@ test.each([
   expect(held(app)).toContain(`Error: ${shown}\n`)
   expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
 })
+
+// A paste of three lines or more is held as a placeholder (prompt/index.tsx pasteText), and pasting the same text again
+// with the cursor after the placeholder puts the text itself back as it was (expandPastedText). Mutation: drop either
+// putOwn call and the placeholder is not drawn, or the text does not come back.
+test("a long paste is held as a placeholder, and pasting it again puts the text back", async () => {
+  await using app = await mount("long_paste")
+  const pasted = `first ${own}\nsecond\nthird`
+  await app.setup.mockInput.pasteBracketedText(pasted)
+  await app.setup.waitFor(() => held(app) === "[Pasted ~3 lines] ")
+  await app.setup.waitForFrame((frame) => promptRow(frame).includes("[Pasted ~3 lines]"))
+
+  await app.setup.mockInput.pasteBracketedText(pasted)
+  await app.setup.waitFor(() => held(app)?.includes("[Pasted") === false)
+  expect(held(app)).toBe(pasted + " ")
+  expect((await send(app)).text).toBe(pasted + " ")
+})
