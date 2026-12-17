@@ -24,6 +24,19 @@ A gate is a test that pins a promise in `docs/untrusted-repositories.md`. A gate
 - The class 3 and 4 symlink tests (`grants both the written and real spelling of a symlinked root and drops links to cwd` in `packages/cli/test/acp/additional-directories.test.ts`, `FileSystem > canonicalizes local symlinked directories` in `packages/core/test/location-filesystem.test.ts`, and `real watchers observe atomic saves to nested, outside-root, and symlinked helpers` in `packages/tui/test/plugin-source.test.ts`) pass on Linux and on Windows with Developer Mode on. On unelevated Windows without Developer Mode `symlink()` fails with `EPERM` and they fail; that is a limit of the machine, not an accepted failure. They must pass on Linux, or on Windows with Developer Mode, before a milestone that touches path containment closes.
 - The tests that guard trust (for example `LifecycleHooksPlugin under workspace trust` in `packages/core/test/plugin/lifecycle-hooks.test.ts` and the controls of `packages/cli/test/trust-doors.test.ts`) are gates too and pass in every CI run.
 
+## Run on CI only
+
+The owner, 17 Dec: "restrict to CI". No local run maps a network drive on the owner's machine. `mapDrive` and `canMapDrive` in `packages/core/test/fixture/mapped-drive.ts` map one only when `GITHUB_ACTIONS` is `true` (`mapsDrives`). Locally these six rows are skips. On CI's Windows jobs they run and must pass:
+
+- `packages/cli/test/acp/additional-directories.subprocess.test.ts`: 'a fork of a folder on a mapped network drive is refused and leaves no fork, and its local name forks'
+- `packages/cli/test/acp/additional-directories.test.ts`: 'every door refuses a folder on a mapped network drive before the server is asked'
+- `packages/cli/test/add-dir.test.ts`: 'a folder on a mapped network drive is a usage error before any server starts'
+- `packages/cli/test/config-overlay.test.ts`: '--add-dir a folder on a mapped network drive is refused in one line'
+- `packages/cli/test/settings-flag.test.ts`: 'a file on a mapped network drive is refused in one line'
+- `packages/core/test/config/config-trust.test.ts`: 'through a mapped network drive on the admin share'
+
+Never map a drive to reproduce one of them locally. Read its result in the Windows job's junit artifact.
+
 ## Fail every run
 
 No row is left. Of the 24 rows that stood here until the ci-green task (PR #192), the 23 of CI's packages were fixed at

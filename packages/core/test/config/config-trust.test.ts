@@ -675,7 +675,8 @@ const hasLinks = (() => {
 // account may open it.
 const adminShare = (host: string, file: string) => `\\\\${host}\\${file.slice(0, 1)}$${file.slice(2)}`
 const hasAdminShare = process.platform === "win32" && nodeFs.existsSync(adminShare("localhost", probeFile))
-// The admin share of the drive the temporary folders are on, for a mapped network drive that names it.
+// The admin share of the drive the temporary folders are on, for a mapped network drive that names it, mapped only on
+// CI (`mapsDrives`; owner, 17 Dec: "restrict to CI").
 const driveShare = `\\\\localhost\\${probeFile.slice(0, 1)}$`
 const hasMappedDrive = mapsDrives && hasAdminShare && (await canMapDrive(driveShare))
 nodeFs.rmSync(probe, { recursive: true, force: true })

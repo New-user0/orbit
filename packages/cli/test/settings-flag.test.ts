@@ -32,10 +32,14 @@ const rootShortName = shortName(path.dirname(root), path.basename(root))
 const rootShort = rootShortName === undefined ? undefined : path.join(path.dirname(root), rootShortName)
 
 // The admin share of the drive the temporary folders are on, for a mapped network drive that names it: reachable only
-// where the Server service runs and the account may open it, and decided at load so a row that cannot run is a skip.
+// where the Server service runs and the account may open it, and only on CI (`mapsDrives`; owner, 17 Dec: "restrict to
+// CI"). Decided at load, so a row that cannot run is a skip.
 const driveShare = `\\\\localhost\\${root.slice(0, 1)}$`
 const hasMappedDrive =
-  mapsDrives && process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
+  mapsDrives &&
+  process.platform === "win32" &&
+  existsSync(`${driveShare}${root.slice(2)}`) &&
+  (await canMapDrive(driveShare))
 
 beforeAll(async () => {
   await fs.mkdir(typed, { recursive: true })

@@ -188,12 +188,14 @@ const legacyNames: ReadonlyArray<readonly [string, (root: string) => Promise<str
 ]
 
 // A network drive mapped to the admin share of the drive the fixtures' temporary folders are on: possible only where the
-// Server service runs and the account may open it. It is mapped at load, so a row that cannot run is a skip, and
+// Server service runs and the account may open it, and only on CI (`mapsDrives`; owner, 17 Dec: "restrict to CI").
+// It is mapped at load, so a row that cannot run is a skip, and
 // unmapped after the file, so no row waits on `net use` (up to its deadline, 10 s under the stall limit of
 // core/test/fixture/runner-stall.ts) before or after its limit.
 const temporary = await fs.realpath(os.tmpdir())
 const driveShare = `\\\\localhost\\${temporary.slice(0, 1)}$`
-const mapped = mapsDrives && windows && existsSync(`${driveShare}${temporary.slice(2)}`) ? await mapDrive(driveShare) : undefined
+const mapped =
+  mapsDrives && windows && existsSync(`${driveShare}${temporary.slice(2)}`) ? await mapDrive(driveShare) : undefined
 afterAll(() => mapped?.unmap(), CLI_STALL_LIMIT)
 
 // Every row runs through `row` (acp-row.ts), which takes its limit from what the row starts, measured under load, and

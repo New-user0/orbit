@@ -52,9 +52,11 @@ const windowsLinks = windows && canLinkFile
 const sharedShare = `\\\\localhost\\${shared.slice(0, 1)}$\\${shared.slice(3)}`
 
 // The admin share of the drive the temporary folders are on, for a mapped network drive that names it: reachable only
-// where the Server service runs and the account may open it, and decided at load so a row that cannot run is a skip.
+// where the Server service runs and the account may open it, and only on CI (`mapsDrives`; owner, 17 Dec: "restrict to
+// CI"). Decided at load, so a row that cannot run is a skip.
 const driveShare = `\\\\localhost\\${home.slice(0, 1)}$`
-const hasMappedDrive = mapsDrives && windows && existsSync(`${driveShare}${home.slice(2)}`) && (await canMapDrive(driveShare))
+const hasMappedDrive =
+  mapsDrives && windows && existsSync(`${driveShare}${home.slice(2)}`) && (await canMapDrive(driveShare))
 
 // A named pipe that records each connection, so the pipe row can say that nothing opened it.
 const pipeName = `\\\\.\\pipe\\orbit-add-dir-${process.pid}-${Date.now()}`

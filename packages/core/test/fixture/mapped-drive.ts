@@ -30,7 +30,8 @@ export async function mapDrive(share: string) {
 
 /**
  * Whether a drive can be mapped to `share` here: decided once at load by mapping one and unmapping it, so a row that
- * cannot run reports a skip and not a pass, and a row that runs fails when its own mapping fails. Always false outside CI.
+ * cannot run reports a skip and not a pass, and a row that runs fails when its own mapping fails. Always false outside
+ * CI.
  */
 export async function canMapDrive(share: string) {
   const mapped = await mapDrive(share)
