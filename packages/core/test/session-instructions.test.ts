@@ -3341,7 +3341,9 @@ describe("sweep-m6-a-instructions: an outside owner's grant through the Location
 // and after the holder is trusted, and the answer is still the right one: once the holder is granted through the
 // Location route its import opens. Rows: a folder above the project (I9), a git folder outside it (I5, I7) and a linked
 // worktree of a repository outside it (its grant trusts the main checkout). Mutation: deciding the owner through
-// `Project.resolve` again writes the rows (every row) and starts git in the trusted holder (the git rows).
+// `Project.resolve` again writes the rows (every row) and starts git in the trusted holder (the git rows); resolving
+// only a trusted holder through `Project.resolve` writes a project row of the folder above the project after the grant
+// (and the rows, `worktree.resolved` and git of the git rows).
 describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing behind", () => {
   const live = testEffect(Layer.empty)
   const started: { readonly cwd: string; readonly command: string }[] = []
@@ -3505,8 +3507,8 @@ describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing
           yield* s.prompt("second")
           expect(requestText((yield* s.requests).at(-1))).toContain("HELD IMPORT MARKER")
           expect(yield* warnings).toEqual([])
-          // Both at once, so a failure shows the rows and the processes alike.
-          expect({ held: asked, trusted: (yield* left).started }).toEqual({ held: none, trusted: [] })
+          // Both at once, so a failure shows the rows and the processes alike, before and after the grant.
+          expect({ held: asked, trusted: yield* left }).toEqual({ held: none, trusted: none })
         }),
       CORE_STALL_LIMIT,
     )
