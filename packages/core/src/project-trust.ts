@@ -112,8 +112,10 @@ export interface Interface {
    * or is the folder the session started in, so a session below the home directory stays bounded even when the home
    * project is trusted for the session. A file outside them is held by the folder a Location there is decided by, its
    * project's canonical folder (`folder`), which is what a grant of the holder's folder trusts: a linked worktree is held
-   * by its main checkout. That folder must be trusted now and able to be trusted for good as well as the project opening:
-   * a chain does not inherit, and the stricter answer wins. Files that the model's reads load never ask this.
+   * by its main checkout. That folder is read from the files (`Project.canonical`), so the question leaves no project
+   * row, working tree or git process behind, and a holder whose files do not settle it stays shut. That folder must be
+   * trusted now and able to be trusted for good as well as the project opening: a chain does not inherit, and the
+   * stricter answer wins. Files that the model's reads load never ask this.
    */
   readonly outward: (importer: string) => Effect.Effect<{ readonly open: boolean; readonly directory?: string }>
   /**
@@ -386,8 +388,11 @@ const layer = Layer.effect(
         if (real.some((folder) => FSUtil.contains(folder, importer)))
           return reachable ? { open: project.trusted, directory: root } : { open: false }
         // The folder a grant of the holder's folder trusts, as the Location trust route and `orb trust` decide it (`folder`):
-        // its project's canonical folder, so a linked worktree is held by its main checkout (class 3).
-        const owner = (yield* projects.resolve(AbsolutePath.make(path.dirname(importer)))).canonical
+        // its project's canonical folder, so a linked worktree is held by its main checkout (class 3). It is read from the
+        // files, as `Project.resolve` reads them, so asking about a folder nobody opened writes no project row, announces
+        // no working tree and starts no git there. Files that do not settle it keep the import out: the stricter answer.
+        const owner = yield* Project.canonical(fs, AbsolutePath.make(path.dirname(importer)))
+        if (owner === undefined) return { open: false }
         const holder = yield* trust.status(owner)
         // A home directory or a filesystem root never stands for the files below it, as for config above the project.
         if (!holder.persistent) return { open: false }

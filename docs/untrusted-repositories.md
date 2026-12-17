@@ -1046,7 +1046,15 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   project's canonical folder (`ProjectTrust.folder`), which is what a grant of the holder's folder trusts, so a linked
   worktree is held by its main checkout; it must be trusted now and able to be trusted for good, and the project must
   open as well; a home
-  directory or a filesystem root never holds. A chain does not inherit: what `~/team/rules.md` imports waits for
+  directory or a filesystem root never holds. That folder is read from the files as `Project.resolve` reads them
+  (`Project.canonical`: the nearest `.git` or `.hg`, and for a linked worktree that its repository lists the main
+  checkout `GitLayout` reads), so asking about a holder nobody opened writes no project row (which the Open dialog
+  would list), publishes no `worktree.resolved` and starts no process, before or after the holder is trusted; a holder
+  whose files do not settle it (a `.git` that git stops at and that no layout reads) keeps its import out, even once its
+  folder is granted. Proof: the rows of "asking about an outside holder leaves nothing behind" in
+  `test/session-instructions.test.ts` (a folder above the project, a git folder and a linked worktree outside it, and the
+  unsettled holder; mutation: `Project.resolve` in `outward` again writes the rows and starts git in the trusted holder)
+  and "Project.canonical" in `test/project.test.ts`, which checks each answer against `Project.resolve`. A chain does not inherit: what `~/team/rules.md` imports waits for
   `~/team`. The warning carries the `directory` whose trust would lift it, unset when no grant made from this session
   could, and its text names that folder through `plain` and the command that trusts it (`trustCommand`: `orb trust` with
   the folder quoted for a shell, or the words to type when no quoting is safe), because a bare `orb trust` trusts the

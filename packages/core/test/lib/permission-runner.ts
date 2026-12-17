@@ -6,6 +6,7 @@ import { TestLLM } from "@orbit/ai/testing"
 import type { Permission as PermissionSchema } from "@orbit/schema/permission"
 import { Agent } from "@orbit/core/agent"
 import { Config } from "@orbit/core/config"
+import { Database } from "@orbit/core/database/database"
 import { Watcher } from "@orbit/core/filesystem/watcher"
 import { Instance } from "@orbit/core/instance"
 import { Location } from "@orbit/core/location"
@@ -191,6 +192,8 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     inFolder,
     /** The server's managed layer, which `Permission` reads the managed rules from. */
     policy: Context.get(context, ManagedPolicy.Service),
+    /** The server's database, for a test that reads the rows a question left behind. */
+    database: Context.get(context, Database.Service),
     /** The server's managed settings files, as it last read them, and the snapshot after each reload. */
     managedSettings: managedService,
     /** The test watcher, which tells the server a file changed when `watch` is set. */

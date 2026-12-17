@@ -10,8 +10,10 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Config } from "@orbit/core/config"
 import { Database } from "@orbit/core/database/database"
+import { EventTable } from "@orbit/core/event/sql"
 import { Bus } from "@orbit/core/bus"
 import { FSUtil } from "@orbit/util/fs-util"
+import { AppProcess } from "@orbit/util/process"
 import { TAG } from "@orbit/util/reminder-text"
 import { Global } from "@orbit/util/global"
 import { Image } from "@orbit/core/image"
@@ -20,6 +22,8 @@ import { FileAccess } from "@orbit/core/file-access"
 import { Model } from "@orbit/core/model"
 import { Permission } from "@orbit/core/permission"
 import { Project } from "@orbit/core/project"
+import { ProjectTable } from "@orbit/core/project/sql"
+import { WorktreeTable } from "@orbit/core/worktree/sql"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { Provider } from "@orbit/core/provider"
 import { ReadTool } from "@orbit/core/tool/plugin/read"
@@ -3325,6 +3329,217 @@ describe("sweep-m6-a-instructions: an outside owner's grant through the Location
         expect(requestText((yield* s.requests).at(-1))).toContain("TEAM STYLE MARKER")
         expect(yield* warnings).toEqual([])
         expect(named).toEqual([(yield* Effect.promise(() => fs.realpath(main))).toLowerCase()])
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions, coordinator decision of 17 Dec (class 3, a trust question has no side effects): the owner of an
+// import from outside the project is the folder a grant of its holder trusts, its project's canonical folder, and it is
+// read from the files (`Project.canonical`). Asking about a holder nobody opened writes no project row (which the Open
+// dialog lists), publishes no `worktree.resolved` (which writes a working-tree row) and starts no process there, before
+// and after the holder is trusted, and the answer is still the right one: once the holder is granted through the
+// Location route its import opens. Rows: a folder above the project (I9), a git folder outside it (I5, I7) and a linked
+// worktree of a repository outside it (its grant trusts the main checkout). Mutation: deciding the owner through
+// `Project.resolve` again writes the rows (every row) and starts git in the trusted holder (the git rows).
+describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing behind", () => {
+  const live = testEffect(Layer.empty)
+  const started: string[] = []
+  const record = (command: Parameters<AppProcess.Interface["spawn"]>[0]) => {
+    if (command._tag === "StandardCommand") started.push(path.resolve(command.options.cwd ?? "."))
+  }
+  const recording = Layer.effect(
+    AppProcess.Service,
+    AppProcess.Service.pipe(
+      Effect.map((proc) =>
+        AppProcess.Service.of({
+          ...proc,
+          spawn: (command) => (record(command), proc.spawn(command)),
+          run: (command, options) => (record(command), proc.run(command, options)),
+          runStream: (command, options) => (record(command), proc.runStream(command, options)),
+        }),
+      ),
+    ),
+  ).pipe(Layer.provide(LayerNode.compile(AppProcess.node)))
+  const key = (file: string) => (process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file))
+  const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+    check.pipe(
+      Effect.repeat({ until: (found) => found, schedule: Schedule.spaced("20 millis") }),
+      Effect.timeout("20 seconds"),
+    )
+  const rows = [
+    {
+      name: "a folder above the project",
+      directory: "home/a/b/inner",
+      holder: "home/a",
+      files: {
+        "home/a/AGENTS.md": "OUTER FILE MARKER\n@./team.md\n",
+        "home/a/team.md": "HELD IMPORT MARKER\n",
+        "home/a/b/inner/AGENTS.md": "INNER FILE MARKER\n",
+      },
+      imported: "team.md",
+      git: "none",
+    },
+    {
+      name: "a git folder outside the project",
+      directory: "repo",
+      holder: "home/team",
+      files: {
+        "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+        "home/team/rules.md": "TEAM RULES MARKER\n@./style.md\n",
+        "home/team/style.md": "HELD IMPORT MARKER\n",
+      },
+      imported: "style.md",
+      git: "repository",
+    },
+    {
+      name: "a linked worktree outside the project",
+      directory: "repo",
+      holder: "home/team",
+      files: {
+        "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+      },
+      imported: "style.md",
+      git: "linked",
+    },
+  ] as const
+
+  for (const row of rows)
+    live.live(
+      `${row.name}: its import is held and then opened with no project row, working tree or process of the holder's`,
+      () =>
+        Effect.gen(function* () {
+          started.length = 0
+          const s = yield* runner({
+            home: "home",
+            directory: row.directory,
+            files: row.files,
+            replace: [
+              WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
+              AppProcess.node.replace(recording),
+            ],
+          })
+          const holder = path.join(s.root, row.holder)
+          if (row.git === "repository") yield* repository(holder)
+          if (row.git === "linked") {
+            const main = path.join(s.root, "home", "team-main")
+            yield* repository(main)
+            yield* Effect.promise(async () => {
+              await git(main, "worktree", "add", "--detach", holder)
+              await fs.writeFile(path.join(holder, "rules.md"), "TEAM RULES MARKER\n@./style.md\n")
+              await fs.writeFile(path.join(holder, "style.md"), "HELD IMPORT MARKER\n")
+            })
+          }
+          // The grant of the linked worktree trusts its main checkout, which the held import's warning names.
+          const owner = yield* Effect.promise(() =>
+            fs.realpath(row.git === "linked" ? path.join(s.root, "home", "team-main") : holder),
+          )
+          const real = yield* Effect.promise(() => fs.realpath(holder))
+          const listed = (file: string) =>
+            s.inLocation(
+              Effect.gen(function* () {
+                const discovery = yield* InstructionDiscovery.Service
+                const files = yield* discovery.list()
+                return Array.isArray(files) && files.some((item) => path.basename(item.path) === file)
+              }),
+            )
+          const warnings = s.inLocation(
+            Effect.gen(function* () {
+              const discovery = yield* InstructionDiscovery.Service
+              return (yield* discovery.warnings()).flatMap((item) =>
+                item.kind === "import" ? [key(String(item.directory))] : [],
+              )
+            }),
+          )
+          // What the questions left behind of the holder's: project rows (the Open dialog lists them), working-tree rows,
+          // `worktree.resolved` events and processes started in it.
+          const left = Effect.gen(function* () {
+            const projects = yield* s.database.db
+              .select({ worktree: ProjectTable.worktree })
+              .from(ProjectTable)
+              .all()
+              .pipe(Effect.orDie)
+            const trees = yield* s.database.db
+              .select({ directory: WorktreeTable.directory })
+              .from(WorktreeTable)
+              .all()
+              .pipe(Effect.orDie)
+            const events = yield* s.database.db
+              .select({ type: EventTable.type, data: EventTable.data })
+              .from(EventTable)
+              .all()
+              .pipe(Effect.orDie)
+            const mine = (folder: string) => [holder, real, owner].some((place) => key(place) === key(folder))
+            return {
+              projects: projects.filter((item) => mine(item.worktree)).length,
+              trees: trees.filter((item) => mine(item.directory)).length,
+              resolved: events.filter(
+                (item) => item.type.startsWith("worktree.resolved") && mine(String(item.data.directory)),
+              ).length,
+              started: started.filter(mine).length,
+            }
+          })
+          const none = { projects: 0, trees: 0, resolved: 0, started: 0 }
+
+          yield* s.inLocation(ProjectTrust.Service.use((trust) => trust.grant({ persist: true, via: "test" })))
+          yield* s.push(done("first"))
+          yield* s.prompt("first")
+          expect(requestText((yield* s.requests).at(-1))).not.toContain("HELD IMPORT MARKER")
+          expect(yield* until(warnings.pipe(Effect.map((found) => found.length > 0)))).toBe(true)
+          expect(yield* warnings).toEqual([key(owner)])
+          const asked = yield* left
+
+          // The grant through the route opens a Location at the holder, which resolves its project as opening a folder
+          // does: only what the instruction passes ask after it counts.
+          yield* s.trustFolder(holder)
+          started.length = 0
+          yield* until(listed(row.imported))
+          yield* s.inLocation(InstructionDiscovery.Service.use((discovery) => discovery.rescan()))
+          yield* s.push(done("second"))
+          yield* s.prompt("second")
+          expect(requestText((yield* s.requests).at(-1))).toContain("HELD IMPORT MARKER")
+          expect(yield* warnings).toEqual([])
+          // Both at once, so a failure shows the rows and the processes alike.
+          expect({ held: asked, trusted: (yield* left).started }).toEqual({ held: none, trusted: 0 })
+        }),
+      CORE_STALL_LIMIT,
+    )
+
+  // The stricter answer when the files do not settle the owner: `~/team` holds a `.git` file that git would stop at and
+  // that no layout reads, so a grant of the folder through the route, which trusts the folder itself, does not open the
+  // import of its file, and the held import's warning names no folder to trust. Mutation: answering such a holder by its
+  // own folder opens the import after the grant.
+  live.live(
+    "a holder whose files do not settle its owner keeps its import out, even once its folder is granted",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          home: "home",
+          files: {
+            "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+            "home/team/.git": "not a pointer\n",
+            "home/team/rules.md": "TEAM RULES MARKER\n@./style.md\n",
+            "home/team/style.md": "HELD IMPORT MARKER\n",
+          },
+          replace: [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))],
+        })
+        const warnings = s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return (yield* discovery.warnings()).flatMap((item) => (item.kind === "import" ? [item.directory] : []))
+          }),
+        )
+        yield* s.inLocation(ProjectTrust.Service.use((trust) => trust.grant({ persist: true, via: "test" })))
+        yield* s.trustFolder(path.join(s.root, "home", "team"))
+        yield* s.inLocation(InstructionDiscovery.Service.use((discovery) => discovery.rescan()))
+        yield* s.push(done("after"))
+        yield* s.prompt("after")
+        const text = requestText((yield* s.requests).at(-1))
+        expect({ rules: text.includes("TEAM RULES MARKER"), style: text.includes("HELD IMPORT MARKER") }).toEqual({
+          rules: true,
+          style: false,
+        })
+        expect(yield* warnings).toEqual([undefined])
       }),
     CORE_STALL_LIMIT,
   )

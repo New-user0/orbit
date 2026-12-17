@@ -64,6 +64,46 @@ export const root = Effect.fn("Project.root")(function* (
   )
 })
 
+/**
+ * The canonical folder of the project that `resolve` gives `input`, read from the files alone: the nearest `.git` or
+ * `.hg` as `resolve` finds it (`marker`), and for a git folder the layout `GitLayout` reads, whose main checkout counts
+ * only for a linked worktree that its repository lists. It writes no row, publishes nothing and starts no process, so a
+ * question about a folder nobody opened leaves nothing behind. None when the files do not settle it: a `.git` that git
+ * would stop at but that holds no layout Orbit can read, which `resolve` leaves to git once the folder is trusted.
+ */
+export const canonical = Effect.fn("Project.canonical")(function* (fs: FSUtil.Interface, input: AbsolutePath) {
+  const directory = AbsolutePath.make(yield* fs.resolve(input))
+  const found = yield* marker(fs, directory)
+  if (found === undefined) return directory
+  if (found.type === "hg") return AbsolutePath.make(path.dirname(found.native))
+  return found.layout?.canonical
+})
+
+// The nearest `.git` or `.hg`. Git passes over a `.git` directory that it does not take for a repository and looks in the
+// folder above, and stops at a `.git` file that is no good, so a `.git` directory counts when `GitLayout` finds a layout in
+// it, and the folder named here is the one git uses. `resolve` and `canonical` both find a folder's repository by it.
+const marker = (
+  fs: FSUtil.Interface,
+  start: string,
+): Effect.Effect<
+  | { readonly type: "git"; readonly holder: AbsolutePath; readonly layout?: GitLayout.Layout }
+  | { readonly type: "hg"; readonly native: AbsolutePath }
+  | undefined
+> =>
+  Effect.gen(function* () {
+    const native = yield* fs.up({ targets: [".git", ".hg"], start, mode: "first" }).pipe(
+      Effect.map((matches) => matches[0]),
+      Effect.orElseSucceed(() => undefined),
+    )
+    if (!native) return undefined
+    if (path.basename(native) === ".hg") return { type: "hg" as const, native: AbsolutePath.make(native) }
+    const holder = AbsolutePath.make(path.dirname(native))
+    const layout = yield* GitLayout.locate(fs, holder)
+    const above = path.dirname(holder)
+    if (layout || !(yield* fs.isDir(native)) || above === holder) return { type: "git" as const, holder, layout }
+    return yield* marker(fs, above)
+  })
+
 const ACTIVATE_INTERVAL = 60_000
 
 export interface Interface {
@@ -651,36 +691,12 @@ const layer = Layer.effect(
       }
     })
 
-    // The nearest `.git` or `.hg`. Git passes over a `.git` directory that it does not take for a repository and looks in
-    // the folder above, and stops at a `.git` file that is no good, so a `.git` directory counts when `GitLayout` finds a
-    // layout in it, and the folder named here is the one git uses.
-    const marker = (
-      start: string,
-    ): Effect.Effect<
-      | { readonly type: "git"; readonly holder: AbsolutePath; readonly layout?: GitLayout.Layout }
-      | { readonly type: "hg"; readonly native: AbsolutePath }
-      | undefined
-    > =>
-      Effect.gen(function* () {
-        const native = yield* fs.up({ targets: [".git", ".hg"], start, mode: "first" }).pipe(
-          Effect.map((matches) => matches[0]),
-          Effect.orElseSucceed(() => undefined),
-        )
-        if (!native) return undefined
-        if (path.basename(native) === ".hg") return { type: "hg" as const, native: AbsolutePath.make(native) }
-        const holder = AbsolutePath.make(path.dirname(native))
-        const layout = yield* GitLayout.locate(fs, holder)
-        const above = path.dirname(holder)
-        if (layout || !(yield* fs.isDir(native)) || above === holder) return { type: "git" as const, holder, layout }
-        return yield* marker(above)
-      })
-
     // The working tree that holds `directory`, a real path, by the rule `resolve` names a folder's repository by
     // (`marker`): the real path of the folder around its `.git` or `.hg`, and for a git layout the common directory that a
     // main checkout shares with its linked worktrees. A folder with no tree, or one the disk will not search, has none.
     const home = (directory: string): Effect.Effect<Home | undefined> =>
       Effect.gen(function* () {
-        const found = yield* marker(directory)
+        const found = yield* marker(fs, directory)
         if (!found) return undefined
         const holder = found.type === "git" ? found.holder : path.dirname(found.native)
         const layout = found.type === "git" ? found.layout : undefined
@@ -689,7 +705,7 @@ const layer = Layer.effect(
 
     const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath) {
       const directory = AbsolutePath.make(yield* fs.resolve(input))
-      const found = yield* marker(directory)
+      const found = yield* marker(fs, directory)
       const holder = found?.type === "git" ? found.holder : undefined
       const layout = found?.type === "git" ? found.layout : undefined
       // Git applies the config of the folder it runs in, and a clone chooses that file: it can name a program for git to

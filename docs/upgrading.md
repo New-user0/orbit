@@ -7534,7 +7534,10 @@ trust, names that folder, with its control characters written out, and trusts it
 sent from the next message on, with no restart. The warning's text names `orb trust` with that folder, quoted for a
 shell, for a client that has no such question; before, it said to run a bare `orb trust` in it. When the importing file
 is in a linked worktree, the warning names the worktree's main checkout, which is the folder that trusting either of them
-trusts; before, it named the worktree, and trusting it did not send the import.
+trusts; before, it named the worktree, and trusting it did not send the import. Deciding which folder holds such an
+import reads only that folder's files: it no longer adds the folder to the projects the Open dialog lists or starts git
+there. An importing file whose folder holds a `.git` that git would stop at, and that names no repository Orbit can
+read, keeps its import out even after you trust that folder.
 
 A refused import is now decided before its target is looked at, and is named as the instruction file wrote it, not by
 where a link in it leads. An import that a project not yet trusted may not reach is no longer checked for being there,
