@@ -354,6 +354,8 @@ describe("the scan of a plugin's graph", () => {
     // The marker appeared within 21.6 ms at most in 50 held writes on Windows with the core tests running alongside;
     // twice that, rounded up to 5 s, is the limit.
     const MARKER_LIMIT = 5_000
+    // These rows need the new text shorter than the old one, so a write in place tears: `export default "after""`.
+    const longer = 'export default "before"'
     test.each([
       { name: "the writer replaces the file whole", whole: true },
       { name: "the writer writes in place", whole: false },
@@ -363,7 +365,7 @@ describe("the scan of a plugin's graph", () => {
       const loaded = path.join(where.root, "loaded")
       await layout(folder, {
         "package.json": manifest,
-        "helper.ts": before,
+        "helper.ts": longer,
         "index.ts": `import { writeFileSync } from "node:fs"
 export default await import("./helper.ts").then((m) => m.default).finally(() => writeFileSync(${JSON.stringify(loaded)}, ""))`,
       })
