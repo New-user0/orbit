@@ -688,20 +688,19 @@ describe("device and share paths at admission", () => {
       FSUtil.Service,
       Effect.gen(function* () {
         const real = yield* FSUtil.Service
-        return FSUtil.Service.of(
-          new Proxy(real, {
-            get: (target, key) => {
-              const value = Reflect.get(target, key)
-              if (typeof value !== "function") return value
-              return (...args: unknown[]) => {
+        // Every helper is an own property of the service, as the spread in tool-read.test.ts relies on too.
+        const wrapped = Object.entries(real).map(([key, value]) => [
+          key,
+          typeof value !== "function"
+            ? value
+            : (...args: unknown[]) => {
                 const named = args.find((arg): arg is string => typeof arg === "string" && special(arg))
-                if (named === undefined) return value.apply(target, args)
-                touched.push(`${String(key)} ${named}`)
-                return Effect.fail(new FSUtil.FileSystemError({ method: String(key) }))
-              }
-            },
-          }),
-        )
+                if (named === undefined) return value.apply(real, args)
+                touched.push(`${key} ${named}`)
+                return Effect.fail(new FSUtil.FileSystemError({ method: key }))
+              },
+        ])
+        return FSUtil.Service.of(Object.fromEntries(wrapped) as FSUtil.Interface)
       }),
     ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
 
