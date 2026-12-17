@@ -94,6 +94,18 @@ describe("Mime.dimensions", () => {
   test.each([
     { name: "PNG whose first chunk is not IHDR", bytes: png(1, 1, "IDAT"), mime: "image/png" },
     { name: "PNG of width 0", bytes: png(0, 5), mime: "image/png" },
+    // sweep-m6-a-tools T3 (FU-M3-210, D2): either axis of zero is an image of unknown size, for PNG and GIF alike.
+    // Mutation: drop either conjunct of the zero guard in `dimensions`.
+    { name: "PNG of height 0", bytes: png(5, 0), mime: "image/png" },
+    { name: "GIF of width 0", bytes: gif(0, 5), mime: "image/gif" },
+    // sweep-m6-a-tools T3 (FU-M3-210, class 7): a start-of-frame segment shorter than the eight bytes its size fields need
+    // answers undefined, and nothing past the segment is read as a size. A full frame follows each one, so a walk that
+    // reads past the short segment finds numbers. Mutation: the SOF branch checks only `length < 2`.
+    ...[2, 3, 4, 5, 6, 7].map((length) => ({
+      name: `JPEG whose frame segment is ${length} bytes long`,
+      bytes: jpeg(segment(0xc0, [8, 0, 50, 0, 70, 0].slice(0, length - 2)), frame(0xc0, 70, 50)),
+      mime: "image/jpeg",
+    })),
     { name: "PNG larger than the specification allows", bytes: png(0x80000000, 5), mime: "image/png" },
     { name: "GIF of height 0", bytes: gif(5, 0), mime: "image/gif" },
     { name: "WebP lossy without its start code", bytes: webpLossy(5, 5, [0, 0, 0]), mime: "image/webp" },

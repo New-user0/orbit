@@ -1544,6 +1544,97 @@ describe("PatchTool", () => {
     }),
   )
 
+  // sweep-m6-a-tools T1 (FU-M3-143, class 7): the rest of the stale table for an update target. A change of line endings
+  // alone or of the BOM alone is a change, an update target deleted during approval is one, and a re-check read that
+  // fails (a folder now stands where the file was) refuses with the tool's typed error. Each row leaves what the other
+  // writer left and writes nothing else. Mutation: `assertUnchanged` compares the digest only (the line-ending rows write).
+  const stale: ReadonlyArray<{
+    readonly name: string
+    readonly before: string
+    readonly during: (target: string) => Promise<unknown>
+    readonly after: string | "folder" | undefined
+  }> = [
+    {
+      name: "its line endings flip from LF to CRLF",
+      before: "one\ntwo\n",
+      during: (t) => fs.writeFile(t, "one\r\ntwo\r\n"),
+      after: "one\r\ntwo\r\n",
+    },
+    {
+      name: "its line endings flip from CRLF to LF",
+      before: "one\r\ntwo\r\n",
+      during: (t) => fs.writeFile(t, "one\ntwo\n"),
+      after: "one\ntwo\n",
+    },
+    { name: "a BOM is added", before: "one\ntwo\n", during: (t) => fs.writeFile(t, "﻿one\ntwo\n"), after: "﻿one\ntwo\n" },
+    { name: "a BOM is removed", before: "﻿one\ntwo\n", during: (t) => fs.writeFile(t, "one\ntwo\n"), after: "one\ntwo\n" },
+    { name: "it is deleted", before: "one\ntwo\n", during: (t) => fs.rm(t), after: undefined },
+    {
+      name: "a folder replaces it",
+      before: "one\ntwo\n",
+      during: async (t) => {
+        await fs.rm(t)
+        await fs.mkdir(t)
+      },
+      after: "folder",
+    },
+  ]
+  for (const item of stale)
+    it.live(`an update target fails edit.stale and writes nothing when ${item.name} during approval`, () =>
+      withTempTool((directory, registry) => {
+        const target = path.join(directory, "lines.txt")
+        afterEditApproval = () => Effect.promise(() => item.during(target)).pipe(Effect.orDie)
+        return Effect.promise(() => fs.writeFile(target, item.before)).pipe(
+          Effect.andThen(
+            executeTool(
+              registry,
+              call("*** Begin Patch\n*** Add File: added.txt\n+new\n*** Update File: lines.txt\n@@\n-one\n+ONE\n*** End Patch"),
+            ),
+          ),
+          Effect.andThen((result) =>
+            Effect.gen(function* () {
+              expect(result).toMatchObject({ status: "error", error: { type: "edit.stale" } })
+              if (item.after === "folder")
+                expect((yield* Effect.promise(() => fs.stat(target))).isDirectory()).toBe(true)
+              else
+                expect(yield* Effect.promise(() => fs.readFile(target, "utf8").catch(() => undefined))).toBe(item.after)
+              expect(yield* exists(path.join(directory, "added.txt"))).toBe(false)
+            }),
+          ),
+        )
+      }),
+    )
+
+  // sweep-m6-a-tools T2 (FU-M3-143, classes 7 and 13): a hunk path that cannot be used fails with an error that names it.
+  // A share spelling on Windows is refused by FileAccess, by name, before anything is asked or written, so the hunk
+  // beside it is not applied. A path through a file (`blocker.txt/inner.txt`) resolves (the patch resolves its paths as
+  // files, which stats nothing), so it fails where it is written, naming the path; the file in the way is untouched.
+  const unresolvable = [
+    ["a path through a file", "blocker.txt/inner.txt", "Failed to write blocker.txt/inner.txt", false],
+    ...(process.platform === "win32"
+      ? [["a share spelling", "\\\\host\\share\\f.txt", "\\\\host\\share\\f.txt is a network share", true] as const]
+      : []),
+  ] as const
+  for (const [name, spelled, message, before] of unresolvable)
+    it.live(`a hunk path that cannot be used names it in the error (${name})`, () =>
+      withTempTool((directory, registry) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => fs.writeFile(path.join(directory, "blocker.txt"), "a file\n"))
+          const result = yield* executeTool(
+            registry,
+            call(`*** Begin Patch\n*** Add File: beside.txt\n+new\n*** Add File: ${spelled}\n+x\n*** End Patch`),
+          )
+          expect(result.status).toBe("error")
+          if (result.status !== "error") return
+          expect(result.error?.message).toContain(message)
+          expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "blocker.txt"), "utf8"))).toBe("a file\n")
+          if (!before) return
+          expect(assertions.filter((item) => item.action === "Edit")).toEqual([])
+          expect(yield* exists(path.join(directory, "beside.txt"))).toBe(false)
+        }),
+      ),
+    )
+
   it.live("an update target touched during approval completes", () =>
     withTempTool((directory, registry) => {
       const target = path.join(directory, "touched.txt")

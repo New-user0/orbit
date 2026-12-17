@@ -21,6 +21,7 @@ import { Global } from "@orbit/util/global"
 import { Token } from "@orbit/core/util/token"
 import { FileAccess } from "@orbit/core/file-access"
 import { location } from "./fixture/location"
+import { frame, gif, jpeg, png, segment } from "./lib/image-bytes"
 import { Tool } from "@orbit/core/tool"
 import { ReadTool } from "@orbit/core/tool/plugin/read"
 import { Pdf } from "@orbit/core/tool/pdf"
@@ -1455,6 +1456,64 @@ describe("ReadTool", () => {
       ])
     }),
   )
+
+  // sweep-m6-a-tools T4 (FU-M3-210, class 7 and D2): an image whose header gives no usable size is read as an image of
+  // unknown size: no size in the heading and none in the metadata, never a size read from past its header. The file is
+  // read from disk by the read tool's own reader. A JPEG whose start-of-frame segment is shorter than the eight bytes its
+  // size fields need is followed by a full frame, so a walk that reads past the short segment finds numbers; a GIF and a
+  // PNG with one axis of zero have no size. A PNG of 3x2 is the control, which shows its size. Mutations: drop the SOF
+  // length guard (the JPEG rows show a size), drop either conjunct of the zero guard in `Mime.dimensions` (a zero row
+  // shows a size).
+  const unknownSize = [
+    ...[2, 3, 4, 5, 6, 7].map(
+      (length) =>
+        [
+          `a JPEG whose frame segment is ${length} bytes long`,
+          "short.jpg",
+          jpeg(segment(0xc0, [8, 0, 50, 0, 70, 0].slice(0, length - 2)), frame(0xc0, 70, 50)),
+          "image/jpeg",
+          undefined,
+        ] as const,
+    ),
+    ["a GIF of 0x5", "wide0.gif", gif(0, 5), "image/gif", undefined] as const,
+    ["a GIF of 5x0", "high0.gif", gif(5, 0), "image/gif", undefined] as const,
+    ["a PNG of 0x5", "wide0.png", png(0, 5), "image/png", undefined] as const,
+    ["a PNG of 5x0", "high0.png", png(5, 0), "image/png", undefined] as const,
+    ["the control, a PNG of 3x2", "sized.png", png(3, 2), "image/png", { width: 3, height: 2 }] as const,
+  ]
+  for (const [name, file, bytes, mime, size] of unknownSize)
+    it.effect(`reads ${name} as an image of ${size ? "its own" : "unknown"} size`, () =>
+      Effect.gen(function* () {
+        const registry = yield* Tool.Service
+        const directory = yield* Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "orbit-image-size-")))
+        yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(directory, { recursive: true, force: true })))
+        const target = path.join(directory, file)
+        yield* Effect.promise(() => fs.writeFile(target, bytes))
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+        const environment = Environment.makeFiles(Environment.makeLocalDriver(spawner))
+        readOverride = (input, resource, page) =>
+          ReadToolFileSystem.read(environment, input, resource, page).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          )
+
+        const result = yield* executeTool(registry, {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: `call-size-${file}`, name: "Read", input: { file_path: target } },
+        })
+
+        expect(result.status).toBe("completed")
+        if (result.status !== "completed") return
+        expect(result.content?.[0]).toEqual({
+          type: "text",
+          text: size ? `Image read successfully (${size.width}×${size.height} px, ${mime})` : `Image read successfully (${mime})`,
+        })
+        expect(result.metadata).toEqual(size ? { truncated: false, image: size } : { truncated: false })
+      }).pipe(
+        Effect.provide(LayerNode.compile(LayerNode.group([CrossSpawnSpawner.node, LayerNodePlatform.filesystem]))),
+        Effect.scoped,
+      ),
+    )
 
   it.effect("rejects unsupported binary discovered by a direct read", () =>
     Effect.gen(function* () {
