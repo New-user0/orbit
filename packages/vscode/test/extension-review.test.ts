@@ -301,7 +301,7 @@ type Extension = typeof import("../src/extension")
 let extension: Extension
 const replies: unknown[][] = []
 const sent: string[] = []
-// Every argument the chat sends a prompt with: its text, context, the line drawn under it, and its editor field.
+// Every argument the chat sends a prompt with: its text and its editor field.
 const sends: unknown[][] = []
 const marked: string[] = []
 const unmarked: string[] = []
@@ -555,15 +555,10 @@ test("a prompt from the chat carries the open file's path on disk and its select
     listener({ document, selection: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } } })
 
   await chat().receive({ type: "send", text: "explain this", file: true, problems: false })
-  expect(sends.at(-1)).toEqual([
-    "explain this",
-    undefined,
-    "1 line selected in glue.txt",
-    { path: file, selection: { start: 1, end: 1, text: "one\n" } },
-  ])
+  expect(sends.at(-1)).toEqual(["explain this", { path: file, selection: { start: 1, end: 1, text: "one\n" } }])
   // With the file chip off the prompt goes without one.
   await chat().receive({ type: "send", text: "just this", file: false, problems: false })
-  expect(sends.at(-1)).toEqual(["just this", undefined, undefined, undefined])
+  expect(sends.at(-1)).toEqual(["just this", undefined])
 })
 
 test("New Session and a session picked from history close every Orbit tab without answering", async () => {
@@ -1323,29 +1318,34 @@ test.each([
   }
 })
 
-// P2-T5, matrix row 19, FU-M4-249: with the problems chip on, the envelope that the base prompt calls Orbit's own holds only
-// the extension's sentence and the problem count. The file's name and the rows, which a language server derived from the
-// repository's code, follow it in a labelled block. Mutation: put the rows back in `envelope(...)`, and the envelope holds
-// the message.
-test("the problems rows are outside the envelope", async () => {
-  focus(path.join(folder, "glue.txt"))
+// P2-T5, matrix row 19, FU-M4-249, as clients-ux-21 part 3 (FU-M4-35) moved it: with the problems chip on and the file
+// chip off, the chat's `send` case hands the controller the problems as rows of the prompt's editor field, under the open
+// file's path and without its selection, and nothing as text the extension wrote. The server renders them with the
+// envelope holding only its sentence and the count, and the file and rows in a labelled block after it
+// (core's session-runner-context-notes.test.ts). Mutation: leave the problems out of the field, or send the selection.
+test("the problems go as rows of the editor field, for the server to put outside the envelope", async () => {
+  const glue = path.join(folder, "glue.txt")
+  focus(glue)
   reported.diagnostics = [
     { range: { start: { line: 1, character: 2 } }, severity: 0, message: "Type mismatch here", source: "ts" },
     { range: { start: { line: 4, character: 0 } }, severity: 1, message: "Unused name", source: "ts" },
   ]
-  const contexts: unknown[] = []
-  await standing({ send: async (_: string, context: unknown) => void contexts.push(context) }, () =>
+  const calls: unknown[][] = []
+  await standing({ send: async (...args: unknown[]) => void calls.push(args) }, () =>
     chat().receive({ type: "send", text: "look", file: false, problems: true }),
   )
-  const context = String(contexts[0])
-  const end = context.indexOf("</system-reminder>")
-  expect(context.startsWith("<system-reminder>\n")).toBe(true)
-  const envelope = context.slice(0, end)
-  const after = context.slice(end)
-  expect(envelope).toMatch(/\b2\b/)
-  for (const part of ["glue.txt", "Type mismatch here", "Unused name", "2:3"]) expect(envelope).not.toContain(part)
-  expect(after).toContain("Problems in glue.txt")
-  for (const part of ["Type mismatch here", "Unused name"]) expect(after).toContain(part)
+  expect(calls).toEqual([
+    [
+      "look",
+      {
+        path: glue,
+        problems: [
+          { line: 2, column: 3, severity: "error", message: "Type mismatch here", source: "ts" },
+          { line: 5, column: 1, severity: "warning", message: "Unused name", source: "ts" },
+        ],
+      },
+    ],
+  ])
 })
 
 // FU-M2-065 (class 9): the Runs view's notices name a run and a node from the run store, which a clone ships, and

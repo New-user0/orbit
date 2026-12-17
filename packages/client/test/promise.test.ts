@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   isMainSessionOnlyError,
+  isPromptInterruptedError,
   isRewindFilesError,
   isSessionNotFoundError,
   isUnauthorizedError,
@@ -1092,6 +1093,30 @@ test("session.revert.files decodes RewindFilesError, and a busy session's Sessio
   expect(refused).toMatchObject(refusal)
   const busy = await answer({ _tag: "SessionBusyError", sessionID: "ses_test", message: "Session is busy" })
   expect(isRewindFilesError(busy)).toBe(false)
+})
+
+// clients-ux-21 (class 13): a prompt whose admission a session interrupt ended is a typed 409 the caller can tell
+// from the other 409 the route answers, a conflicting reuse of the message ID.
+test("session.prompt decodes PromptInterruptedError, and a ConflictError is not one", async () => {
+  const interruption = {
+    _tag: "PromptInterruptedError",
+    sessionID: "ses_test",
+    messageID: "msg_prompt",
+    message: "The session was interrupted before the message was admitted, so it was not sent.",
+  }
+  const answer = (body: unknown) =>
+    Orbit.make({ baseUrl: "http://localhost:3000", fetch: async () => Response.json(body, { status: 409 }) })
+      .session.prompt({ sessionID: "ses_test", id: "msg_prompt", text: "Hello" })
+      .then(
+        () => undefined,
+        (cause: unknown) => cause,
+      )
+  const interrupted = await answer(interruption)
+  expect(isPromptInterruptedError(interrupted)).toBe(true)
+  expect(interrupted).toMatchObject(interruption)
+  const conflict = await answer({ _tag: "ConflictError", message: "The message ID is in use", resource: "message" })
+  expect(isPromptInterruptedError(conflict)).toBe(false)
+  expect(conflict).toMatchObject({ _tag: "ConflictError" })
 })
 
 // clients-ux-5: the diff of one prompt's own file-tool edits is asked for with `scope=prompt`.

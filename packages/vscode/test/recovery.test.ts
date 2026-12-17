@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
-import { Controller, heldEvents, type Update } from "../src/controller"
+import { Controller, heldEvents, limits, type Update } from "../src/controller"
 import type { FormRequest, Item, ModeView, Todo } from "../src/protocol"
 import { formDescriptionRows } from "./fixture/form-description"
 
@@ -53,6 +53,11 @@ function chat(baseUrl = "http://127.0.0.1:9") {
 }
 
 const failure = { error: { type: "unknown", message: "The provider response ended unexpectedly." } }
+// What the server answers a prompt with: the admitted inbox item in full, as the chat draws its context line from its
+// `editor` field.
+const admitted = {
+  data: { id: "msg_new", sessionID: "ses_new", time: { created: 0 }, type: "user", payload: { text: "" }, delivery: "steer" },
+}
 
 test("a step failure that a later step recovers from shows no error", () => {
   const { controller, send, notes } = chat()
@@ -634,7 +639,7 @@ test.each(["GET", "POST", "agent read", "agent switch"] as const)(
   async (held) => {
     const release = Promise.withResolvers<void>()
     const answered = Promise.withResolvers<void>()
-    const wait = { read: 10_000, grant: 10_000 }
+    const wait = { ...limits, read: 10_000, trust: 10_000, grant: 10_000 }
     const older = held === "agent read" || held === "agent switch"
     const reads = { session: 0 }
     const server = Bun.serve({
@@ -1137,7 +1142,7 @@ test.each([
             data: { mode: state.mode, allow_bypass: false, available: ["default", "accept-edits", "plan", "dont-ask"] },
           })
         }
-        if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+        if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
         if (url.pathname === "/api/config/effective") return startsIn("default")
         return new Response("not found", { status: 404 })
       },
@@ -1284,7 +1289,7 @@ test.each([
         return Response.json({ data: { id: "ses_new", title: "" } })
       if (url.pathname === "/api/session/ses_new/permission-mode")
         return Response.json({ data: { mode: "default", allow_bypass: false, available: ["default", "plan"], notice } })
-      if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+      if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
       return new Response("not found", { status: 404 })
     },
   })
@@ -1689,7 +1694,7 @@ test.each([
           })
         if (url.pathname === "/api/session/ses_new/prompt") {
           prompts.push(((await request.json()) as { text: string }).text)
-          return Response.json({ data: { id: "msg_new" } })
+          return Response.json(admitted)
         }
         if (url.pathname === "/api/config/effective")
           return startsIn(kind.startsWith("current") ? "default" : undefined)
@@ -1816,7 +1821,7 @@ test.each([
           data: { mode: state.mode, allow_bypass: true, available: ["default", "accept-edits", "plan", "bypass"] },
         })
       }
-      if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+      if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
       return new Response("not found", { status: 404 })
     },
   })
@@ -1890,7 +1895,7 @@ test.each([
   const releaseCreate = Promise.withResolvers<void>()
   const releaseSet = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
-  const wait = { read: 10_000, grant: 10_000 }
+  const wait = { ...limits, read: 10_000, trust: 10_000, grant: 10_000 }
   const posted: string[] = []
   const prompts: string[] = []
   const server = Bun.serve({
@@ -1918,7 +1923,7 @@ test.each([
       }
       if (url.pathname === "/api/session/ses_new/prompt") {
         prompts.push(((await request.json()) as { text: string }).text)
-        return Response.json({ data: { id: "msg_new" } })
+        return Response.json(admitted)
       }
       return new Response("not found", { status: 404 })
     },
@@ -2061,7 +2066,7 @@ test.each([
   async (_name, answer, allow, shown) => {
     const reads = { count: 0 }
     const release = Promise.withResolvers<void>()
-    const wait = { read: 10_000, grant: 10_000 }
+    const wait = { ...limits, read: 10_000, trust: 10_000, grant: 10_000 }
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -2166,7 +2171,7 @@ test.each([
       }
       if (url.pathname === "/api/session/ses_new/prompt") {
         prompts.push(((await request.json()) as { text: string }).text)
-        return Response.json({ data: { id: "msg_new" } })
+        return Response.json(admitted)
       }
       return new Response("not found", { status: 404 })
     },
@@ -2403,7 +2408,7 @@ test.each([
       }
       if (url.pathname === "/api/session/ses_new/permission-mode")
         return Response.json({ data: { mode: "default", allow_bypass: false, available: ring } })
-      if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+      if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
       return new Response("not found", { status: 404 })
     },
   })
@@ -3030,7 +3035,7 @@ test.each([
 async function reconnecting(
   answer: () => Response | Promise<Response>,
   session = true,
-  prompt: () => Response | Promise<Response> = () => Response.json({ data: { id: "msg_new" } }),
+  prompt: () => Response | Promise<Response> = () => Response.json(admitted),
 ) {
   // The first stream says it connected only once the session is open, so a read made at a first connect would be seen.
   const ready = Promise.withResolvers<void>()
@@ -3660,7 +3665,7 @@ test.each(loadRows)("events during a history load: $name", async (row) => {
       },
       () => Promise.resolve("later"),
       // The history read is held while the row's events reach the chat, which its read limit must outlast.
-      { read: 30_000, grant: 30_000 },
+      { ...limits, read: 30_000, trust: 30_000, grant: 30_000 },
     )
     opened.push(controller)
     const drawn = () =>
@@ -3741,7 +3746,7 @@ async function asking(options: {
   readonly final?: ReadonlyArray<unknown>
   readonly requests?: () => Response | Promise<Response>
   readonly forms?: () => Response | Promise<Response>
-  readonly wait?: { read: number; grant: number }
+  readonly wait?: typeof limits
   // A server older than workspace trust: its trust route answers 404.
   readonly trust?: "old"
   // The read of `ses_child` waits until `child.release` is resolved, and `child.reached` says it came.
@@ -3783,7 +3788,7 @@ async function asking(options: {
       if (url.pathname === "/api/form") return lists.forms()
       if (request.method === "POST") {
         posts.push(url.pathname)
-        if (url.pathname.endsWith("/prompt")) return Response.json({ data: { id: "msg_new" } })
+        if (url.pathname.endsWith("/prompt")) return Response.json(admitted)
         return new Response(null, { status: 204 })
       }
       const id = url.pathname.split("/")[3]
@@ -3822,7 +3827,7 @@ async function asking(options: {
       if (update.type === "mode") views.push(update.view)
     },
     () => Promise.resolve("later"),
-    options.wait ?? { read: 30_000, grant: 30_000 },
+    options.wait ?? { ...limits, read: 30_000, trust: 30_000, grant: 30_000 },
   )
   opened.push(controller)
   const until = async (done: () => boolean) => {
@@ -4296,7 +4301,7 @@ test.each([
   { name: "history", history: "stalls" as const },
   { name: "session", history: [reply("msg_1", spoken(""))], session: "stalls" as const },
 ])("a $name read that stalls times out to the error, and the retry folds the events that waited", async (row) => {
-  const wait = { read: 300, grant: 30_000 }
+  const wait = { ...limits, read: 300, trust: 300, grant: 30_000 }
   await using chat = await asking({ ...row, final: [reply("msg_1", spoken(""))], wait })
   const opening = chat.controller.open("ses_old").then(
     () => "opened",

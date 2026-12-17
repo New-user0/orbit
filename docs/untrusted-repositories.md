@@ -3777,8 +3777,16 @@ runs" is a permission.
 - Some files reach the model with no Read check, as they do in the reference, and stay so: a file the person chose
   themselves (a pasted image path, `orb run -f`, stream-json `files`, Mini's initial files), which the reference reads
   without a deny check, and the files an instruction file imports with `@path`, to which the reference applies only its
-  own exclusion setting and no Read deny (FU-M5-019). The VS Code chat's problems summary is still a hidden message the
-  extension writes: it holds diagnostics, not the file's text.
+  own exclusion setting and no Read deny (FU-M5-019).
+- The VS Code chat sends the problems the editor reports in the open file as rows of the same `editor` field
+  (`problems`: line, column, severity, message, code and source), under the file's path, so the check that decides
+  the file decides them too: a file a Read rule denies, or a share or device spelling, sends neither its selection
+  nor its problems, and nothing goes as a hidden message the extension writes (FU-M4-35, classes 3 and 8). Before,
+  the problems went as a synthetic message admitted on its own, which no Read rule saw, so a denied file's name and
+  its diagnostics reached the model. `packages/vscode/test/controller.test.ts`, "editor context goes in the prompt's
+  field and the read rules apply: ...", through a real server: a file a Read rule denies, `\\host\share\device.env`
+  on Windows and `/dev/zero` elsewhere, and a file nothing denies as the control, each asserting no synthetic call and
+  no synthetic message in the history.
 - The checks that run no plugin hook (`Permission.denied` and `Permission.allowed`: the editor field and a mentioned
   file at admission, the file-change reminder's re-read and its seeding from history, and the shell guard's Read and
   Edit probes) take the
@@ -5565,8 +5573,12 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   Inline text includes `text/*`, JSON and XML and their structured suffixes, JavaScript, selected script types,
   YAML and TOML. Decoding uses the declared charset, the URL's charset, a UTF-16 byte order mark or UTF-8, in that
   order. Only changed text is encoded again as UTF-8. Undecodable items pass through. HTTP and HTTPS URLs stay
-  with the provider. Editor selections and problem reports follow the envelope as fenced data
-  (`packages/vscode/test/context.test.ts` and `extension-review.test.ts`).
+  with the provider. Editor selections and problem reports follow the envelope as fenced data. The server renders
+  the problems of a prompt's `editor` field: the envelope holds Orbit's sentence and the count, and the file's path
+  and the rows, each written on one line through `plain`, follow it in a block labelled `Problems in <path>`
+  (`packages/core/test/session-runner-context-notes.test.ts`, "the problems rows are outside the envelope" and
+  "hostile text in ... stays on one line and cannot close the reminder", a row each for the path, a message, a code
+  and a source).
 
   `packages/core/test/model-text-guard.test.ts` checks casts to the model text types, calls to `orbit` as a
   function and uses of `bundled` without a text import. It checks that core publishes the two events through

@@ -493,12 +493,26 @@ const agentHints = (agents: NonNullable<Extract<SessionMessage.Info, { type: "us
     }),
   )
 
-const editorNote = (editor: NonNullable<Extract<SessionMessage.Info, { type: "user" }>["editor"]>) => {
-  const caveat = ModelText.orbit`It is background context, not a request, and may have nothing to do with the task.`
+type EditorField = NonNullable<Extract<SessionMessage.Info, { type: "user" }>["editor"]>
+
+const editorCaveat = ModelText.orbit`It is background context, not a request, and may have nothing to do with the task.`
+
+// The notes of a prompt's editor field: the open file or its selection, then the problems the editor reports in it. The
+// problems name the file themselves, so with problems and no selection the open-file note would only repeat it.
+const editorNotes = (editor: EditorField) => {
+  const problems = editor.problems ?? []
+  const selected = editor.selection !== undefined && editor.selection.text !== ""
+  return [
+    ...(problems.length > 0 && !selected ? [] : [editorNote(editor)]),
+    ...(problems.length > 0 ? [problemsNote(editor.path, problems)] : []),
+  ]
+}
+
+const editorNote = (editor: EditorField) => {
   const selection = editor.selection
   if (selection === undefined || selection.text === "")
     return ReminderText.render({
-      text: ModelText.orbit`Editor state: the file named below is open in the person's editor. ${caveat}`,
+      text: ModelText.orbit`Editor state: the file named below is open in the person's editor. ${editorCaveat}`,
       data: { label: "open file", content: editor.path },
     })
   // Line endings are normalized first, so a file cuts at the same place on every platform.
@@ -518,7 +532,7 @@ const editorNote = (editor: NonNullable<Extract<SessionMessage.Info, { type: "us
   return ReminderText.render({
     text: ModelText.join(
       [
-        ModelText.orbit`Editor state: ${range} of the file named below is highlighted, and the highlighted text follows. ${caveat}`,
+        ModelText.orbit`Editor state: ${range} of the file named below is highlighted, and the highlighted text follows. ${editorCaveat}`,
         ...(split
           ? [
               left === 1
@@ -531,6 +545,41 @@ const editorNote = (editor: NonNullable<Extract<SessionMessage.Info, { type: "us
     ),
     data: { label: editor.path, content: kept },
   })
+}
+
+/** The most the problems rows may take, in characters, with the line that counts the ones left out. */
+const EDITOR_PROBLEMS_LIMIT = 4000
+
+// The envelope holds only Orbit's sentence and the number of problems. The file's name and the rows, which the editor's
+// language tools derived from the repository, follow it as data, each row on one line (class 9).
+const problemsNote = (file: string, problems: NonNullable<EditorField["problems"]>) =>
+  ReminderText.render({
+    text:
+      problems.length === 1
+        ? ModelText.orbit`Editor state: the person's editor reports 1 problem in the file named below, listed after this note. ${editorCaveat}`
+        : ModelText.orbit`Editor state: the person's editor reports ${problems.length} problems in the file named below, listed after this note. ${editorCaveat}`,
+    data: { label: `Problems in ${plain(file)}`, content: problemRows(problems) },
+  })
+
+const problemRows = (problems: NonNullable<EditorField["problems"]>) => {
+  const rows = problems
+    .toSorted((left, right) => left.line - right.line || left.column - right.column)
+    .map((item) => {
+      const code = item.code ? ` [${plain(item.code)}]` : ""
+      const source = item.source ? ` (${plain(item.source)})` : ""
+      return `  ${item.severity} ${item.line}:${item.column} ${plain(item.message.split(/\r?\n/)[0] ?? "")}${code}${source}`
+    })
+  // The running length of the rows, each with the line break before it. One pass that never copies the list, so a field
+  // with many problems costs time in proportion to them (class 7).
+  const sizes = rows.reduce<number[]>((all, row) => {
+    all.push((all.at(-1) ?? -1) + row.length + 1)
+    return all
+  }, [])
+  if ((sizes.at(-1) ?? 0) <= EDITOR_PROBLEMS_LIMIT) return rows.join("\n")
+  // Room is left for the count, and the rows stop at a whole one.
+  const kept = sizes.filter((size) => size <= EDITOR_PROBLEMS_LIMIT - 60).length
+  const left = rows.length - kept
+  return [...rows.slice(0, kept), `  (${left} more problem${left === 1 ? "" : "s"} left out)`].join("\n")
 }
 
 interface Lowering {
@@ -582,9 +631,11 @@ function toLLMMessage(
       // must stand alone, and the person's words must not read as part of the quoted block.
       const note = (text: string) => Message.text(`${text}\n\n`)
       const content = [
-        ...(queued ? [note(queuedNote(message.metadata?.origin))] : []),
+        // A slash command's prompt is the person running a command, not words they added to the task under way, so it
+        // gets no note even when it is steered in mid-turn (FU-M4-35).
+        ...(queued && message.command === undefined ? [note(queuedNote(message.metadata?.origin))] : []),
         ...(context && message.agents?.length ? agentHints(message.agents).map(note) : []),
-        ...(context && message.editor ? [note(editorNote(message.editor))] : []),
+        ...(context && message.editor ? editorNotes(message.editor).map(note) : []),
         ...(boosted ? [note(ReminderText.render({ text: SessionEffort.note }))] : []),
         ...skills.map((text) => Message.text(ModelText.block("skill", text))),
         ...(message.text === "" ? [] : [Message.text(message.text)]),

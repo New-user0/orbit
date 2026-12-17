@@ -344,7 +344,6 @@ class EditorState implements vscode.Disposable {
     if (!editor) return undefined
     const selection = this.selection()
     return {
-      file: this.place(editor),
       path: upperDrive(editor.document.uri.fsPath),
       language: editor.document.languageId,
       selection: selection && { startLine: selection.startLine, endLine: selection.endLine, text: selection.text },
@@ -541,12 +540,12 @@ class Chat implements vscode.WebviewViewProvider {
     this.adopt(panel(shown("Orbit"), vscode.Uri.joinPath(this.context.extensionUri, "dist")))
   }
 
-  async send(text: string, context?: string, shown?: string, editor?: PromptEditorContext) {
+  async send(text: string, editor?: PromptEditorContext) {
     // A new prompt closes every Orbit tab; questions still pending stay on their cards.
     this.diffs.closeAll()
     await this.reveal()
     const controller = await this.connect()
-    if (controller) await controller.send(text, context, shown, editor)
+    if (controller) await controller.send(text, editor)
   }
 
   async reset() {
@@ -641,8 +640,7 @@ class Chat implements vscode.WebviewViewProvider {
       }
       case "send": {
         // The editor is read now, as the message goes, and the person's words stay exactly as typed.
-        const sent = outgoing(message, { file: this.editor.file(), problems: this.editor.problems() })
-        return this.send(message.text, sent.context, sent.shown, sent.editor)
+        return this.send(message.text, outgoing(message, { file: this.editor.file(), problems: this.editor.problems() }))
       }
       case "starter": {
         if (message.starter === "explain") return run("orbit.explainSelection")
