@@ -48,13 +48,27 @@ type Launch = {
   holdSet?: boolean
   /** Holds the first mode read the server gets until the row releases it. */
   holdGet?: boolean
+  /** Holds the write of cli.json until the row releases it. */
+  holdWrite?: boolean
+  /** Whether the server's settings let a session use bypass, as `config.effective` says; unset says neither. */
+  permits?: boolean
 }
+
+const effective = (bypass: boolean) => ({
+  compatibility: true,
+  plugins: {},
+  hooks: { disabled: false, managed_only: false },
+  permissions: { bypass, ...(bypass ? {} : { bypass_reason: "managed" }), always: true, mode: "default" },
+})
 
 async function start(launch: Launch) {
   const state = await tmpdir()
   const server = modeServer({ mode: launch.mode, bypass: launch.bypass })
   const held = launch.holdSet ? server.holdNextSet() : undefined
   const read = launch.holdGet ? server.holdNextGet() : undefined
+  // Where the server's settings turn bypass off, a request for it is refused as the server refuses it.
+  if (launch.permits === false)
+    server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" })
   const prompts: string[] = []
   const creates: Array<Record<string, unknown>> = []
   const routes = sessionRoutes({ server, prompts, creates })
@@ -64,6 +78,7 @@ async function start(launch: Launch) {
     session: { sidebar: "hide", ...launch.session },
   }
   const written: Array<Record<string, any>> = []
+  const write = launch.holdWrite ? Promise.withResolvers<void>() : undefined
   const trust = { granted: launch.untrusted !== true }
   const setup = await createAppFixture({
     state: state.path,
@@ -71,6 +86,7 @@ async function start(launch: Launch) {
     height: 30,
     config: config as never,
     update: async (change) => {
+      await write?.promise
       const draft = structuredClone(config) as Record<string, any>
       change(draft)
       written.push(draft)
@@ -86,6 +102,14 @@ async function start(launch: Launch) {
           : { directory: folder, trusted: false, persistent: true, withheld: [] }
         return json(status)
       }
+      if (launch.permits !== undefined && url.pathname === "/api/config/effective")
+        return json(effective(launch.permits))
+      // A session the server does not have, as `-s` with a mistyped ID names.
+      if (/^\/api\/session\/ses_missing(\/|$)/.test(url.pathname))
+        return json(
+          { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Session not found: ses_missing" },
+          { status: 404 },
+        )
       return routes(url, request)
     },
   })
@@ -108,6 +132,7 @@ async function start(launch: Launch) {
     server,
     held,
     read,
+    write,
     prompts,
     creates,
     written,
@@ -175,6 +200,16 @@ const spellings: Array<{ name: string; launch: Launch }> = [
       mode: "bypass",
       bypass: true,
     },
+  },
+  {
+    // Added by the gate: `--continue` opens the latest session, which decides as `-s` does.
+    name: "a --continue launch whose session is in bypass",
+    launch: { args: { continue: true, prompt: "hi" }, mode: "bypass", bypass: true },
+  },
+  {
+    // Added by the gate: a server whose settings let a session use bypass, said outright.
+    name: "a bypass launch where the server's settings let a session use bypass",
+    launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch }, bypass: true, permits: true },
   },
   {
     // Row 26: a bad value costs only itself and reads as not accepted.
@@ -279,6 +314,8 @@ for (const row of [
       await run.read.reached
       await run.until((frame) => frame.includes("Model") && frame.includes("› hi"), "the prompt waiting for the read")
       await run.setup.flush()
+      // Until the read says whether the session calls for the warning, it does not show.
+      expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
       run.read.release()
     }
     if (row.yes) {
@@ -319,14 +356,120 @@ test("a bypass launch in a folder that is not trusted asks about trust, then war
   expect(run.creates).toEqual([expect.objectContaining({ permission_mode: "bypass", allow_bypass: true })])
 }, TUI_STALL_LIMIT)
 
-// Row 27 (control): a start that does not ask for bypass shows no warning and sends its prompt.
-test("a launch without bypass shows no warning (control)", async () => {
-  await using run = await start({ args: { sessionID: "ses_root", prompt: "hi" } })
+// Row 27 (control): a start that does not ask for bypass shows no warning and sends its prompt, into the session it opens
+// and from home, where no session decides anything. Mutation (added by the gate): leave a start on home waiting for a
+// first session (its prompt is never sent).
+for (const row of [
+  { name: "into an opened session", args: { sessionID: "ses_root", prompt: "hi" } },
+  { name: "from home", args: { prompt: "hi" } },
+])
+  test(`a launch without bypass shows no warning (control): ${row.name}`, async () => {
+    await using run = await start({ args: row.args })
 
-  await run.until(() => run.prompts.length > 0, "the startup prompt")
+    await run.until(() => run.prompts.length > 0, "the startup prompt")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    expect(run.prompts).toHaveLength(1)
+  }, TUI_STALL_LIMIT)
+
+// Added by the gate (§2a.4): a bypass launch whose session never opens (`-s` names a session the server does not have,
+// or its fork fails) lands on home, which is then where it works, so home shows the warning before anything can be
+// sent. Before: home waited for the session as for a fork that passes through it, so the warning never showed there and
+// the first session created from home took bypass without it. Mutations: never let home warn for a launch that names a
+// session (both rows wait, with nothing shown); let only a session in view settle it (the fork row waits).
+for (const row of [
+  { name: "a session that is not found", args: { sessionID: "ses_missing", mode: bypassLaunch } },
+  { name: "a fork that fails", args: { sessionID: "ses_missing", fork: true, mode: bypassLaunch } },
+])
+  test(`a bypass launch whose session never opens warns on home: ${row.name}`, async () => {
+    await using run = await start({ args: row.args })
+
+    const frame = await warned(run)
+    expect(frame).toContain("Welcome")
+    run.setup.mockInput.pressEnter()
+    await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+    await run.setup.ended
+    expect(process.exitCode).toBe(1)
+    expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets() }).toEqual({
+      prompts: [],
+      creates: [],
+      selections: [],
+    })
+  }, TUI_STALL_LIMIT)
+
+// Added by the gate (§2a.4, FU-M2-091): a `--prompt` from home in a folder that is not trusted waits for the question,
+// and goes once the folder is trusted. Mutation: drop the wait for trust (the prompt fires while the question is open,
+// where the prompt refuses it, and is not sent after Trust).
+test("a --prompt from home in a folder that is not trusted waits for the question and goes after Trust", async () => {
+  await using run = await start({ args: { prompt: "hi" }, untrusted: true })
+
+  await run.until((frame) => frame.includes(trustTitle), "the trust question")
   await run.setup.flush()
   await Bun.sleep(300)
+  expect({ prompts: run.prompts, creates: run.creates }).toEqual({ prompts: [], creates: [] })
+  // The question about the folder the terminal UI started in starts on Trust.
+  run.setup.mockInput.pressEnter()
+  await run.until(() => run.prompts.length > 0, "the prompt after Trust")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  expect(run.prompts).toHaveLength(1)
   expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+}, TUI_STALL_LIMIT)
+
+// Added by the gate (§2a.3, the reference): where the server's settings or its organization's policy turn bypass off, a
+// launch that asks for it is not warned, because it cannot take bypass: its request is refused with the notice and the
+// launch goes on. A server that says neither warns (the rows above, whose server does not answer `permissions`).
+// Mutations: warn whatever the server says (both rows show it); skip the warning unless the server permits bypass
+// outright (the rows above send their prompt).
+const bypassThenPlan = { candidates: ["bypass" as const, "plan" as const], allowBypass: true, auto: false }
+for (const row of [
+  { name: "from home", args: { prompt: "hi", mode: bypassThenPlan }, creates: [{ permission_mode: "plan" }], sets: [] },
+  {
+    name: "into an opened session",
+    args: { sessionID: "ses_root", prompt: "hi", mode: bypassThenPlan },
+    creates: [],
+    sets: [
+      { mode: "bypass", allow_bypass: true },
+      { mode: "plan", allow_bypass: true },
+    ],
+  },
+])
+  test(`a bypass launch where the server turns bypass off shows no warning and goes on: ${row.name}`, async () => {
+    await using run = await start({ args: row.args, permits: false })
+
+    await run.until(() => run.prompts.length > 0, "the startup prompt")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    expect(run.prompts).toHaveLength(1)
+    expect(run.creates).toEqual(row.creates.map((create) => expect.objectContaining(create)))
+    expect(run.server.sets()).toEqual(row.sets)
+    expect(run.written).toEqual([])
+  }, TUI_STALL_LIMIT)
+
+// Added by the gate: while "Yes" writes cli.json the warning takes no other answer, so a "No, exit" pressed meanwhile
+// does not end a start the person accepted. Mutation: leave the warning open to answers while the write is pending (the
+// second answer exits 1).
+test("the bypass warning takes no other answer while Yes writes cli.json", async () => {
+  await using run = await start({
+    args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch },
+    bypass: true,
+    holdWrite: true,
+  })
+  await warned(run)
+  run.setup.mockInput.pressArrow("down")
+  run.setup.mockInput.pressEnter()
+  await run.setup.flush()
+  run.setup.mockInput.pressArrow("up")
+  run.setup.mockInput.pressEnter()
+  await run.setup.flush()
+  await Bun.sleep(300)
+  expect(run.setup.renderer.isDestroyed).toBe(false)
+  expect(run.prompts).toEqual([])
+  run.write!.resolve()
+  await run.until(() => run.prompts.length > 0, "the prompt after Yes")
+  expect(run.setup.renderer.isDestroyed).toBe(false)
   expect(run.prompts).toEqual(["ses_root"])
 }, TUI_STALL_LIMIT)
 
@@ -468,10 +611,17 @@ for (const row of miniRows)
 
 // Added by the build: a Mini launch whose flags ask for bypass (`orb mini --dangerously-skip-permissions` and the allow
 // flag) is refused before its mode is settled, so nothing it asks for is sent and no session is looked up; with the key
-// set it settles and starts. Mutations: check the flags after `settle` (the refused row settles); drop the check (the
-// refused row starts).
-for (const accepted of [false, true])
-  test(`a Mini launch that asks for bypass ${accepted ? "starts once the warning was accepted" : "is refused before it settles"}`, async () => {
+// set it settles and starts. Added by the gate: where the server's settings turn bypass off (`config.effective`) the
+// terminal UI shows no warning, so the Mini starts without the key too. Mutations: check the flags after `settle` (the
+// refused row settles); drop the check (the refused row starts); refuse whatever the server says (the managed row is
+// refused).
+for (const row of [
+  { name: "is refused before it settles", accepted: false, off: false, starts: false },
+  { name: "starts once the warning was accepted", accepted: true, off: false, starts: true },
+  { name: "starts where the server turns bypass off", accepted: false, off: true, starts: true },
+])
+  test(`a Mini launch that asks for bypass ${row.name}`, async () => {
+    const accepted = row.accepted
     const written = { stdout: [] as string[], stderr: [] as string[] }
     const server = modeServer({ mode: "default" })
     const sdk = createApi(
@@ -481,6 +631,7 @@ for (const accepted of [false, true])
           const url = new URL(request.url)
           if (url.pathname === "/api/location/trust")
             return json({ directory: "/projects/app", trusted: true, persistent: true, source: "saved", withheld: [] })
+          if (row.off && url.pathname === "/api/config/effective") return json(effective(false))
           return (await server.handle(url, request)) ?? new Response("not found", { status: 404 })
         },
         { preconnect: () => {} },
@@ -547,7 +698,7 @@ for (const accepted of [false, true])
       },
     )
 
-    if (accepted) {
+    if (row.starts) {
       expect({ result, stderr: written.stderr, order }).toEqual({
         result: { exitCode: 0 },
         stderr: [],

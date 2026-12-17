@@ -33,8 +33,9 @@ export async function runMiniFrontend(input: MiniFrontendInput, deps?: RunRuntim
   if ("refusal" in start) return refuse(start.refusal)
   // Only the person's own cli.json can accept the warning, and only with `true` (a bad value costs only itself).
   const accepted = (await resolveRunTuiConfig(input.tuiConfig, input.host.platform)).session.bypass_accepted === true
-  // A launch that asks for bypass is refused before its mode is settled, so nothing it asks for is sent.
-  if (input.bypass && !accepted) return refuse(bypassRefusal)
+  // A launch that asks for bypass is refused before its mode is settled, so nothing it asks for is sent, unless the
+  // server's settings turn bypass off: the terminal UI shows no warning there, and the request is refused with its notice.
+  if (input.bypass && !accepted && !(await bypassOff(input.sdk, input.directory))) return refuse(bypassRefusal)
   await input.settle?.()
   // `-s`, `--continue` and `--fork` open a session that may work in another folder, which must be trusted too, and whose
   // root then bounds the Mini's walks (class 3). The session is resolved once, here, and handed on as it is.
@@ -46,6 +47,17 @@ export async function runMiniFrontend(input: MiniFrontendInput, deps?: RunRuntim
   return runInteractiveDeferredMode({ ...input, target: async () => target, root: folder.root }, deps).then(() => ({
     exitCode: 0,
   }))
+}
+
+/**
+ * Whether the server's settings or its organization's policy turn bypass off, as `config.effective` says. A read that
+ * fails or times out, or an older server's answer, says not, so the Mini refuses as where the warning would show.
+ */
+async function bypassOff(sdk: MiniFrontendInput["sdk"], directory: string) {
+  const effective = await sdk.config
+    .effective({ location: { directory } }, { signal: AbortSignal.timeout(2_000) })
+    .catch(() => undefined)
+  return effective?.permissions?.bypass === false
 }
 
 /**

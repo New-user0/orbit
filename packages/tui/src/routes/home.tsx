@@ -54,7 +54,7 @@ export function Home() {
     untrack(() => location.set(target))
   })
   useTrustPrompt()
-  useBypassWarning(() => !args.sessionID && !args.continue)
+  useBypassWarning(() => !args.opening())
   const trust = useTrust()
 
   onMount(() => {

@@ -3360,9 +3360,16 @@ again. Only `true` counts as accepted: any other value is ignored on its own, an
 (`packages/tui/test/component/dialog-bypass.test.tsx`; `packages/cli/test/config.test.ts`, "one bad value drops only
 its own setting: session.bypass_accepted").
 
+Where the server's settings or its organization's policy turn bypass off, no warning shows: the launch cannot take
+bypass, so its request is refused with the notice and the launch goes on ("a bypass launch where the server turns
+bypass off shows no warning and goes on"). When `-s` names a session that is not found, or its fork fails, the warning
+shows on the home screen the launch lands on, before anything can be sent there ("a bypass launch whose session never
+opens warns on home").
+
 Mini cannot show the warning. Without the key it does not start where the warning would show and prints one line
 asking you to accept the warning once in `orb`, with status 1. A Mini launch whose flags ask for bypass is refused
-before anything is selected (`packages/tui/test/component/dialog-bypass.test.tsx`, the Mini rows).
+before anything is selected, unless the server's settings turn bypass off
+(`packages/tui/test/component/dialog-bypass.test.tsx`, the Mini rows).
 
 A `--prompt` given with `-s`, `--continue` or `--fork` used to be sent as soon as the session opened, even when the
 session works in a folder that is not trusted and is not the folder `orb` started in, while its trust question was

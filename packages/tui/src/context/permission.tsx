@@ -26,13 +26,19 @@ export function createModeState(input: {
   const args = useArgs()
   const toast = useToast()
   const [state, change] = createSignal<ModeState>("unknown")
-  // The warning shown once per start before a start in bypass permissions mode (§2.8): "check" until the first session
-  // says whether it shows, "ask" until the person accepts it, and "clear" once it never shows in this run. A launch that
-  // asks for bypass asks at once (every flag that asks for it also makes it available, `allowBypass`); otherwise the
-  // first session the launch opens decides, and a launch that opens none (a start on home) has nothing to warn about.
-  const [warning, setWarning] = createSignal<"check" | "ask" | "clear">(
-    input.accepted ? "clear" : args.mode?.allowBypass ? "ask" : args.sessionID || args.continue ? "check" : "clear",
-  )
+  // The warning shown once per start before a start in bypass permissions mode (§2.8): "policy" until the server says
+  // whether a session can use bypass at all, "check" until the first session says whether it shows, "ask" until the
+  // person accepts it, and "clear" once it never shows in this run. A launch that asks for bypass (every flag that asks
+  // for it also makes it available, `allowBypass`) asks once the server lets a session use it; otherwise the first
+  // session the launch opens decides, and a launch that opens none (a start on home) has nothing to warn about.
+  const initial = input.accepted
+    ? "clear"
+    : args.mode?.allowBypass
+      ? "policy"
+      : args.sessionID || args.continue
+        ? "check"
+        : "clear"
+  const [warning, setWarning] = createSignal<"policy" | "check" | "ask" | "clear">(initial)
   const notify = (message: string) => toast.show({ message, variant: "warning" })
   const controller = createModeController({ api: () => input.client.api.session.permissionMode, change, notify })
   // The launch's request, applied once: to the first session created or opened, which takes it from here. A home keeps
@@ -95,6 +101,19 @@ export function createModeState(input: {
       setWarning("clear")
     })
   }))
+  // The launch goes on, its request applied to the session in view.
+  function settle() {
+    const id = input.session()
+    if (id && launch) open(id)
+    setWarning("clear")
+  }
+  // Where the server's settings or its organization's policy turn bypass off, the launch's request for it is refused with
+  // a notice, so there is nothing to warn about. An answer that says neither (a failed read, an older server) warns.
+  if (initial === "policy")
+    void input.client.api.config
+      .effective({ location: { directory: input.directory } }, { signal: AbortSignal.timeout(10_000) })
+      .catch(() => undefined)
+      .then((effective) => (homePermissions(effective)?.bypass === false ? settle() : setWarning("ask")))
   function refresh() {
     if (input.home()) return home()?.refresh()
     return controller.refresh()
@@ -112,14 +131,13 @@ export function createModeState(input: {
       return current === "unknown" ? current : current.mode
     },
     promptBlocked,
-    /** Whether the bypass warning is yet to be settled ("check"), waits for its answer ("ask") or never shows ("clear"). */
+    /**
+     * Whether the bypass warning is yet to be settled ("policy", "check"), waits for its answer ("ask") or never shows
+     * ("clear").
+     */
     warning,
     /** The person accepted the bypass warning: the launch goes on, its request applied to the session in view. */
-    accept() {
-      const id = input.session()
-      if (id && launch) open(id)
-      setWarning("clear")
-    },
+    accept: settle,
     cycle() {
       const view = home()
       if (view) return view.cycle()

@@ -1,5 +1,5 @@
 import type { LaunchMode } from "../util/permission-mode"
-import { mergeProps } from "solid-js"
+import { createSignal, mergeProps } from "solid-js"
 import { createSimpleContext } from "./helper"
 
 export interface Args {
@@ -21,7 +21,15 @@ export const { use: useArgs, provider: ArgsProvider } = createSimpleContext({
     // The first new session created from home takes this ID; later ones mint their own.
     let pending = props.newSessionID
     let homePrompt = props.sessionID || props.continue ? undefined : props.prompt
+    // Whether the session `-s` opens, or forks, has yet to come into view or to fail: a home screen shown meanwhile is one
+    // the launch passes through, not the one it works in. `--continue` starts on a session route, never on home.
+    const [opening, setOpening] = createSignal(Boolean(props.sessionID))
     return mergeProps(props, {
+      opening,
+      /** The session the launch opens came into view, or will not. */
+      opened() {
+        setOpening(false)
+      },
       takeHomePrompt() {
         const prompt = homePrompt
         homePrompt = undefined

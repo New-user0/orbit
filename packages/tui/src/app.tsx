@@ -731,7 +731,12 @@ function App() {
       .catch(toast.error)
   })
 
-  // Handle --session with --fork once.
+  // The session the launch opens came into view: a session that is not found leaves it for home, where it works now.
+  createEffect(() => {
+    if (route.data.type === "session") args.opened()
+  })
+
+  // Handle --session with --fork once. A fork that fails leaves the launch on home, where it works now.
   let forked = false
   createEffect(() => {
     if (forked || !args.sessionID || !args.fork) return
@@ -739,7 +744,10 @@ function App() {
     void client.api.session
       .fork({ sessionID: args.sessionID })
       .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
-      .catch(toast.error)
+      .catch((error) => {
+        args.opened()
+        toast.error(error)
+      })
   })
 
   const connected = useConnected()
