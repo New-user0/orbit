@@ -2788,6 +2788,15 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   share, a device and a link to a share before anything reads it' (both record every file system call and assert that
   none names the share, and that the link is only read with `readLink`), and the share and device rows of
   `packages/sdk/test/embedded.test.ts` 'sessions.move fails with the HTTP endpoint's errors'.
+- A prompt's editor path and its mentioned `file:` parts (from VS Code, the IDE bridge, ACP and any HTTP or SDK
+  caller) are located with the read tool's own `FileAccess.locate` in `SessionPrompt.readCheck`, so a share or device
+  spelling is refused before anything of it is looked at on disk, then the read rules decide the located place. The
+  field or the part is left out with its existing log line and the prompt is admitted (class 12: every door reaches
+  `SessionPrompt.prepare`). Before, the check resolved the path first, which statted `<project>\CON` on Windows and
+  `/dev/zero` elsewhere. Proof: `packages/core/test/session-prompt-editor.test.ts`, "device and share paths at
+  admission": `<project>\CON`, a pipe and a share on Windows and `/dev/zero` elsewhere, for the editor field and for a
+  mention, with a project file kept as the control, through a file system layer that records and refuses any call
+  naming the spelling and must record none.
 - Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
   outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
   is made: the folders are in the rule's `origin` with its mark (`Agent.held` for the Plan agent's folder, and every
