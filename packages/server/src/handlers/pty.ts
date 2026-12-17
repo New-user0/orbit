@@ -1,5 +1,5 @@
+import { FSUtil } from "@orbit/util/fs-util"
 import { requireTrusted, requireTrustedAt, resolveNamed } from "./trust-error"
-import { Project } from "@orbit/core/project"
 import { Pty } from "@orbit/core/pty"
 import { PtyProtocol } from "@orbit/core/pty/protocol"
 import { PtyTicket } from "@orbit/core/pty/ticket"
@@ -32,7 +32,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const environment = yield* PtyEnvironment.Service
-    const folders = { projects: yield* Project.Service, trust: yield* WorkspaceTrust.Service }
+    const folders = { fs: yield* FSUtil.Service, trust: yield* WorkspaceTrust.Service }
     const global = yield* Global.Service
 
     return handlers

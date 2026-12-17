@@ -10,6 +10,7 @@ import path from "path"
 import { body, plain } from "@orbit/util/plain"
 import { neutralize } from "@orbit/util/reminder-text"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Agent } from "../agent.js"
 import { App } from "../app.js"
 import { Bus } from "../bus.js"
@@ -98,6 +99,7 @@ const layer = Layer.effect(
     const { db } = yield* Database.Service
     const projects = yield* Project.Service
     const trust = yield* WorkspaceTrust.Service
+    const fs = yield* FSUtil.Service
     const sessions = yield* Session.Service
     const locations = yield* LocationServiceMap.Service
     const policy = yield* ManagedPolicy.Service
@@ -140,7 +142,7 @@ const layer = Layer.effect(
         // The session works where it lands, so that folder is trusted before anything is read or written for it, as for a
         // session created there (trust-first, class 12).
         yield* SessionTrust.requireAt(input.location.directory).pipe(
-          Effect.provideService(Project.Service, projects),
+          Effect.provideService(FSUtil.Service, fs),
           Effect.provideService(WorkspaceTrust.Service, trust),
         )
         const recorded = yield* db
@@ -284,6 +286,7 @@ export const node = makeGlobalNode({
     ManagedPolicy.node,
     PermissionMode.probeNode,
     Project.node,
+    FSUtil.node,
     Session.node,
     WorkspaceTrust.node,
   ],

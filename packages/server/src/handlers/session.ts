@@ -33,7 +33,6 @@ import {
 } from "@orbit/protocol/errors"
 import { PermissionMode } from "@orbit/core/permission/mode"
 import { AbsolutePath } from "@orbit/core/schema"
-import { Project } from "@orbit/core/project"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { WorkingDirectories } from "@orbit/core/working-directories"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -80,7 +79,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
   Effect.gen(function* () {
     const session = yield* Session.Service
     // What decides whether a folder is trusted, for the routes that act on a folder other than the request's own.
-    const folders = { projects: yield* Project.Service, trust: yield* WorkspaceTrust.Service }
+    const folders = { fs: yield* FSUtil.Service, trust: yield* WorkspaceTrust.Service }
     const transfer = yield* SessionTransfer.Service
     const recap = yield* SessionRecap.Service
     const assist = yield* SessionAssist.Service

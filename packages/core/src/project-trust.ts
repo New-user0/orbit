@@ -170,7 +170,6 @@ const layer = Layer.effect(
     const config = yield* Config.Service
     const location = yield* Location.Service
     const fs = yield* FSUtil.Service
-    const projects = yield* Project.Service
     // Trust is decided for the project's canonical root, so its linked worktrees share the decision.
     const root = location.project.canonical
     // The folders that decision covers.
@@ -326,7 +325,7 @@ const layer = Layer.effect(
       trusted: Effect.fn("ProjectTrust.trusted")(() => trust.status(root).pipe(Effect.map((state) => state.trusted))),
       status: Effect.fn("ProjectTrust.status")(() => trust.status(root).pipe(Effect.flatMap(report))),
       folder: Effect.fn("ProjectTrust.folder")(function* (directory) {
-        return yield* trust.status((yield* projects.resolve(directory)).canonical)
+        return yield* trust.status(yield* decidedBy(fs, directory))
       }),
       grant: Effect.fn("ProjectTrust.grant")(function* (input) {
         const fresh = !(yield* trust.status(root)).trusted
@@ -461,5 +460,17 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [WorkspaceTrust.node, Config.node, Location.node, FSUtil.node, Git.node, Bus.node, Project.node],
+  deps: [WorkspaceTrust.node, Config.node, Location.node, FSUtil.node, Git.node, Bus.node],
+})
+
+/**
+ * The folder whose trust decides for a folder that no Location is open at: its project's canonical folder, read from the
+ * files alone (`Project.canonical`), or the folder itself as the disk has it when the files do not settle that, which is
+ * the folder `Project.resolve` names for it before it is trusted. Every question or grant about such a folder decides by
+ * it (`folder`, `SessionTrust.requireAt`, the Location trust route), so asking writes no project row, which the Open
+ * dialog lists, publishes no project or working-tree event and starts no process: a folder is resolved only when it is
+ * opened (class 3).
+ */
+export const decidedBy = Effect.fn("ProjectTrust.decidedBy")(function* (fs: FSUtil.Interface, directory: AbsolutePath) {
+  return (yield* Project.canonical(fs, directory)) ?? AbsolutePath.make(yield* fs.resolve(directory))
 })

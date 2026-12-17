@@ -391,6 +391,7 @@ const layer = Layer.effect(
     const policy = yield* ManagedPolicy.Service
     const host = yield* PermissionMode.Probe
     const trust = yield* WorkspaceTrust.Service
+    const fs = yield* FSUtil.Service
     const sessions = yield* Session.make()
     const isDurableSessionEvent = Schema.is(SessionEvent.Durable)
     // The session, once its folder is known to be trusted now. Every operation that admits work, reads the folder or asks
@@ -413,7 +414,7 @@ const layer = Layer.effect(
         // and before a session of a reused ID is adopted, for every door (trust-first, class 12).
         yield* parent === undefined
           ? SessionTrust.requireAt(location.directory).pipe(
-              Effect.provideService(Project.Service, projects),
+              Effect.provideService(FSUtil.Service, fs),
               Effect.provideService(WorkspaceTrust.Service, trust),
             )
           : SessionTrust.requireFor(parent).pipe(Effect.provideService(Instance.Service, instances))

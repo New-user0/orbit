@@ -2,7 +2,6 @@ import path from "node:path"
 import { requireTrusted, requireTrustedAt, resolveNamed } from "./trust-error"
 import { FileSystem } from "@orbit/core/filesystem"
 import { Location } from "@orbit/core/location"
-import { Project } from "@orbit/core/project"
 import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath, RelativePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
@@ -17,7 +16,7 @@ import { response } from "../location"
 
 export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handlers) =>
   Effect.gen(function* () {
-    const folders = { projects: yield* Project.Service, trust: yield* WorkspaceTrust.Service }
+    const folders = { fs: yield* FSUtil.Service, trust: yield* WorkspaceTrust.Service }
     const global = yield* Global.Service
     return handlers
       .handleRaw("fs.read", (ctx) =>

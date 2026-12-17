@@ -1,6 +1,5 @@
 import path from "node:path"
 import { PersistentPty } from "@orbit/core/persistent-pty"
-import { Project } from "@orbit/core/project"
 import { PtyTicket } from "@orbit/core/pty/ticket"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
@@ -29,7 +28,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const cors = yield* CorsConfig
     const pty = yield* PersistentPty.Service
     const sessions = yield* Session.Service
-    const folders = { projects: yield* Project.Service, trust: yield* WorkspaceTrust.Service }
+    const folders = { fs: yield* FSUtil.Service, trust: yield* WorkspaceTrust.Service }
     const global = yield* Global.Service
     const fs = yield* FSUtil.Service
 

@@ -1,9 +1,9 @@
 export * as SessionTrust from "./trust.js"
 
 import type { Session } from "@orbit/schema/session"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Effect } from "effect"
 import { Instance } from "../instance/service.js"
-import { Project } from "../project.js"
 import { ProjectTrust } from "../project-trust.js"
 import type { AbsolutePath } from "../schema.js"
 import { WorkspaceTrust } from "../workspace-trust.js"
@@ -26,13 +26,14 @@ export const requireFor = Effect.fn("SessionTrust.requireFor")(function* (sessio
 
 /**
  * `requireFor` for a folder where no session works yet, such as one a session is created in or imported to. It decides for
- * the folder a Location there would ask about, its project's canonical root, without building that Location, so nothing
- * the folder holds is read before it is trusted.
+ * the folder a Location there would ask about, its project's canonical root, read from the files alone
+ * (`ProjectTrust.decidedBy`) without building that Location or resolving its project, so nothing the folder holds is read
+ * before it is trusted, and a refusal leaves no project row behind.
  */
 export const requireAt = Effect.fn("SessionTrust.requireAt")(function* (directory: AbsolutePath) {
-  const projects = yield* Project.Service
+  const fs = yield* FSUtil.Service
   const trust = yield* WorkspaceTrust.Service
-  const state = yield* trust.status((yield* projects.resolve(directory)).canonical)
+  const state = yield* trust.status(yield* ProjectTrust.decidedBy(fs, directory))
   if (!state.trusted)
     return yield* new WorkspaceTrust.UntrustedError({ directory: state.directory, persistent: state.persistent })
 })
