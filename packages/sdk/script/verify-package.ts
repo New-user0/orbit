@@ -22,13 +22,19 @@ type Locked = Omit<Metadata, "optionalPeers"> & {
   resolved: string
   integrity: string
   name?: string
-  peerDependenciesMeta?: Record<string, { optional: boolean }>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
   optional?: boolean
+}
+type ConsumerLock = {
+  packages: Record<string, Locked>
+  expected: Set<string>
 }
 
 const root = fileURLToPath(new URL("../../..", import.meta.url))
 const lock: {
   catalog: Dependencies
+  overrides: Dependencies
+  workspaces: Record<string, { name: string; version?: string }>
   packages: Record<string, [string] | [string, string, Metadata, string]>
 } = (await import(join(root, "bun.lock"))).default
 const names = [
@@ -61,27 +67,15 @@ try {
       name: string
       version: string
       dependencies?: Dependencies
+      optionalDependencies?: Dependencies
+      peerDependencies?: Dependencies
+      peerDependenciesMeta?: Locked["peerDependenciesMeta"]
       exports?: Record<string, string | { import: string; types: string }>
       imports?: Record<string, Record<string, string>>
     }
     const archive = join(temporary, `${name}.tgz`)
 
-    if (pkg.dependencies) {
-      const unpacked = Object.entries(pkg.dependencies)
-        .filter(([dependency, version]) => version.startsWith("workspace:") && !archives.has(dependency))
-        .map(([dependency]) => dependency)
-      if (unpacked.length > 0)
-        throw new Error(`${pkg.name} has unpacked workspace dependencies: ${unpacked.join(", ")}`)
-      pkg.dependencies = Object.fromEntries(
-        Object.entries(pkg.dependencies).map(([dependency, version]) => {
-          const spec = version === "catalog:" ? lock.catalog[dependency] : version
-          if (!spec) throw new Error(`Missing ${dependency} in bun.lock catalog`)
-          const local = archives.get(dependency)
-          // npm resolves a packed dependency from its installed package, but lockfile URLs from the consumer.
-          return [dependency, local ? `file:${local.path}` : spec]
-        }),
-      )
-    }
+    pkg.dependencies = packedDependencies(pkg.dependencies, pkg.name)
     if (pkg.exports) {
       pkg.exports = Object.fromEntries(
         Object.entries(pkg.exports).map(([key, value]) => {
@@ -118,11 +112,14 @@ try {
         resolved: `file:../${name}.tgz`,
         integrity: "sha512-" + hash.digest("base64"),
         dependencies: pkg.dependencies,
+        optionalDependencies: packedDependencies(pkg.optionalDependencies),
+        peerDependencies: packedDependencies(pkg.peerDependencies),
+        peerDependenciesMeta: pkg.peerDependenciesMeta,
       },
     })
   }
 
-  const packages = await writeConsumerLock(consumer)
+  const graph = await writeConsumerLock(consumer)
   await Promise.all([
     Bun.write(
       join(consumer, "wrangler.jsonc"),
@@ -292,7 +289,7 @@ if (
   // only without it.
   const workerd = !process.argv.includes("--bun-and-node")
   await $`npm ci --ignore-scripts --no-audit --no-fund`.cwd(consumer)
-  await checkInstalled(consumer, packages)
+  await checkInstalled(consumer, graph)
   const runtimes = (await $`npm ls effect --all --parseable`.cwd(consumer).text()).trim().split("\n")
   if (runtimes.length !== 1) {
     throw new Error(`Packed SDK consumer resolved multiple Effect runtimes:\n${runtimes.join("\n")}`)
@@ -307,51 +304,79 @@ if (
   await rm(temporary, { recursive: true, force: true })
 }
 
-async function writeConsumerLock(consumer: string) {
+function packedDependencies(dependencies?: Dependencies, owner?: string) {
+  if (!dependencies) return
+  return Object.fromEntries(
+    Object.keys(dependencies).map((name) => {
+      const range = dependencies[name]
+      const local = owner && archives.get(name)
+      // npm resolves a packed dependency from its installed package, but lockfile URLs from the consumer.
+      if (local) return [name, `file:${local.path}`]
+      if (range.startsWith("workspace:")) {
+        if (owner) throw new Error(`${owner} has an unpacked workspace dependency: ${name}`)
+        const version = Object.values(lock.workspaces).find((workspace) => workspace.name === name)?.version
+        if (!version) throw new Error(`Missing workspace version for ${name} in bun.lock`)
+        return [name, version]
+      }
+      if (range !== "catalog:") return [name, range]
+      if (!lock.catalog[name]) throw new Error(`Missing ${name} in bun.lock catalog`)
+      return [name, lock.catalog[name]]
+    }),
+  )
+}
+
+async function writeConsumerLock(consumer: string): Promise<ConsumerLock> {
   const sdk = archives.get("@orbit/sdk")?.entry
   if (!sdk) throw new Error("Packed SDK archive was not created")
   const manifest = { name: "orbit-sdk-consumer", dependencies: { "@orbit/sdk": sdk.resolved } }
   const packages: Record<string, Locked> = {}
+  const expected = new Set<string>()
   const overrides: Dependencies = {}
   const versions = new Map<string, Set<string>>()
 
-  function visit(chain: string[], optional: boolean): string {
+  function visit(chain: string[], optional = false, parentExpected = true): string {
     const location = "node_modules/" + chain.join("/node_modules/")
     const previous = packages[location]
-    // A required path discovered later also makes the node's required descendants non-optional.
-    if (previous && (optional || !previous.optional)) return previous.version
     const name = chain[chain.length - 1]
-    const pkg = lockedPackage(chain.join("/"), name)
+    const pkg = previous ?? lockedPackage(chain.join("/"), name)
+    const needed = !optional || (parentExpected && matches(pkg.os, process.platform) && matches(pkg.cpu, process.arch))
+    // Revisit descendants when another path makes this package required or reachable on this platform.
+    if (previous && (optional || !previous.optional) && (!needed || expected.has(location))) return previous.version
+    if (needed) expected.add(location)
     packages[location] = { ...pkg, optional: optional || undefined }
     if (!versions.has(name)) versions.set(name, new Set())
     versions.get(name)?.add(pkg.version)
 
-    function follow(dependency: string, range: string, optionalEdge = false) {
-      for (let depth = chain.length; depth >= 0; depth--) {
-        const target = [...chain.slice(0, depth), dependency]
-        if (!Object.hasOwn(lock.packages, target.join("/"))) continue
-        const version = visit(target, optional || optionalEdge)
-        if (!range.startsWith("file:") && !range.startsWith("npm:") && !Bun.semver.satisfies(version, range))
-          overrides[dependency] = version
-        return
+    function follow(dependency: string, range: string, edge: "required" | "optional" | "peer" = "required") {
+      const target = Array.from({ length: chain.length + 1 }, (_, index) => [
+        ...chain.slice(0, chain.length - index),
+        dependency,
+      ]).find((candidate) => Object.hasOwn(lock.packages, candidate.join("/")))
+      if (!target) {
+        if (edge === "optional") return
+        throw new Error(`Missing ${dependency}@${range} in bun.lock for ${location}`)
       }
-      if (!optionalEdge) throw new Error(`Missing ${dependency}@${range} in bun.lock for ${location}`)
+      const version = visit(target, optional || edge === "optional", needed)
+      if (range.startsWith("file:") || range.startsWith("npm:") || Bun.semver.satisfies(version, range)) return
+      if (edge !== "peer" && !Object.hasOwn(lock.overrides, dependency))
+        throw new Error(`${location} requires ${dependency}@${range}, but bun.lock specifies ${version}`)
+      overrides[dependency] = version
     }
 
-    for (const dependency in pkg.dependencies) follow(dependency, pkg.dependencies[dependency])
-    for (const dependency in pkg.optionalDependencies) follow(dependency, pkg.optionalDependencies[dependency], true)
-    for (const peer in pkg.peerDependencies) {
-      if (!pkg.peerDependenciesMeta?.[peer]) follow(peer, pkg.peerDependencies[peer])
-    }
+    Object.entries(pkg.dependencies ?? {}).forEach((entry) => follow(...entry))
+    Object.entries(pkg.optionalDependencies ?? {}).forEach((entry) => follow(...entry, "optional"))
+    Object.entries(pkg.peerDependencies ?? {}).forEach((entry) => {
+      if (!pkg.peerDependenciesMeta?.[entry[0]]?.optional) follow(...entry, "peer")
+    })
     return pkg.version
   }
 
-  visit(["@orbit/sdk"], false)
-  for (const name of Object.keys(overrides)) {
+  visit(["@orbit/sdk"])
+  Object.keys(overrides).forEach((name) => {
     const locked = versions.get(name)!
     if (locked.size > 1)
       throw new Error(`Cannot override ${name} with multiple bun.lock versions: ${[...locked].join(", ")}`)
-  }
+  })
   await Bun.write(
     join(consumer, "package.json"),
     JSON.stringify({ ...manifest, private: true, type: "module", overrides }),
@@ -360,7 +385,14 @@ async function writeConsumerLock(consumer: string) {
     join(consumer, "package-lock.json"),
     JSON.stringify({ lockfileVersion: 3, requires: true, packages: { "": manifest, ...packages } }),
   )
-  return packages
+  return { packages, expected }
+}
+
+function matches(constraint: string | string[] | undefined, value: string) {
+  if (!constraint) return true
+  const list = typeof constraint === "string" ? [constraint] : constraint
+  if (list.length === 1 && list[0] === "any") return true
+  return !list.includes(`!${value}`) && (list.includes(value) || list.every((item) => item.startsWith("!")))
 }
 
 function lockedPackage(key: string, name: string): Locked {
@@ -392,7 +424,7 @@ function lockedPackage(key: string, name: string): Locked {
   }
 }
 
-async function checkInstalled(consumer: string, packages: Record<string, Locked>) {
+async function checkInstalled(consumer: string, graph: ConsumerLock) {
   const installed = new Set<string>()
   const errors: string[] = []
 
@@ -406,18 +438,18 @@ async function checkInstalled(consumer: string, packages: Record<string, Locked>
       }
       installed.add(location)
       const version = (await Bun.file(join(consumer, location, "package.json")).json()).version
-      const expected = packages[location]?.version
-      if (!expected || expected !== version)
+      const expected = graph.packages[location]?.version
+      if (expected !== version)
         errors.push(`${location}: installed ${version}, bun.lock ${expected ?? "missing"}`)
       if (existsSync(join(consumer, location, "node_modules"))) await walk(`${location}/node_modules`)
     }
   }
 
   await walk("node_modules")
-  for (const location of Object.keys(packages)) {
-    if (!installed.has(location) && !packages[location].optional)
-      errors.push(`${location}: installed missing, bun.lock ${packages[location].version}`)
-  }
+  graph.expected.forEach((location) => {
+    if (!installed.has(location))
+      errors.push(`${location}: installed missing, bun.lock ${graph.packages[location].version}`)
+  })
   if (errors.length) throw new Error(`Packed SDK consumer differs from bun.lock:\n${errors.join("\n")}`)
 }
 
