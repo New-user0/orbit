@@ -3,12 +3,16 @@ import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
 import { FileAccess } from "@orbit/core/file-access"
+import { Permission } from "@orbit/core/permission"
+import { PermissionMode } from "@orbit/core/permission/mode"
+import { ProjectTrust } from "@orbit/core/project-trust"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { CORE_STALL_LIMIT, stallLimit } from "../fixture/runner-stall"
 import { runProgram } from "../fixture/run-program"
 import { fillListing, misses } from "../fixture/shell-facts"
 import { shortName } from "../fixture/short-name"
 import { testEffect } from "../lib/effect"
-import { native, replace, rooted, step, token, tokenFiles, type Call } from "../lib/path-rules"
+import { native, read, replace, rooted, step, token, tokenFiles, type Call } from "../lib/path-rules"
 import { resultOf, rule, runner, slashed, type Runner } from "../lib/permission-runner"
 import { unreducedPaths } from "../shell-analysis/path-cases"
 
@@ -1379,13 +1383,19 @@ describe("permissions-3a-p2: expansion walks the disk one part at a time (round 
   )
 })
 
-// Round 24 (classes 4, 6 and 13). Dropping a share lead fails all three columns for both wildcard spellings and
-// the literal link. Refusing any listing that contains a link fails "bash runs cat other.txt in bypass".
-describe("permissions-3a-p2: a link to a loopback share refuses the command (round 24)", () => {
+// Round 24 (classes 4, 6 and 13). Dropping the trusted share loses the prefix column's folder question.
+// Dropping the untrusted refusal loses file.spelling in all three columns. A shell-only refusal in bypass
+// or under * * allow disagrees with Read. Refusing a whole listing fails the cat other.txt control.
+describe("permissions-3a-p2: a link to a loopback share (round 24)", () => {
   const liveWindows = windows ? it.live : it.live.skip
-  const linked = (shell: string) =>
+  const linked = (shell: string, trusted = true) =>
     Effect.gen(function* () {
-      const s = yield* lifting(shell)
+      const s = yield* runner({
+        user: { shell },
+        files: { ...tokenFiles(["repo/other.txt"]), "repo/plain/s.txt": `${token("repo/plain/s.txt")}\r\n` },
+        replace: [WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: trusted }))],
+        allowBypass: true,
+      })
       const root = yield* Effect.promise(() => fs.realpath(s.root))
       expect(root).toMatch(/^[A-Za-z]:\\/)
       const plain = path.join(root, "repo/plain")
@@ -1398,38 +1408,75 @@ describe("permissions-3a-p2: a link to a loopback share refuses the command (rou
         expect(shares.stdout.toString().toUpperCase().split(/\s+/)).toContain(`${root[0]!.toUpperCase()}$`)
         await fs.symlink(target, path.join(s.repo, "lnk"), "dir")
       })
-      return { s, deny: rule("Read", slashed(plain) + "/**", "deny") }
+      return { s, target, deny: rule("Read", slashed(plain) + "/**", "deny") }
     })
 
   for (const shell of ["bash", "powershell", "pwsh"]) {
     const live = shell === "pwsh" && !pwshHost ? it.live.skip : liveWindows
-    const read = shell === "bash" ? "cat" : "Get-Content"
-    for (const column of ["prefix", "bypass", "tool"] as const)
-      live(`${shell} refuses wildcard and literal share links (${column})`, () =>
-        Effect.gen(function* () {
-          const site = yield* linked(shell)
-          const rules = {
-            prefix: [rule("Bash", `${read} *`, "allow"), site.deny],
-            bypass: [site.deny],
-            tool: [rule("*", "*", "allow"), site.deny],
-          }
-          const mode = column === "bypass" ? "bypass" : "default"
-          const words = ["l*/s.txt", "l?k/s.txt", "lnk/s.txt"]
-          const seen = []
-          for (const [index, word] of words.entries()) {
-            const id = `share-${index}`
-            const row: Row = { command: `${read} ${word}`, opens: "repo/plain/s.txt", expect: ["refused", "refused"] }
-            const outcome = yield* under(site.s, shell, row, rules[column], mode, id)
-            const result = resultOf((yield* site.s.requests).at(-1), id)
-            // `step` recognizes permission.rejected. A refusal from prepare carries file.spelling instead.
-            const refused = outcome?.includes('"type":"file.spelling"') ? "refused" : outcome
-            seen.push([word, refused, result])
-          }
-          expect(seen).toEqual(
-            words.map((word) => [word, "refused", expect.stringContaining(FileAccess.shareFailure(word).message)]),
-          )
-        }),
-      )
+    const head = shell === "bash" ? "cat" : "Get-Content"
+    for (const trusted of [false, true])
+      for (const column of ["prefix", "bypass", "tool"] as const)
+        live(`${shell} wildcard and literal share links (${trusted ? "trusted" : "untrusted"}, ${column})`, () =>
+          Effect.gen(function* () {
+            const site = yield* linked(shell, trusted)
+            const s = site.s
+            const rules = {
+              prefix: [rule("Bash", `${head} *`, "allow"), site.deny],
+              bypass: [site.deny],
+              tool: [rule("*", "*", "allow"), site.deny],
+            }
+            const trust = yield* s.inLocation(ProjectTrust.Service.use(Effect.succeed))
+            yield* replace(s, notEvery, rules[column])
+            if (column === "bypass")
+              yield* s.inLocation(
+                PermissionMode.Service.use((modes) =>
+                  modes.select({ sessionID: s.sessionID, mode: "bypass", source: "api", allowBypass: true }),
+                ),
+              )
+            const marker = token("repo/plain/s.txt")
+            const questions: Permission.Request[] = []
+            const control = trusted && column !== "prefix"
+              ? (yield* step(s, [read("control", "lnk/s.txt", marker)], undefined, questions)).control
+              : undefined
+            const words = ["l*/s.txt", "l?k/s.txt", "lnk/s.txt"]
+            const seen = []
+            for (const [index, word] of words.entries()) {
+              // Session.prompt requires trust. Revoke it while the model holds the call, before the tool sees it.
+              if (!trusted) {
+                yield* trust.grant({ persist: false, via: "test" })
+                const gate = yield* s.llm.gate()
+                yield* gate.started.pipe(Effect.andThen(trust.revoke()), Effect.andThen(gate.release), Effect.forkScoped)
+              }
+              const id = `share-${index}`
+              const row: Row = { command: `${head} ${word}`, opens: "repo/plain/s.txt", expect: ["ran", "ran"] }
+              const outcome = (yield* step(s, [callFor(s, shell, row, id)], undefined, questions))[id]
+              expect(yield* trust.trusted()).toBe(trusted)
+              // Reject ends the prompt without a second model request. Read the stored tool result in that case too.
+              const messages = yield* s.sessions.messages({ sessionID: s.sessionID, type: "assistant" })
+              const state = messages.flatMap((message) => message.type === "assistant" ? message.content : [])
+                .find((part) => part.type === "tool" && part.id === id)
+              seen.push([word, outcome, state?.type === "tool" ? state.state : undefined])
+            }
+            if (!trusted) {
+              expect(questions).toEqual([])
+              expect(seen.map(([word, , state]) => [word, state])).toMatchObject(
+                words.map((word) => [word, { status: "error", error: { type: "file.spelling", message: FileAccess.shareFailure(word).message } }]),
+              )
+              return
+            }
+            if (column === "prefix") {
+              expect(questions).toMatchObject(words.map((_, index) => ({
+                action: "external_directory", resources: [slashed(site.target) + "/*"], source: { id: `share-${index}` },
+              })))
+              expect(seen).toMatchObject(words.map((word) => [word, "asked", { status: "error" }]))
+              expect(JSON.stringify(seen)).not.toContain(marker)
+              return
+            }
+            expect(questions).toEqual([])
+            expect(control).toMatch(/^(ran|other: .*"type":"tool.execution")/)
+            expect(seen.map(([word, outcome]) => [word, outcome])).toEqual(words.map((word) => [word, control]))
+          }),
+        )
   }
 
   liveWindows("bash runs cat other.txt in bypass beside the link", () =>

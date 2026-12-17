@@ -5332,13 +5332,21 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     checks a Git dry run with 120 existing files. Each entry compared against a wildcard costs one check, even
     when it misses. The 1,000 misses in 10,000 entries exhaust the budget in a child process.
     The runner checks refusal under a Read deny for that input and for a single wildcard, in default and bypass.
-  - Round 24 (classes 4, 6 and 13). If a link leads to a share or `ProjectTrust.leads` cannot resolve a chain,
-    the walk refuses the whole command with `FileAccess.shareFailure` for the original fragment. The round 24
-    table in `packages/core/test/permission/shell-climb.test.ts` checks `l*/s.txt`, `l?k/s.txt` and `lnk/s.txt`
-    through a loopback share under a Read deny, with a prefix allow, in bypass and with every tool allowed.
-    The control reads `other.txt`. In `packages/core/test/shell-guard.test.ts`, the round 21 and 23 share rows
-    and the round 24 starting-folder row record that the walk never opens the link. The round 23 `loop1/x`
-    case checks the unresolved chain. Every entry costs a check at every wildcard part, even a plain file
+  - Round 24 (classes 4, 6 and 13), with the coordinator's decision on the conflict with the owner's rule of
+    2026-10-13. A walk step whose link leads to a share or device spelling is decided by `FileAccess.resolve`, as
+    the file tools decide it: in a folder that is not trusted the command is refused with `FileAccess.shareFailure`
+    for the fragment as written (for a working folder reached through such a link, for that folder); in a trusted
+    folder the share folder is one `external_directory` question, the rest of the word is unplaced, and nothing on
+    the share is listed or opened before the answer. A chain `ProjectTrust.leads` cannot follow to its end refuses
+    in every mode. The round 24 table in `packages/core/test/permission/shell-climb.test.ts` checks `l*/s.txt`,
+    `l?k/s.txt` and `lnk/s.txt` through a loopback share under a Read deny, with a prefix allow, in bypass and
+    with every tool allowed: refused when not trusted; when trusted, one folder question naming the share with a
+    prefix allow (rejected, nothing printed), and in bypass and with every tool allowed the outcome a Read of
+    `lnk/s.txt` gets. The control reads `other.txt`. In `packages/core/test/shell-guard.test.ts`, the round 21 and
+    23 share rows, the starting-folder rows and the writable-root rows, each trusted and not, record that the walk
+    never opens the link. `link-chain.test.ts` (85 links) and the round 23 `loop1/x` case check the unresolved
+    chain. In a trusted folder bypass lifts the share folder question for every tool, so a Read deny of the real
+    place behind a loopback share is not applied there; that is the owner's rule of 2026-10-13 for all tools. Every entry costs a check at every wildcard part, even a plain file
     skipped before the last part. The guard rows "pays each listing" and "charges plain files even when another
     part follows" check the exact boundary for `s*/x` and the crowded probes for `*/x`, respectively.
     The runner's "bash past the budget" row checks the advice to use a narrower pattern.

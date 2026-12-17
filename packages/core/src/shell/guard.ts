@@ -573,9 +573,18 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   const trim = (name: string) => (win ? name.replace(/[. ]+$/, "") || name : name)
   type Step = { place: string; missing: boolean }
   // Opening the spelling itself can connect to a share. ProjectTrust reads the links first (class 6).
+  const shares = new Map<string, FileAccess.Target>()
   const resolve = Effect.fnUntraced(function* (file: string, spelled: string) {
     const lead = yield* trust.leads(file)
-    if (LinkShare.isUnresolved(lead) || (win && LinkShare.isShare(lead))) return yield* FileAccess.shareFailure(spelled)
+    if (LinkShare.isUnresolved(lead)) return yield* FileAccess.shareFailure(spelled)
+    if (win && LinkShare.isShare(lead)) {
+      const target = yield* access.resolve({ path: file, kind: "directory" }).pipe(
+        Effect.mapError(() => FileAccess.shareFailure(spelled)),
+      )
+      if (!target.externalDirectory) return yield* FileAccess.shareFailure(spelled)
+      shares.set(target.externalDirectory.resource, target)
+      return
+    }
     return yield* fs.real(lead).pipe(
       Effect.matchEffect({
         // An ancestor can refuse realpath while its children are accessible. Only a missing part ends the walk.
@@ -587,16 +596,15 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       }),
     )
   })
-  const starts = new Map<string, Step>()
+  const starts = new Map<string, Step | undefined>()
   const start = Effect.fnUntraced(function* (folder: string, spelled: string) {
-    const cached = starts.get(folder)
-    if (cached) return cached
+    if (starts.has(folder)) return starts.get(folder)
     if (share(folder)) return
     const base = yield* resolve(folder, spelled)
     starts.set(folder, base)
     return base
   })
-  const steps = new Map<string, Step>()
+  const steps = new Map<string, Step | undefined>()
   const step = Effect.fnUntraced(function* (real: string, name: string, kind: "single" | "part" | "match", spelled: string) {
     if (!name || name === ".") return { place: real, missing: false }
     if (name === "..") return yield* start(path.dirname(real), spelled)
@@ -617,13 +625,12 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   })
   const spelledBy = new Map<string, string>()
   const walk = Effect.fnUntraced(function* (folder: string, names: string[], spelled: string, fromFolder = false) {
-    const base = yield* start(folder, spelled)
+    const base = yield* start(folder, folder)
     if (!base) return
     if (base.missing) {
       spelledBy.set(path.join(base.place, ...names.map(trim)), spelled)
       return
     }
-    // Wait for a relative word before listing its base so even a refusal at the start names that word.
     if (fromFolder) yield* listing(base.place)
     const single = fromFolder && names.length === 1
     let current = new Set([base.place])
@@ -719,6 +726,8 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         ]
       : []
   const everything = [...resolved, ...extra, ...guessed, ...worded, ...placed, ...visited, ...unknown]
+  const external = everything.flatMap((item) => item.external)
+  const incomplete = unplacedInput || meter.crowded || shares.size > 0
 
   const git = ShellSafety.runsGit(input.analysis, input.ctx.platform)
   const probed = git ? yield* probeGit(all, input.cwd.absolute, input.ctx) : { bare: [], dynamic: false }
@@ -746,7 +755,10 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
 
   return {
     places: everything.map(({ resources: _resources, external: _external, ...place }) => place),
-    external: everything.flatMap((item) => item.external),
+    external: [
+      ...external.filter((target) => !shares.has(target.externalDirectory!.resource)),
+      ...shares.values(),
+    ],
     probes: [
       // A mention may also be a guessed operand. Report the fragment and rule before a placement gives a generic denial.
       ...swept,
@@ -787,9 +799,9 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         .filter((item) => item.status === "unresolved")
         .map(() => ShellSafety.finding("too-complex", "unresolved-path")),
       ...(probed.dynamic ? [ShellSafety.finding("too-complex", "dynamic-git-dir")] : []),
-      ...(unplacedInput || meter.crowded ? [ShellSafety.finding("too-complex", "unplaced")] : []),
+      ...(incomplete ? [ShellSafety.finding("too-complex", "unplaced")] : []),
     ].filter(unique),
-    unplaced: unplacedInput || meter.crowded,
+    unplaced: incomplete,
     anywhere: unknown.length > 0,
   } satisfies Facts
 })

@@ -4770,9 +4770,13 @@ spelling of a denied file or folder is refused too: a link or junction into a de
 ends in after a separator (`$PWD\plain\SECRET~1.TXT`), and an option's value glued to its letters
 (`xargs -aplain/SECRET~1.TXT`). Names on a network share are never looked up.
 
-When Orbit checks a shell word and encounters a link to a network share or a chain of links it cannot follow,
-it refuses the whole command in every mode, including bypass and even when all tools are allowed. The refusal
-names the word as written and gives the same message the file tools give for a share. Use a local drive path.
+When a shell word reaches a link to a network share or a device path, Orbit treats it as the file tools treat
+the same link. In a folder that is not trusted, the command is refused in every mode, with the message the file
+tools give for a share; the refusal names the word as written, or the working folder when the working folder itself
+is reached through such a link. In a trusted folder, the command asks one folder question that names the share
+(`//host/share/...`) before anything on the share is opened, and answering no opens nothing. Bypass and an allow of
+every tool treat that question as they treat it for Read and Edit. A chain of links Orbit cannot follow to its end
+(a loop, or more links than any system follows) refuses the command in every mode.
 
 Orbit expands wildcard arguments one part at a time. A leading `#` or `!` in a pattern is literal. Orbit refuses
 `./#*/s.txt` and `./!*/s.txt` when they match a link into a denied folder.

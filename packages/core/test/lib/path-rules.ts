@@ -89,6 +89,7 @@ export const step = (
   items: ReadonlyArray<Call>,
   /** Takes what each shell question offered to save, by its call's ID: undefined for one that offers no "always". */
   saves?: Map<string, ReadonlyArray<string> | undefined>,
+  questions?: PermissionSchema.Request[],
 ) =>
   Effect.gen(function* () {
     const before = (yield* s.requests).length
@@ -101,6 +102,7 @@ export const step = (
         Effect.forEach(
           requests,
           (request) => {
+            questions?.push(request)
             asked.add(request.source?.id ?? "")
             if (request.action === "Bash") saves?.set(request.source?.id ?? "", request.save)
             return s.permission.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.ignore)
