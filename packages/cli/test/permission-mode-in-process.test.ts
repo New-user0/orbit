@@ -57,10 +57,10 @@ mock.module("@orbit/tui/mini", () => ({
   ...realMini,
   runMiniFrontend: async (input: Parameters<typeof realMini.runMiniFrontend>[0]) => {
     settles.push(input.settle !== undefined)
-    bypasses.push(input.bypass === true)
+    bypasses.push(input.mode?.allowBypass === true)
     const existing = await input.existing?.(input.sdk)
-    found.push({ existing, changes: changes.count?.() ?? 0, requests: input.requests === true })
-    await input.settle?.()
+    found.push({ existing, changes: changes.count?.() ?? 0, requests: (input.mode?.candidates.length ?? 0) > 0 })
+    if (input.mode) await input.settle?.(input.mode)
     for (const _ of [1, 2]) {
       const target = await input.target(input.sdk, AbortSignal.timeout(CLI_STALL_LIMIT - 10_000))
       opened.push({ sessionID: target.sessionID, resume: target.resume })

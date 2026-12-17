@@ -113,9 +113,11 @@ export async function runMini(input: MiniCommandInput) {
         }
       }
       const opened = { first: undefined as Awaited<ReturnType<typeof open>> | undefined }
+      // The frontend settles what its start decision left of the request: where only the folder `orb mini` started in
+      // turns bypass off, the request without bypass.
       const settle = mode
-        ? async () => {
-            opened.first = await open(sdk, new AbortController().signal, mode).catch((error: unknown) => {
+        ? async (launch: Requested) => {
+            opened.first = await open(sdk, new AbortController().signal, launch).catch((error: unknown) => {
               throw new MiniInputError(errorMessage(error))
             })
           }
@@ -159,9 +161,7 @@ export async function runMini(input: MiniCommandInput) {
         host: createMiniHost({ terminal, directory, paths: input.paths }),
         sdk,
         settle,
-        // Every flag that asks for bypass also makes it available (`requested`), so this one says whether the launch asks.
-        bypass: mode?.allowBypass === true,
-        requests: (mode?.candidates.length ?? 0) > 0,
+        mode,
         // Found as the target finds it, without selecting, forking or creating anything, so that its folder and its mode
         // are asked about first.
         existing: async (client) => {

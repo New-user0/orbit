@@ -1334,9 +1334,10 @@ export function Prompt(props: PromptProps) {
     ],
   }))
 
-  // While the read that decides the bypass warning is pending, or the warning waits for its answer, Enter is held: what
-  // is typed stays in the input, and it is sent once this view may send (`ready`), so nothing reaches a session before
-  // the warning is settled (§2a.4, class 12). "No, exit" ends the terminal UI with it unsent.
+  // While the start is being decided, or the warning waits for its answer, Enter is held: what is typed stays in the
+  // input, and it is sent once this view may send (`ready`), so nothing reaches a session before the decision (§2a.4,
+  // class 12). On a home the launch passes through on its way to the session it forks or opens, what was held is taken
+  // into that session's input instead (`carry`). "No, exit" ends the terminal UI with it unsent.
   const [held, hold] = createSignal<SessionInbox.Delivery>()
   createEffect(() => {
     const delivery = held()
@@ -1348,11 +1349,17 @@ export function Prompt(props: PromptProps) {
   let submitting = false
   async function submit(delivery: SessionInbox.Delivery = "steer") {
     if (disabled()) return false
-    if (local.permission.modeState.warning() !== "clear") {
+    if (!local.permission.modeState.sends(props.sessionID)) {
       hold(delivery)
+      if (!props.sessionID)
+        local.permission.modeState.carry({
+          prompt: () => structuredClone(unwrap(store.prompt)),
+          drop: () => hold(undefined),
+        })
       return false
     }
     hold(undefined)
+    if (!props.sessionID) local.permission.modeState.carry(undefined)
     // Prevent overlapping invocations (e.g. a double-pressed Enter, or the
     // input's native onSubmit racing another dispatch). Without this guard,
     // a second call slips past the empty-input check before the first call

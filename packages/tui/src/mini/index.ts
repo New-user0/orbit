@@ -1,20 +1,20 @@
 import type { OrbitClient } from "@orbit/client"
 import { Permission } from "@orbit/schema/permission"
 import { Schema } from "effect"
+import { decideStart, folderPermissions, type LaunchMode } from "../util/permission-mode"
 import { resolveRunTuiConfig } from "./runtime.boot"
 import { runInteractiveDeferredMode, type RunDeferredInput, type RunRuntimeDeps } from "./runtime"
 import { trustRefusal } from "./trust.shared"
 
 export type MiniFrontendInput = RunDeferredInput & {
   /**
-   * What the launch settles once the folder is trusted and before the terminal is handed over, such as the permission
-   * mode its flags ask for. A failure ends the Mini there, with nothing drawn, and reaches the caller as it came.
+   * Applies the launch's mode request, as the start decided it (`decideStart`), before the terminal is handed over, so
+   * that a session Mini opens or creates starts in the mode its flags ask for. A failure ends the Mini there, with
+   * nothing drawn, and reaches the caller as it came. It is called only when something is left to apply.
    */
-  readonly settle?: () => Promise<void>
-  /** Whether the launch's flags ask for bypass permissions mode or make it available. */
-  readonly bypass?: boolean
-  /** Whether the launch's flags ask for a mode, which a session it creates starts in instead of the configured one. */
-  readonly requests?: boolean
+  readonly settle?: (mode: LaunchMode) => Promise<void>
+  /** The mode request of the launch's flags (clients-ux-19 `requested`). */
+  readonly mode?: LaunchMode
   /**
    * The session that `-s` or `--continue` names, found without selecting, forking or creating anything, with its folder
    * and whether the launch forks it; none when the launch creates a session.
@@ -32,21 +32,15 @@ export type MiniFrontendResult = {
 const bypassRefusal =
   "Bypass permissions mode lets Orbit run tools without asking, and `orb mini` cannot show the warning about it, so it did not start: accept the bypass warning once in `orb` first."
 
-/**
- * Where the folder Mini started in turns bypass off and the folder of the session the launch opens does not, the stricter
- * answer wins (class 3). The terminal UI drops the launch's request for bypass there; Mini, which settles the launch as
- * it came, does not start.
- */
-const startFolderRefusal =
-  "Bypass permissions mode is turned off where `orb mini` started, so it did not open a session in another folder in bypass permissions mode."
-
-/** Where the read that says whether that warning would show fails or times out, nothing starts either (class 7). */
+/** Where a read that decides whether that warning would show fails or times out, nothing starts either (class 7). */
 const unreadRefusal = "Orbit could not read the permission mode this start works in, so `orb mini` did not start. Try again."
 
 /**
  * `deps` is a seam for tests, as in `runInteractiveDeferredMode`. Before anything the launch asks for is sent (a mode
- * selection, a fork or a create), the folders it works in are trusted and, unless the person accepted the bypass warning
- * in `orb`, the start is known not to run in bypass (§2a.4).
+ * selection, a fork or a create), the folders it works in are trusted and the start is decided as the terminal UI decides
+ * it (`decideStart`, §2a.4): where the terminal UI would warn, Mini, which cannot ask, does not start unless the person
+ * accepted the warning in `orb`; where a read fails, it does not start either; otherwise it applies what the decision
+ * left of the launch, after its notice.
  */
 export async function runMiniFrontend(input: MiniFrontendInput, deps?: RunRuntimeDeps): Promise<MiniFrontendResult> {
   const refuse = (text: string) => {
@@ -65,27 +59,27 @@ export async function runMiniFrontend(input: MiniFrontendInput, deps?: RunRuntim
     const folder = await trustRefusal({ sdk: input.sdk, directory: existing.directory, session: true })
     if ("refusal" in folder) return refuse(folder.refusal)
   }
-  // A launch that asks for bypass is refused before its mode is settled, so nothing it asks for is sent, unless the
-  // server's settings turn bypass off in the folder the launch works in (the session's, or the start folder for a session
-  // it creates): the terminal UI shows no warning there, and the request is refused there with its notice. The start
-  // folder is asked too, and the stricter answer wins (class 3).
-  if (input.bypass && !accepted) {
-    const answers = await Promise.all(
-      [...new Set([input.directory, existing?.directory ?? input.directory])].map((directory) =>
-        readEffective(input.sdk, directory),
+  const options = () => ({ signal: AbortSignal.timeout(2_000) })
+  const decision = await decideStart({
+    door: existing ? (existing.fork ? "fork" : "open") : "new",
+    launch: input.mode,
+    accepted,
+    directory: input.directory,
+    folder: async () => existing?.directory ?? input.directory,
+    effective: (directory) =>
+      input.sdk.config.effective({ location: { directory } }, options()).then(folderPermissions, () => "failed" as const),
+    state: () =>
+      input.sdk.session.permissionMode.get({ sessionID: existing!.sessionID }, options()).then(
+        (state: unknown) => (Schema.is(Permission.ModeState)(state) ? state : ("unknown" as const)),
+        () => "failed" as const,
       ),
-    )
-    const start = answers[0]
-    const acted = answers.at(-1)
-    if (start === "failed" || acted === "failed") return refuse(unreadRefusal)
-    if (acted?.bypass !== false) return refuse(start?.bypass === false ? startFolderRefusal : bypassRefusal)
-  }
-  if (!accepted) {
-    const bypass = await startsInBypass(input, existing)
-    if (bypass === "failed") return refuse(unreadRefusal)
-    if (bypass) return refuse(bypassRefusal)
-  }
-  await input.settle?.()
+  })
+  // A session found a moment ago that the server no longer has cannot be decided for either.
+  if (decision.result === "refuse" || decision.result === "missing") return refuse(unreadRefusal)
+  if (decision.result === "warn") return refuse(bypassRefusal)
+  if (decision.notice) input.host.stderr.write(`${decision.notice}\n`)
+  if (decision.launch && (decision.launch.candidates.length || decision.launch.allowBypass))
+    await input.settle?.(decision.launch)
   // The session is resolved once, here, and handed on as it is. Its folder's root, read through the client the session
   // was resolved with, bounds the Mini's walks (class 3).
   const target = await input.target(input.sdk, new AbortController().signal)
@@ -94,42 +88,4 @@ export async function runMiniFrontend(input: MiniFrontendInput, deps?: RunRuntim
   return runInteractiveDeferredMode({ ...input, target: async () => target, root: folder.root }, deps).then(() => ({
     exitCode: 0,
   }))
-}
-
-/**
- * Whether the session the launch works in starts in bypass permissions mode or may enter it. A session it opens says so
- * in its mode state. A fork starts in default (`PermissionMode.starting`), so only the launch's flags decide it. A session
- * it creates starts in the mode the flags ask for, else in the one `config.effective` reports for a create that asks for
- * none, which is the configured `permission_mode`. A read that fails or times out is "failed", and an answer that does
- * not say the mode may stand for bypass (class 7).
- */
-async function startsInBypass(input: MiniFrontendInput, existing: Awaited<ReturnType<NonNullable<MiniFrontendInput["existing"]>>>) {
-  if (existing?.fork || (!existing && input.requests)) return false
-  if (!existing) {
-    const effective = await readEffective(input.sdk, input.directory)
-    if (effective === "failed") return effective
-    return effective === undefined || effective.mode === "bypass"
-  }
-  const state: unknown = await input.sdk.session.permissionMode
-    .get({ sessionID: existing.sessionID }, { signal: AbortSignal.timeout(2_000) })
-    .catch(() => "failed" as const)
-  if (state === "failed") return state
-  if (!Schema.is(Permission.ModeState)(state)) return true
-  return state.mode === "bypass" || state.allow_bypass
-}
-
-/**
- * What `config.effective` says about permissions, read once here as the generated client does not decode it: "failed"
- * for a read that fails or does not answer within two seconds, and nothing for an answer without a known mode and a
- * boolean `bypass`, such as an older server's.
- */
-async function readEffective(sdk: OrbitClient, directory: string) {
-  const effective = await sdk.config
-    .effective({ location: { directory } }, { signal: AbortSignal.timeout(2_000) })
-    .catch(() => "failed" as const)
-  if (effective === "failed") return effective
-  const permissions = effective.permissions
-  const mode = permissions?.mode ?? "default"
-  if (typeof permissions?.bypass !== "boolean" || !Schema.is(Permission.Mode)(mode)) return
-  return { mode, bypass: permissions.bypass }
 }

@@ -700,6 +700,7 @@ function App() {
           prompt: startupPrompt,
         })
       }
+      if (args.sessionID && args.fork) local.permission.modeState.fork(args.sessionID)
       // A list closed without a pick leaves the launch on home, where it works now.
       if (args.resume !== undefined)
         dialog.replace(() => <DialogSessionList initialSearch={args.resume} />, () => args.opened())
@@ -720,51 +721,45 @@ function App() {
       })
       .then((response) => {
         const match = response.data[0]?.id
-        if (!match) return
-        if (!args.fork) {
-          route.navigate({ type: "session", sessionID: match, prompt: startupPrompt })
-          return
-        }
-        setParent(match)
-      })
-      .catch(toast.error)
-  })
-
-  // The session the launch opens came into view: a session that is not found leaves it for home, where it works now.
-  createEffect(() => {
-    if (route.data.type === "session") args.opened()
-  })
-
-  // Forks the session `-s` names, or the one `--continue` found, once. The fork waits for the bypass warning (§2a.4): a
-  // launch that asks for bypass shows home in the folder of the session it forks, where that folder's question and then
-  // the warning are asked, and forks only once the warning is accepted, so "No, exit" leaves no fork behind. A fork
-  // starts in default (`PermissionMode.starting`), so a launch that does not ask for bypass forks at once and the fork
-  // decides. A fork that fails leaves the launch on home, where it works now.
-  const [parent, setParent] = createSignal(args.fork ? args.sessionID : undefined)
-  let forked = false
-  let held = false
-  createEffect(() => {
-    const id = parent()
-    if (forked || !id) return
-    const warning = local.permission.modeState.warning()
-    if (warning !== "check" && warning !== "clear") {
-      if (held) return
-      held = true
-      void client.api.session
-        .get({ sessionID: id })
-        .then((session) => session.location, () => undefined)
-        .then((location) => {
-          if (forked) return
-          route.navigate({ type: "home", location })
-          args.opened()
+        // With no session to continue, the launch works on home.
+        if (!match) return args.opened()
+        if (args.fork) return local.permission.modeState.fork(match)
+        route.navigate({
+          type: "session",
+          sessionID: match,
+          prompt: local.permission.modeState.carried() ?? startupPrompt,
         })
-      return
-    }
+      })
+      .catch((error) => {
+        args.opened()
+        toast.error(error)
+      })
+  })
+
+  // The session the launch opens came into view (not the placeholder `--continue` shows until it finds one): a session
+  // that is not found leaves it for home, where it works now.
+  createEffect(() => {
+    if (route.data.type === "session" && !(args.continue && route.data.sessionID === "dummy")) args.opened()
+  })
+
+  // Forks the session `-s` names, or the one `--continue` found, once the start's decision about the folder that session
+  // works in lets it (`forking`, §2a.4): a launch that the warning or the could-not-read question holds shows home in that
+  // folder meanwhile, and "No, exit" leaves no fork behind. The fork takes what a person sent on that home into its input.
+  // A fork that fails leaves the launch on home, where it works now.
+  let forked = false
+  createEffect(() => {
+    const id = local.permission.modeState.forking()
+    if (forked || !id) return
     forked = true
     void client.api.session
       .fork({ sessionID: id })
-      .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
+      .then((result) => {
+        const prompt = local.permission.modeState.carried() ?? startupPrompt
+        local.permission.modeState.forked()
+        route.navigate({ type: "session", sessionID: result.id, prompt })
+      })
       .catch((error) => {
+        local.permission.modeState.unfork()
         args.opened()
         toast.error(error)
       })

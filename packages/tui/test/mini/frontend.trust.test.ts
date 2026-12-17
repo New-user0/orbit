@@ -189,6 +189,8 @@ test("a launch settles once the folder is trusted and before anything is drawn, 
         host: host(written),
         sdk,
         directory: "/projects/app",
+        // The launch asks for a mode, which it settles on the session it creates.
+        mode: { candidates: ["plan"], allowBypass: false, auto: false },
         settle: async () => {
           order.push("settle")
           if (row.fails) throw new Error("refused")
@@ -292,7 +294,7 @@ for (const row of sessionTrustRows)
         directory: "/projects/app",
         existing: async () => ({ sessionID: "ses_elsewhere", directory: row.folder, fork: row.fork }),
         // The launch asks for a mode, which it would settle on the session.
-        requests: true,
+        mode: { candidates: ["plan"], allowBypass: false, auto: false },
         settle: async () => void order.push("settle"),
         target: async () => {
           order.push("target")

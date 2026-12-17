@@ -3,18 +3,29 @@ import {
   isPermissionModeUnavailableError,
   isSessionNotFoundError,
   type ConfigEffective,
+  type LocationRef,
 } from "@orbit/client/promise"
 import { plain } from "@orbit/flow/plain"
 import { Permission } from "@orbit/schema/permission"
 import { Schema } from "effect"
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { useConfig } from "../config"
 import { useToast } from "../ui/toast"
 import { useArgs } from "./args"
 import { useClient } from "./client"
 import { createSimpleContext } from "./helper"
 import { useLog } from "./log"
-import { createModeController, launchMode, next, refusalMessage, type LaunchMode, type ModeState } from "../util/permission-mode"
+import {
+  createModeController,
+  decideStart,
+  folderPermissions,
+  launchMode,
+  next,
+  refusalMessage,
+  type LaunchMode,
+  type ModeState,
+} from "../util/permission-mode"
+import type { PromptInfo } from "../prompt/history"
 import { useRoute } from "./route"
 import type { useData } from "./data"
 
@@ -29,44 +40,45 @@ export function createModeState(input: {
   directory: string
   /** Whether the person accepted the bypass warning before, in their own cli.json. */
   accepted: boolean
+  /**
+   * Shows home in `location`, the folder of the session a fork waits on (or the start folder when that is not known), so
+   * that the folder's question and then the warning, or the could-not-read question, are asked there.
+   */
+  show: (location: LocationRef | undefined) => void
 }) {
   const args = useArgs()
   const toast = useToast()
   const [state, change] = createSignal<ModeState>("unknown")
-  // The warning shown once per start before a start in bypass permissions mode (§2.8), whatever chose bypass: "policy"
-  // until the server says whether a session can use bypass at all, "check" until the first session in view says whether
-  // it shows, "ask" until the person accepts it, "failed" while the read that decides it could not be made, and "clear"
-  // once it never shows in this run. A launch that asks for bypass (every flag that asks for it also makes it available,
-  // `allowBypass`) asks once the server lets a session use it in the folder the launch works in. Otherwise the first view
-  // the launch works in decides: the session it opens, by its mode state, or home, by the mode `config.effective` says a
-  // create starts in, which is the configured `permission_mode` when the launch asks for no mode. Nothing the launch asks
-  // for is sent before the warning is settled, and a read that fails or times out never settles it (class 7): it waits
-  // for a retry.
-  const initial = input.accepted ? "clear" : args.mode?.allowBypass ? "policy" : "check"
-  const [warning, setWarning] = createSignal<"policy" | "check" | "ask" | "failed" | "clear">(initial)
-  // Which read a retry makes again once the one that decides the warning failed.
-  let failed: "policy" | "check" = "check"
-  const fail = (read: "policy" | "check") => {
-    failed = read
-    setWarning("failed")
-  }
+  // The warning shown once per start before a start in bypass permissions mode (§2.8), whatever chose bypass. Every view
+  // the launch can work in first (a create from home, the session `-s`, `--continue` or `--resume`'s list opens, the
+  // session `--fork` forks) is decided by `decideStart` before anything is created, forked, selected or sent: "deciding"
+  // until it has answered, "ask" until the person answers the warning, "failed" while a read it needs failed or timed out
+  // (class 7), until a retry, and "clear" once the launch may go on in that view.
+  const [warning, setWarning] = createSignal<"deciding" | "ask" | "failed" | "clear">("deciding")
   const notify = (message: string) => toast.show({ message, variant: "warning" })
   const controller = createModeController({ api: () => input.client.api.session.permissionMode, change, notify })
   // The launch's request, applied once: to the first session created or opened, which takes it from here. A home keeps
   // its own copy from when it opened, so what a create or an open takes meanwhile never changes what a pending home read
   // decides from.
   let launch = args.mode
-  // Whether the launch forks a session: what a person typed on the home it passes through while the warning was unsettled
-  // is not sent from there once it is settled, as that would make a session beside the fork.
-  const forks = Boolean(args.fork && (args.sessionID || args.continue))
+  // Whether the person accepted the warning, before or in this run: it shows once per start.
+  let accepted = input.accepted
+  // Set once the launch has acted on its first session (opened, created or forked it): no later view is decided.
+  const [acted, setActed] = createSignal(false)
+  // The session a `--fork` launch forks, until the fork is made or fails.
+  const [parent, setParent] = createSignal<string>()
+  // What a person sent on a home the launch passes through while it forks or opens a session: the session it lands in
+  // takes it into its input.
+  let carry: { prompt: () => PromptInfo; drop: () => void } | undefined
   const home = createMemo(on(input.home, (active) => {
     if (!active) return
     const view = createHomeMode({
       launch,
-      // A home read that refuses the bypass candidate hands the rest of the launch on, unless a create or an open has
-      // already taken the launch, which then applies it itself.
+      // A home read that refuses the bypass candidate hands the rest of the launch on, where the launch works on this
+      // home, unless a create or an open has already taken the launch, which then applies it itself. A home the launch
+      // passes through on its way to a fork or a session it opens leaves the launch to that view's decision.
       reduce: (from, to) => {
-        if (launch === from) launch = to
+        if (launch === from && untrack(door)?.door === "new") launch = to
       },
       notify,
       read: () =>
@@ -81,10 +93,16 @@ export function createModeState(input: {
   const creating = new Map<string, Promise<unknown>>()
   const [promptBlocked, setPromptBlocked] = createSignal<string>()
 
-  // Opens the session in view and applies the launch's request to it, once.
+  // The session the decision read through the controller, which keeps watching it.
+  let watched: string | undefined
+  // Opens the session in view and applies the launch's request to it, once. A session the decision read already, with
+  // nothing to apply, is left as it is, so that the refreshes its mode events queued meanwhile still run.
   function open(id: string) {
+    setActed(true)
     const request = launch
     launch = undefined
+    if (!request && watched === id) return
+    watched = undefined
     const pending = creating.get(id)
     if (pending) {
       controller.open()
@@ -101,102 +119,98 @@ export function createModeState(input: {
       })
     }
   }
-  // Until the warning is settled the session is only read, so nothing the launch asks for is sent before it (§2a.4).
-  // The first session read while it is unsettled decides whether it shows, unless another came into view first.
-  function check(id: string) {
-    void controller.open(id)?.then((read) => {
-      if (id !== input.session() || untrack(warning) !== "check") return
-      // A session the server does not have decides nothing: the launch goes on home, which decides.
-      if (read === "missing") return
-      if (read === "failed") return fail("check")
-      const current = state()
-      // An answer that does not decode may stand for bypass, so it warns (class 7).
-      if (current === "unknown" || current.mode === "bypass" || current.allow_bypass) return setWarning("ask")
-      // The session was read without the launch's request, which it takes now, before the startup prompt may go.
-      if (launch) open(id)
-      setWarning("clear")
-    })
-  }
   createEffect(on(input.session, (id) => {
-    if (!id) return void controller.open()
-    if (untrack(warning) === "clear") return open(id)
-    check(id)
+    if (!id) {
+      watched = undefined
+      return void controller.open()
+    }
+    if (untrack(acted)) open(id)
   }))
-  // Home decides once it is where the launch works: the mode a create from it starts in.
-  createEffect(() => {
-    const view = home()
-    if (!view || args.opening() || warning() !== "check") return
-    const start = view.start()
-    if (start === undefined) return
-    if (start === "failed") return fail("check")
-    setWarning(start === "bypass" || start === "unknown" ? "ask" : "clear")
-  })
-  // The launch goes on, its request applied to the session in view.
-  function settle() {
-    const id = input.session()
-    if (id && launch) open(id)
-    setWarning("clear")
-  }
-  // Whether bypass is off is decided for the folder the launch works in (class 3): the folder of the session it opens or
-  // forks, or home's, where a session it creates works. The folder the TUI started in is asked too, and the stricter
-  // answer wins. Where the server's settings or its organization's policy turn bypass off in the folder the launch works
-  // in, the server refuses the launch's request for it there with a notice, so there is nothing to warn about. Where only
-  // the start folder turns it off, the launch drops its request for bypass here, with that notice, as the server there
-  // would take it. An answer that says neither (an older server) warns. The view is known once the session the launch
-  // opens is in view or home is where it works; until then nothing is read.
+
+  // The view the launch works in first, until it acts there: the session a fork waits on, the session in view, or home
+  // once the launch's own session will not come (`args.opening`). Each new view is decided again.
+  const door = createMemo(
+    () => {
+      if (acted()) return
+      const forking = parent()
+      if (forking) return { door: "fork" as const, id: forking, key: `fork ${forking}` }
+      const id = input.session()
+      if (id) return { door: "open" as const, id, key: `open ${id}` }
+      if (input.home() && !args.opening()) return { door: "new" as const, id: undefined, key: `new ${input.folder()}` }
+    },
+    undefined,
+    { equals: (a, b) => a?.key === b?.key },
+  )
+  const [attempt, setAttempt] = createSignal(0)
   let deciding: string | undefined
   createEffect(() => {
-    if (warning() !== "policy") return
-    const id = input.session()
-    const view = id ? `session ${id}` : input.home() && !args.opening() ? `home ${input.folder()}` : undefined
-    if (!view || view === deciding) return
-    deciding = view
-    void policy(view, id)
-  })
-  async function policy(view: string, id: string | undefined) {
-    const current = () => deciding === view && untrack(warning) === "policy"
-    const folder = id
-      ? await input.client.api.session.get({ sessionID: id }, { signal: AbortSignal.timeout(10_000) }).then(
-          (session) => session.location.directory,
+    const view = door()
+    const key = view && `${view.key} ${attempt()}`
+    deciding = key
+    if (!view) return
+    setWarning("deciding")
+    let location: LocationRef | undefined
+    const given = launch
+    void decideStart({
+      door: view.door,
+      launch: given,
+      accepted,
+      directory: input.directory,
+      folder: async () => {
+        if (!view.id) return untrack(input.folder)
+        return input.client.api.session.get({ sessionID: view.id }, { signal: AbortSignal.timeout(10_000) }).then(
+          (session) => {
+            location = session.location
+            return session.location.directory
+          },
           (error: unknown) => (isSessionNotFoundError(error) ? ("missing" as const) : ("failed" as const)),
         )
-      : untrack(input.folder)
-    if (!current()) return
-    // A session the server does not have decides nothing: the launch goes on home, which decides.
-    if (folder === "missing") return
-    if (folder === "failed") return fail("policy")
-    const answers = await Promise.all(
-      [...new Set([input.directory, folder])].map((directory) =>
+      },
+      effective: (directory) =>
         input.client.api.config
           .effective({ location: { directory } }, { signal: AbortSignal.timeout(10_000) })
-          .then(homePermissions, () => "failed" as const),
-      ),
-    )
-    if (!current()) return
-    const start = answers[0]
-    const acted = answers.at(-1)
-    if (start === "failed" || acted === "failed") return fail("policy")
-    if (acted?.bypass === false) return settle()
-    if (start?.bypass !== false) return setWarning("ask")
-    notify(
-      start.reason === "managed"
-        ? "Bypass permissions mode is turned off where Orbit started, by this server's settings or its organization's policy."
-        : `Bypass permissions mode cannot be used where Orbit started${start.reason === undefined ? "" : ` (${plain(start.reason)})`}.`,
-    )
-    const rest = launch && launch.candidates.filter((candidate) => candidate !== "bypass")
-    launch = rest?.length ? { ...launch!, candidates: rest, allowBypass: false } : undefined
-    settle()
-  }
-  // Makes the read that failed again, for the view the launch works in now.
-  function retry() {
-    if (failed === "policy") {
-      deciding = undefined
-      return setWarning("policy")
-    }
-    const id = input.session()
-    if (id) check(id)
-    else home()?.refresh()
-    setWarning("check")
+          .then(folderPermissions, () => "failed" as const),
+      // Read through the controller, so the indicator shows what was read; the launch's request is sent only once the
+      // start goes on (`open`).
+      state: async () => {
+        watched = view.id
+        const read = await controller.open(view.id)
+        if (read === "missing" || read === "failed") return read
+        const current = untrack(state)
+        return read === true && current !== "unknown" ? current : "unknown"
+      },
+    }).then((decision) => {
+      if (deciding !== key) return
+      if (decision.result === "missing") {
+        // A session that is not there leaves its view for home, which decides then; a fork of it fails the same way.
+        if (view.door !== "fork") return
+        setParent(undefined)
+        args.opened()
+        toast.show({ message: `Session not found: ${view.id}`, variant: "error" })
+        return
+      }
+      if (decision.result === "refuse") {
+        setWarning("failed")
+        if (view.door === "fork") input.show(location)
+        return
+      }
+      // Where the decision drops the request for bypass, that stands; otherwise what a home read took from the launch
+      // meanwhile does.
+      if (decision.launch !== given) launch = decision.launch
+      if (decision.notice) notify(decision.notice)
+      if (decision.result === "apply") return go(view)
+      setWarning("ask")
+      if (view.door === "fork") input.show(location)
+    })
+  })
+  // The launch goes on in the view it was decided for. A session it opens takes its request now; a fork is made once
+  // `forking` says so, and a create takes it when it is made.
+  function go(view: { door: "new" | "open" | "fork"; id: string | undefined }) {
+    // The session takes the launch's request before anything that waits for the decision runs.
+    batch(() => {
+      if (view.door === "open" && view.id) open(view.id)
+      setWarning("clear")
+    })
   }
   function refresh() {
     if (input.home()) return home()?.refresh()
@@ -207,6 +221,11 @@ export function createModeState(input: {
   onCleanup(input.client.event.on("session.permission.mode.selected", (event) => controller.selected(event.data.sessionID)))
   onCleanup(controller.close)
 
+  // Whether a prompt in this view may be sent now: the launch's decision is settled and, on home, the launch works there
+  // rather than passing through it on the way to the session it forks or opens.
+  const sends = (sessionID: string | undefined) =>
+    warning() === "clear" && (sessionID !== undefined || (parent() === undefined && !args.opening()))
+
   return {
     get mode() {
       const view = home()
@@ -215,33 +234,72 @@ export function createModeState(input: {
       return current === "unknown" ? current : current.mode
     },
     promptBlocked,
+    sends,
     /**
-     * Whether a prompt held while the warning was unsettled may be sent now: the warning is settled and, in a session,
-     * the launch's selection for it is answered; at home, the launch forks no session.
+     * Whether a prompt held while the start was being decided may be sent now: it may be sent (`sends`) and, in a
+     * session, the launch's selection for it is answered.
      */
     ready(sessionID: string | undefined) {
-      if (warning() !== "clear") return false
-      if (sessionID) return promptBlocked() !== sessionID
-      return !forks
+      if (!sends(sessionID)) return false
+      return sessionID === undefined || promptBlocked() !== sessionID
     },
     /**
-     * Whether the bypass warning is yet to be settled ("policy", "check"), waits for its answer ("ask"), waits for a retry
-     * of the read that decides it ("failed") or never shows ("clear").
+     * Whether the bypass warning is being decided ("deciding"), waits for its answer ("ask"), waits for a retry of a read
+     * that decides it ("failed") or lets the launch go on ("clear").
      */
     warning,
-    /** The person accepted the bypass warning: the launch goes on, its request applied to the session in view. */
-    accept: settle,
-    /** Reads again what decides the bypass warning, after that read failed. */
-    retry,
+    /** The person accepted the bypass warning: the launch goes on in the view it was decided for. */
+    accept() {
+      accepted = true
+      const view = untrack(door)
+      if (view) go(view)
+      else setWarning("clear")
+    },
+    /** Decides the view the launch works in again, after a read that decides it failed. */
+    retry: () => setAttempt((value) => value + 1),
+    /** The session a `--fork` launch forks; it waits for the decision about the folder that session works in. */
+    fork(id: string) {
+      if (!untrack(acted)) setParent(id)
+    },
+    /** The session a `--fork` launch forks, once its decision lets the fork be made. */
+    forking() {
+      const view = door()
+      return view?.door === "fork" && warning() === "clear" ? view.id : undefined
+    },
+    /** The fork was made: it is the launch's first session, which takes the launch's request when it is in view. */
+    forked() {
+      setActed(true)
+      setParent(undefined)
+    },
+    /** The fork failed: the launch works on home now, which decides. */
+    unfork() {
+      setParent(undefined)
+    },
+    /**
+     * Keeps what a person sent on a home while it could not be sent there, so that the session the launch lands in, when
+     * it passes through that home on its way to a fork or a session it opens, takes it into its input (`carried`).
+     */
+    carry(held: { prompt: () => PromptInfo; drop: () => void } | undefined) {
+      carry = held
+    },
+    /** Takes what `carry` kept, which that home then no longer sends. */
+    carried() {
+      const held = carry
+      carry = undefined
+      held?.drop()
+      const prompt = held?.prompt()
+      return prompt?.text.trim() ? prompt : undefined
+    },
     cycle() {
       const view = home()
       if (view) return view.cycle()
-      // A press in a session sends a selection, which waits for the warning to be settled like everything else.
+      // A press in a session sends a selection, which waits for the decision like everything else.
       if (warning() !== "clear") return
       controller.cycle()
     },
     set: controller.set,
     create(create: Create, payload: Parameters<Create>[0]) {
+      setActed(true)
       const request = launch
       launch = undefined
       const choice = home()?.take()
@@ -422,6 +480,10 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     const mode = createModeState({
       client,
       directory: props.directory,
+      show: (location) => {
+        route.navigate({ type: "home", location })
+        args.opened()
+      },
       accepted: config.data.session.bypass_accepted === true,
       home: () => route.data.type === "home",
       folder: () => (route.data.type === "home" ? route.data.location?.directory : undefined) ?? props.directory,

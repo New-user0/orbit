@@ -82,7 +82,7 @@ export function Home() {
   createEffect(() => {
     const r = ref()
     if (!startup) return
-    if (!r || trust.asked()?.trusted !== true || local.permission.modeState.warning() !== "clear") return
+    if (!r || trust.asked()?.trusted !== true || !local.permission.modeState.sends(undefined)) return
     if (!local.model.ready || !local.model.catalogReady) return
     if (!local.agent.current() || !local.model.current()) return
     if (r.current.text !== startup) return
