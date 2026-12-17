@@ -31,8 +31,11 @@ import { location } from "./fixture/location"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { read, replace, step } from "./lib/path-rules"
+import { runner } from "./lib/permission-runner"
 import { insertSession } from "./lib/session-row"
 import { agentHost, host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const probe = Agent.ID.make("probe")
 const linkType = process.platform === "win32" ? "junction" : "dir"
@@ -147,7 +150,7 @@ const decide = (sessionID: string, file: string, agent: Agent.ID = probe) =>
     return { effect: edit.effect, stage: "Edit" }
   })
 
-const timeout = { timeout: 120_000 }
+const timeout = { timeout: CORE_STALL_LIMIT }
 
 describe("the allow for the scratchpad of the session that asks", () => {
   // Each row is a session, a file and the answer. A call into the folder of the lineage is allowed, and a call into any
@@ -571,40 +574,94 @@ describe("a link in the scratchpad", () => {
       timeout,
     )
 
-  // The temporary folder reached through a link: the allow is written for each spelling, a deny for the one spelling
-  // decides both, and a link inside the folder still cannot lead out of it.
-  it.live("allows each spelling of a temporary folder that is a link, and denies both under a deny for one", () =>
-    Effect.gen(function* () {
-      const l = yield* layout
-      const real = path.join(l.root, "tmp-real")
-      const spelled = path.join(l.root, "tmp-link")
-      yield* Effect.promise(async () => {
-        await fs.mkdir(path.join(real, "sessions", ids.main), { recursive: true })
-        await fs.symlink(real, spelled, linkType)
-      })
-      const allowed = yield* Effect.gen(function* () {
-        yield* seed(l)
-        return {
-          spelled: yield* decide(ids.main, path.join(spelled, "sessions", ids.main, "a.txt")),
-          real: yield* decide(ids.main, path.join(real, "sessions", ids.main, "a.txt")),
-          other: yield* decide(ids.main, path.join(spelled, "sessions", ids.other, "a.txt")),
-        }
-      }).pipe(provide(l.project, { tmp: spelled, data: l.data, config: l.config }, true))
-      expect(allowed).toEqual({
+  // Class 4: the temporary folder is taken by its name. `Global` resolves only the shared base above it, and another
+  // user can plant a link where this user's folder goes, so a link at the folder is not followed: no allow of Orbit's is
+  // written for where it leads, a file there asks about its folder first, and a rule the person wrote for the temporary
+  // folder does not reach it either. The control is the same folder as a plain folder. A symlink outside Windows, a
+  // junction on Windows. Mutation: `tmp: yield* lead(global.tmp)` in `Agent` makes the agent's link row allow the
+  // victim's scratchpad and name the victim in its rules; `global.tmp` back in `orbitSpelled` in `Permission` makes the
+  // person's link row allow the victim's files.
+  const planted: ReadonlyArray<{
+    readonly name: string
+    readonly link: boolean
+    readonly person: boolean
+    readonly expected: Record<"key" | "pad" | "spelled" | "elsewhere", { effect: string; stage: string }>
+  }> = [
+    {
+      name: "a plain temporary folder, the control, allows its own scratchpad and nothing outside it",
+      link: false,
+      person: false,
+      expected: {
+        key: { effect: "ask", stage: "external_directory" },
+        pad: { effect: "ask", stage: "external_directory" },
         spelled: { effect: "allow", stage: "Edit" },
-        real: { effect: "allow", stage: "Edit" },
-        other: { effect: "ask", stage: "Edit" },
-      })
-      const denied = yield* Effect.gen(function* () {
-        yield* seed(l, [{ action: "Edit", resource: path.join(spelled, "sessions", ids.main, "*"), effect: "deny" }])
-        return {
-          spelled: (yield* decide(ids.main, path.join(spelled, "sessions", ids.main, "a.txt"))).effect,
-          real: (yield* decide(ids.main, path.join(real, "sessions", ids.main, "a.txt"))).effect,
-        }
-      }).pipe(provide(l.project, { tmp: spelled, data: l.data, config: l.config }, true))
-      expect(denied).toEqual({ spelled: "deny", real: "deny" })
-    }),
-  )
+        elsewhere: { effect: "ask", stage: "external_directory" },
+      },
+    },
+    {
+      name: "a link at the temporary folder makes no file where it leads a place of Orbit's",
+      link: true,
+      person: false,
+      expected: {
+        key: { effect: "ask", stage: "external_directory" },
+        pad: { effect: "ask", stage: "external_directory" },
+        spelled: { effect: "ask", stage: "external_directory" },
+        elsewhere: { effect: "ask", stage: "external_directory" },
+      },
+    },
+    {
+      name: "a link at the temporary folder does not carry the person's allow for it to where it leads",
+      link: true,
+      person: true,
+      expected: {
+        key: { effect: "ask", stage: "external_directory" },
+        pad: { effect: "ask", stage: "external_directory" },
+        spelled: { effect: "ask", stage: "external_directory" },
+        elsewhere: { effect: "ask", stage: "external_directory" },
+      },
+    },
+  ]
+  for (const row of planted)
+    it.live(
+      row.name,
+      () =>
+        Effect.gen(function* () {
+          const l = yield* layout
+          const victim = path.join(l.root, "victim-home")
+          const tmp = row.link ? path.join(l.root, "tmp-link") : l.tmp
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(victim, ".ssh"), { recursive: true })
+            await fs.mkdir(path.join(victim, "sessions", ids.main), { recursive: true })
+            await fs.writeFile(path.join(victim, ".ssh", "id_rsa"), "key")
+            if (row.link) await fs.symlink(victim, tmp, linkType)
+            if (!row.link) await fs.mkdir(path.join(tmp, "sessions", ids.main), { recursive: true })
+          })
+          const person = row.person
+            ? (["external_directory", "Edit"] as const).map((action) => ({
+                action,
+                resource: path.join(tmp, "*"),
+                effect: "allow" as const,
+              }))
+            : []
+          const out = yield* Effect.gen(function* () {
+            yield* seed(l, person)
+            const agents = yield* Agent.Service
+            const agent = yield* agents.get(probe)
+            return {
+              victim: (agent?.permissions ?? []).filter((rule) => rule.resource.startsWith(victim)),
+              decided: {
+                key: yield* decide(ids.main, path.join(victim, ".ssh", "id_rsa")),
+                pad: yield* decide(ids.main, path.join(victim, "sessions", ids.main, "a.txt")),
+                spelled: yield* decide(ids.main, path.join(tmp, "sessions", ids.main, "a.txt")),
+                elsewhere: yield* decide(ids.main, path.join(l.elsewhere, "a.txt")),
+              },
+            }
+          }).pipe(provide(l.project, { tmp, data: l.data, config: l.config }, true))
+          expect(out.victim).toEqual([])
+          expect(out.decided).toEqual(row.expected)
+        }),
+      timeout,
+    )
 })
 
 // The spellings that one file has. The tools resolve the path before the rules see it, so each spelling of a file in
@@ -651,9 +708,21 @@ describe("the spellings of a file in the scratchpad", () => {
       file: (scratch) => `${scratch}${path.sep}a.txt.`,
       effect: "allow",
     },
+    // Outside Windows `\` is a character of a name, so `<scratchpad>\x` is a folder beside the scratchpad, which the
+    // allow, a wildcard that reads `\` as a separator, must not decide (class 4). Mutation: check only the leads in
+    // `Permission`'s `decide.contained`, or slash a resource outside Windows in `FileAccess` (each makes this row allow).
+    {
+      name: "a folder beside it whose name is the scratchpad's and a backslash",
+      windows: false,
+      file: (scratch) => `${scratch}\\x${path.sep}a.txt`,
+      effect: "ask",
+    },
   ]
   for (const row of spellings) {
-    const run = row.windows && process.platform !== "win32" ? it.live.skip : it.live
+    const run =
+      (row.windows === true && process.platform !== "win32") || (row.windows === false && process.platform === "win32")
+        ? it.live.skip
+        : it.live
     run(
       `${row.effect === "allow" ? "allows" : "asks about"} ${row.name}`,
       () =>
@@ -730,4 +799,168 @@ describe("SessionScratchpad.key", () => {
     expect(SessionScratchpad.key(lineage({ id: `ses_${"a".repeat(96)}` }))).toBe(`ses_${"a".repeat(96)}`)
     expect(SessionScratchpad.key(lineage({ id: "ses_Ab_09" }))).toBe("ses_Ab_09")
   })
+})
+
+// FU-M4-070 (class 4), the allows: the agents' allows for the temporary folder and for the scratchpads are written only
+// when the temporary folder and the folder of sessions are this user's own, by the check that making and removing a
+// scratchpad make (`Agent.foreignFolder`). Otherwise a file there is asked about like any other place outside the
+// project, and the model gets no folder to edit in without a question where another user may read what it writes. Each
+// cell plants what another user could, before the agents are built, at the temporary folder or at the folder of sessions:
+// a link to a folder elsewhere or a file (a junction on Windows). The control is the same layout with nothing planted,
+// which keeps both allows. Mutation: writing the allows without the check fails every cell.
+describe("the allows for a temporary folder that is not the user's own", () => {
+  const rulesOf = Effect.gen(function* () {
+    const agents = yield* Agent.Service
+    return (yield* agents.get(probe))!.permissions
+  })
+  const cells = [
+    { at: "tmp", planted: "a link to a folder elsewhere" },
+    { at: "tmp", planted: "a file" },
+    { at: "sessions", planted: "a link to a folder elsewhere" },
+    { at: "sessions", planted: "a file" },
+    { at: "tmp", planted: "nothing" },
+  ] as const
+  for (const cell of cells)
+    it.live(
+      `${cell.planted === "nothing" ? "keeps" : "writes no"} allows with ${cell.planted} at the ${cell.at === "tmp" ? "temporary folder" : "folder of sessions"}`,
+      () =>
+        Effect.gen(function* () {
+          const l = yield* layout
+          const place = cell.at === "tmp" ? l.tmp : path.join(l.tmp, "sessions")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(place), { recursive: true, mode: 0o700 })
+            if (cell.planted === "a link to a folder elsewhere") await fs.symlink(l.elsewhere, place, linkType)
+            if (cell.planted === "a file") await fs.writeFile(place, "not a folder")
+          })
+          const out = yield* Effect.gen(function* () {
+            yield* seed(l)
+            const rules = yield* rulesOf
+            return {
+              tmp: rules.some((rule) => rule.resource === path.join(l.tmp, "*") && rule.effect === "allow"),
+              scratchpad: rules.some((rule) => rule.origin?.mark === "scratchpad"),
+              beside: yield* decide(ids.main, path.join(l.tmp, "other.txt")),
+              scratch: yield* decide(ids.main, path.join(l.scratch(ids.main), "a.txt")),
+            }
+          }).pipe(provide(l.project, { tmp: l.tmp, data: l.data, config: l.config }, true))
+          if (cell.planted === "nothing") {
+            expect(out).toEqual({
+              tmp: true,
+              scratchpad: true,
+              beside: { effect: "ask", stage: "Edit" },
+              scratch: { effect: "allow", stage: "Edit" },
+            })
+            return
+          }
+          expect({ tmp: out.tmp, scratchpad: out.scratchpad }).toEqual({ tmp: false, scratchpad: false })
+          expect(out.beside.effect).not.toBe("allow")
+          expect(out.scratch.effect).not.toBe("allow")
+          // A file in the temporary folder that is a real folder is asked about as a place outside the project.
+          if (cell.at === "sessions") expect(out.beside).toEqual({ effect: "ask", stage: "external_directory" })
+          // What stands there is left as it is.
+          const found = yield* Effect.promise(() => fs.lstat(place))
+          expect(cell.planted === "a file" ? found.isFile() : found.isSymbolicLink()).toBe(true)
+        }),
+      timeout,
+    )
+
+  // Off Windows another user's folder at the temporary folder's name is refused like a link. A user who is not root meets
+  // one at `/`, which root owns: no allow names it, and a file below it is asked about as a place outside the project.
+  // The control is the cell with nothing planted above.
+  const otherUsers = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  otherUsers(
+    "writes no allows for a temporary folder that is another user's",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const tmp = path.parse(l.root).root
+        const out = yield* Effect.gen(function* () {
+          yield* seed(l)
+          const rules = yield* rulesOf
+          return {
+            tmp: rules.some((rule) => rule.resource === path.join(tmp, "*") && rule.effect === "allow"),
+            scratchpad: rules.some((rule) => rule.origin?.mark === "scratchpad"),
+            scratch: yield* decide(ids.main, path.join(tmp, "sessions", ids.main, "a.txt")),
+          }
+        }).pipe(provide(l.project, { tmp, data: l.data, config: l.config }, true))
+        expect(out).toEqual({
+          tmp: false,
+          scratchpad: false,
+          scratch: { effect: "ask", stage: "external_directory" },
+        })
+      }),
+    timeout,
+  )
+
+  // Class 7: a temporary folder that cannot be looked at is not the user's own either. With a file where a folder on the
+  // way to it should be, POSIX answers ENOTDIR (Windows reports the path missing, which leaves nothing there to use).
+  // Mutation: taking a failed look for the user's own folder fails the row.
+  const posix = process.platform === "win32" ? it.live.skip : it.live
+  posix(
+    "writes no allows for a temporary folder that cannot be looked at",
+    () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const file = path.join(l.root, "in-the-way")
+        yield* Effect.promise(() => fs.writeFile(file, "not a folder"))
+        const tmp = path.join(file, "tmp")
+        const rules = yield* Effect.gen(function* () {
+          yield* seed(l)
+          return yield* rulesOf
+        }).pipe(provide(l.project, { tmp, data: l.data, config: l.config }, true))
+        expect(rules.some((rule) => rule.resource === path.join(tmp, "*"))).toBe(false)
+        expect(rules.some((rule) => rule.origin?.mark === "scratchpad")).toBe(false)
+      }),
+    timeout,
+  )
+})
+
+// permissions-3a test 16 (§4.0 P16, D10, FU-M4-069): the reference checks no link count or file identity anywhere it
+// collects the paths of a call, so a hard link is a file of its own: a hard link in the scratchpad to a file outside it is
+// edited under the scratchpad's allow without a question, and the file outside changes, as in the reference. Through the
+// runner: a prompt admitted through `Session.prompt`, the real `SessionRunner`, Edit tool, `FileAccess` and `Permission`,
+// with the agent's allow of everything taken out so that the scratchpad's allow (sweep-m6-a-session-p1, ownership row 45)
+// decides. The control edits the outside file by its own name, which the allow does not decide, and is asked about.
+// Mutation: add a link-count check to the scratchpad's allow; the hard-link row then asks.
+describe("a hard link in the scratchpad", () => {
+  const everything = (rule: Permission.Rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "allow"
+  it.live(
+    "a hard link in the scratchpad is decided as the reference does",
+    () =>
+      Effect.gen(function* () {
+        // The session lets a call outside the project past the folder question, so that only the Edit rules decide.
+        const s = yield* runner({
+          tmp: "tmp",
+          files: { "outside/target.txt": "OUTSIDE-ORIGINAL\n" },
+          permissions: [{ action: "external_directory", resource: "*", effect: "allow" }],
+        })
+        const target = path.join(s.root, "outside", "target.txt")
+        const scratch = path.join(s.root, "tmp", "sessions", s.sessionID)
+        // The folders on the way are this user's own and closed to others, as the scratchpad makes them.
+        yield* Effect.promise(() => fs.mkdir(scratch, { recursive: true, mode: 0o700 }))
+        const linked = path.join(scratch, "linked.txt")
+        yield* Effect.promise(() => fs.link(target, linked))
+        // The Edit tool changes a file only once it has been read, with every rule of the agent in force.
+        expect(yield* step(s, [read("read-linked", linked, "OUTSIDE-ORIGINAL")])).toEqual({ "read-linked": "ran" })
+        expect(yield* step(s, [read("read-target", target, "OUTSIDE-ORIGINAL")])).toEqual({ "read-target": "ran" })
+        const edit = (id: string, file: string, to: string) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              yield* replace(s, (rule) => !everything(rule), [])
+              return (yield* step(s, [
+                {
+                  id,
+                  name: "Edit",
+                  input: { file_path: file, old_string: "OUTSIDE-ORIGINAL", new_string: to },
+                  marker: to,
+                },
+              ]))[id]
+            }),
+          )
+        expect(yield* edit("edit-target", target, "BY-NAME")).toBe("asked")
+        expect((yield* Effect.promise(() => fs.readFile(target, "utf8"))).trim()).toBe("OUTSIDE-ORIGINAL")
+        yield* edit("edit-linked", linked, "THROUGH-HARD-LINK")
+        expect((yield* Effect.promise(() => fs.readFile(target, "utf8"))).trim()).toBe("THROUGH-HARD-LINK")
+      }),
+    timeout,
+  )
 })

@@ -134,10 +134,14 @@ describe("public event manifest", () => {
         "session.renamed.1",
         "session.metadata.updated.1",
         "session.permissions.1",
+        "session.permission.mode.selected.1",
+        "session.directories.updated.1",
         "session.viewed.1",
         "session.message.content.updated.1",
         "session.usage.recorded.1",
         "session.side_query.recorded.1",
+        "session.call.sent.1",
+        "session.call.ended.1",
         "session.forked.2",
         "session.inbox.delivered.1",
         "session.inbox.enqueued.1",
@@ -182,6 +186,8 @@ describe("public event manifest", () => {
       ...SessionEvent.Definitions.filter((definition) => definition.durability === "durable"),
       SessionEvent.UsageRecorded,
       SessionEvent.SideQueryRecorded,
+      SessionEvent.CallSent,
+      SessionEvent.CallEnded,
       SessionEvent.MessageContentUpdated,
       SessionEvent.Tool.Overridden,
     ])
@@ -195,6 +201,12 @@ describe("public event manifest", () => {
     expect(EventManifest.Durable.get("session.side_query.recorded.1")).toBe(SessionEvent.SideQueryRecorded)
     expect(SessionEvent.Definitions).not.toContain(SessionEvent.SideQueryRecorded)
     expect(EventManifest.Definitions).not.toContain(SessionEvent.SideQueryRecorded)
+    // A call's mark is internal too: it never reaches a client's event stream.
+    for (const definition of [SessionEvent.CallSent, SessionEvent.CallEnded]) {
+      expect(definition.durability).toBe("durable")
+      expect(SessionEvent.Definitions).not.toContain(definition)
+      expect(EventManifest.Definitions).not.toContain(definition)
+    }
     // The v1 usage event keeps its source literals, so a service that predates side queries still decodes its rows.
     expect(SessionEvent.UsageRecorded.data.fields.source.members.map((member) => member.literal)).toEqual([
       "title",

@@ -8,7 +8,7 @@ import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Git } from "../git.js"
 import { Instructions } from "../instructions/index.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 import { Location } from "../location.js"
 import { ProjectTrust } from "../project-trust.js"
 import { AbsolutePath } from "../schema.js"
@@ -149,7 +149,12 @@ const layer = Layer.effect(
           Effect.forkIn(scope),
           Effect.tap((fiber) => Effect.sync(() => memo.set(session.id, fiber))),
         ))
-      return yield* Fiber.join(running)
+      const snapshot = yield* Fiber.join(running)
+      // Trust can be taken away while the capture runs. Its git has run by now, but what it found goes to no model
+      // request unless the folder is still trusted, and it is not kept for the next read (class 1).
+      if ((yield* trust.trusted()) && (yield* trust.git(directory))) return snapshot
+      memo.delete(session.id)
+      return Instructions.removed
     })
 
     return Service.of({
@@ -160,9 +165,10 @@ const layer = Layer.effect(
           read: read(session, options?.enabled !== false),
           render: {
             initial: render,
-            changed: (_previous, current) => `The git snapshot was replaced by a newer one.\n\n${render(current)}`,
+            changed: (_previous, current) =>
+              ModelText.orbit`The git snapshot was replaced by a newer one.\n\n${render(current)}`,
             removed: () =>
-              "The git snapshot given earlier no longer applies. Do not rely on the repository state it described.",
+              ModelText.orbit`The git snapshot given earlier no longer applies. Do not rely on the repository state it described.`,
           },
         }),
     })
@@ -187,7 +193,7 @@ export function cutStatus(text: string) {
 // Branch names, the user, status lines and commit subjects come from the repository, so a look-alike of a reminder tag
 // in them is escaped.
 export function render(snapshot: Snapshot) {
-  return ReminderText.neutralize(lines(snapshot))
+  return ModelText.block("vcs", lines(snapshot))
 }
 
 function lines(snapshot: Snapshot) {

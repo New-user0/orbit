@@ -8,6 +8,9 @@ import { createEventStream, createFetch, directory, json } from "./fixture/tui-c
 import { tmpdir } from "./fixture/fixture"
 import { createAppFixture, promptReady } from "./fixture/app"
 import type { OrbitEvent, PluginInfo } from "@orbit/client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { modeServer, sessionRoutes } from "./fixture/permission-mode"
+import type { TuiInput } from "../src/app"
 
 test.each([100, 44])("Ctrl-O is immediate, dismissible, and prunes cached deletions at width %s", async (width) => {
   await using state = await tmpdir()
@@ -1207,6 +1210,70 @@ test("home startup prompt is submitted exactly once", async () => {
   expect(bodies[0]).toMatchObject({ text: "HOME_READY" })
 })
 
+// clients-ux-20 (a test gate row): home takes `--prompt` only when the launch names no session, and only once. A launch
+// with `-s` sends its prompt to that session, and a later visit home starts empty. Mutation: offer the prompt to home
+// whatever the launch named (home sends it again, to a new session).
+test("a startup prompt for a named session is not offered at home later", async () => {
+  await using state = await tmpdir()
+  const server = modeServer()
+  const prompts: string[] = []
+  await using setup = await createAppFixture({
+    state: state.path,
+    width: 120,
+    height: 30,
+    config: {
+      animations: false,
+      tabs: { mode: "off" },
+      session: { sidebar: "hide" },
+      keybinds: { "session.new": "f6" },
+    } as never,
+    args: { sessionID: "ses_root", prompt: "hi" },
+    fetch: sessionRoutes({ server, prompts }),
+  })
+  server.attach((event) => setup.events.emit(event))
+  await setup.ready
+  await setup.waitForFrame(() => prompts.length === 1, { timeout: 15_000 })
+  setup.mockInput.pressKey("F6")
+  await setup.waitForFrame((frame) => frame.includes("›") && setup.renderer.currentFocusedEditor !== undefined, {
+    timeout: 15_000,
+  })
+  await setup.flush()
+  await Bun.sleep(300)
+  expect(prompts).toEqual(["ses_root"])
+  expect(setup.renderer.currentFocusedEditor?.plainText ?? "").toBe("")
+})
+
+// clients-ux-20 (a test gate row): home sends `--prompt` once it can, and only while the input still holds it; a prompt
+// the person changed before then is theirs to send. Mutation: send whatever the input holds.
+test("a home startup prompt changed before it could be sent is not sent", async () => {
+  await using state = await tmpdir()
+  const server = modeServer({ sessions: [] })
+  const prompts: string[] = []
+  const routes = sessionRoutes({ server, sessions: [], prompts })
+  const models = Promise.withResolvers<void>()
+  await using setup = await createAppFixture({
+    state: state.path,
+    width: 120,
+    height: 30,
+    config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+    args: { prompt: "hi" },
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/model") await models.promise
+      return routes(url, request)
+    },
+  })
+  await setup.ready
+  await setup.waitForFrame(() => setup.renderer.currentFocusedEditor?.plainText === "hi", { timeout: 15_000 })
+  await setup.mockInput.typeText(" there")
+  await setup.waitForFrame(() => setup.renderer.currentFocusedEditor?.plainText === "hi there", { timeout: 15_000 })
+  models.resolve()
+  await setup.waitForFrame((frame) => frame.includes("Model"), { timeout: 15_000 })
+  await setup.flush()
+  await Bun.sleep(300)
+  expect(prompts).toEqual([])
+  expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hi there")
+})
+
 test.each([false, true])("uses the resolved launch directory for new prompts (fallback: %s)", async (fallback) => {
   await using state = await tmpdir()
   const target = fallback ? directory : process.cwd()
@@ -1713,8 +1780,8 @@ test.skipIf(process.platform === "win32").each(["manual", "select"] as const)(
       )
 
       await ready.promise
-      // The banner names the commands key before the prompt is ready; its footer appears with the prompt.
-      await setup.waitForFrame((frame) => frame.includes("agents  ctrl+p commands"))
+      // The banner names the commands key before the prompt footer appears.
+      await setup.waitForFrame(promptReady)
       await setup.mockInput.typeText("selection audit draft")
       setup.mockInput.pressKey("a", { ctrl: true, shift: true })
       expect(setup.renderer.getSelection()?.getSelectedText()).toBe("selection audit draft")
@@ -2036,5 +2103,229 @@ test.each([44, 100])(
     })
     await setup.waitForFrame((frame) => !frame.includes("Retrying") && !frame.includes("Retry due"))
   },
-  15_000,
+  TUI_STALL_LIMIT,
 )
+
+// clients-ux-20 T18 (§5.0 row 19, §2a.3): the request a launch's mode flags resolve to (clients-ux-19's `requested`,
+// here `orb --permission-mode plan`) is applied once, to the first session the terminal UI creates or opens: a create
+// carries `permission_mode`, an open selects it with `set`. A later session in the same process gets nothing from the
+// flags. Mutation: apply the request to every session; never apply it.
+for (const first of ["created", "opened"] as const)
+  test(`launch mode flags apply to the first session only: the first session ${first}`, async () => {
+    await using state = await tmpdir()
+    const server = modeServer({ sessions: first === "opened" ? ["ses_root"] : [] })
+    const creates: Array<Record<string, unknown>> = []
+    const prompts: string[] = []
+    await using setup = await createAppFixture({
+      state: state.path,
+      width: 120,
+      height: 30,
+      config: {
+        animations: false,
+        mouse: false,
+        tabs: { mode: "off" },
+        session: { sidebar: "hide" },
+        keybinds: { "session.new": "f6" },
+      } as never,
+      args: {
+        ...(first === "opened" ? { sessionID: "ses_root" } : {}),
+        mode: { candidates: ["plan"], allowBypass: false, auto: false },
+      } as TuiInput["args"],
+      fetch: sessionRoutes({ server, sessions: first === "opened" ? ["ses_root"] : [], creates, prompts }),
+    })
+    server.attach((event) => setup.events.emit(event))
+    await setup.ready
+    const until = async (found: (frame: string) => boolean, what: string) => {
+      const started = Date.now()
+      while (true) {
+        await setup.renderOnce()
+        const frame = setup.captureCharFrame()
+        if (found(frame)) return frame
+        if (Date.now() - started > 15_000) throw new Error(`timed out waiting for ${what}:\n${frame}`)
+        await Bun.sleep(10)
+      }
+    }
+    await until((frame) => frame.includes("Model") && frame.includes("›"), "the prompt")
+    if (first === "created") {
+      await setup.mockInput.typeText("hello")
+      setup.mockInput.pressEnter()
+      await until(() => prompts.length === 1, "the first prompt")
+      expect(creates[0]).toMatchObject({ permission_mode: "plan" })
+    }
+    if (first === "opened") {
+      await until(() => server.sets().length === 1, "the selection on the opened session")
+      expect(server.requests.filter((item) => item.method === "POST")).toEqual([
+        { method: "POST", path: "/api/session/ses_root/permission-mode", body: { mode: "plan" } },
+      ])
+    }
+    await until((frame) => frame.includes("plan mode on"), "the first session in plan")
+
+    setup.mockInput.pressKey("F6")
+    await setup.renderOnce()
+    await setup.mockInput.typeText("again")
+    setup.mockInput.pressEnter()
+    await until(() => prompts.length === (first === "created" ? 2 : 1), "the later session's prompt")
+    const later = creates.at(-1)
+    expect(later).toBeDefined()
+    expect(later?.permission_mode).toBeUndefined()
+    expect(later?.allow_bypass).toBeUndefined()
+    await Bun.sleep(200)
+    // Nothing was selected for the later session.
+    expect(server.sets()).toHaveLength(first === "opened" ? 1 : 0)
+  })
+
+// The "managed" refusals (a test gate row) pin that only a bypass candidate falls back to the next one: a plan launch
+// refused as managed is not tried again. Mutation: fall back from any candidate.
+for (const outcome of ["held", "refused", "create refused", "refused as managed", "create refused as managed"]) {
+  test(`the startup prompt waits for the launch mode: ${outcome}`, async () => {
+    await using state = await tmpdir()
+    const server = modeServer()
+    const prompts: string[] = []
+    const routes = sessionRoutes({ server, prompts })
+    const held = outcome === "held" ? server.holdNextSet() : undefined
+    const refusal = {
+      status: 403 as const,
+      tag: "PermissionModeForbiddenError",
+      reason: outcome.endsWith("managed") ? "managed" : "not_allowed",
+      message: "marker-refused",
+    }
+    if (outcome.startsWith("refused")) server.refuseNextSet(refusal)
+    const creating = outcome.startsWith("create refused")
+    const creates: unknown[] = []
+    await using setup = await createAppFixture({
+      state: state.path,
+      width: 120,
+      height: 30,
+      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+      args: {
+        sessionID: creating ? undefined : "ses_root",
+        prompt: "hi",
+        mode: { candidates: ["plan"], allowBypass: false, auto: false },
+      },
+      fetch: async (url, request) => {
+        if (creating && url.pathname === "/api/session" && request.method === "POST") {
+          creates.push(await request.json())
+          return json(
+            { _tag: refusal.tag, reason: refusal.reason, message: refusal.message, mode: "plan" },
+            { status: refusal.status },
+          )
+        }
+        return routes(url, request)
+      },
+    })
+    server.attach((event) => setup.events.emit(event))
+    await setup.ready
+    if (held) {
+      await setup.waitForFrame((frame) => server.sets().length === 1 && frame.includes("Model") && frame.includes("›"), { timeout: 15_000 })
+      await setup.flush()
+      expect(prompts).toEqual([])
+      held.release()
+      await setup.waitForFrame((frame) => prompts.length > 0 && frame.includes("plan mode on"), { timeout: 15_000 })
+      expect(prompts).toEqual(["ses_root"])
+      return
+    }
+    await setup.waitForFrame((frame) => frame.includes("marker-refused") && frame.includes("Model"), { timeout: 15_000 })
+    await setup.flush()
+    expect(prompts).toEqual([])
+    expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hi")
+    if (creating) expect(creates).toEqual([expect.objectContaining({ permission_mode: "plan" })])
+    if (!creating) expect(server.sets()).toEqual([{ mode: "plan" }])
+  })
+}
+
+// A launch without mode flags hands the interface an empty request (clients-ux-19's `requested`): it selects nothing for
+// the first session, and its startup prompt waits for nothing, even where the server cannot report modes (a test gate
+// row). Mutations: send the empty request as a selection; hold the prompt until the request is confirmed.
+for (const missing of [false, true])
+  test(`a launch without mode flags selects nothing and sends its prompt: ${missing ? "older" : "current"} server`, async () => {
+    await using state = await tmpdir()
+    const server = modeServer({ missing })
+    const prompts: string[] = []
+    await using setup = await createAppFixture({
+      state: state.path,
+      width: 120,
+      height: 30,
+      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+      args: { sessionID: "ses_root", prompt: "hi", mode: { candidates: [], allowBypass: false, auto: false } },
+      fetch: sessionRoutes({ server, prompts }),
+    })
+    server.attach((event) => setup.events.emit(event))
+    await setup.ready
+    await setup.waitForFrame(() => prompts.length > 0 && server.gets() > 0, { timeout: 15_000 })
+    await setup.flush()
+    await Bun.sleep(300)
+    expect(prompts).toEqual(["ses_root"])
+    expect(server.sets()).toEqual([])
+  })
+
+for (const first of ["created", "opened"]) {
+  for (const reason of ["managed", "not_allowed"]) {
+    test(`a bypass-only launch handles a ${reason} refusal when the first session is ${first}`, async () => {
+      const creating = first === "created"
+      const server = modeServer({ mode: "accept-edits" })
+      const creates: Array<Record<string, unknown>> = []
+      const prompts: string[] = []
+      const routes = sessionRoutes({ server, creates, prompts })
+      const refusal = {
+        status: 403 as const,
+        tag: "PermissionModeForbiddenError",
+        reason,
+        message: "marker-bypass\n\x1b]0;x\x07",
+      }
+      if (!creating) server.refuseNextSet(refusal)
+      await using setup = await createAppFixture({
+        width: 120,
+        height: 30,
+        config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+        args: {
+          sessionID: creating ? undefined : "ses_root",
+          prompt: "hi",
+          mode: { candidates: ["bypass"], allowBypass: true, auto: false },
+        },
+        fetch: async (url, request) => {
+          if (creating && url.pathname === "/api/session" && request.method === "POST" && !creates.length) {
+            creates.push(await request.json())
+            return json(
+              { _tag: refusal.tag, mode: "bypass", reason, message: refusal.message },
+              { status: refusal.status },
+            )
+          }
+          return routes(url, request)
+        },
+      })
+      server.attach((event) => setup.events.emit(event))
+      await setup.ready
+      const managed = reason === "managed"
+      const frame = await setup.waitForFrame(
+        (frame) =>
+          frame.includes("marker-bypass") &&
+          (prompts.length > 0 || (!managed && setup.renderer.currentFocusedEditor?.plainText === "hi")),
+        { timeout: 15_000 },
+      )
+      expect(frame).toContain("marker-bypass\\n\\x1b]0;x\\x07")
+      expect(frame.split("marker-bypass")).toHaveLength(2)
+      expect(frame).not.toContain("bypass permissions on")
+      await setup.flush()
+      if (!managed) expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hi")
+      if (creating) {
+        expect(prompts).toHaveLength(managed ? 1 : 0)
+        expect(creates).toHaveLength(managed ? 2 : 1)
+        expect(creates[0]).toMatchObject({ permission_mode: "bypass", allow_bypass: true })
+        if (managed) {
+          expect(creates[0].id).toBe(prompts[0])
+          expect(creates[1]).toMatchObject({ id: prompts[0], allow_bypass: true })
+          expect(creates[1]).not.toHaveProperty("permission_mode")
+          expect(server.mode(prompts[0])).toBe("default")
+        }
+        expect(server.sets()).toEqual([])
+        return
+      }
+      expect(prompts).toEqual(managed ? ["ses_root"] : [])
+      expect(server.sets()).toEqual([
+        { mode: "bypass", allow_bypass: true },
+        ...(managed ? [{ mode: "accept-edits", allow_bypass: true }] : []),
+      ])
+      expect(server.mode()).toBe("accept-edits")
+    })
+  }
+}

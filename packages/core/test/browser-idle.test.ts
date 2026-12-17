@@ -20,6 +20,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -83,5 +84,5 @@ it.live(
       expect(resumed.pollUnsafe()).toBeUndefined()
       yield* Fiber.interrupt(resumed)
     }),
-  60_000,
+  CORE_STALL_LIMIT,
 )

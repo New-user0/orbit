@@ -65,5 +65,5 @@ describe.skipIf(process.platform !== "win32")("the pager of orb session list", (
       expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
       // `more` showed the list, with its tabs turned into spaces.
       expect(result.stdout).toMatch(/^ses_paged\s+Paged session\s/m)
-    }, 60_000)
+    })
 })

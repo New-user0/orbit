@@ -9,8 +9,9 @@ import { processNative } from "../fixture/native-watcher"
 import { canLinkFile } from "../fixture/symlink"
 import { withTempDir } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const it = testEffect(Layer.empty)
 
 const realLayer = Watcher.layer().pipe(
@@ -620,6 +621,46 @@ describe("a directory watch that is told the system dropped its changes", () => 
     ),
   )
 
+  // Windows answers EPERM, not "not there", for a path that is being deleted while a handle on it is still open (CI run
+  // 48886470889: `config/reload.test.ts` "hears an edit in .orbit after it was removed and made again" failed on the
+  // EPERM that the watch's event read of `.orbit\orbit.json` threw). Such a path is going: its event is a delete, and a
+  // change of it is nothing, as a walk takes a read that fails. The read fails here on every run. Mutation: let the
+  // read's error out of the event (the first `tell` throws EPERM).
+  it.live("takes a path whose read fails while it is deleted as not there", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const going = path.join(tmp.path, "going.txt")
+        yield* Effect.promise(() => Bun.write(going, "g"))
+        let listener: (event: string, name: string | null) => void = () => {}
+        const seen: string[] = []
+        const subscription = DirectoryWatch.make(
+          tmp.path,
+          [],
+          (update) => seen.push(`${update.type} ${path.relative(tmp.path, update.path)}`),
+          undefined,
+          {
+            watch: (_directory, _options, next) => {
+              listener = next
+              return { close: () => {}, on: () => {} }
+            },
+            reads: {
+              ...DirectoryWatch.systemReads,
+              lstatSync: (file) => {
+                if (file === going)
+                  throw Object.assign(new Error(`EPERM: operation not permitted, lstat '${file}'`), { code: "EPERM" })
+                return DirectoryWatch.systemReads.lstatSync(file)
+              },
+            },
+          },
+        )
+        listener("change", "going.txt")
+        listener("rename", "going.txt")
+        expect(seen).toEqual(["delete going.txt"])
+        yield* Effect.promise(() => subscription.unsubscribe())
+      }),
+    ),
+  )
+
   // A stat follows a link to what it points to, which is not there; the watch looks at the link's own entry, which is.
   it.live("tells a link to nothing as an entry that is there, from its event and from a walk", () =>
     withTempDir((tmp) =>
@@ -830,6 +871,51 @@ describe("a directory watch of a large folder", () => {
         }),
       ),
     )
+})
+
+// Windows refuses to read an entry that is being deleted (EPERM), and a folder removed with what it holds is told of entry
+// by entry while they are (CI, run 48961565377: `config/reload.test.ts` failed with "EPERM: operation not permitted, lstat
+// '…\.orbit\orbit.jsonc'" thrown from the watch's event). The read of the system is stood in for, refusing as Windows does
+// for the one entry; the watch reports it as gone, as its walk does, and goes on with the next event.
+describe("a directory watch told of an entry that Windows is deleting", () => {
+  it.live("reports the entry as deleted, and throws nothing from the system's event", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const deleting = path.join(tmp.path, "orbit.jsonc")
+        yield* Effect.promise(() => Bun.write(deleting, "{}"))
+        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "kept.txt"), "k"))
+        const refused = Object.assign(new Error(`EPERM: operation not permitted, lstat '${deleting}'`), {
+          code: "EPERM",
+        })
+        const seen: string[] = []
+        let listener: (event: string, name: string | null) => void = () => {}
+        const subscription = DirectoryWatch.make(
+          tmp.path,
+          [],
+          (update) => seen.push(`${update.type} ${path.basename(update.path)}`),
+          undefined,
+          {
+            watch: (_directory, _options, next) => {
+              listener = next
+              return { close: () => {}, on: () => {} }
+            },
+            reads: {
+              ...DirectoryWatch.systemReads,
+              lstatSync: (file) => {
+                if (file === deleting) throw refused
+                return DirectoryWatch.systemReads.lstatSync(file)
+              },
+            },
+          },
+        )
+        expect(() => listener("change", "orbit.jsonc")).not.toThrow()
+        expect(() => listener("rename", "orbit.jsonc")).not.toThrow()
+        listener("change", "kept.txt")
+        expect(seen).toEqual(["delete orbit.jsonc", "update kept.txt"])
+        yield* Effect.promise(() => subscription.unsubscribe())
+      }),
+    ),
+  )
 })
 
 // How many changes the rows above make, and how many events the system hands over at once: a buffer of 64 KB holds about

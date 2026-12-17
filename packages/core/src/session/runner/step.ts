@@ -17,6 +17,7 @@ import { Money } from "@orbit/schema/money"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Database } from "../../database/database.js"
+import { FileLedger } from "../../file-ledger.js"
 import { ConfigToolExecution } from "@orbit/schema/config/tool-execution"
 import { Permission } from "../../permission.js"
 import { Snapshot } from "../../snapshot.js"
@@ -34,6 +35,7 @@ import { toSessionError } from "../to-session-error.js"
 import { SessionTurn } from "../turn.js"
 import { SessionUsage } from "../usage.js"
 import { Token } from "../../util/token.js"
+import { SessionRunner } from "./index.js"
 import { SessionRunnerModel } from "./model.js"
 import { createLLMEventPublisher } from "./publish-llm-event.js"
 import { SessionRunnerRetry } from "./retry.js"
@@ -120,6 +122,7 @@ export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
   const config = yield* Config.Service
   const db = (yield* Database.Service).db
+  const ledger = yield* FileLedger.Service
   const llm = yield* LLMClient.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
@@ -208,6 +211,11 @@ export const make = Effect.gen(function* () {
     // never arrived; one that failed before it (an error status) was refused and billed nothing.
     let observed = false
     let streamedLength = 0
+    // The size of this request and of what has streamed back so far, for spend the provider did not report.
+    const size = () => ({
+      input: SessionCompaction.estimateRequest(input.prepared.request),
+      output: Token.estimateLength(streamedLength),
+    })
     // Read to the end, not just the finish event, so the next request can reuse this response.
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
       Stream.runForEach((event) =>
@@ -227,10 +235,16 @@ export const make = Effect.gen(function* () {
           yield* publisher.publish(event)
           // From here a descendant's limit check counts the response, though the step ends only after its tools do.
           if (event.type === "step-finish")
-            SessionTurn.reportStep(input.sessionID, input.assistantMessageID, SessionUsage.record(event.usage, input.model.cost))
+            SessionTurn.reportStep(
+              input.sessionID,
+              input.assistantMessageID,
+              SessionUsage.reported(SessionUsage.tokens(event.usage), input.model.cost, size),
+            )
           if (event.type !== "tool-call" || event.providerExecuted) return
           // Registering in the same uninterruptible block as the fork keeps provider order, and no call is left
           // registered without a fiber that releases it. The scheduler starts the call once its traits allow.
+          // A call whose result is not published leaves no repeat-read mark: the model never saw what it read.
+          const dropped = ledger.dropped(input.sessionID, { messageID: input.assistantMessageID, callID: event.id })
           toolRuns.push({
             call: event,
             fiber: yield* Effect.uninterruptibleMask((restore) => {
@@ -268,7 +282,7 @@ export const make = Effect.gen(function* () {
                     ).pipe(
                       Effect.flatMap((result) =>
                         result._tag === "Cancelled"
-                          ? publisher.failTool(event.id, result.error).pipe(Effect.asVoid)
+                          ? dropped.pipe(Effect.andThen(publisher.failTool(event.id, result.error)), Effect.asVoid)
                           : toolOutput
                               .settle({
                                 sessionID: input.sessionID,
@@ -298,6 +312,8 @@ export const make = Effect.gen(function* () {
                       Effect.asVoid,
                     )
                   }),
+                  // Interrupted (the turn was stopped, or the stream failed) or declined: nothing was published.
+                  Effect.onError(() => dropped),
                   Effect.ensuring(scheduler.release(entry)),
                 ),
                 { uninterruptible: "inherit" },
@@ -315,7 +331,7 @@ export const make = Effect.gen(function* () {
         const stream = yield* restore(providerStream).pipe(Effect.exit)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
         const streamInterrupted = Exit.hasInterrupts(stream)
-        if (!overflowFailure && publisher.hasStarted()) yield* publisher.streamed()
+        if (!overflowFailure && publisher.hasStarted()) yield* publisher.streamed(Exit.isSuccess(stream))
         if (streamInterrupted) yield* interruptTools
         const joined = yield* restore(Fiber.awaitAll(toolRuns.map((run) => run.fiber))).pipe(Effect.exit)
         if (Exit.isFailure(joined)) yield* interruptTools
@@ -349,16 +365,13 @@ export const make = Effect.gen(function* () {
         const llmFailure = streamFailure instanceof AIError ? streamFailure : unknownFinish
         const llmError = llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined
         // What this attempt cost. The provider's figures when it reported them; otherwise, for a response that began
-        // and was cut off, an estimate priced with the model's own rates, so the turn counts it instead of reading
-        // it as free. A request the provider refused before sending anything cost nothing.
+        // and was cut off or that reported no tokens, an estimate priced with the model's rates, so the turn counts it
+        // instead of reading it as free. A request the provider refused before sending anything cost nothing.
         const billed = (): SessionUsage.Recorded | undefined => {
           const finish = publisher.record().finish
-          if (finish) return { cost: SessionUsage.calculateCost(input.model.cost, finish.tokens), tokens: finish.tokens }
+          if (finish) return SessionUsage.reported(finish.tokens, input.model.cost, size)
           if (!observed) return undefined
-          return SessionUsage.estimate(input.model.cost, {
-            input: SessionCompaction.estimateRequest(input.prepared.request),
-            output: Token.estimateLength(streamedLength),
-          })
+          return SessionUsage.estimate(input.model.cost, size())
         }
         // An attempt that is repeated leaves no response of its own, so what it billed is a usage record.
         const recordDiscarded = Effect.suspend(() => {
@@ -445,9 +458,7 @@ export const make = Effect.gen(function* () {
                     .files({ from: startSnapshot, to: snapshot })
                     .pipe(Effect.orElseSucceed(() => undefined))
               : undefined
-          const usage = record.finish
-            ? { cost: SessionUsage.calculateCost(input.model.cost, record.finish.tokens), tokens: record.finish.tokens }
-            : undefined
+          const usage = record.finish ? billed() : undefined
           // A failure always records what it cost, so the row never reads as unknown: nothing, when the provider
           // refused the request.
           if (record.failure)
@@ -482,7 +493,9 @@ export const make = Effect.gen(function* () {
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.declines.length > 0) {
           if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
-          return yield* Effect.interrupt
+          // The person declined a call or dismissed a question: the busy period ends as their stop, which releases the
+          // execution claim, not as a shutdown that a restart would resume.
+          return yield* SessionRunner.stop("user")
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
         if (tools.interrupted && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)

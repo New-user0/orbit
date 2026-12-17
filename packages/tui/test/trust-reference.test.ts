@@ -5,6 +5,8 @@ import { allThemes, setCustomThemes } from "../src/theme"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
+import { initRepo } from "../../core/test/fixture/git"
 
 // trust-first part 2: the owner's two "match refrence" decisions of 2026-10-21, in the terminal UI, drawn against a
 // scripted server.
@@ -100,7 +102,7 @@ test("a trusted folder is not asked about again, even when an older server lists
     expect(frame).not.toContain("Trust this folder?")
     expect(promptReady(frame)).toBe(true)
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("a trusted project's own plugins load, even when an older server lists them as changed since the grant", async () => {
   await using folders = await layout()
@@ -112,7 +114,7 @@ test("a trusted project's own plugins load, even when an older server lists them
     await setup.waitFor(async () => (await folders.marks()).length > 0, { maxPasses: 200 }).catch(() => undefined)
     expect(await folders.marks()).toEqual(["loaded"])
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // The themes the terminal UI finds are kept in the theme module, which every app of this file shares, so each theme row
 // starts with none.
@@ -129,7 +131,7 @@ test("the start folder's themes wait for it to be trusted, and a folder above th
     expect(names).not.toContain("clone-own-theme")
     expect(names).not.toContain("clone-above-theme")
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // Class 7: a trust read that fails says nothing about the folder, so the project's themes stay out, as its plugins do.
 test("the start folder's themes stay out when its trust cannot be read", async () => {
@@ -148,7 +150,7 @@ test("the start folder's themes stay out when its trust cannot be read", async (
     expect(names).not.toContain("clone-own-theme")
     expect(names).not.toContain("clone-above-theme")
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 test("a trusted start folder's own themes load, and a folder above the project still supplies none", async () => {
   setCustomThemes({})
@@ -166,4 +168,32 @@ test("a trusted start folder's own themes load, and a folder above the project s
     expect(names).toContain("clone-own-theme")
     expect(names).not.toContain("clone-above-theme")
   })
-}, 30_000)
+}, TUI_STALL_LIMIT)
+
+// Class 3 (FU-M4-327), row 5 of the outcome matrix. Git and the server pass over a `.git` folder that holds no
+// repository, so the server names and trusts `clone` for a start in `clone/sub`, while the terminal UI's own walk stops
+// at the empty `sub/.git`. The themes come from the folder the server trusts, down to the start folder: the outer theme
+// is listed, and the start folder's own is the control that the list was read at all.
+test("a theme in the outer .orbit of the trusted project is listed", async () => {
+  setCustomThemes({})
+  await using root = await tmpdir()
+  await using state = await tmpdir()
+  const clone = path.join(root.path, "clone")
+  const sub = path.join(clone, "sub")
+  await mkdir(path.join(sub, ".git"), { recursive: true })
+  await initRepo(clone)
+  await Bun.write(path.join(clone, ".orbit", "themes", "clone-outer-theme.json"), JSON.stringify({ base: "orbit" }))
+  await Bun.write(path.join(sub, ".orbit", "themes", "clone-inner-theme.json"), JSON.stringify({ base: "orbit" }))
+  await inside(sub, async () => {
+    await using setup = await createAppFixture({
+      state: state.path,
+      global: path.join(root.path, "config"),
+      fetch: trustRoute(() => status(clone, true)),
+    })
+    await setup.ready
+    await setup.waitForFrame((frame) => promptReady(frame))
+    // One discovery reads every folder of the project and sets the themes it found at once.
+    await setup.waitFor(() => Object.keys(allThemes()).includes("clone-inner-theme"), { maxPasses: 200 })
+    expect(Object.keys(allThemes())).toContain("clone-outer-theme")
+  })
+}, TUI_STALL_LIMIT)

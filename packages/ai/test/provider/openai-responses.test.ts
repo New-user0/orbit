@@ -4401,7 +4401,7 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
-  it.effect("recovers authoritative incomplete final function arguments", () =>
+  it.effect("fails authoritative incomplete final function arguments as an input error", () =>
     Effect.gen(function* () {
       const body = sseEvents(
         {
@@ -4427,17 +4427,16 @@ describe("OpenAI Responses route", () => {
         }),
       ).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
-        id: "call_1",
-        name: "lookup",
-        input: { query: "partial" },
-      })
+      // The final arguments win over the whole ones that streamed, so the call is an input error and never runs.
+      expect(response.toolCalls).toEqual([])
+      expect(response.events.filter(LLMEvent.is.toolInputError)).toEqual([
+        { type: "tool-input-error", id: "call_1", name: "lookup", raw: '{"query":"partial' },
+      ])
       expect(response.finishReason.normalized).toBe("tool-calls")
-      expect(response.events.some(LLMEvent.is.toolInputError)).toBeFalse()
     }),
   )
 
-  it.effect("recovers incomplete function arguments when output_item.added is absent", () =>
+  it.effect("fails incomplete function arguments as an input error when output_item.added is absent", () =>
     Effect.gen(function* () {
       const body = sseEvents(
         {
@@ -4454,11 +4453,10 @@ describe("OpenAI Responses route", () => {
       )
       const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
-        id: "call_1",
-        name: "lookup",
-        input: { query: "partial" },
-      })
+      expect(response.toolCalls).toEqual([])
+      expect(response.events.filter(LLMEvent.is.toolInputError)).toEqual([
+        { type: "tool-input-error", id: "call_1", name: "lookup", raw: '{"query":"partial' },
+      ])
       expect(response.finishReason.normalized).toBe("tool-calls")
     }),
   )

@@ -35,7 +35,9 @@ export const connect = Effect.fnUntraced(function* (client: OrbitClient, stream:
           Deferred.await(ready).pipe(Effect.flatMap((service) => call(service, ctx))),
         Effect.catchTags({
           ACPCatalogLoadError: (error) => ACPPromise.classify(error.cause),
-          ACPCatalogNotReadyError: (error) => Effect.die(error),
+          // A folder with no model or no primary agent is refused with a typed error the client can show (class 13).
+          ACPCatalogUnavailableError: (error) =>
+            Effect.fail(RequestError.invalidParams({ reason: error.reason }, error.message)),
         }),
         Effect.mapError((error) => (error instanceof RequestError ? error : ACPError.toRequestError(error))),
         Effect.tapCauseIf(Cause.hasDies, (cause) => Effect.logError("ACP request failed", cause)),

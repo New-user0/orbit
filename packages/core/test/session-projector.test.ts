@@ -22,6 +22,7 @@ import { SessionExecution } from "@orbit/core/session/execution"
 import { fromRow } from "@orbit/core/session/info"
 import { SessionInbox } from "@orbit/core/session/inbox"
 import { SessionStore } from "@orbit/core/session/store"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { Shell } from "@orbit/schema/shell"
 import {
   InstructionStateTable,
@@ -30,6 +31,7 @@ import {
   SessionTable,
 } from "@orbit/core/session/sql"
 import { testEffect } from "./lib/effect"
+import { promptLocationNode } from "./fixture/prompt-location"
 import { seedStep } from "./lib/context-history"
 import { Snapshot } from "@orbit/core/snapshot"
 
@@ -43,7 +45,12 @@ const it = testEffect(
 const forking = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, SessionStore.node, Session.node]),
-    [Bus.node.replace(Bus.configured({ persist: true })), SessionExecution.node.replace(SessionExecution.noopLayer)],
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+      // The sessions are in a folder that is not on disk; a fork asks only that its folder is trusted.
+      LocationServiceMap.node.replace(promptLocationNode),
+    ],
   ),
 )
 const sessionsLayer = AppNodeBuilder.build(Session.node, [SessionExecution.node.replace(SessionExecution.noopLayer)])

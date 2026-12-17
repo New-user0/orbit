@@ -7,6 +7,8 @@ import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { Plugin } from "../plugin/service.js"
 import type { Instructions } from "../instructions/index.js"
+import { SessionCall } from "./call.js"
+import { SessionCompaction } from "./compaction.js"
 import { SessionContext } from "./context.js"
 import type { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
@@ -15,11 +17,11 @@ import { SessionModelRequest } from "./model-request.js"
 import { SessionReminders } from "./reminders.js"
 import type { SessionRunnerModel } from "./runner/model.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
-import { SessionEvent } from "./event.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionToolText } from "./tool-text.js"
 import { SessionUsage } from "./usage.js"
 import { ToolOutput } from "../tool-output.js"
+import { Token } from "../util/token.js"
 
 export type Error = AgentNotFoundError | Instructions.InitializationBlocked | SessionRunnerModel.Error | AIError
 
@@ -117,18 +119,34 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       providerID: model.ref.providerID,
       modelID: model.ref.id,
     })
-    const response = yield* llm.generate(prepared.request, prepared.options)
-    yield* Effect.logInfo("session generation usage diagnostic", { usage: response.usage })
-    // The provider billed the call, so it lands on the Session before the text is returned and counts toward the
-    // limits of the turn it runs in.
-    yield* bus
-      .publish(SessionEvent.SideQueryRecorded, {
+    // The call's mark (SessionCall) carries the estimate for a call cut off with no usage reported, as a process that
+    // stops in it leaves it. A provider failure records nothing: the call was refused, not cut off.
+    return yield* SessionCall.run(
+      bus,
+      {
         sessionID: selection.session.id,
+        kind: "side_query",
         purpose: "session.generate",
         model: model.ref,
-        ...SessionUsage.record(response.usage, model.cost),
-      })
-      .pipe(Effect.uninterruptible)
-    return response.text
+        estimate: SessionCall.estimate(model.cost, prepared.request, model.limit.output),
+      },
+      (sent) =>
+        Effect.gen(function* () {
+          const response = yield* llm.generate(prepared.request, prepared.options)
+          yield* Effect.logInfo("session generation usage diagnostic", { usage: response.usage })
+          // The provider billed the call, so it lands on the Session before the text is returned and counts toward the
+          // limits of the turn it runs in. A response that reported no tokens records the estimate for the prompt and
+          // the reply it gave.
+          yield* SessionCall.end(
+            bus,
+            sent,
+            SessionUsage.reported(SessionUsage.tokens(response.usage), model.cost, () => ({
+              input: SessionCompaction.estimateRequest(prepared.request),
+              output: Token.estimate(response.text),
+            })),
+          )
+          return response.text
+        }),
+    )
   }).pipe(instances.provide(input.session))
 })

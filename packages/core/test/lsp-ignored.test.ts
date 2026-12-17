@@ -6,7 +6,7 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Git } from "@orbit/core/git"
 import { Location } from "@orbit/core/location"
 import { Lsp } from "@orbit/core/lsp/index"
-import { AbsolutePath } from "@orbit/core/schema"
+import { AbsolutePath, RelativePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { Global } from "@orbit/util/global"
 import { initRepo } from "./fixture/git"
@@ -14,6 +14,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Lsp.ignored: which of these absolute paths does git ignore in the Location's repository?
 // The matrix: Location spelling (the real folder, a junction to it) x path (ignored, tracked despite a pattern, plain,
@@ -90,7 +91,7 @@ describe("Lsp.ignored", () => {
         const hidden = yield* service.ignored(Object.values(file))
         // The outside file is not asked about, so it cannot fail the batch and hide the others.
         expect([...hidden].sort()).toEqual([file.dots, file.ignored].sort())
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
   it.live("a path in the real spelling is handled when the Location is the junction", () =>
@@ -99,7 +100,7 @@ describe("Lsp.ignored", () => {
       const service = yield* lsp(link)
       const hidden = yield* service.ignored([names(real, root).ignored, names(link, root).ignored])
       expect([...hidden].sort()).toEqual([names(real, root).ignored, names(link, root).ignored].sort())
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // The Location is a subfolder, so the ignored file at the repository root is outside the Location.
@@ -116,7 +117,7 @@ describe("Lsp.ignored", () => {
         expect([...(yield* service.ignored([file, other, path.join(base, "src", "b.fake")]))].sort()).toEqual(
           [...new Set([file, other])].sort(),
         )
-      }), 10_000,
+      }), CORE_STALL_LIMIT,
     )
 
   // A folder in an ignored folder can be a link (a pnpm `node_modules` entry, a linked workspace package). Git will not
@@ -159,6 +160,80 @@ describe("Lsp.ignored", () => {
       const service = yield* lsp(real, { git: failing })
       expect([...(yield* service.ignored(Object.values(names(real, root))))]).toEqual([])
     }),
+  )
+
+  // FU-M3-154 (a), D1: paths are asked about in batches of 50, as the reference does, and a batch that git refuses costs
+  // only its own paths. A path in a nested repository makes `check-ignore` exit 128 for its whole batch. 120 results:
+  // three ignored ones in the first batch, the nested path in the second, two ignored ones in the third. The control has
+  // a clean second batch. Mutation: one batch for all paths.
+  it.live("a failing batch hides nothing only for its own 50 paths", () =>
+    Effect.gen(function* () {
+      const { real } = yield* repository
+      yield* Effect.promise(async () => {
+        const nested = path.join(real, "nested")
+        await fs.mkdir(nested, { recursive: true })
+        await initRepo(nested)
+        await Bun.write(path.join(nested, "x.fake"), "x")
+        const add = Bun.spawn(["git", "add", "nested"], { cwd: real, stdout: "ignore", stderr: "ignore" })
+        expect(await add.exited).toBe(0)
+      })
+      const service = yield* lsp(real)
+      const ignoredAt = new Set([0, 1, 2, 105, 110])
+      const results = (second: string) =>
+        Array.from({ length: 120 }, (_, index) =>
+          index === 60
+            ? second
+            : ignoredAt.has(index)
+              ? path.join(real, "ignored", `i${index}.fake`)
+              : path.join(real, "src", `p${index}.fake`),
+        )
+      const expected = [...ignoredAt].map((index) => path.join(real, "ignored", `i${index}.fake`)).sort()
+      // The control: every batch is clean.
+      expect([...(yield* service.ignored(results(path.join(real, "src", "p60.fake"))))].sort()).toEqual(expected)
+      expect([...(yield* service.ignored(results(path.join(real, "nested", "x.fake"))))].sort()).toEqual(expected)
+    }), CORE_STALL_LIMIT,
+  )
+
+  // D1: each batch has its own time limit (5 s). A check that never answers for the second batch costs that batch only,
+  // and the call still ends. Mutation: no time limit on a batch.
+  it.live("a batch that does not answer in time hides nothing only for its own paths", () =>
+    Effect.gen(function* () {
+      const { real } = yield* repository
+      const actual = Context.get(yield* Layer.build(AppNodeBuilder.build(Git.node, [])), Git.Service)
+      const stalled = Layer.succeed(
+        Git.Service,
+        Git.Service.of({
+          ...actual,
+          index: {
+            ...actual.index,
+            ignored: (input) =>
+              input.paths.includes(RelativePath.make("src/p60.fake")) ? Effect.never : actual.index.ignored(input),
+          },
+        }),
+      )
+      const service = yield* lsp(real, { git: stalled })
+      const ignoredAt = new Set([0, 1, 2, 55, 105, 110])
+      const results = Array.from({ length: 120 }, (_, index) =>
+        ignoredAt.has(index) ? path.join(real, "ignored", `i${index}.fake`) : path.join(real, "src", `p${index}.fake`),
+      )
+      const expected = [0, 1, 2, 105, 110].map((index) => path.join(real, "ignored", `i${index}.fake`)).sort()
+      expect([...(yield* service.ignored(results))].sort()).toEqual(expected)
+    }), CORE_STALL_LIMIT,
+  )
+
+  // The lookup of the repository has its own time limit too, and one that never answers ignores nothing. Mutation: no
+  // time limit on the lookup.
+  it.live("a repository lookup that does not answer in time ignores nothing", () =>
+    Effect.gen(function* () {
+      const { root, real } = yield* repository
+      const actual = Context.get(yield* Layer.build(AppNodeBuilder.build(Git.node, [])), Git.Service)
+      const stalled = Layer.succeed(
+        Git.Service,
+        Git.Service.of({ ...actual, repo: { ...actual.repo, discover: () => Effect.never } }),
+      )
+      const service = yield* lsp(real, { git: stalled })
+      expect([...(yield* service.ignored(Object.values(names(real, root))))]).toEqual([])
+    }), CORE_STALL_LIMIT,
   )
 
   it.live("asks nothing while the folder is untrusted", () =>

@@ -27,6 +27,7 @@ import { SessionEvent } from "@orbit/core/session/event"
 import { SessionSchema } from "@orbit/core/session/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { repository } from "./fixture/git"
+import { interruptDuringWrite, pendingWriteFileSystem } from "./fixture/held-write"
 import { recordedFileSystem } from "./fixture/recorded-fs"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -34,6 +35,7 @@ import { it } from "./lib/effect"
 import { readInitial, readUpdate } from "./lib/instructions"
 import { insertSession } from "./lib/session-row"
 import PRIVATE_GUIDE from "./fixture/prompt-text/memory-guide.txt"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const decodeInfo = Schema.decodeUnknownSync(Info)
 const first = SessionSchema.ID.make("ses_memory_first")
@@ -528,7 +530,7 @@ describe("the memory guide source", () => {
           expect(control.text).toContain(plain)
           expect(yield* exists(plain)).toBe(true)
         }),
-      { timeout: 60_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 
   // The same question when the guide creates the folder: a link to a share made on the folder's way after the Location
@@ -563,7 +565,7 @@ describe("the memory guide source", () => {
           }).pipe(provide(l, [configured("local", { directory: plain })], undefined, recordedFileSystem().layer))
           expect(yield* exists(plain)).toBe(true)
         }),
-      { timeout: 60_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
 })
 
@@ -598,15 +600,37 @@ describe("memory written before v2", () => {
         const index = path.join(l.memory, "MEMORY.md")
         const entries = "- [test-commands](test-commands.md): Run tests with bun test from packages/core\n"
         yield* write(index, OLD_HEADER + entries)
+        if (process.platform !== "win32") yield* Effect.promise(() => fs.chmod(index, 0o664))
+        const original = path.join(l.root, "original.md")
+        yield* Effect.promise(() => fs.link(index, original))
         const out = yield* Effect.gen(function* () {
           yield* sessions(l)
           return yield* readInitial(yield* load(first, { guide: false }))
         }).pipe(provide(l))
         const text = yield* Effect.promise(() => fs.readFile(index, "utf8"))
         expect(text).toBe(`# Project memory\n\n${entries}`)
+        expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe(OLD_HEADER + entries)
+        if (process.platform !== "win32")
+          expect((yield* Effect.promise(() => fs.stat(index))).mode & 0o777).toBe(0o664)
         expect(out.text).toContain("- [test-commands](test-commands.md)")
         expect(out.text).not.toContain("Memory tool")
       }),
+  )
+
+  it.live("leaves no temporary file when the memory index upgrade is interrupted mid-write", () =>
+    Effect.gen(function* () {
+      const l = yield* layout
+      const index = path.join(l.memory, "MEMORY.md")
+      yield* write(index, OLD_HEADER + "kept\n")
+      const held = pendingWriteFileSystem()
+      const writing = yield* MemoryInstructions.Service.pipe(
+        provide(l, [], undefined, AppNodeBuilder.build(FSUtil.node, [held.layer])),
+        Effect.forkChild,
+      )
+      yield* interruptDuringWrite(held, writing)
+      expect(yield* Effect.promise(() => fs.readdir(l.memory))).toEqual(["MEMORY.md"])
+      expect(yield* Effect.promise(() => fs.readFile(index, "utf8"))).toBe("# Project memory\n\nkept\n")
+    }),
   )
 
   it.live("leaves an index whose header the person changed exactly as it is", () =>
@@ -622,6 +646,23 @@ describe("memory written before v2", () => {
       expect(yield* Effect.promise(() => fs.readFile(index, "utf8"))).toBe(edited)
     }),
   )
+
+  if (canLinkFile)
+    it.live("replaces the in-folder file behind MEMORY.md and keeps the link", () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const index = path.join(l.memory, "MEMORY.md")
+        const real = path.join(l.memory, "notes", "index.md")
+        const original = path.join(l.root, "original.md")
+        yield* write(real, OLD_HEADER + "kept\n")
+        yield* Effect.promise(() => fs.link(real, original))
+        yield* Effect.promise(() => fs.symlink(real, index))
+        yield* MemoryInstructions.Service.pipe(provide(l))
+        expect(yield* Effect.promise(() => fs.readlink(index))).toBe(real)
+        expect(yield* Effect.promise(() => fs.readFile(real, "utf8"))).toBe("# Project memory\n\nkept\n")
+        expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe(OLD_HEADER + "kept\n")
+      }),
+    )
 
   // Class 4: the header comes out only of a MEMORY.md whose real place is in the folder, so a MEMORY.md that links to a
   // file outside it is not written through, whatever that file starts with. A plain index with the header, in a second
@@ -669,7 +710,9 @@ describe("memory written before v2", () => {
         const target = path.join(l.data, "memory", trustedID)
         yield* write(path.join(l.data, "memory", row.from(), "before-trust.md"), "# Saved before trust\n")
         yield* write(path.join(target, "kept.md"), "# Already here\n")
+        const original = path.join(l.root, "original.md")
         yield* write(path.join(target, "MEMORY.md"), "- [kept](kept.md): Already here\n")
+        yield* Effect.promise(() => fs.link(path.join(target, "MEMORY.md"), original))
         const out = yield* Effect.gen(function* () {
           yield* sessions(l)
           return yield* readInitial(yield* load(first, { guide: false }))
@@ -681,6 +724,7 @@ describe("memory written before v2", () => {
           }),
         )
         expect(yield* exists(path.join(target, "before-trust.md"))).toBe(true)
+        expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe("- [kept](kept.md): Already here\n")
         expect(out.text).toContain("- [kept](kept.md): Already here")
         expect(out.text).toContain("(before-trust.md)")
         expect(out.text).toContain("Saved before trust")
@@ -788,6 +832,8 @@ describe("memory written before v2, with memory.directory set", () => {
       expect(yield* Effect.promise(() => fs.readFile(path.join(target, "MEMORY.md"), "utf8"))).toContain(
         "(before-trust.md)",
       )
+      if (process.platform !== "win32")
+        expect((yield* Effect.promise(() => fs.stat(path.join(target, "MEMORY.md")))).mode & 0o777).toBe(0o600)
       expect(yield* exists(path.join(custom, "before-trust.md"))).toBe(false)
       expect(yield* Effect.promise(() => fs.readFile(path.join(custom, "MEMORY.md"), "utf8"))).toBe("- CUSTOM-INDEX\n")
       expect(out.text).toContain("CUSTOM-INDEX")
@@ -847,6 +893,250 @@ describe("memory notes saved before trust, through a real Location", () => {
           expect(out.text).toContain("(pretrust.md)")
           expect(out.text).toContain("Saved before trust")
         }),
-      90_000,
+      CORE_STALL_LIMIT,
+    )
+})
+
+// `Location.previousProjectID` decides whose memory notes move into a folder's project. A row trust made for a remote is
+// shared by every clone of that remote, so a clone that loses its remote moves only its sessions out of that row: the
+// other clone keeps its notes and its index. A folder named by its own path before trust still brings its notes along.
+// Mutation: handing the stored row to `previous` again (`solely` true for every candidate) fails the first row. Leaving the
+// row from before trust out of the IDs `previous` takes fails "lists a note saved untrusted with the linked checkout opened
+// untrusted first" above; the control here is the same folder alone, whose notes its own path's ID brings along.
+describe("memory notes under an earlier project of a folder, through a real Location", () => {
+  for (const row of [
+    { name: "a clone that loses the remote it shares with another leaves that clone's notes", shared: true },
+    { name: "a folder's own notes saved under its path follow it into the trusted project (control)", shared: false },
+  ])
+    it.live(
+      row.name,
+      () =>
+        Effect.gen(function* () {
+          const base = (yield* tmpdirScoped()).path
+          const root = path.join(base, "clone")
+          const sibling = path.join(base, "sibling")
+          const data = (yield* tmpdirScoped()).path
+          const build = (directory: string, implicit: boolean) =>
+            AppNodeBuilder.build(
+              LayerNode.group([
+                Database.node,
+                Bus.node,
+                MemoryInstructions.node,
+                InstructionDiscovery.node,
+                WorkspaceTrust.node,
+                Location.node,
+              ]),
+              [
+                WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit })),
+                Location.node.replace(
+                  Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(directory) })),
+                ),
+                Global.node.replace(Global.layerWith({ data, config: path.join(data, "config") })),
+                Config.node.replace(Config.testLayer()),
+                Database.node.replace(Database.configured({ path: path.join(data, "orbit.db") })),
+              ],
+            )
+          const resolved = (directory: string, implicit: boolean) =>
+            Location.Service.use((location) => Effect.succeed(location.project.id)).pipe(
+              Effect.provide(build(directory, implicit)),
+            )
+          yield* repository(root, row.shared ? "https://example.test/owner/shared.git" : undefined)
+          if (row.shared) yield* repository(sibling, "https://example.test/owner/shared.git")
+          // The project the notes were saved under: the remote both clones share, or the folder's path before trust.
+          const earlier = yield* resolved(root, row.shared)
+          if (row.shared) expect(yield* resolved(sibling, true)).toBe(earlier)
+          const folder = path.join(data, "memory", earlier)
+          yield* write(path.join(folder, "earlier-note.md"), "# Saved under the earlier project\n")
+          yield* write(path.join(folder, "MEMORY.md"), "- [earlier-note](earlier-note.md): Saved under the earlier project\n")
+          if (row.shared) yield* Effect.promise(() => $`git remote remove origin`.cwd(root).quiet())
+
+          const out = yield* Effect.gen(function* () {
+            const location = yield* Location.Service
+            expect(location.project.id).not.toBe(earlier)
+            yield* insertSession({ id: first, directory: root })
+            const text = (yield* readInitial(yield* load(first, { guide: false }))).text
+            return { text, target: path.join(data, "memory", location.project.id) }
+          }).pipe(Effect.provide(build(root, true)))
+
+          const left = yield* Effect.promise(() => fs.readdir(folder))
+          const moved = yield* exists(path.join(out.target, "earlier-note.md"))
+          if (row.shared) {
+            expect(left.toSorted()).toEqual(["MEMORY.md", "earlier-note.md"])
+            expect(moved).toBe(false)
+            expect(out.text).not.toContain("(earlier-note.md)")
+            return
+          }
+          expect(left).toEqual([])
+          expect(moved).toBe(true)
+          expect(out.text).toContain("(earlier-note.md)")
+        }),
+      CORE_STALL_LIMIT,
+    )
+})
+
+// §2a step 5 (side fix round 2 after review round 10 of foundations-14 part 1): when a trusted folder's project ID
+// changes, the notes saved under the name it had before (its first commit, an old remote) follow it to the new project,
+// while no other repository uses that name. A clone of the same repository or remote that still resolves to the name
+// keeps them. Every row goes through a real Location, which resolves the folder and carries the notes over. Mutations:
+// taking `previous` without asking whether another repository uses it fails the two clone controls here and the
+// two-clone rows of the other tables; leaving the folder's stored rows out of the names `previous` is chosen from fails
+// the rows of a remote added, added back, replaced and replaced twice; taking the folder's stored rows in the order
+// they were first made, not the latest first, fails "the remote was replaced twice".
+describe("memory notes follow a folder's own earlier name, through a real Location", () => {
+  const url = "https://example.test/owner/notes.git"
+  const git = (folder: string, ...args: string[]) => Effect.promise(() => $`git ${args}`.cwd(folder).quiet())
+  const recloned = (folder: string) =>
+    Effect.promise(async () => {
+      await fs.rm(path.join(folder, ".git"), { recursive: true, force: true })
+      await $`git init -q -b main`.cwd(folder).quiet()
+      await $`git -c user.name=Test -c user.email=test@orbit.test -c commit.gpgsign=false commit --allow-empty -qm another`
+        .cwd(folder)
+        .quiet()
+    })
+  type Resolve = (directory: string) => Effect.Effect<Project.ID>
+  const rows: ReadonlyArray<{
+    name: string
+    // Makes the folder (and a clone beside it, `sibling`) and brings it to the name the notes are saved under.
+    make: (root: string, sibling: string, resolved: Resolve) => Effect.Effect<unknown>
+    change: (root: string) => Effect.Effect<unknown>
+    follow: boolean
+  }> = [
+    {
+      name: "a remote was added: the notes under the first commit follow",
+      make: (root) => repository(root),
+      change: (root) => git(root, "remote", "add", "origin", url),
+      follow: true,
+    },
+    {
+      name: "the remote was added back: the notes under the first commit follow",
+      make: (root, _sibling, resolved) =>
+        Effect.gen(function* () {
+          yield* repository(root, url)
+          yield* resolved(root)
+          yield* git(root, "remote", "remove", "origin")
+        }),
+      change: (root) => git(root, "remote", "add", "origin", url),
+      follow: true,
+    },
+    {
+      name: "the remote was replaced: the notes under the old remote follow",
+      make: (root) => repository(root, url),
+      change: (root) => git(root, "remote", "set-url", "origin", "https://example.test/owner/replaced.git"),
+      follow: true,
+    },
+    {
+      // Two stored rows name the folder besides its new one; the notes come from the name it had last.
+      name: "the remote was replaced twice: the notes under the last remote follow, not those under the first",
+      make: (root, _sibling, resolved) =>
+        Effect.gen(function* () {
+          yield* repository(root, url)
+          yield* resolved(root)
+          yield* git(root, "remote", "set-url", "origin", "https://example.test/owner/second.git")
+        }),
+      change: (root) => git(root, "remote", "set-url", "origin", "https://example.test/owner/third.git"),
+      follow: true,
+    },
+    {
+      name: "the remote was removed: the notes under the remote follow",
+      make: (root) => repository(root, url),
+      change: (root) => git(root, "remote", "remove", "origin"),
+      follow: true,
+    },
+    {
+      name: "another repository was cloned at the same path: the notes under the old first commit follow",
+      make: (root) => repository(root),
+      change: recloned,
+      follow: true,
+    },
+    {
+      name: "a remote was added, and a clone beside it still on the first commit keeps the notes (control)",
+      make: (root, sibling, resolved) =>
+        Effect.gen(function* () {
+          yield* repository(root)
+          yield* Effect.promise(async () => {
+            await $`git clone --quiet ${root} ${sibling}`.quiet()
+            await $`git remote remove origin`.cwd(sibling).quiet()
+          })
+          yield* resolved(sibling)
+        }),
+      change: (root) => git(root, "remote", "add", "origin", url),
+      follow: false,
+    },
+    {
+      name: "the remote was replaced, and another clone of the old remote keeps the notes (control)",
+      make: (root, sibling, resolved) =>
+        Effect.gen(function* () {
+          yield* repository(root, url)
+          yield* repository(sibling, url)
+          yield* resolved(sibling)
+        }),
+      change: (root) => git(root, "remote", "set-url", "origin", "https://example.test/owner/replaced.git"),
+      follow: false,
+    },
+  ]
+  for (const row of rows)
+    it.live(
+      row.name,
+      () =>
+        Effect.gen(function* () {
+          const base = (yield* tmpdirScoped()).path
+          const root = path.join(base, "clone")
+          const sibling = path.join(base, "sibling")
+          const data = (yield* tmpdirScoped()).path
+          const build = (directory: string) =>
+            AppNodeBuilder.build(
+              LayerNode.group([
+                Database.node,
+                Bus.node,
+                MemoryInstructions.node,
+                InstructionDiscovery.node,
+                WorkspaceTrust.node,
+                Location.node,
+              ]),
+              [
+                WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: true })),
+                Location.node.replace(
+                  Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(directory) })),
+                ),
+                Global.node.replace(Global.layerWith({ data, config: path.join(data, "config") })),
+                Config.node.replace(Config.testLayer()),
+                Database.node.replace(Database.configured({ path: path.join(data, "orbit.db") })),
+              ],
+            )
+          const resolved = (directory: string) =>
+            Location.Service.use((location) => Effect.succeed(location.project.id)).pipe(
+              Effect.provide(build(directory)),
+            )
+          yield* row.make(root, sibling, resolved)
+          const earlier = yield* resolved(root)
+          const folder = path.join(data, "memory", earlier)
+          yield* write(path.join(folder, "earlier-note.md"), "# Saved under the earlier name\n")
+          yield* write(
+            path.join(folder, "MEMORY.md"),
+            "- [earlier-note](earlier-note.md): Saved under the earlier name\n",
+          )
+          yield* row.change(root)
+
+          const out = yield* Effect.gen(function* () {
+            const location = yield* Location.Service
+            expect(location.project.id).not.toBe(earlier)
+            yield* insertSession({ id: first, directory: root })
+            const text = (yield* readInitial(yield* load(first, { guide: false }))).text
+            return { text, target: path.join(data, "memory", location.project.id) }
+          }).pipe(Effect.provide(build(root)))
+
+          const left = yield* Effect.promise(() => fs.readdir(folder))
+          const moved = yield* exists(path.join(out.target, "earlier-note.md"))
+          if (!row.follow) {
+            expect(left.toSorted()).toEqual(["MEMORY.md", "earlier-note.md"])
+            expect(moved).toBe(false)
+            expect(out.text).not.toContain("(earlier-note.md)")
+            return
+          }
+          expect(left).toEqual([])
+          expect(moved).toBe(true)
+          expect(out.text).toContain("(earlier-note.md)")
+        }),
+      CORE_STALL_LIMIT,
     )
 })

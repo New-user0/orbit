@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Cause, Deferred, Effect, Exit, PlatformError, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, PlatformError, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNode } from "@orbit/util/effect/layer-node"
@@ -10,6 +10,7 @@ import { which } from "@orbit/util/which"
 import { decoy, decoyKinds, plant, withCurrentDirectoryOnPath } from "../fixture/decoy"
 import { removeTree } from "../fixture/remove-tree"
 import { testEffect } from "../lib/effect"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 const live = LayerNode.compile(CrossSpawnSpawner.node)
 const fx = testEffect(live)
@@ -60,7 +61,7 @@ describe("cross-spawn spawner", () => {
         )
         expect(out).toBe("ok")
       }),
-      10_000,
+      CORE_STALL_LIMIT,
     )
 
     fx.effect(
@@ -299,7 +300,7 @@ describe("cross-spawn spawner", () => {
             [path.join(import.meta.dir, "../fixture/held-stdio.cjs"), mode, pidFile],
             { stdin: "ignore", forceKillAfter: 100 },
           )
-          const [exit, stdout, stderr] = yield* Effect.all(
+          const capture = yield* Effect.all(
             [
               Effect.exit(handle.exitCode),
               decodeByteStream(handle.stdout),
@@ -309,7 +310,11 @@ describe("cross-spawn spawner", () => {
                 : Effect.void,
             ],
             { concurrency: "unbounded" },
-          ).pipe(Effect.timeout("3 seconds"))
+          ).pipe(Effect.forkChild)
+          // The start of both processes can wait out a stall of the runner's C: disk (fixture/runner-stall.ts); once the
+          // foreground has written, capture must end within 3 s, well before the grandchild exits by itself at 15 s.
+          yield* Deferred.await(ready).pipe(Effect.timeout(CORE_STALL_LIMIT - 10_000))
+          const [exit, stdout, stderr] = yield* Fiber.join(capture).pipe(Effect.timeout("3 seconds"))
 
           // Completion must retain foreground output without waiting for the inherited pipes to close.
           expect(stdout).toBe("foreground-out")
@@ -319,7 +324,7 @@ describe("cross-spawn spawner", () => {
           expect(yield* handle.isRunning).toBe(false)
           expect(alive(Number(yield* Effect.promise(() => fs.readFile(pidFile, "utf8"))))).toBe(true)
         }),
-        10_000,
+        CORE_STALL_LIMIT,
       )
     }
 
@@ -581,7 +586,7 @@ describe("cross-spawn spawner", () => {
           expect(yield* Effect.promise(ran)).toEqual([])
         }),
         // The test compiles its decoy program, which takes longer on a slow disk.
-        30_000,
+        CORE_STALL_LIMIT,
       )
     }
 
@@ -605,7 +610,7 @@ describe("cross-spawn spawner", () => {
         // Without this, the tests above would pass with a decoy that cannot run.
         expect(yield* Effect.promise(ran)).toEqual(["hg.exe log"])
       }),
-      30_000,
+      CORE_STALL_LIMIT,
     )
 
     // A .cmd file that is started by its path runs in a cmd.exe, which looks up what the file runs by name in the working
@@ -763,7 +768,7 @@ describe("cross-spawn spawner", () => {
           else expect(out).toContain("PATH=")
         }),
         // An .exe decoy is compiled, which takes longer on a slow disk.
-        30_000,
+        CORE_STALL_LIMIT,
       )
 
       fx.effect(
@@ -787,7 +792,7 @@ describe("cross-spawn spawner", () => {
             reason: { _tag: "NotFound" },
           })
         }),
-        30_000,
+        CORE_STALL_LIMIT,
       )
 
       // Without this, the rows above would pass with a decoy that cannot run.
@@ -813,7 +818,7 @@ describe("cross-spawn spawner", () => {
 
           expect(yield* Effect.promise(ran)).toHaveLength(1)
         }),
-        30_000,
+        CORE_STALL_LIMIT,
       )
     }
 

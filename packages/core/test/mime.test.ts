@@ -4,6 +4,7 @@ import os from "os"
 import path from "path"
 import { Mime } from "@orbit/core/mime"
 import { bmp, frame, gif, jfif, jpeg, png, segment, webpExtended, webpLossless, webpLossy, webpUnknown } from "./lib/image-bytes"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const exif = (thumbnail: Uint8Array) => segment(0xe1, [...Array.from("Exif").map((c) => c.charCodeAt(0)), 0, 0, ...thumbnail])
 
@@ -93,6 +94,18 @@ describe("Mime.dimensions", () => {
   test.each([
     { name: "PNG whose first chunk is not IHDR", bytes: png(1, 1, "IDAT"), mime: "image/png" },
     { name: "PNG of width 0", bytes: png(0, 5), mime: "image/png" },
+    // sweep-m6-a-tools T3 (FU-M3-210, D2): either axis of zero is an image of unknown size, for PNG and GIF alike.
+    // Mutation: drop either conjunct of the zero guard in `dimensions`.
+    { name: "PNG of height 0", bytes: png(5, 0), mime: "image/png" },
+    { name: "GIF of width 0", bytes: gif(0, 5), mime: "image/gif" },
+    // sweep-m6-a-tools T3 (FU-M3-210, class 7): a start-of-frame segment shorter than the eight bytes its size fields need
+    // answers undefined, and nothing past the segment is read as a size. A full frame follows each one, so a walk that
+    // reads past the short segment finds numbers. Mutation: the SOF branch checks only `length < 2`.
+    ...[2, 3, 4, 5, 6, 7].map((length) => ({
+      name: `JPEG whose frame segment is ${length} bytes long`,
+      bytes: jpeg(segment(0xc0, [8, 0, 50, 0, 70, 0].slice(0, length - 2)), frame(0xc0, 70, 50)),
+      mime: "image/jpeg",
+    })),
     { name: "PNG larger than the specification allows", bytes: png(0x80000000, 5), mime: "image/png" },
     { name: "GIF of height 0", bytes: gif(5, 0), mime: "image/gif" },
     { name: "WebP lossy without its start code", bytes: webpLossy(5, 5, [0, 0, 0]), mime: "image/webp" },
@@ -157,7 +170,7 @@ describe("Mime.dimensions answers promptly on a JPEG built to stall a walk", () 
     await Bun.write(file, bytes)
     const child = Bun.spawn([process.execPath, probe, file, "image/jpeg"], { stdout: "pipe", stderr: "pipe" })
     // The deadline is the point: a walk that never advances never answers.
-    const timer = setTimeout(() => child.kill(), 10_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
     clearTimeout(timer)
     await fs.rm(file, { force: true })
@@ -167,14 +180,14 @@ describe("Mime.dimensions answers promptly on a JPEG built to stall a walk", () 
   test("a segment whose length is 0 or 1", async () => {
     expect(await run(Uint8Array.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x00, 0x00, 0x00]))).toEqual({ code: 0, result: null })
     expect(await run(Uint8Array.from([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x01, 0x00, 0x00]))).toEqual({ code: 0, result: null })
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   test("a long run of fill bytes and one of restart markers", async () => {
     expect(await run(Uint8Array.from([0xff, 0xd8, ...Array.from({ length: 200_000 }, () => 0xff)]))).toEqual({ code: 0, result: null })
     expect(
       await run(Uint8Array.from([0xff, 0xd8, ...Array.from({ length: 100_000 }, () => [0xff, 0xd3]).flat()])),
     ).toEqual({ code: 0, result: null })
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   test("every valid, cut-short and undefined JPEG case, in one child under one deadline", async () => {
     const full = jpeg(jfif(), exif(jpeg(frame(0xc0, 160, 120))), frame(0xc0, 4_000, 3_000))
@@ -191,15 +204,15 @@ describe("Mime.dimensions answers promptly on a JPEG built to stall a walk", () 
     const file = path.join(os.tmpdir(), `orbit-mime-batch-${crypto.randomUUID()}.json`)
     await Bun.write(file, JSON.stringify(cases.map((item) => ({ base64: Buffer.from(item.bytes).toString("base64"), mime: "image/jpeg" }))))
     const child = Bun.spawn([process.execPath, probe, file, "batch"], { stdout: "pipe", stderr: "pipe" })
-    const timer = setTimeout(() => child.kill(), 20_000)
+    const timer = setTimeout(() => child.kill(), CORE_STALL_LIMIT - 10_000)
     const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()])
     clearTimeout(timer)
     await fs.rm(file, { force: true })
     expect(code).toBe(0)
     expect(JSON.parse(stdout.trim().split("\n").at(-1) ?? "null")).toEqual(cases.map((item) => item.expected))
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 
   test("control: the same walk reads a valid file", async () => {
     expect(await run(jpeg(jfif(), frame(0xc0, 12, 9)))).toEqual({ code: 0, result: { width: 12, height: 9 } })
-  }, 30_000)
+  }, CORE_STALL_LIMIT)
 })

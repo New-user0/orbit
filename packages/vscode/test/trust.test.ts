@@ -9,6 +9,7 @@ import { prompt } from "../src/trust"
 import { serve, until } from "./fixture/serve"
 import { runProgram } from "../../core/test/fixture/run-program"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { VSCODE_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The chat against a real `orb serve` that trusts a folder only when a grant says so, which is how the shared background
 // service behaves, with a scripted model. Whether a folder is trusted is the server's to say: these tests check that the
@@ -60,7 +61,7 @@ const opened: Controller[] = []
 beforeAll(async () => {
   await Bun.write(path.join(root, "config", "orbit.json"), JSON.stringify(user))
   main = await serve(root)
-}, 60_000)
+}, VSCODE_STALL_LIMIT)
 
 afterEach(() => {
   for (const controller of opened.splice(0)) controller.dispose()
@@ -85,8 +86,8 @@ async function folder(options: { config?: boolean; git?: boolean; in?: string } 
 type Answer = TrustAnswer | ((trust: TrustView) => TrustAnswer | Promise<TrustAnswer>)
 
 // The real servers of this file answer slowly when the machine is busy, so their chats wait longer than a person would.
-setDefaultTimeout(60_000)
-const patient = { read: 20_000, grant: 20_000 }
+setDefaultTimeout(VSCODE_STALL_LIMIT)
+const patient = { ...limits, read: 20_000, trust: 20_000, grant: 20_000 }
 
 // A chat in `directory`: what it told the window, and every question it asked the person, answered as `answer` says.
 function chat(client: ReturnType<typeof Orbit.make>, directory: string, answer: Answer = "later", wait = patient) {
@@ -351,7 +352,7 @@ test("trust persists across a restart of the server, for the folder that was tru
     // A killed server can hold its files for a moment on Windows, and a folder left in the temp directory harms nothing.
     await removeTree(home).catch(() => undefined)
   }
-}, 180_000)
+}, VSCODE_STALL_LIMIT)
 
 // A server that answers as the test says. The failures that a real server does not make on request are made here: no
 // answer at all, no such route, a failure, something that is not JSON and something that is JSON and not a trust status.
@@ -386,6 +387,9 @@ function stub(routes: {
       if (url.pathname === "/api/session/ses_old" && request.method === "GET")
         return Response.json({ data: { id: "ses_old", title: "Earlier", agent: "build" } })
       if (url.pathname === "/api/session/ses_old/message") return Response.json({ data: [], cursor: {} })
+      // The mode a chat starts in, as a current server answers it for a folder that configures none.
+      if (url.pathname === "/api/config/effective")
+        return Response.json({ compatibility: true, permissions: { bypass: true, always: true, mode: "default" } })
       // The event stream stays open and says nothing.
       if (url.pathname === "/api/event")
         return new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "text/event-stream" } })
@@ -405,7 +409,7 @@ const project = path.join(root, "stub-project")
 const held = [{ path: path.join(project, "orbit.json"), kinds: ["hooks"] }]
 const answer = (extra: Record<string, unknown> = {}) =>
   Response.json({ directory: project, trusted: false, persistent: true, withheld: held, ...extra })
-const quick = { read: 300, grant: 300 }
+const quick = { ...limits, read: 300, trust: 300, grant: 300 }
 
 test("sends nothing, and says so, while the server has not answered the trust read in time", async () => {
   const server = stub({ get: () => new Promise<Response>(() => {}) })
@@ -414,7 +418,7 @@ test("sends nothing, and says so, while the server has not answered the trust re
     const { controller, updates, questions } = chat(server.client, project, "later", limits)
 
     // The first read, and the one the message waits for, each have the time that a person would wait: two seconds.
-    await controller.send("hello", "<system-reminder>editor</system-reminder>").catch(() => undefined)
+    await controller.send("hello", { path: path.join(project, "editor.ts") }).catch(() => undefined)
     const waited = performance.now() - started
 
     expect(limits.read).toBe(2_000)
@@ -423,8 +427,8 @@ test("sends nothing, and says so, while the server has not answered the trust re
     // Silence may be an old server that is slow to say it has no such route, so no session was created and the person
     // was told; no question was asked, because the server is the one that decides.
     expect(server.seen).not.toContain("POST /api/session")
-    // The editor context is admitted only by a send that was not refused, so none of it went out either.
-    expect(server.seen.filter((line) => line.includes("synthetic"))).toEqual([])
+    // The editor context goes only in a prompt that is sent, so none of it went out either.
+    expect(server.seen.filter((line) => line.includes("synthetic") || line.includes("prompt"))).toEqual([])
     expect(notes(updates).map((item) => item.text)).toEqual([expect.stringContaining("trust could not be reached")])
     expect(questions).toEqual([])
     expect(trusts(updates)).toEqual([])
@@ -433,7 +437,7 @@ test("sends nothing, and says so, while the server has not answered the trust re
   } finally {
     await server.stop()
   }
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("asks a server whose 404 comes too late for nothing but trust and events", async () => {
   // An old server that is busy answers its unknown route after the limit, which looks like no answer at all.
@@ -446,7 +450,7 @@ test("asks a server whose 404 comes too late for nothing but trust and events", 
 
     expect(await controller.models()).toEqual([])
     await controller.select({ providerID: "test", id: "test-model", name: "Test Model" })
-    await controller.mode("plan")
+    await controller.setMode("plan")
     expect(await controller.outputStyle("explanatory")).toBe(false)
     await controller.send("hello").catch(() => undefined)
 
@@ -463,7 +467,7 @@ test("asks a server whose 404 comes too late for nothing but trust and events", 
   } finally {
     await server.stop()
   }
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("reads again before a location call while no read has answered, and then sends it", async () => {
   // A cold start: the first read is never answered, the next one is.
@@ -479,7 +483,7 @@ test("reads again before a location call while no read has answered, and then se
   } finally {
     await server.stop()
   }
-}, 30_000)
+}, VSCODE_STALL_LIMIT)
 
 test("sends nothing, and says so, when the server is older than workspace trust", async () => {
   const server = stub({})
@@ -511,7 +515,7 @@ test("asks an old server for nothing but trust and events: no model list, no cho
 
     expect(await controller.models()).toEqual([])
     await controller.select({ providerID: "test", id: "test-model", name: "Test Model" })
-    await controller.mode("plan")
+    await controller.setMode("plan")
     expect(await controller.outputStyle(null)).toBe(false)
     await controller.send("hello").catch(() => undefined)
 
@@ -777,6 +781,27 @@ test("stops waiting for a grant that the server does not answer", async () => {
     expect(performance.now() - started).toBeLessThan(5_000)
     expect(limits.grant).toBe(10_000)
     expect(trusts(updates).at(-1)?.trust).toBeDefined()
+  } finally {
+    await server.stop()
+  }
+})
+
+// clients-ux-21 part 2, FU-M2-083 (class 9): the server's own sentence when it refuses a grant reaches the chat's note
+// on one line, written out. Mutation: drop `plain` where `gate` writes the note, and the raw characters reach the chat.
+test("a grant the server refuses is noted written out", async () => {
+  const server = stub({
+    get: () => answer(),
+    post: () => Response.json({ _tag: "InvalidRequestError", message: "No grant ‮\x9b here" }, { status: 400 }),
+  })
+  try {
+    const { controller, updates } = chat(server.client, project, "trust", quick)
+    await shown(updates)
+    await controller.send("hello")
+    const text = notes(updates).find((note) => note.text.startsWith("Could not trust the folder"))?.text
+    expect(text).toContain("No grant \\u{202e}\\x9b here")
+    expect(text).not.toContain("‮")
+    expect(text).not.toContain("\x9b")
+    expect(server.seen).not.toContain("POST /api/session")
   } finally {
     await server.stop()
   }

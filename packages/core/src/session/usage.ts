@@ -36,6 +36,22 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info)
   )
 }
 
+/**
+ * Whether a model has a price of its own: a base entry, which applies at every request size. A catalog lists no entry
+ * for a model it gives no price, so that model is priced elsewhere rather than read as free. A base entry of zeros is a
+ * free model, which counts zero. A price that applies only past a context size leaves a smaller request without one.
+ */
+export const priced = (costs: Model.Info["cost"]) => costs.some((cost) => cost.tier === undefined)
+
+/** The rate for a model with no price when the default model has none either or is free, per million tokens. */
+export const FIXED_TIER: Model.Info["cost"] = [
+  {
+    input: Money.USDPerMillionTokens.make(5),
+    output: Money.USDPerMillionTokens.make(25),
+    cache: { read: Money.USDPerMillionTokens.make(0.5), write: Money.USDPerMillionTokens.make(6.25) },
+  },
+]
+
 export type Recorded = { readonly tokens: TokenUsage.Info; readonly cost: Money.USD }
 
 export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
@@ -44,10 +60,9 @@ export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Rec
 }
 
 /**
- * Spend that a sent request incurred but the provider never reported, because the response was cut off, timed out or
- * was abandoned. The sizes are estimates, priced with the model's own rates, so the turn counts the call as computed
- * spend instead of free. A model with no price stays unpriced: its tokens carry a cost of zero, which a limit reads as
- * unknown.
+ * Spend that a sent request incurred but the provider never reported, because the response was cut off, timed out,
+ * was abandoned or came back without usage. The sizes are estimates, priced with the model's rates, so the turn counts
+ * the call instead of reading it as free.
  */
 export const estimate = (
   costs: Model.Info["cost"],
@@ -60,6 +75,19 @@ export const estimate = (
     cache: { read: 0, write: 0 },
   }
   return { tokens: normalized, cost: calculateCost(costs, normalized) }
+}
+
+/**
+ * What a call that completed cost: the provider's figures, or, when it reported no tokens at all, the estimate for its
+ * request, so a provider that omits usage still counts toward a limit.
+ */
+export const reported = (
+  tokens: TokenUsage.Info,
+  costs: Model.Info["cost"],
+  size: () => { readonly input: number; readonly output: number },
+): Recorded => {
+  const recorded = { tokens, cost: calculateCost(costs, tokens) }
+  return hasTokens(recorded) ? recorded : estimate(costs, size())
 }
 
 /** Whether a record holds any tokens, so a call that never ran is not recorded as a zero. */

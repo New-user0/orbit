@@ -12,9 +12,10 @@ import { Env } from "../../env"
 import { ConfigOverlay } from "../../config-overlay"
 import { Service } from "@orbit/client/effect/service"
 import { Orbit } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
 import { findSession } from "../../session-target"
 import { errorMessage } from "../../util/error"
-import { bypassDecision, printBypassNotice } from "../../util/managed-bypass"
+import { requested } from "../../permission-flags"
 import { mcpConfigRefusal } from "../../util/managed-mcp"
 
 export default Runtime.handler(Commands, (input) =>
@@ -40,13 +41,16 @@ export default Runtime.handler(Commands, (input) =>
       return yield* Effect.fail(new Error("--fork requires --continue, --session or --resume"))
     const requestedDirectory = Option.getOrUndefined(input.directory)
     const requestedServer = Option.getOrUndefined(input.server)
-    // A private server holds this run's --settings, --mcp-config and --agents; the file that carries them is removed on exit. They
-    // are read before the change of directory below: a relative file name means the folder the person typed it in, and
-    // the folder they start Orbit in may be a clone that ships a file of the same name.
+    // A private server holds this run's --settings, --mcp-config, --agents, --add-dir and appended text; the file that
+    // carries them is removed on exit. They are read before the change of directory below: a relative name means the
+    // folder the person typed it in, and the folder they start Orbit in may be a clone that ships a file of the same name.
     const applied = yield* ConfigOverlay.applyNamed({
       settings: input.settings,
       mcpConfig: input.mcpConfig,
       agents: Option.getOrUndefined(input.agents),
+      addDir: input.addDir,
+      appendSystemPrompt: Option.getOrUndefined(input.appendSystemPrompt),
+      appendSystemPromptFile: Option.getOrUndefined(input.appendSystemPromptFile),
       server: requestedServer,
     })
     if (requestedDirectory !== undefined) process.chdir(requestedDirectory)
@@ -105,18 +109,23 @@ export default Runtime.handler(Commands, (input) =>
     // Home sends --prompt to a new session as soon as it shows, which is not the session that the person picks.
     if (resumePicks && Option.isSome(input.prompt))
       return yield* Effect.fail(new Error("--prompt cannot be combined with a --resume that opens the session list"))
-    const bypass = yield* bypassDecision(
-      Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }),
-      process.cwd(),
-      input.auto || input.yolo || input.dangerouslySkipPermissions,
-    )
-    printBypassNotice(bypass.notice)
-    const mcpOnly = yield* mcpConfigRefusal(
-      Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }),
-      process.cwd(),
-      applied.named,
-    )
+    const client = Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
+    const mcpOnly = yield* mcpConfigRefusal(client, process.cwd(), applied.named)
     if (mcpOnly !== undefined) return yield* Effect.fail(new Error(mcpOnly))
+    const mode = requested(input)
+    if (mode.allowBypass) {
+      const effective = yield* Effect.tryPromise({
+        try: () =>
+          client.config.effective({ location: { directory: process.cwd() } }, { signal: AbortSignal.timeout(10_000) }),
+        catch: (cause) => launchRefusal(`Could not check the server's permission settings. ${plain(errorMessage(cause))}`),
+      })
+      if (effective.permissions?.bypass_reason === "environment")
+        return yield* Effect.fail(
+          launchRefusal(
+            "This server runs as root and cannot skip permission prompts. Set ORBIT_SANDBOXED=1 on the server only when it runs in a sandbox.",
+          ),
+        )
+    }
     const config = yield* Config.Service
     const npm = yield* Npm.Service
     const fileSystem = yield* FileSystem.FileSystem
@@ -149,7 +158,7 @@ export default Runtime.handler(Commands, (input) =>
         fork: input.fork,
         resume: resumePicks ? resume : undefined,
         prompt: Option.getOrUndefined(input.prompt),
-        auto: bypass.auto,
+        mode,
       },
       config: {
         path: config.path,
@@ -174,3 +183,8 @@ export default Runtime.handler(Commands, (input) =>
     }).pipe(Effect.provide(LayerNode.compile(Global.node)))
   }),
 )
+
+// The CLI prints Cause.pretty, including the stack, for a failed handler. A launch refusal is one line.
+function launchRefusal(message: string) {
+  return Object.assign(new Error(message), { stack: undefined })
+}

@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { createRoot } from "solid-js"
 import { createStatusLine, outputLines } from "../../src/util/status-line"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -44,7 +45,7 @@ test.skipIf(process.platform !== "win32")("a Windows command with double quotes 
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // A command still running when the terminal UI goes away lives on in its own session on POSIX: nothing else stops it.
 // The host process leaves either through cleanup or through process.exit; the marker is written only by a command that
@@ -57,9 +58,12 @@ test.skipIf(process.platform === "win32").each(["cleanup", "process.exit", "cont
       const marker = path.join(dir, "late.txt")
       const host = path.join(dir, "host.ts")
       const source = path.join(import.meta.dir, "../../src/util/status-line").replaceAll("\\", "/")
+      // The host lives outside the package, where "solid-js" would resolve to another copy (Bun installs it on the fly):
+      // its root would not own the status line, and disposing it would run none of the line's cleanup.
+      const solid = Bun.resolveSync("solid-js", path.join(import.meta.dir, "../../src/util")).replaceAll("\\", "/")
       await Bun.write(
         host,
-        `import { createRoot } from "solid-js"
+        `import { createRoot } from ${JSON.stringify(solid)}
 import { createStatusLine } from ${JSON.stringify(source)}
 const stop = createRoot((dispose) => {
   createStatusLine({ command: () => "sleep 1.5; echo late > '${marker}'", interval: () => 60_000, payload: () => ({}) })
@@ -81,7 +85,87 @@ process.exit(0)
       await rm(dir, { recursive: true, force: true })
     }
   },
-  30_000,
+  TUI_STALL_LIMIT,
+)
+
+// The host's later exit listener measures only the exit hook, before waiting for grandchildren to finish ending
+// (TerminateProcess returns first).
+test.skipIf(process.platform !== "win32").each([
+  { name: "a status line command in flight is stopped", count: 1, dispose: 0 },
+  { name: "a status line command being stopped by cleanup is stopped", count: 1, dispose: 1 },
+  { name: "three status line commands share one exit bound with two stops in flight", count: 3, dispose: 2 },
+])(
+  "$name before the host's exit returns",
+  async (row) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-exit-sync-"))
+    try {
+      const files = Array.from({ length: row.count }, (_, i) => path.join(dir, `pid-${i}.txt`))
+      const result = path.join(dir, "result.txt")
+      const hold = path.join(dir, "hold.ts")
+      await Bun.write(
+        hold,
+        `import { existsSync } from "node:fs"
+await Bun.write(process.argv[2], String(process.pid))
+while (existsSync(process.argv[2])) await Bun.sleep(250)
+`,
+      )
+      const host = path.join(dir, "host.ts")
+      const source = path.join(import.meta.dir, "../../src/util/status-line").replaceAll("\\", "/")
+      // The host lives outside the package, where "solid-js" would resolve to another copy (Bun installs it on the fly):
+      // its root would not own the status line, and disposing it would run none of the line's cleanup.
+      const solid = Bun.resolveSync("solid-js", path.join(import.meta.dir, "../../src/util")).replaceAll("\\", "/")
+      const util = path.join(import.meta.dir, "../../../util/src/program-lookup").replaceAll("\\", "/")
+      const fixture = path.join(import.meta.dir, "../../../util/test/fixture/windows-processes").replaceAll("\\", "/")
+      await Bun.write(
+        host,
+        `import { windowsProcesses } from ${JSON.stringify(fixture)}
+import { writeFileSync } from "node:fs"
+import { createRoot } from ${JSON.stringify(solid)}
+import { ProgramLookup } from ${JSON.stringify(util)}
+import { createStatusLine } from ${JSON.stringify(source)}
+ProgramLookup.install()
+const processes = windowsProcesses()
+const files = ${JSON.stringify(files)}
+const before = process.listenerCount("exit")
+const stops = files.map((file) => createRoot((dispose) => {
+  createStatusLine({
+    command: () => ${JSON.stringify(`"${process.execPath}" "${hold}"`)} + ' "' + file + '"',
+    interval: () => 60_000,
+    payload: () => ({}),
+  })
+  return dispose
+}))
+const deadline = Date.now() + ${TUI_STALL_LIMIT - 25_000}
+const grandchildren = await Promise.all(files.map(async (file) => {
+  const pid = async () => Number(await Bun.file(file).text().catch(() => ""))
+  while ((await pid()) === 0 && Date.now() < deadline) await Bun.sleep(50)
+  return processes.open(await pid())
+}))
+stops.slice(0, ${row.dispose}).forEach((stop) => stop())
+const hooks = process.listenerCount("exit") - before
+process.on("exit", () => {
+  const elapsed = performance.now() - start
+  const taskkill = processes.runningChildren("taskkill.exe")
+  const waits = grandchildren.map((handle) => processes.wait(handle, 5_000))
+  writeFileSync(${JSON.stringify(result)}, JSON.stringify({ hooks, elapsed, taskkill, waits }))
+})
+const start = performance.now()
+process.exit(0)
+`,
+      )
+      const child = Bun.spawn([process.execPath, host], { cwd: path.join(import.meta.dir, "../.."), stdout: "ignore" })
+      expect(await child.exited).toBe(0)
+      const exit = await Bun.file(result).json()
+      expect(exit.hooks).toBe(1)
+      expect(exit.elapsed).toBeLessThan(5_000)
+      expect(exit.taskkill).toBe(0)
+      // WAIT_OBJECT_0 means the grandchild ended. WAIT_TIMEOUT (258) means it was still running.
+      expect(exit.waits).toEqual(files.map(() => 0))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TUI_STALL_LIMIT,
 )
 
 // Class 10 (FU-M3-370). Off Windows the status line command runs in `/bin/sh` by its path. A bare `sh` is looked up on
@@ -107,7 +191,7 @@ const status = createRoot((dispose) => ({
   dispose,
   line: createStatusLine({ command: () => "echo ok", interval: () => 60_000, payload: () => ({}), cwd: ${JSON.stringify(dir)} }),
 }))
-const deadline = Date.now() + 10_000
+const deadline = Date.now() + ${TUI_STALL_LIMIT - 25_000}
 while (status.line.lines() === undefined && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25))
 status.dispose()
 process.stdout.write(JSON.stringify(status.line.lines() ?? null))
@@ -127,5 +211,5 @@ process.exit(0)
       await rm(dir, { recursive: true, force: true })
     }
   },
-  30_000,
+  TUI_STALL_LIMIT,
 )

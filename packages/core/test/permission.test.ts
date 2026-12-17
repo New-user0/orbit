@@ -28,6 +28,8 @@ import { ShellParse } from "@orbit/core/shell/parse"
 import { eq } from "drizzle-orm"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { read, replace, step, token, tokenFiles } from "./lib/path-rules"
+import { runner, slashed } from "./lib/permission-runner"
 
 const current = Layer.succeed(
   Location.Service,
@@ -289,7 +291,8 @@ describe("Permission", () => {
     }),
   )
 
-  it.effect("merges session rules after agent rules and before saved approvals", () =>
+  // The session's rules are a list of their own, and a saved approval lifts neither its deny nor its ask (permissions-3).
+  it.effect("holds a session's deny and ask over the agent's allow and a saved approval", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
       const { db } = yield* Database.Service
@@ -313,7 +316,7 @@ describe("Permission", () => {
       yield* setSession([{ action: "bash", resource: "*", effect: "deny" }])
       expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "deny" })
       yield* setSession([{ action: "bash", resource: "*", effect: "ask" }])
-      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "allow" })
+      expect(yield* service.ask(assertion({ action: "bash", resources: ["pwd"] }))).toMatchObject({ effect: "ask" })
     }),
   )
 
@@ -398,6 +401,23 @@ describe("Permission", () => {
       yield* Fiber.join(fiber)
       expect(yield* service.list()).toEqual([])
       expect(yield* service.get(request.id)).toBeUndefined()
+    }),
+  )
+
+  // A reject declines every other question of the session, and takes each out of pending, one that `ask` queued with no
+  // call waiting on it too. Mutation: decline the others without taking them out (the queued one stays listed).
+  it.effect("a reject takes the session's other questions out of pending, one queued by ask too", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const queued = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_queued"), resources: ["src/other.ts"] }),
+      )
+      expect(queued.effect).toBe("ask")
+      const { fiber, request } = yield* waitForRequest()
+      yield* service.reply({ requestID: request.id, reply: "reject" })
+      yield* Fiber.await(fiber)
+      expect(yield* service.list()).toEqual([])
     }),
   )
 
@@ -685,6 +705,28 @@ describe("Permission resource aliases", () => {
     }),
   )
 
+  // An always reply settles each other question it now allows and takes it out of pending, one that `ask` queued with no
+  // call waiting on it too. Mutation: settle the others without taking them out (the queued one stays listed).
+  it.effect("an always reply takes a question queued by ask that it allows out of pending", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const queued = yield* service.ask(
+        webfetch({
+          id: Permission.ID.create("per_sibling"),
+          resources: ["example.org"],
+          aliases: { "example.org": ["https://example.org/"] },
+          save: ["example.org"],
+        }),
+      )
+      expect(queued.effect).toBe("ask")
+      const selected = yield* waitForRequest(webfetch({ save: ["*"] }))
+      yield* service.reply({ requestID: selected.request.id, reply: "always" })
+      yield* Fiber.join(selected.fiber)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
   it.effect("hands aliases to evaluate hooks", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
@@ -835,7 +877,8 @@ describe("Permission for a place a link leads out to", () => {
     return {
       rules: [
         { action: "*", resource: "*", effect: "allow" },
-        { action: "external_directory", resource: "*", effect: "ask" },
+        // Every agent's default question for a place outside the project, as `Agent.Info.default` gives it.
+        Agent.defaultAsk({ action: "external_directory", resource: "*", effect: "ask" }),
         ...Agent.folders(global),
       ] satisfies Permission.Ruleset,
       places: [
@@ -953,6 +996,32 @@ describe("Permission for a place a link leads out to", () => {
           }),
         ),
       ).toMatchObject({ effect: "allow" })
+    }),
+  )
+
+  // A resource that leads to two places, one under only the default question and one under a person's ask, is asked as
+  // the person's ask, whichever place comes first, so the question is theirs and offers no "always" (permissions-3).
+  // Mutation: let the first place's ask decide (the stage then reads default).
+  it.effect("asks a resource whose places meet the default question and a person's ask as the person's", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        Agent.defaultAsk({ action: "external_directory", resource: "*", effect: "ask" }),
+        { action: "external_directory", resource: "/secret/*", effect: "ask" },
+      ])
+      const service = yield* Permission.Service
+      const result = yield* service.check(
+        assertion({
+          action: "external_directory",
+          resources: ["/link/*"],
+          leads: { "/link/*": ["/plain/x", "/secret/x"] },
+        }),
+      )
+      expect({ effect: result.effect, stage: result.stage, resource: result.rule?.resource }).toEqual({
+        effect: "ask",
+        stage: "explicit-ask",
+        resource: "/secret/*",
+      })
     }),
   )
 })
@@ -2054,11 +2123,11 @@ describe("Permission.denied", () => {
       const service = yield* Permission.Service
       expect(yield* service.denied(edit())).toBe(true)
       expect(yield* service.denied(edit({ probe: true }))).toBe(false)
-      // The same rule written by the person, or a copy of the mode's, still denies the probe.
+      // The same rule written by the person still denies the probe, while a copy of the mode's keeps its mark (FU-M1-027).
       yield* setRules([{ action: "Edit", resource: "*", effect: "deny" }])
       expect(yield* service.denied(edit({ probe: true }))).toBe(true)
       yield* setRules([{ ...Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }) }])
-      expect(yield* service.denied(edit({ probe: true }))).toBe(true)
+      expect(yield* service.denied(edit({ probe: true }))).toBe(false)
       // The mode's rule beside the person's deny of one file: the file stays denied.
       yield* setRules([
         Agent.modeRule({ action: "Edit", resource: "*", effect: "deny" as const }),
@@ -2119,9 +2188,10 @@ describe("Permission.allowed", () => {
     }),
   )
 
+  // The command is asked by the fallthrough: a hook's allow answers only a question that no rule wrote.
   it.effect("creates no request, publishes nothing and runs no hook, so a hook's allow is not seen", () =>
     Effect.gen(function* () {
-      yield* setup([{ action: "bash", resource: "*", effect: "ask" }])
+      yield* setup([])
       const service = yield* Permission.Service
       const bus = yield* Bus.Service
       const events: string[] = []
@@ -2143,6 +2213,81 @@ describe("Permission.allowed", () => {
       // The control: `ask` runs the hook, which allows.
       expect((yield* service.ask(command("ls -a"))).effect).toBe("allow")
       expect(ran).toEqual(["hook"])
+      // An ask that a rule wrote stays an ask whatever the hook says (permissions-7).
+      yield* setRules([{ action: "bash", resource: "*", effect: "ask" }])
+      const written = yield* service.ask({ ...command("ls -a"), id: Permission.ID.create() })
+      expect(written.effect).toBe("ask")
+      expect(ran).toEqual(["hook", "hook"])
+      yield* service.reply({ requestID: written.id, reply: "reject" })
     }),
   )
+})
+
+// permissions-3a test 18 (FU-M3-064): the absolute-place table above, with the resource each call names made by the real
+// `FileAccess.resolve` rather than written by hand. A prompt admitted through `Session.prompt` runs a Read and a Write
+// of the home key through the real `SessionRunner`, tools, `FileAccess` and `Permission`; the session starts in `repo/pkg/sub`
+// below the project's root `repo`, so a resource relative to the session folder and one relative to the root differ.
+// The person's rule is written with `~`, `$HOME` or the absolute path, expanded as the config loader expands it, as a
+// deny and as an ask. Mutation: make `FileAccess` ask relative to the project root; the rows of the first two homes
+// must fail.
+describe("the absolute-place table through FileAccess.resolve", () => {
+  // The runner builds its own server, so these rows run without the layer the rows above share.
+  const live = testEffect(Layer.empty)
+  const homes = [
+    { name: "the home folder", home: "repo/pkg/sub", file: ".ssh/id_rsa" },
+    { name: "a folder under a repository at home", home: "repo/pkg", file: "../.ssh/id_rsa" },
+    { name: "a folder outside home", home: "elsewhere", file: undefined },
+  ] as const
+  for (const where of homes)
+    live.live(
+      `denies and asks about a Read and a Write of the home key for ~, $HOME and the absolute path when the session is in ${where.name}`,
+      () =>
+        Effect.gen(function* () {
+          const key = `${where.home}/.ssh/id_rsa`
+          const s = yield* runner({
+            home: where.home,
+            directory: "repo/pkg/sub",
+            files: { ...tokenFiles([key]), "repo/pkg/sub/keep.txt": "keep\n" },
+            permissions: [{ action: "external_directory", resource: "*", effect: "allow" }],
+          })
+          const home = path.join(s.root, ...where.home.split("/"))
+          const secret = path.join(home, ".ssh", "id_rsa")
+          const named = where.file ?? secret
+          const seen: Array<readonly [string, string, string, string]> = []
+          for (const tool of ["Read", "Edit"] as const)
+            for (const spelling of ["~/.ssh/*", "$HOME/.ssh/*", `${slashed(path.join(home, ".ssh"))}/*`])
+              for (const effect of ["deny", "ask"] as const) {
+                const id = `${tool}-${seen.length}`
+                const rules = ConfigPermissionExpand.expandPermissions(
+                  [{ action: tool, resource: spelling, effect }],
+                  home,
+                )
+                const answer = yield* Effect.scoped(
+                  Effect.gen(function* () {
+                    yield* replace(s, () => true, rules)
+                    yield* Effect.promise(() => Bun.write(secret, `${token(key)}\n${id}\n`))
+                    // A Write is an Edit to the rules; it makes a new key beside the secret, named as the Read names it.
+                    const made = named.replace("id_rsa", `${id}.pub`)
+                    return (yield* step(s, [
+                      tool === "Read"
+                        ? read(id, named, token(key))
+                        : {
+                            id,
+                            name: "Write",
+                            input: { file_path: made, content: "key\n" },
+                            wrote: path.resolve(s.directory, made),
+                          },
+                    ]))[id]!
+                  }),
+                )
+                seen.push([
+                  tool,
+                  spelling.startsWith("/") || /^[A-Za-z]:/.test(spelling) ? "absolute" : spelling,
+                  effect,
+                  answer,
+                ])
+              }
+          expect(seen).toEqual(seen.map((row) => [row[0], row[1], row[2], row[2] === "deny" ? "refused" : "asked"]))
+        }),
+    )
 })

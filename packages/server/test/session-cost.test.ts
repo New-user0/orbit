@@ -27,11 +27,13 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/unstable/http"
 import { LanguageModel, LLMClient } from "../../ai/src"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
+import { createSession } from "../../core/test/fixture/untrusted-session"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { createEmbeddedRoutes } from "../src/routes"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const model = SessionRunnerModel.resolved(
   LanguageModel.make({ id: "cost-model", provider: "test", route: OpenAIChat.route }),
@@ -98,13 +100,14 @@ const server = (options: { readonly trusted: boolean }) =>
       db,
       llm,
       sessions,
+      // In a folder that is not trusted, where core `Session` starts none, the session is one an earlier release left.
       session: () =>
-        sessions.create({
+        createSession({
           id: Session.ID.create(),
           agent: Agent.ID.make("build"),
           model: model.ref,
           location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
-        }),
+        }).pipe(Effect.provide(Layer.succeedContext(context))),
       cost: (id: string) =>
         Effect.promise(async () => {
           const response = await handler(new Request(`http://orbit.local/api/session/${id}/cost`))
@@ -133,7 +136,10 @@ it.live("the cost route answers the summary and refuses an unknown session with 
     expect(info.rows.length).toBeGreaterThan(0)
     expect(info.rows.reduce((sum, row) => sum + row.responses, 0)).toBeGreaterThan(0)
     expect(info.cost).toBeCloseTo(0.25)
-    expect(info.other).toBeCloseTo(0.25)
+    // The model has no price, so its response is itemized at the fixed tier; the rest of the total is the other spend.
+    const itemized = info.rows.reduce((sum, row) => sum + row.cost, 0)
+    expect(itemized).toBeGreaterThan(0)
+    expect(info.other).toBeCloseTo(0.25 - itemized, 10)
     expect(info.lines).toEqual({ added: 0, removed: 0 })
 
     const missing = yield* s.cost("ses_cost_missing")

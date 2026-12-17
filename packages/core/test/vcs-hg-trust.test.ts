@@ -19,6 +19,7 @@ import { untrustedProjectNodes } from "./fixture/project-trust"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 1 (M3 verification round 6): the Mercurial provider runs `hg branch`, `hg status` and `hg diff` in the folder, and
 // Mercurial loads the `[extensions]` and `[hooks]` of the folder's own `.hg/hgrc` into each. The terminal UI asks for the
@@ -97,7 +98,7 @@ describe("the Mercurial provider and a folder with .hg", () => {
         expect(found.ran).toEqual([])
         expect(found.answers).toEqual({ info: { provider: "hg", branch: {} }, status: [], diff: [] })
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -110,6 +111,6 @@ describe("the Mercurial provider and a folder with .hg", () => {
         expect(commands).toContain("status")
         expect(commands).toContain("diff")
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 })

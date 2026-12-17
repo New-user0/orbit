@@ -47,6 +47,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 import { host } from "./plugin/host"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 10, for the surfaces that start a program by a name the user or a project chose: a configured formatter, a hook
 // command run by the shell that ShellSelect resolves for hooks, and the shell tool. Windows looks in the working folder
@@ -57,11 +58,12 @@ import { host } from "./plugin/host"
 
 // Every shell Windows can offer, as ShellSelect resolves each; one that is not installed here is left out.
 const shells = ["pwsh", "powershell", "bash", "cmd"].filter(
-  (shell) => process.platform === "win32" && ShellSelect.name(ShellSelect.resolve({ priority: "compat" }, shell)) === shell,
+  (shell) =>
+    process.platform === "win32" && ShellSelect.name(ShellSelect.resolve({ priority: "compat" }, shell)) === shell,
 )
 
 // The test compiles its decoy program, which takes longer on a slow disk.
-const SLOW = 60_000
+const SLOW = CORE_STALL_LIMIT
 
 describe.skipIf(process.platform !== "win32")("a program started by name, with decoys in the working folder", () => {
   describe("ShellSelect", () => {
@@ -212,14 +214,16 @@ describe.skipIf(process.platform !== "win32")("a program started by name, with d
       it.live(
         `run in ${shell} starts the program of PATH, and never one of the project's folder`,
         () =>
-          row(
-            tmpdirScoped().pipe(Effect.map((tmp) => tmp.path)),
-            (directory) =>
-              Effect.gen(function* () {
-                const service = yield* Shell.Service
-                const started = yield* service.create({ shell: ShellSelect.resolve({ priority: "compat" }, shell), command: name, timeout: 0 })
-                return yield* service.wait(started.id)
-              }).pipe(Effect.scoped, Effect.provide(harness(directory))),
+          row(tmpdirScoped().pipe(Effect.map((tmp) => tmp.path)), (directory) =>
+            Effect.gen(function* () {
+              const service = yield* Shell.Service
+              const started = yield* service.create({
+                shell: ShellSelect.resolve({ priority: "compat" }, shell),
+                command: name,
+                timeout: 0,
+              })
+              return yield* service.wait(started.id)
+            }).pipe(Effect.scoped, Effect.provide(harness(directory))),
           ),
         SLOW,
       )

@@ -4,6 +4,7 @@ import { ToolNames } from "../tool/names.js"
 import { TodoReminders } from "../tool/todo-reminders.js"
 import { ReminderText } from "./reminder-text.js"
 import type { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 import type { Derived, Input, Insertion } from "./reminders.js"
 
 /**
@@ -39,5 +40,4 @@ const closesList = (tool: SessionMessage.AssistantContent) => {
   )
 }
 
-const TEXT =
-  "Before you report back, run the project's relevant checks (tests, type check or build) on what you changed, and state plainly in the report whatever remains unchecked. This applies because a list of three or more items was just completed without an item for checking."
+const TEXT = ModelText.orbit`Before you report back, run the project's relevant checks (tests, type check or build) on what you changed, and state plainly in the report whatever remains unchecked. This applies because a list of three or more items was just completed without an item for checking.`

@@ -5,7 +5,7 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { Permission } from "../permission.js"
 import { Skill } from "../skill.js"
 import { Instructions } from "../instructions/index.js"
-import { ReminderText } from "../session/reminder-text.js"
+import { ModelText } from "../session/model-text.js"
 
 /** The longest description a listing entry shows, in characters. */
 export const DESCRIPTION_CAP = 250
@@ -46,8 +46,12 @@ const cap = (text: string) => {
   return kept + "…"
 }
 
-export const line = (skill: { readonly id: string; readonly description?: string }) =>
-  skill.description === undefined ? `- ${skill.id}` : `- ${skill.id}: ${skill.description}`
+export const line = (skill: { readonly id: string; readonly description?: string }) => {
+  const id = ModelText.block("listing", skill.id, "line")
+  return skill.description === undefined
+    ? ModelText.orbit`- ${id}`
+    : ModelText.orbit`- ${id}: ${ModelText.block("listing", skill.description, "line")}`
+}
 
 /**
  * Fits the listing to `budget` display columns, newlines included: every line in full when they fit, else one
@@ -59,8 +63,8 @@ export function budgeted(
 ): ReadonlyArray<Summary> {
   // Ids and descriptions can come from a project's files: each entry stays one line and cannot pose as an envelope.
   const full = skills.map((skill) => ({
-    id: Skill.ID.make(ReminderText.oneLine(skill.id)),
-    description: cap(ReminderText.oneLine(skill.description)),
+    id: Skill.ID.make(ModelText.block("listing", skill.id, "line")),
+    description: cap(ModelText.block("listing", skill.description, "line")),
   }))
   const fits =
     full.reduce((sum, skill) => sum + Bun.stringWidth(line(skill)), 0) + Math.max(0, full.length - 1) <= budget
@@ -72,14 +76,17 @@ export function budgeted(
 }
 
 const render = (skills: ReadonlyArray<Summary>) =>
-  [
-    "Skills provide specialized instructions and workflows for specific tasks.",
-    "Use the Skill tool to load a skill when a task matches its description.",
-    "The user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block, the same shape the Skill tool returns. A skill that is already present this way does not need to be invoked again.",
-    "",
-    "Available skills:",
-    ...skills.map(line),
-  ].join("\n")
+  ModelText.join(
+    [
+      ModelText.orbit`Skills provide specialized instructions and workflows for specific tasks.`,
+      ModelText.orbit`Use the Skill tool to load a skill when a task matches its description.`,
+      ModelText.orbit`The user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block, the same shape the Skill tool returns. A skill that is already present this way does not need to be invoked again.`,
+      ModelText.orbit``,
+      ModelText.orbit`Available skills:`,
+      ...skills.map(line),
+    ],
+    ModelText.orbit`\n`,
+  )
 
 const update = (previous: ReadonlyArray<Summary>, current: ReadonlyArray<Summary>) => {
   const diff = Instructions.diffByKey(
@@ -90,29 +97,38 @@ const update = (previous: ReadonlyArray<Summary>, current: ReadonlyArray<Summary
   )
   // Additions and removals render as small deltas; anything else restates the full list.
   if (diff.changed.length > 0 || (diff.added.length === 0 && diff.removed.length === 0))
-    return [
-      "The available skills have changed. This list supersedes the previous available skills list.",
-      render(current),
-    ].join("\n")
-  return [
-    ...(diff.added.length === 0
-      ? []
-      : ["New skills are available in addition to those previously listed:", ...diff.added.map(line)]),
-    ...(diff.removed.length === 0
-      ? []
-      : [
-          `The following skill IDs are no longer available and must not be used: ${diff.removed.map((skill) => skill.id).join(", ")}.`,
-        ]),
-  ].join("\n")
+    return ModelText.join(
+      [
+        ModelText.orbit`The available skills have changed. This list supersedes the previous available skills list.`,
+        render(current),
+      ],
+      ModelText.orbit`\n`,
+    )
+  return ModelText.join(
+    [
+      ...(diff.added.length === 0
+        ? []
+        : [ModelText.orbit`New skills are available in addition to those previously listed:`, ...diff.added.map(line)]),
+      ...(diff.removed.length === 0
+        ? []
+        : [
+            ModelText.orbit`The following skill IDs are no longer available and must not be used: ${ModelText.join(
+              diff.removed.map((skill) => ModelText.block("listing", skill.id, "line")),
+              ModelText.orbit`, `,
+            )}.`,
+          ]),
+    ],
+    ModelText.orbit`\n`,
+  )
 }
 
 export interface Interface {
   /**
-   * Lists skills the given ruleset does not deny, fitted to a share of `contextWindow` tokens; callers pass the
-   * merged agent and Session permissions, and `enabled` when the request offers the Skill tool.
+   * Lists skills that the step's `hidden` (`Permission.hidden`) does not leave out, fitted to a share of
+   * `contextWindow` tokens; callers pass `enabled` when the request offers the Skill tool.
    */
   readonly load: (
-    permissions: Permission.Ruleset,
+    hidden: Permission.Hidden,
     options: { readonly contextWindow: number; readonly enabled: boolean },
   ) => Effect.Effect<Instructions.List>
 }
@@ -125,10 +141,10 @@ const layer = Layer.effect(
     const skills = yield* Skill.Service
 
     return Service.of({
-      load: Effect.fn("SkillInstructions.load")(function* (permissions, options) {
+      load: Effect.fn("SkillInstructions.load")(function* (hidden, options) {
         const available = !options.enabled
           ? []
-          : Skill.available(yield* skills.list(), permissions)
+          : Skill.available(yield* skills.list(), hidden)
               .flatMap((skill) =>
                 skill.description === undefined || skill.autoinvoke === false
                   ? []
@@ -143,7 +159,8 @@ const layer = Layer.effect(
           render: {
             initial: render,
             changed: update,
-            removed: () => "Skill guidance is no longer available. Do not use any previously listed skill.",
+            removed: () =>
+              ModelText.orbit`Skill guidance is no longer available. Do not use any previously listed skill.`,
           },
         })
       }),

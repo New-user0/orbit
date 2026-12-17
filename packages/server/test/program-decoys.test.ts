@@ -17,8 +17,9 @@ import { which } from "@orbit/util/which"
 import { currentDirectoryOnPath, decoyKinds, decoys, plant, type DecoyKind } from "../../core/test/fixture/decoy"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { startServer } from "./fixture/server"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(60_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 const windows = process.platform === "win32"
 const program = "orbit-fake-prog"
@@ -120,7 +121,7 @@ describe.skipIf(!windows)("a program started by name, with decoys in the folder 
       },
     })
     expect(created.status).toBe(200)
-  }, 120_000)
+  }, SERVER_STALL_LIMIT)
 
   afterAll(async () => {
     await Effect.runPromise(Scope.close(scope, Exit.void))
@@ -417,13 +418,8 @@ async function call(server: Server, folder: string, name: string, args: Record<s
 }
 
 // The first event of the server's stream that `match` takes, from a subscription that starts now.
-async function event(
-  server: Server,
-  match: (item: { type?: string; data?: Record<string, unknown> }) => boolean,
-  timeout = 30_000,
-) {
+async function event(server: Server, match: (item: { type?: string; data?: Record<string, unknown> }) => boolean) {
   const abort = new AbortController()
-  const timer = setTimeout(() => abort.abort(), timeout)
   const response = await fetch(new URL("/api/event", server.base), { headers: server.headers, signal: abort.signal })
   const decoder = new TextDecoder()
   let buffer = ""
@@ -443,7 +439,6 @@ async function event(
     }
     throw new Error("the event stream ended")
   } finally {
-    clearTimeout(timer)
     abort.abort()
   }
 }
@@ -453,14 +448,13 @@ function once<T>(make: () => Promise<T>) {
   return () => (value ??= make())
 }
 
-async function until<T>(check: () => Promise<T | undefined>, timeout = 30_000) {
-  const deadline = Date.now() + timeout
-  while (Date.now() < deadline) {
+// Waits for what a background start does; the row's limit, the server's stall limit, bounds it.
+async function until<T>(check: () => Promise<T | undefined>) {
+  while (true) {
     const value = await check()
     if (value !== undefined) return value
     await Bun.sleep(25)
   }
-  throw new Error("timed out")
 }
 
 // The scripted model: a prompt `CALL {"name":…,"arguments":…}` makes it call that tool once, and a tool result ends the

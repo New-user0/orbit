@@ -187,6 +187,38 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   withholds both (kind `settings`) from an untrusted project or local document, the person's value stays in force, and
   the project's applies after the folder is trusted. Proof: the `language` and `output_style` rows of
   `test/config/trust.test.ts`.
+- `additional_directories` in the config, read by `WorkingDirectories` (`packages/core/src/working-directories.ts`):
+  folders outside the project that the file tools and the shell reach without the folder question, so a clone that
+  could name one could add the home folder (class 8). Trust-first reads no document of an untrusted folder, and
+  `ConfigTrust` classifies the key `withhold("permissions")` for any document it sanitizes; a foreign settings file's
+  `additionalDirectories` arrives as the key in that file's own document, with its scope, which is what trust decides
+  on. Each entry's spelling, as written and as it resolves from the session folder, is checked before the disk is read:
+  a share or device spelling and a name with `*` or `?` (outside Windows also `\`, which the placed allow reads as a
+  separator) are refused; then the entry is followed with `ProjectTrust.leads`, and one whose links do not end, lead to a
+  share or lead to a folder whose name holds one of those characters is refused (class 4). A missing folder is skipped
+  with a debug line, a file with a warning, and one bad entry costs only itself (class 7). `Permission` places an allow for each working directory, as
+  named and as it really is, which decides a place only when every lead of it is in the real folder, so a link inside
+  one that points out is asked about where it leads; the allows are Orbit's own, so they never decide where a link of an
+  untrusted project leads out to, and they sit before the person's rules, so a deny or ask of theirs inside one still
+  decides. Proof: "additional_directories under workspace trust" in `test/config/config-trust.test.ts` (T1),
+  "maps additionalDirectories to additional_directories with the file's scope" in `packages/compat/test/settings.test.ts`
+  (T3), `test/working-directories.test.ts` (T4, T6, T8, T9, T18 and the builder rows),
+  `test/permission-working-directories.test.ts` (T7, T10, the linked entry and the Explore row),
+  `test/shell-guard-working-directories.test.ts` (T11), the backslash sibling rows of both (outside Windows a place in
+  `wd\x` beside a working directory `wd` is asked about: `FileAccess` keeps a `\` in a resource outside Windows, and a
+  placed allow needs a place with no lead to be in the real folder too), "recovers list items for additional_directories" in
+  `test/config/normalization.test.ts` and "no external ask inside added dirs" in `test/file-access.test.ts` (T2).
+- A top-level session's own working directories (`Session.Info.directories`, written by `WorkingDirectories.set` as
+  `session.directories.updated`): no folder supplies them; only a door of the person or of trusted code sets them, and
+  in this release that is `@orbit/core` alone. A set checks every entry as a config entry is checked (a share or device
+  spelling and a wildcard name, `\` outside Windows included, are refused before that entry reads the disk, and where
+  its links lead is checked after) and refuses the whole list on one bad entry, writing nothing (class 4, class 7). A
+  set named on a subagent writes its top-level session's list, which every session of the family reads at each check,
+  and a fork starts with none (class 3). An import drops the list, since an imported file is as untrusted as a clone
+  (classes 5 and 8). Proof: `test/working-directories.test.ts` "set refuses share, device and wildcard entries before
+  any disk access" (an `FSUtil` spy), "set: failure matrix of an entry" and "a subagent sees its root's directories,
+  including one set while it runs"; `test/session-fork.test.ts` "a fork starts with no session directories";
+  `test/session-transfer.test.ts` "import drops session directories".
 - `hg` in `Project.resolve` (`hg log`) and in the Mercurial VCS provider (`hg branch`, `status`, `diff`, which the
   terminal UI asks for on connect): Mercurial loads the `[extensions]` and `[hooks]` of the folder's `.hg/hgrc` into
   each command, so none is started while the folder is untrusted. The provider answers an empty branch, status and
@@ -236,7 +268,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     (`test/project-git-trust.test.ts`, "Project.resolve keeps a folder's project across the grant when git or Mercurial
     cannot name it"). The provider answers an empty
     branch, status, diff and review base, and reloads on `Trust.Event.Updated`. The watcher finds `HEAD` from the same
-    files.
+    files. The sessions that follow a resolve are judged by the same reader and the same search (`home` in
+    `packages/core/src/project.ts`), from the real path of the folders Orbit recorded them in and never from a folder a
+    file names: a session moves with the working tree of its repository that resolve names its real folder by, however
+    the recorded folder is spelled, and no git starts for it (class 3 and 4; the folder of a recorded session on a share
+    is not read, class 6: `test/project-trust-previous.test.ts`, "a session follows the working tree that resolve names
+    its folder by", the spelling rows of "sessions follow a folder from its earlier names on every resolve", and "a
+    folder recorded under another spelling, and one on a share", whose file system records that the share is never read).
   - Snapshot (the undo snapshot of each session step, `packages/core/src/snapshot.ts`): while the folder is not trusted it
     starts no git at all, neither in the folder nor in Orbit's own snapshot directory. `Snapshot.capture` returns no
     snapshot, so undo is unavailable for those steps as it is in a folder without git, and one log line for each Location
@@ -334,27 +372,109 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     that check leaves unverified.
   - The ceiling does not help where the folder's `.git` leads git elsewhere, because git follows it without walking up: a
     `.git` file that names another git directory (as a submodule's does), a `.git` directory whose `commondir` names one,
-    a `.git` that is a link or junction. Git then applies the config and hooks of the repository it lands in. So before
-    Orbit's own git does anything in a trusted folder that can start a program, git is asked which work tree, git
-    directory and common directory it would use there (`Git.repo.used`: `rev-parse` under the ceiling, which starts no
-    program that a config names), and nothing more runs unless each of the three lies in the folders of the Location's
-    decision or in a folder trusted in its own right: the nearest folder at or above it that holds `.git` or `.hg`, or
-    the directory itself (`GitAccess.check`, `packages/core/src/git/access.ts`). A linked worktree that its repository
+    a `.git` that is a link or junction. Git then applies the config and hooks of the repository it lands in, and it
+    reads that config, includes and all, as soon as it starts. So before Orbit's own git starts in a trusted folder,
+    Orbit reads where the folder's `.git` leads from the files (`GitAccess.precheck`: the first git directory from the
+    folder up to the project's folder, found by `GitLayout.nearest`, and each place it leads, by `GitLayout.leads`, which
+    follows a link to its real path, a `gitdir:` and a `commondir` when they have a shape Orbit can read (below), and
+    the target's own `commondir`;
+    a pointer that names a share or a device, or a place that is not there, is refused without being opened, and so is a
+    `commondir` file that is itself a link to a share, in a `.git` directory or in the directory a `gitdir:` reaches,
+    which the reader answers as not there but git would follow, and an `objects` or `refs` there that is a link to a share
+    or to nowhere; a `.git` link, or the place a `gitdir:` names through a folder link, that leads to a share is refused
+    before it is opened, even where what it led to would be refused all the same: rows S9 and T8 "a .git file whose gitdir:
+    names a place through a folder link to a share that answers" reach a named pipe of the test through this computer's
+    `pipe` share, which counts every open, through `GET /api/vcs/status`, `orb flow run` and `orb flow clean`; mutation:
+    flow's `pointer` follows the link, or `follow` the named place, with `realpathSync.native` alone, or core's
+    `GitLayout.leads` follows the link with `realPath` alone). Core and flow read the text of every `gitdir:`, `commondir` and worktree entry `gitdir` with one
+    function, `GitPointer.place` (`packages/util/src/git-pointer.ts`), which takes a closed list of shapes and answers
+    "cannot tell" for every other, which the precheck refuses without starting git (class 3, class 4). It takes an
+    absolute path with a drive letter and a separator on Windows (a `/` path elsewhere), and a relative path that may
+    start with `..` parts, read against the real path of the folder that holds the file, as git reads it. Every part
+    after that must be a name the platform allows, so that a folder under any name it can have is read: never `.`, `..`
+    or empty, and never with a line break, which no pointer text holds; outside Windows any other name (`a:b`, `*`, `\`,
+    ` x`, `x `, `x.` are names there, which git writes as they are); on Windows without `:`, `*`, `?`, `"`, `<`, `>`, `|`
+    or a control character and not ending with a space or a dot, which Windows drops from a name (a leading space is
+    allowed). So on Windows a rooted path with no drive (`\x`, `/x`, and the Git Bash, WSL and Cygwin spellings `/c/x`,
+    `/mnt/c/x`, `/cygdrive/c/x`), a drive with no separator (`C:x`, `C:..\x`), a share or device path and white space
+    text, and everywhere empty text, a share with slashes and a `..` after a name (which the file system climbs from
+    where a link leads) are refused, whichever folder they name. A `.git` link has no text: core and flow follow it to
+    its real path (flow's `reach`), never through `GitPointer.place` (rows N1 to N3, and the `named` table that
+    `git-layout-walk.test.ts` and `git-walk.test.ts` drive with git's answer as the oracle, a folder whose name has a
+    line break included). A relative path is refused too when the folder
+    git starts in, as it was opened, is on another drive than its real path (`GitPointer.crossed`: a `subst` drive or a
+    junction to another drive); `Project.resolve`, which starts git in the real path, judges the folder as it was opened
+    (`spelled`), the stricter answer. Copying git's resolution spelling by spelling missed one each round (a Git Bash
+    path, a drive with no separator, a rooted path read on a junction's drive), so the list is closed instead. Tests:
+    `packages/util/src/git-pointer.test.ts` (a row per spelling, and the source guard that core and flow call the one
+    function); "every surface reads its pointer with GitPointer.place" in `packages/core/test/git-layout.test.ts` (each
+    refused spelling at each of the five places a path is read); rows G0a to G18, J1, X1 to X4, D1 to D14 and Q1 to Q3
+    of the shared table through `GET /api/vcs/status` and `orb flow run`, where a row's control trusts the repository
+    git takes as well and git's own answer is the oracle (X1 is the round 5 review's folder: a junction on a `subst`
+    drive whose `gitdir:` is a real path without its drive, where git read an untrusted repository's config before
+    Orbit refused). Mutations: taking a rooted path with no drive fails G1, G2, D10, D14 and the controls of D10, D12
+    and D14; letting a part end with a space or a dot fails G14 to G16; reading a part outside Windows by the Windows
+    rule, or banning a leading space on Windows, fails N1 and N2 and the linked worktree and separate git directory rows
+    of the `named` table; sending a `.git` link's path through `GitPointer.place` in flow again fails the `named` link
+    row whose folder name has a line break (outside Windows); dropping the refusal of a relative path on a
+    moved folder fails X2 through both entry points; telling the walk's drive from `fs.resolve`, which keeps a `subst`
+    drive's letter, fails X4 and "stops the walk at a .git directory whose commondir is relative" in
+    `git-layout.test.ts`, and passing flow's walk no `moved` fails the same row of flow's `git-walk.test.ts`;
+    reading a relative pointer against the folder as spelled fails J1;
+    reading a linked worktree entry's pointers against the path the `gitdir:` spells, not its real path, fails "a
+    pointer that names the entry through a link" in `git-layout.test.ts`. Git looks at each folder's
+    `.git` and then at the folder itself as a bare repository, and goes up only when it takes neither, so the walk stops
+    at a `.git` in any form (a link that leads nowhere or to a share, a `.git` file it cannot parse) and at a `.git` directory or a folder that git may take for a git directory, and judges
+    what is there; it goes on only past a shape that git passes over for sure (no `HEAD`, a `HEAD` file that names no
+    ref, no `objects` or `refs` where the shared files are). Each pointer is parsed as git parses it, with every line
+    break at its end dropped, and a `HEAD` that is a link or past 4 KiB, which Orbit does not read as git does, stops the
+    walk. So a folder below its project never borrows the project's `.git` while git would use its own: before, a `.git`
+    there whose `commondir` or `gitdir:` ended in two line breaks, whose `HEAD` was past 4 KiB or a link to `refs/`, or a
+    folder that was itself a git directory, was passed over, and git started in the folder and read the config of the
+    repository it led to before its answer was refused (classes 3 and 6; rows S1 to S8 of the shared table through
+    `GET /api/vcs/status`, each refused row with no git started in the folder by the server's process spawner, and
+    through `orb flow run` and `orb flow clean`; the walk's table in `packages/core/test/git-layout-walk.test.ts` and
+    `packages/flow/test/git-walk.test.ts`, with git's own answer as the oracle. Mutation: passing over what `locate`
+    does not verify, as the walk did, fails rows S1, S2 and S4 to S6 and the listed row S3). Only when
+    each place passes does git start, to say which work tree, git directory and common directory it would use there
+    (`Git.repo.used`: `rev-parse` under the ceiling, which starts no program that a config names), and nothing more runs
+    unless each of the three passes too. A place passes when it lies in the folders of the Location's decision or in a
+    folder trusted in its own right: the nearest folder at or above it that holds `.git` or `.hg`, or the directory
+    itself (`GitAccess.check`, `packages/core/src/git/access.ts`; classes 1, 3, 4 and 6). Proof of the precheck:
+    `packages/server/test/git-pointer-precheck.test.ts` (rows T1 to T11 of the shared table
+    `packages/flow/test/fixture/git-pointers.ts` through `GET /api/vcs/status`, each refused row with no `rev-parse` in
+    git's trace and no mark from the file system monitor and clean filter that the outside repository's included config
+    names, and a trusted control that runs them; and T2 at every route that starts git), and
+    `packages/core/test/git-pointer-doors.test.ts` (the undo snapshot and `Lsp.ignored` through the real runner).
+    Mutation: dropping the `precheck` call in `GitAccess.check` fails every refused row. Git's own answer is still
+    judged when the files pass: a repository whose config names an untrusted work tree (`core.worktree`) is refused once
+    `rev-parse` has answered, and nothing more runs (`git-pointer-precheck.test.ts`, "judges git's own answer once the
+    files pass", and flow's `git-pointer.test.ts`). A start of git that failed is
+    not an answer: `Git.repo.used` tells it apart (`failed`), `GitAccess.check` refuses it as "git could not be started",
+    and `ProjectTrust` drops it so that the next caller starts git again (`packages/server/test/git-trust-change.test.ts`,
+    T17 and the forced T18); a failed start takes out only its own entry, so an answer git gave after a trust event stays
+    kept (the forced "a start that fails after a trust event replaced it"). A linked worktree that its repository
     lists goes on once its main checkout is trusted, and a submodule once the repository around it is. Otherwise the
     folder has no repository for Orbit's git, and a log line, `git not used for this folder`, names the folder to trust.
     `ProjectTrust.git` asks it for a Location before the git snapshot, the provider, `Lsp.ignored` and the undo snapshot
-    (its capture and comparison) start git; it keeps git's answer until trust changes, reads the trust of each
-    folder at every call, and logs a refusal once (`test/git-trust-change.test.ts`: for the provider and `Lsp.ignored`,
+    (its capture and comparison) start git; it reads the folder's `.git` from the files at every call, keeps git's
+    answer, a repository or none, until trust changes, reads the trust of each folder at every call, and logs a refusal
+    once. A folder with no `.git` up to its project never asks git, so it keeps no answer, and once it becomes a
+    repository the next call finds it ("starts no git while the folder has no .git, and uses the repository it becomes
+    at the next call") (`test/git-trust-change.test.ts`: for the provider and `Lsp.ignored`,
     a revoke of the folder after a call that ran git, and a revoke of the repository above a granted folder whose `.git`
     leads there, start no further git; a trust event makes git be asked again and the refusal be logged again, and
     until one the kept answer stands. Mutations: answering yes for a folder for good once it has fails the four revoke
     rows; a `trust.updated` subscription that no longer clears the kept answers and refusals fails the last row).
     `Project.resolve` and `WorktreeGit` (a list or a new worktree) ask
     `GitAccess.check` themselves, and a trusted folder that it refuses keeps the project that its files name, as before
-    the grant. The flow runner asks in `Git.root` of `packages/flow`, more strictly: the three must lie in the run's
+    the grant. The flow runner asks in `Git.root` of `packages/flow`, more strictly: every place must lie in the run's
     folder or the project's folders as the server resolved them, which `orb flow run`, `orb eval` and `orb flow clean`
-    pass (`trustedProject` in `packages/cli/src/util/trust.ts`), and every git it starts has a ceiling of its own
-    (`Git.git`). Proof: `test/git-passed-over.test.ts`, "git that Orbit starts for a trusted folder does not follow its
+    pass (`trustedProject` in `packages/cli/src/util/trust.ts`), first where the `.git` leads, read from the files by
+    `Git.pointer` before any git starts, then git's own answer, and every git it starts has a ceiling of its own
+    (`Git.git`). Proof of `Git.pointer`: `packages/flow/test/git-pointer.test.ts` (T12, every row of the shared table
+    through `orb flow run`, and T13, `orb flow clean`; a place in a second trusted folder is refused there, the stricter
+    answer). Proof: `test/git-passed-over.test.ts`, "git that Orbit starts for a trusted folder does not follow its
     .git into an untrusted repository" (four shapes: a `.git` file that names the git directory above, a `.git` directory
     whose `commondir` names it, a `.git` junction or link to it, and a `.git` file that names a submodule's directory in
     the repository above holding that repository's config; each with the git snapshot, the provider, `Lsp.ignored`, the
@@ -405,6 +525,21 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
     plants a program that the config names, which records its runs, and carries the plain git command that runs it as the
     control (all but `core.pager`, which git runs only for a terminal that no test has); git's own trace (`GIT_TRACE2`)
     says whether any git started.
+- The project ID a repository keeps for itself, `.git/orbit` (in the common directory, which a main checkout shares with
+  its linked worktrees) and `.hg/orbit`, read by `Project.resolve` (`cached` in `packages/core/src/project.ts`): Orbit
+  never writes either file, so the folder chooses what is in it. It is read only once `WorkspaceTrust` trusts the
+  canonical folder, the one `ProjectTrust` decides on (the main checkout for a linked worktree, the folder that holds
+  `.hg` for Mercurial), so a main checkout and its linked worktrees read it by one decision and get one ID, and a folder
+  that is not trusted is named as if the file were not there (class 3). Only an ID of 40 or 64
+  lowercase hex characters is kept; anything else (`global`, a path, a short hash) is dropped with one log line, because
+  the ID is later joined into data-folder paths (class 5). Proof: `test/project-git-trust.test.ts`,
+  "a linked worktree reads .git/orbit by its main checkout's trust" and its control
+  "a main checkout that is not trusted ignores .git/orbit, in it and in its linked worktree (control)" (no git starts
+  and the shipped ID is not taken), and "a shipped .hg/orbit" and "a shipped .git/orbit" in
+  `test/project-hg-trust.test.ts`, where "a trusted folder keeps a 64-character ID" and the rows "a trusted folder
+  drops ..., with one log line" pin the two shapes kept and the one warning for each dropped ID. Mutations: asking the
+  linked worktree's own folder instead of the canonical one fails the first row; keeping only 40-character IDs fails the
+  64-character row; dropping an ID without the warning fails the "with one log line" rows.
 - The git snapshot of a session (`VcsInstructions`, `packages/core/src/vcs/instructions.ts`): `status --short`, `log
 --oneline`, `config user.name` and the refs of `origin` run in the session's folder, and git applies that folder's
   config to them (`core.fsmonitor`, `include.path`, `gpg.program` with `log.showSignature`), with no `-c` override of
@@ -412,7 +547,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   source asks `ProjectTrust.trusted()` first at every read, whatever else it knows, and starts no git for a folder that is
   not trusted, and before it captures it asks `ProjectTrust.git` whether the repository git uses there lies in trusted
   folders (the `GitAccess` bullet above). A snapshot that a session holds is removed at the next step when trust is taken away, and one is captured
-  once when trust is granted, as a durable update. A repository is told by `Location.vcs`, which `Project.resolve` reads
+  once when trust is granted, as a durable update. Trust is asked again once a capture ends, so a capture that a revoke
+  overtook reaches no model request and is not kept (`test/session-context-vcs.test.ts`, "drops a snapshot whose capture
+  outlived the folder's trust", T20 forced and its control T23; mutation: dropping that second question). A repository is told by `Location.vcs`, which `Project.resolve` reads
   from files, never by `Git.repo.discover`, which starts `git rev-parse`. `git_status` is a filter in `ConfigTrust` that keeps
   only `false`, as does the agent `context`: the later document wins, so a folder above a trusted project could
   otherwise switch the snapshot back on over the person's own `false` (`test/config/config-trust.test.ts`,
@@ -466,6 +603,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/vscode/test/trust-reference.test.ts`. `ConfigPluginSource.scan` and the terminal UI's plugin discovery
   (`discoverPluginTargets`, `plugin-trust-read.test.ts`) still leave out a project plugin whose real path lies outside
   the project, and the terminal UI refuses a project plugin whose tui entry leaves its folder (`plugin-trust.test.ts`).
+- At project scope, `orb mcp add` runs without a Location. It checks each candidate with `LinkShare.ofSync` before
+  even a stat, then uses `FSUtil.contains` to check that the real config path lies within the working folder
+  (`realpath(process.cwd())`) before reading or writing it. If no config exists, the command creates `orbit.json`
+  in the working folder, replacing a dangling link there. The command shows the actual target on success and
+  both paths on refusal, escaped with `plainPath`.
+  `packages/cli/test/plugin-config.test.ts` covers root and nested file links and a linked `.orbit` directory for
+  both config names, with global writes as controls (classes 3, 4 and 9).
 - An MCP server's tool title: `McpTool.traits` (`packages/core/src/tool/mcp.ts`) stores it as the tool's `displayName`
   with control and format characters written out. A plugin or a simulated tool supplies its `displayName` raw, but the
   publisher writes every declared name through `plain` (`@orbit/util/plain`) onto the durable `session.tool.input.started`
@@ -479,6 +623,69 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   too, so every reader gets it with its control and bidi characters written out. Proof: `core/test/session-recap.test.ts`
   ("the stored recap has its control and bidi characters written out...") and `core/test/session-create.test.ts` ("an
   imported away summary's text is stored with its control and bidi characters written out").
+- A session file brought in by `SessionTransfer.import` (`orb session import`, `POST /api/experimental/session/import`)
+  is as untrusted as a clone, and the route needs the folder it lands in to be trusted. The import keeps the file's
+  history and none of what decides how the session runs (classes 5 and 8): the file's permission rules, mode,
+  `allow_bypass` and model are dropped, so the session starts in its folder's configured mode or default, as a new one
+  does; its agent is kept only when that folder's agents, with their plugins applied, have it and it is not hidden, and
+  otherwise is dropped with one log line. Its history decides no turn either: `SessionTurn.current` takes the next
+  turn's limits and fallback model from the rows after the last idle marker, an import records none, and the person's
+  next prompt steers into the file's last turn, so every imported prompt loses its `turn` and every imported synthetic
+  row its `metadata.notice` (the fallback notice's model and the notice counts). The agent an `agent-switched` row into
+  plan names as the one planned from reaches the session when it leaves plan (`PlanMode.exitAgent`, behind both
+  `PermissionMode.select` and an approved `ExitPlanMode`), so it is kept only when the Location has it and it is not
+  hidden, and otherwise the session leaves for the default agent with one log line. A session ID that does not have the
+  exact shape `Session.ID.create()` generates is refused with `SessionTransfer.InvalidError` (a 400 that names `info.id`
+  on the route) before anything is written, so it never reaches the plan file path or reminder text. Create keeps an ID
+  chosen for the session as given, so the export of a session created under such an ID without that shape is refused
+  too, and imports once its file's `info.id` holds a new generated ID and no stored session holds its messages. Message
+  IDs are unique across the database, so a message ID that a stored session holds, or that repeats an earlier message of
+  the file, is refused before anything is written with `SessionTransfer.MessageConflictError` (a 400 that names
+  `messages.<index>.id` on the route, never the file's ID as text), rather than failing the insert as a defect (class
+  13). The fields that lowering sends to the model as user text without escaping them are stored through the envelope
+  escaper (`neutralize`, `@orbit/util/reminder-text`) that lowering uses for shell and subagent rows: a synthetic row's
+  text, a prompt's text and each of its skills' text, a skill row's text, a shell row's command. A prompt's skills' text
+  and its text are escaped together (`ReminderText.neutralizeParts`, in the order lowering sends them), because a chat
+  adapter joins a user message's text parts with nothing: a tag cut across two of those fields is escaped in the field
+  that holds its `<`, whether the parts are joined with nothing or with a line break. An imported `system` row is stored
+  as a synthetic row with its text escaped, so it reaches the model as user text and never as a system message, and an
+  imported native compaction window (a completed `compaction` row with `providerContext`) is dropped with one log line,
+  so the transcript it stands for is replayed in its place. A `location-switched` row names folders of the machine the
+  file came from, and `SessionDiff.turn` (the rewind picker's per-prompt diff and a turn's diff) starts the Location
+  services of the folder the move before a step names, or the move after it left, and runs git there, so a UNC name
+  would make Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the
+  session is imported into, with that folder's project and subpath, on both sides, and the session's own place is the
+  caller's folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
+  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. Proof:
+  `core/test/session-transfer.test.ts` "an import takes no rules, mode or model, and only a known agent", with the
+  controls "an import keeps an agent the person has" and "an import keeps an agent the person's config defines", "an
+  import drops a hidden agent", "an import drops the agent when its Location's services cannot start", "an import starts
+  in the configured mode, not the file's" and "an imported child records no mode of its own"; "an imported history picks
+  no limit or model for the next turn" (rows "the person's next prompt after a turn that did not go idle", "a wake-up
+  after a turn that did not go idle" and "a wake-up after the turn went idle", each with the live session it was
+  exported from as its control); "an imported entry into plan naming" (rows "Orbit's hidden compaction agent", "an agent
+  the person does not have", "an agent the person's config defines" and "an agent whose name holds control characters",
+  each left through both doors); "an import with a malformed session ID is refused before anything is written" (rows "a
+  path that climbs out", "the prefix alone", "a valid prefix with a slash", "a valid prefix with a backslash", "one
+  character too long", "one character too short", "a time part that is not hexadecimal", "a time part in uppercase
+  hexadecimal" and "a valid ID after a path"), with the controls "an import with a generated ID is accepted", "a session
+  created under an ID of one's own is refused on import until its file has a generated ID" and "a session created under
+  an ID of one's own imports under a generated ID once the session it came from is removed"; "an import with a message
+  ID" (rows "stored by another session" and "repeated in the file"); "imported text cannot forge an envelope, field by
+  field" (rows "a prompt's text", "a prompt's skill text", "a prompt's skill text after a skill without text", "a tag
+  split between two skills' texts", "a tag split between the last skill's text and the prompt's text", "a skill row's
+  text", "a shell row's command", "a synthetic row's text", "a reminder row's text" and "a system row's text", each
+  lowered message's text parts checked joined with nothing and with a line break, and a live shell notice escaped the
+  same way as the control), "an imported system row reaches the model as user text", "an imported native compaction
+  window is dropped, and its transcript kept"; "an import names its own folder, never" (each of "a UNC host", "a UNC
+  host spelled with forward slashes", "a device path to a UNC host", "another local folder" and "a workspace the file
+  sets" in "the move before the step", "the place the move after the step left" and "the session's own place", with both
+  diff scopes finding the change made in the import's folder and no Location built for any other), "an imported move
+  that names no place it left still names none" and the control "a live session moved to another folder diffs a prompt
+  from before the move where it ran"; `core/test/tool-plan-mode.test.ts` "returns to the default agent when the agent
+  the session planned from is gone"; and `server/test/session-import.test.ts` "refuses an imported session ID Orbit
+  could not have made, as an invalid request" and "refuses an imported message ID taken" (rows "by the session the file
+  was exported from" and "by an earlier message of the file").
 - A tool call, whichever door it came through: every call that Orbit makes runs through `Tool.Snapshot.execute`, so a
   model call, a session runner step (which is also how an SDK host or a flow node, both of which run sessions, reach
   a tool), a Code Mode inner call, an MCP tool, a Promise plugin's tool and a desktop browser tool all pass the registry
@@ -490,7 +697,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   update, and `MCP tools`), `core/test/session-runner.test.ts` (`does not authorize itself`, `registry gate is declined`),
   `plugin-browser/test/tools.test.ts` (the browser tools ask on `browser`), and the `expectRegistryAsks` line in the suite
   of each built-in the registry asks about.
-- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `%ProgramFiles%\Orbit`, or `ORBIT_MANAGED_DIR`):
+- Managed settings (`/etc/orbit`, `/Library/Application Support/Orbit`, `C:\Program Files\Orbit`, or `ORBIT_MANAGED_DIR`):
   `ManagedSettings.read` reads a fixed folder, never one a repository supplies, so it has no trust gate. The default
   folders are ones only an administrator (root, or on Windows a member of Administrators) can create or add a file to;
   Windows uses Program Files, not ProgramData, because a standard user can create and write under ProgramData and
@@ -501,20 +708,82 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   organization there (`packages/cli/script/managed-define.ts`, `packages/cli/test/managed-define.test.ts`); a config `env` cannot set `ORBIT_MANAGED_DIR` or the other `ORBIT_*` control names
   for the programs Orbit starts either (`EnvConfig.isReserved`, pinned in `env.test.ts`). A repository file cannot write the `managed` key: `ConfigNormalize` drops it
   with a diagnostic. An empty or relative override is refused with one log line and the per-OS default applies
-  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. Each file and each entry decodes
+  (`ManagedPath.directory` and `ManagedSettings`), so the working folder is never read. `ManagedPath.absolute` decides
+  it: on Windows only a drive path passes, so a root-relative (`\managed`), drive-relative (`C:managed`), share or
+  device spelling is refused too, and elsewhere a path that starts with `//` (class 4). Each file and each entry decodes
   on its own (class 7): a file or folder that exists but cannot be read or listed, an unknown key in `managed` or its
   sections, an unknown key at any depth of the other settings (one walk of the config schema: struct fields, record
-  values, union members and list items; the legacy top-level spellings are not walked, and a key that a sibling union
-  member knows is not reported), a listed file that is a link
-  to nothing (the base file in any case on Windows and macOS), an unresolvable variable and a drop-in named `*.jsonc`
-  or with `.json` in another case are reported, never dropped silently (other names such as `10.yaml` or
-  `10.json.bak` and sub-folders are ignored), and a later file's model, its `command` or `cost` list, or its
+  values, union members and list items, and the legacy top-level spellings and legacy `mcp.<name>` servers through
+  the V1 shapes the normalizer reads them with; a value whose `type` names one union member is walked by that member
+  alone, so a key only a sibling member knows is reported), a file that is a link to nothing (asked of the file system
+  by its exact name, so no platform is guessed to ignore case), an unresolvable variable and a drop-in named `*.jsonc`,
+  with `.json` in another case or starting with a dot are reported, never dropped silently (other names such as
+  `10.yaml` or `10.json.bak` and sub-folders are ignored). Each file's rules, its own and its agents', are stamped as
+  managed with that file as their document and keep their syntax before the files merge, so permission rules are not
+  deduplicated (only lists of strings lose their repeats); the files then decide deny, then ask, then allow, whatever
+  their order, and so do one file's top-level rules, its rules for each agent and its native and legacy rules; the last
+  matching rule speaks only within a file's legacy rules (`PermissionMatch.managedVerdict`, class 8). A later
+  file's model, its `command` or `cost` list, or its
   entry of `mcp.servers`, `lsp`, `formatter`, `references` or `commands` replaces an earlier one as a whole, so a later
   `url` never keeps an earlier `headers` or `oauth` and an LSP `env` never reaches another server (`providers` and
-  `agents` merge by key; a later agent entry without `disabled` is enabled again). A relative `ProgramFiles` falls back to `C:\Program Files`. Proof: `core/test/managed-settings.test.ts`,
+  `agents` merge by key; a later agent entry without `disabled` replaces a disabled one whole). `managed.organization`
+  is stored through `plain` (class 9). Proof for the drop-in names, the walk, the re-enabled agent and the organization:
+  `core/test/managed-settings.test.ts` (test 14 rows of permissions-17); for the rules:
+  `core/test/permission/managed-precedence.test.ts`. The Windows default is the literal
+  `C:\Program Files\Orbit`, as the reference names it: `ProgramFiles` is not read, so no environment moves it. Proof: `core/test/managed-settings.test.ts`,
   `cli/test/doctor-managed.test.ts`, `util/test/managed-path.test.ts`.
 - Plugins in `.orbit/plugins`: `ConfigPluginSource.scan` skips untrusted directories. Proof:
   `test/project-trust.test.ts`, `packages/cli/test/trust.test.ts`.
+- The fresh resolver of a local plugin (FU-M5-024 and FU-M6-022).
+  - **Registration (class 1).** The server and terminal UI register a local plugin's folder only after the trust
+    and target restriction checks pass. They drop registrations when they stop reading a plugin or dispose of its
+    sources. See `packages/core/test/plugin/fresh-resolve-trust.test.ts` (untrusted folder and trusted control),
+    `packages/core/test/plugin/fresh-resolve-remove.test.ts` (removal from config) and
+    `packages/tui/test/plugin-trust.test.ts` (withdrawal of trust). The restriction tests are "never loads a blocked
+    or unlisted local target, and loads the allowed one" in `packages/core/test/plugin/supervisor.test.ts` and
+    "a blocked project plugin directory is never imported" in `packages/tui/test/plugin-restriction.test.ts`.
+  - **Reads (classes 4, 5 and 10).** `packages/plugin/src/source.bun.ts` scans the plugin's own files and reads
+    package scripts only if their real paths lie inside registered folders. It reuses the scan of an unchanged
+    package file and records failed lookups by importer, specifier and import kind. The importer's real path must
+    still be inside a registered folder at recheck time.
+    Only names that pass `packageName` reach the child or a path join. It rejects names with a backslash, a colon
+    or an empty, `.` or `..` part. See D1-D3, "an entry edit reuses the scan of an unchanged package file" and
+    "a recorded miss stops watching when its importer leaves the registered folder" in
+    `packages/plugin/test/source.test.ts`, "a package outside the plugin folder is neither
+    scanned nor watched for" in `packages/tui/test/plugin-source.test.ts` and the name cases in
+    `packages/plugin/test/source-package.test.ts`.
+  - **Directory listings.** For each miss, the loader watches each candidate `node_modules/<name>` from the importer
+    up to the registered folder. It also watches the install target beside the nearest `package.json`, starting
+    from the importer for the plugin's own files and from the plugin entry for package files. This extra watch can
+    reach above a plugin without a manifest. Before the child runs, the loader snapshots the listings of these
+    folders and every directory under them except `.git` and nested `node_modules`. Once its watches are armed,
+    the same read checks every file and directory snapshot against the file system. If any differ, it reports
+    one change through the loader before the read succeeds or fails. The watches report later writes.
+    See "an own miss watches only the package subtree until the import disappears", "an own importer with its
+    own manifest skips the install target above the plugin", "a missing name is also watched beside the
+    package.json above a plugin folder that has none", B7 ("an entry installed on child exit loads on the next
+    read") and V0-V6 in `packages/plugin/test/source.test.ts`. X1-X6 cover both importers in
+    `packages/core/test/plugin-fresh-resolve.test.ts` (S) and `packages/tui/test/plugin-source.test.ts` (T).
+    P1 in `packages/tui/test/plugin-trust.test.ts` covers the provider after a failed static import.
+    W4 in `packages/tui/test/plugin-source.test.ts` checks that disposal stops notifications.
+  - **Child process (class 10).** `packages/plugin/src/fresh-resolve.bun.ts` starts one Bun child per pass for all
+    new misses and those whose watched listings changed. It runs `process.execPath` through `AppProcess` and
+    `CrossSpawnSpawner` with `BUN_BE_BUN=1` in the first importer's directory. It sends the requests as JSON on
+    stdin. The child uses `createRequire(importer).resolve` for `require` and `require.resolve`, and
+    `Bun.resolveSync` for imports. See the `install later` A1-A10 cases in `packages/plugin/test/source.test.ts`.
+    `--config=<os.devNull>` prevents a local `bunfig.toml` preload and `--no-env-file` disables local `.env`
+    loading. `--no-install` prevents registry requests for missing packages, as the network rule in `AGENTS.md`
+    requires. See C1-C3, D4 (local registry) and D5 (preload marker and `.env`) in `packages/plugin/test/source.test.ts`.
+  - **Answers (classes 4 and 7).** The parent accepts only an absolute path to a file inside a candidate package
+    folder, comparing both real paths. It refreshes Bun's cached listings and retries the original name and kind.
+    A miss clears only when that retry succeeds. See "nested package candidates run nearest first and stop at
+    the registered folder" in `packages/plugin/test/fresh-resolve.test.ts`, C6 in `packages/plugin/test/source.test.ts` and
+    "a local plugin finds what is added to its node_modules, and nothing outside it" in
+    `packages/core/test/plugin-fresh-resolve.test.ts` (link out, install above the folder, invalid names and malformed
+    packages, with marker files and controls).
+    If the child exceeds `RECHECK_LIMIT` (460 seconds), fails to start, exits nonzero or returns invalid output,
+    every name in that pass stays missing. The loader logs one warning with the count and reason. See C4, C5 and C7
+    in `packages/plugin/test/source.test.ts` and both C5 cases in `packages/core/test/plugin-fresh-resolve.test.ts`.
 - Shell snippets in commands: `ConfigCommandPlugin` refuses them with `UntrustedError`. Proof:
   `test/config/command-shell.test.ts`.
 - Agent, command, skill, compat skill and output style files: `ProjectTrust.supplies` for the path, `ConfigMarkdown` for
@@ -671,18 +940,29 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   alone fails both; and the "looks up no more import tokens in one pass than the cap, spread over the walk's files and
   rule files" row of `test/instruction-discovery.test.ts`, which counts the lookups of one untrusted refresh over five
   files of 256 missing imports each; mutation: a fresh allowance for each `ConfigInstructionFile.load` call fails it, 1,280
-  lookups against 256). The folder budget is a scan's, not the pass's: one scan of a rules folder enters at most
-  `MAX_FOLDERS` (256) folders, empty ones included, with one warning (proof: the "enters at most MAX_FOLDERS folders" row
-  of `test/config/instruction-rules.test.ts`, counting the `leads`, `isDir` and gate calls over 2,048 empty folders;
-  mutation: the scan without the budget fails it), but a refresh scans two rules folders (Orbit's, and the other
-  product's while compatibility is on) in every folder from the one the session started in up to the project root, each
-  with a budget of its own. So a clone that fills each of them with empty subfolders still delays the first request of a
-  session started a few levels down (about 28 s on Windows with 400 empty subfolders in every rules folder of four
-  levels, against 3 s for a plain clone). That is open as FU-M4-r2-rule-scan: it needs a crafted clone, costs time only
-  (no code runs and nothing is sent), and its fix is one folder budget for the pass, shared as `visited` is. A pass is a
-  refresh, a read of the folders on the way, or a request for note targets. What is left unbounded is the number of
-  passes: a watcher, config or trust event, or a read after the 30 seconds a listing is kept, runs one more, each within
-  the import allowance and the folder budget of each scan. The reference walks nested rules folders on every read in the
+  lookups against 256). The folder budget is the pass's too: one scan of a rules folder with no budget given enters at
+  most `MAX_FOLDERS` (256) folders, empty ones included, with one warning (proof: the "enters at most MAX_FOLDERS
+  folders" row of `test/config/instruction-rules.test.ts`, counting the `leads`, `isDir` and gate calls over 2,048 empty
+  folders; mutation: the scan without the budget fails it), and a refresh, which scans two rules folders (Orbit's, and
+  the other product's while compatibility is on) in every folder from the one the session started in up to the project
+  root, shares one `FolderBudget` of `MAX_FOLDERS` over the person's rules folders and all of those, with one warning
+  (proof: "enters at most MAX_FOLDERS rules folders in one refresh, over every rules folder of the walk", untrusted and
+  trusted, and "spends the person's rules folders and the project's from one budget for the pass", in
+  `test/instruction-discovery.test.ts`; mutation: a fresh budget for each scan lists 1,608 folders against 264). The
+  person's rules folders are scanned before the project's, and the administrator's rules folder has a budget of its own,
+  so a clone's folders cannot keep either from loading (proof: "loads the administrator's and the user's rules whatever
+  the project's rules folders hold"; mutations: the administrator's folder spending from the pass budget, and the
+  project scanned before the person, each fail it). One read shares one budget over every folder it passes through, and
+  a folder a recent read remembered spends nothing (proof: "enters at most MAX_FOLDERS folders in one read, over all
+  the folders it passes through" in `test/session-instructions.test.ts`; mutation: a budget for each scan fails it). A
+  scan the budget cut short holds only part of its folder, so it is not remembered, and a later read with budget left
+  scans that folder again (proof: "loads a rule that a read starved of folders missed, on a later read with budget left"
+  and the second read of the row above; mutation: remembering a scan cut short fails both).
+  Before, each scan had its own budget, and a clone that filled every rules folder on the way with empty subfolders
+  delayed the first request of a session started a few levels down by about 28 s on Windows (FU-M4-r2-rule-scan, fixed).
+  A pass is a refresh, a read of the folders on the way, or a request for note targets. What is left unbounded is the
+  number of passes: a watcher, config or trust event, or a read after the 30 seconds a listing is kept, runs one more,
+  each within the import allowance and the folder budget of its pass. The reference walks nested rules folders on every read in the
   same way and has no such cap (they are Orbit's own limits). A rule or
   instruction file of a read that fails to read for another reason (a file another program holds open) costs only itself,
   with one warning (proof: the "still hands over the other nested files of a read when ... fails to read" rows of
@@ -743,7 +1023,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   directory or a filesystem root never holds. A chain does not inherit: what `~/team/rules.md` imports waits for
   `~/team`. The warning carries the `directory` whose trust would lift it, unset when no grant made from this session
   could. A user-level file's import is gated by the network refusal alone, and the network refusal holds in every scope,
-  trusted or not. Files the model's reads load later never import outside the project, even when it is trusted. `instructions_exclude` is asked before the file is opened, a name outside the text extensions and
+  trusted or not. A file the model's reads load later imports only from where `ProjectTrust.importable` accepts, which includes the folder the session started in while it is trusted: a session started at home, with home trusted for the session, reads a nested file's import of `~/.ssh/config`, as the reference reads an include inside the folder it started in (`test/session-instructions.test.ts`, "a nested file's import of a file in a home session is read"). No instruction file or import is held to the Read rules, as in the reference ("an import of a file under a Read deny is read"). `instructions_exclude` is asked before the file is opened, a name outside the text extensions and
   a NUL in the text are refused, and a missing target, a folder or a pipe is skipped silently. The watch set is the real
   path of each import that was read, and nothing refused is ever subscribed. The managed and local files have their own
   rows above; the managed file's imports from outside wait for the project to be trusted. Proof: the `imports` and `load` blocks of
@@ -765,6 +1045,21 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   spellings), `test/formatter.test.ts`, and `test/tool-lsp.test.ts` (the `LSP` tool's new actions refused while the folder
   is untrusted, with no server started). The git ignore check of `Lsp.ignored` runs only after the request has passed
   this gate and checks the folder's trust itself (`test/lsp-ignored.test.ts`, the untrusted row), in the trusted Location's repository, through `Git.Service`'s resolved executable, with the paths on stdin.
+  `trustedAt` refuses a device spelling, a share spelling outside the project's folders, and a file that a link on its
+  way leads to one, before any file system call names it (classes 4 and 6; `test/lsp-trust.test.ts`, "a link to a share
+  or device is refused before any file system call", and `test/tool-lsp.test.ts`, "LSP tool: a link to a share or
+  device"). A share in the project's own folders is where the person opened the project, as `FileAccess.locate` allows
+  it (Windows, `test/lsp-trust.test.ts` and `test/tool-lsp.test.ts`, "a project opened at a share"). The late-problems
+  reminder asks `trustedAt` again for each touched file at every drain, so a revoke holds from the next step
+  (`test/lsp-reminder.test.ts`, "the drain asks the file's folder at the drain"), and finds a file by its real long
+  path (`fs.real`, the system's own real path with the case and long names the disk uses, taken only after `trustedAt`
+  allowed the file; a file that is not there keeps its own spelling, and one whose real path the system refuses is
+  skipped alone with one log line while its siblings still drain, `test/lsp-drain.test.ts`, "still hands over a
+  sibling's problems when ..."). The check after a
+  Write reads the file from the Write tool's own output and never resolves the model's input in its place, so a hook
+  that replaced the result costs that Write its diagnostics (class 3; `test/plugin/lsp-diagnostics.test.ts`, "LspPlugin
+  through the runner"). A Location that is a junction or link to a subfolder of a repository hides no ignored result:
+  accepted, as the reference does the same.
 - The file-change reminder (`FileChangeReminder`, `packages/core/src/file-change-reminder.ts`) reads again, at each
   logical step, a file the session wrote, and on the first step of a main session (one with no parent) in a process it
   rebuilds what the session saw from the history it is given, which `orb session import` can bring from a file or URL. Both resolve a path once
@@ -830,8 +1125,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `external_directory` deny, an ask rule in both columns, an ask rule on where a link leads in both columns; an outside file written, only read, and with its folder
   swapped for a junction; imported names outside the project and a previous row's forged list; the plan file as a link
   out, a link below the plan folder, a dangling link and on a share home with no share touched; imported session IDs
-  with `/../`, `..`, a path tail and one that comes back to another session's plan, with a plain imported ID as the
-  control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
+  with `/../`, `..`, a path tail and one that comes back to another session's plan, which the import now refuses, with
+  an imported ID Orbit made as the control; and one row per door for a link that leads to a share: a file the ledger knew swapped for a link to a share
   file, a file only history names that links into a folder linked to a share, and the plan file as a link to a share,
   each reached by readlink alone and not replaced by an older file, beside a dangling link, a link to an outside secret,
   a plain control, and skill and subagent text that names a share, which touches no disk). The link rows run on Linux or
@@ -841,16 +1136,25 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   working folder. It skips an empty or relative `PATH` entry such as `.`, so the working folder is reached only through
   an absolute entry that names it (a child handed a relative entry is in Known gaps). Proof:
   `packages/util/test/which.test.ts`, `test/ripgrep-binary.test.ts` (including a ripgrep that only a `.` entry reaches,
-  which every search reports as not found), `test/util/git-executable.test.ts`.
+  which every search reports as not found), `test/util/git-executable.test.ts`. The search tools and `orb doctor` find
+  ripgrep with one function, `findRipgrep` (`packages/util/src/ripgrep-path.ts`: `which` over `PATH`, then the
+  copy in the `bin` folder), and the doctor's git line uses `which` too, so the doctor never names a
+  program that Orbit would not start. Proof: `packages/util/test/ripgrep-path.test.ts`, `packages/cli/test/doctor.test.ts`
+  ("orb doctor finds programs as the runner does": a relative entry on POSIX, the `bin` folder copy, a quoted entry on
+  Windows). `orb flow` finds git with `which` and starts it by that full path (`packages/flow/src/git.ts`), so on Windows
+  a `git.exe`, `git.bat` or `git.cmd` in the repository never runs even without `ProgramLookup.install()`. Proof:
+  `packages/flow/test/git.test.ts` ("windows: starts the git that which finds, by its full path").
 - The PowerShell parser host (`packages/core/src/shell/powershell-parse.ts`): Orbit asks PowerShell's own parser what a
   command does and reads a summary of the syntax tree. The host is `pwsh`, then `powershell` on Windows, found with
   `which` (never the working folder; nothing on `PATH` is no host) and started by its full path through
   `CrossSpawnSpawner`. Only a snap launcher that `PATH` did find is swapped, on Linux, for the real binary at a fixed
   package path. The host runs in the system temp folder,
-  with `-NoProfile -NonInteractive -NoLogo -EncodedCommand`, nothing on stdin and no temp file. The command text is a
-  base64 string literal that the script decodes, so it cannot close a quote, and the script only parses. Every failure
-  (no host, spawn, timeout, exit, empty output, bad JSON, too long, parse errors) is an invalid result that callers read
-  as "ask". Proof: `test/shell-scan/powershell-parse.test.ts` (the real parser on the hiding spellings listed in its row tables, the injected
+  with `-NoProfile -NonInteractive -NoLogo -EncodedCommand` and no temp file, and with PowerShell's usage data and
+  update check turned off. A parser runs one host, and up to four while texts are slow; each reads one request per line of its stdin: an id and the command
+  text as base64, which the script decodes into a variable and only parses, so the text never reaches the command line
+  or the script's source. An answer must carry its request's id, and a host that does not answer in time is closed.
+  Every failure (no host, spawn, timeout, exit, empty output, bad JSON, too long, parse errors) is an invalid result
+  that callers read as "ask". Proof: `test/shell-scan/powershell-parse.test.ts` (the real parser on the hiding spellings listed in its row tables, the injected
   host for each failure, and `.exe`, `.bat` and `.cmd` decoys in the working folder with a control that runs them).
 - The shell guard (`packages/core/src/shell/guard.ts`) and its bare-repository probe: for a command that runs git at any
   level (by name, by path, through `xargs` or `find -exec`), the guard walks from the working folder, each folder the
@@ -918,13 +1222,26 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   fork names its source), so it names a folder only when it is `ses_` and letters, digits and underscores (class 5): any
   other ID gives no folder, no section of the baseline, no allow and no removal, and making the folder says so once, with
   the characters of the ID that act on a terminal written out (class 9). A link where the folder should be is logged and
-  left alone, and a deletion removes a link as a link. The allow that lets an agent edit there without a question
+  left alone, and so is anything but the user's own folder at the temporary folder or at its `sessions` folder: making
+  the folder asks `SessionScratchpad.foreignFolder` first, as a deletion does, and so do the baseline, which then names
+  no folder, and the agents' allows for the temporary folder and the scratchpads, which are then not written (class 4,
+  below). A deletion first `lstat`s the temporary
+  folder and its `sessions` folder (each a folder and not a link, and
+  off Windows the user's own, by `SessionScratchpad.foreignFolder`) and then the session's folder (a folder and not a
+  link); otherwise nothing is removed and one warning names the folder (classes 3 and 4: the system's temporary folder
+  is shared off Windows, so Orbit's folder there is `orbit-<uid>`, made with mode 0700, and only the shared base is
+  resolved through links, `packages/util/src/global.ts`). The allow that lets an agent edit there without a question
   (`Agent.scratchpad`) is Orbit's own (class 4: it never decides a place that a link of an untrusted project leads out
   to), is cut to the folder of the session that asks (`Agent.narrowScratchpad`), sits before the person's rules so that
   their deny wins, and decides a call only where the real place of the call is in that folder too (`decide` in
   `Permission`), so a link inside the folder that points out is decided by the rules for the place it points to. Proof:
   `test/session-scratchpad.test.ts` (the hostile IDs as the ID, the parent and the fork source, each with a marker where the
-  ID would name a folder, and a control), `test/permission-scratchpad.test.ts` (the sessions of a lineage, the hostile IDs,
+  ID would name a folder, and a control; "a scratchpad remove does not follow a link at the sessions folder or at a
+  session folder", with a link at the temporary folder, at `sessions` and at a session's folder, each with a marker
+  behind it; "makes no folder below ... at the temporary folder / at the folder of sessions", with a link to a folder
+  elsewhere, a link that leads nowhere, a file and, as the control, nothing there), `packages/util/test/global.test.ts`
+  ("the temp root is private to the user", "a link at the per-user root is not adopted as the root" and "starts with
+  ... at the temporary folder's name"), `test/permission-scratchpad.test.ts` (the sessions of a lineage, the hostile IDs,
   the links and the Windows spellings, with the plain file in the folder as the control),
   `test/session-scratchpad-baseline.test.ts` and the `scratchpad` rows of `test/session-runner.test.ts`.
 - The memory folder (`MemoryStore`, `packages/core/src/memory/store.ts`): `<data>/memory/<project ID>`, or the folder
@@ -1205,7 +1522,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   stats cannot be folded (message data that is not JSON) stays with one log line (class 7). It reads nothing a folder
   supplies; the period comes from the config of the server's own folder, where an untrusted project's file is not read
   and the key is withheld (`settings`) from a folder that is not trusted (classes 1 and 8). The door deletes in Orbit's own two folders, worked out once from `Global`: each root is checked with `lstat`
-  and left alone when it is a link, each entry is `lstat`ed and removed at that joined path (a link as a link, dangling
+  and left alone when it is a link, the scratchpad root also when the temporary folder above it is a link, is not a
+  folder or, off Windows, is another user's (`SessionScratchpad.foreignFolder`; proof: "removes nothing under a
+  temporary folder that is a link"), each entry is `lstat`ed and removed at that joined path (a link as a link, dangling
   or not), and nothing is `stat`ed or resolved before the decision, so a junction to a share is never opened (class 4).
   A link inside a removed session's folder, at any depth, goes with the folder without being entered, and a link named
   like a flat `tool_*` file stays. Only a name of the session-folder shape is touched, compared without letter case, and
@@ -1238,6 +1557,18 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   and "an offered file that is a link > is neither cut nor saved, and a real file of the same size is": a link at the
   offered file to a file over 64 MB, where a file link can be made, so the 64 MB cut's own open is pinned),
   `test/tool-output-lowering.test.ts` (the `parts` that do not decode, a look-alike after the wrapper).
+
+- The PDF child (`packages/core/src/tool/pdf-child.ts`), a process entry that `Pdf.read` starts once per Read of a
+  PDF (class 10). Under a runtime it is started by its absolute path, found from the URL of `pdf.ts`, and under Bun with
+  the null device as its config and `--no-env-file`, so neither the `bunfig.toml` nor a `.env` file of the folder it
+  starts in is read; a compiled binary starts itself again, and `packages/cli/src/index.ts` dispatches to the child (through `packages/server/src/pdf-child.ts`)
+  right after `ProgramLookup.install()`, before anything else. It starts in the temporary folder, with
+  `ORBIT_PDF_CHILD` as its whole environment, takes the bytes on stdin and opens no file. Proof: "starts the child
+  from an absolute program in the temporary folder, with no project path" and "the child runs no preload that a
+  bunfig.toml in the temporary folder names, and loads none of its .env files" in `packages/core/test/tool-read-pdf.test.ts`, the compiled rows of
+  `packages/core/test/pdf-compiled.test.ts` (a decoy `pdf-lib` and its dependencies in the folder), "started as the PDF child, the compiled orb answers its count line and
+  the cut" in `packages/cli/test/verify-artifact.test.ts` (with a decoy `pdf-lib` in the folder), and "the cli build
+  graph bundles the PDF child, and the guard passes with it" in `packages/cli/test/verify-externals.test.ts`.
 
 **CLI and flow** (`packages/cli`, `packages/flow`):
 
@@ -1273,10 +1604,15 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
 - Workflow and suite data files that carry commands, approvals or agents: `trustRefusal` with `defines`, listed by
   `workflowCommands`, `workflowApprovals`, `workflowAgents`, `workflowModels`, `suiteCommands`, `suiteAgents` and
   `suiteModels`. The models list is the fields that pick a model or add attempts (`model`, `retry.fallbackModels`,
-  `retry.maxAttempts`, `maxIterations`, `maxRounds`, a judge's `model`, a suite's `models`): a node's `model` replaces the
-  person's `--model` (`runner.ts`), so an untrusted clone would choose what the person pays for. Proof:
-  `packages/cli/test/trust.test.ts`, `packages/flow/test/load.test.ts`, `packages/flow/test/models.test.ts`,
-  `packages/flow/test/agents.test.ts`.
+  `retry.maxAttempts`, `retry.retryOn`, `maxIterations`, `maxRounds`, a judge's `model`, a suite's `models`): a node's
+  `model` replaces the person's `--model` (`runner.ts`), so an untrusted clone would choose what the person pays for, and
+  `retry.retryOn` decides which failures spend another attempt. Proof: `packages/cli/test/trust.test.ts`,
+  `packages/cli/test/trust-workflows.test.ts`, `packages/flow/test/load.test.ts`, `packages/flow/test/models.test.ts`,
+  `packages/flow/test/agents.test.ts`. A node session's mode comes only from `nodeMode` (`packages/flow/src/agent.ts`):
+  bypass for `auto`, the value `workflowApprovals` lists, and default, named in the create, for every other value, so
+  the person's own `permission_mode` does not widen a node the file did not mark. Proof: "the runner asks for bypass only
+  where the lister names an approval" in `packages/flow/test/agents.test.ts`, and the T2 rows of
+  `packages/cli/test/flow.test.ts` ("config does not widen").
 - Every command that starts work: `requireTrust` and `trustRefusal`, which refuse any folder that is not trusted,
   whatever it holds. `orb acp` refuses `session/new`, `session/load` and `session/resume` in an untrusted folder, and
   `orb mini` refuses before it takes the terminal (`trustRefusal` in `packages/tui/src/mini/trust.shared.ts`). Proof:
@@ -1311,11 +1647,62 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/flow/test/git.test.ts`, `packages/cli/test/flow.test.ts`.
 - Text printed to a terminal or stored in a title or a commit: `plain`, `progress` and `json` from `@orbit/flow/plain`.
   Proof: `packages/util/src/plain.test.ts`, `packages/cli/test/flow.test.ts`.
+- The CLI's prompts, pickers and status lines: every Clack call goes through `packages/cli/src/ui/clack.ts`, which
+  exports Clack's own names and passes a title, an option's label and hint, a prompt's message and placeholder, a
+  validation message and a spinner line through `plain`, a log message through `body` and the text a prompt starts
+  with through `progress`. The integration picker (`ui/integration-picker.ts`) draws its own rows and writes out each
+  label and hint. No other file of the CLI imports Clack. `orb auth export`, `orb auth import`, `orb auth list`,
+  `orb session delete`, `orb session export`, `orb session list` and `orb stats` print their error line through
+  `printError` (`util/error.ts`, `body`). So a session title, an MCP server's name, a credential label, a form field,
+  an authentication command's output or a server's error is written out wherever `orb auth`, `orb mcp auth`,
+  `orb session` or `orb stats` draws it. Proof: `packages/cli/test/clack.test.ts` (one row per sink, and the Clack
+  source guard) and `packages/cli/test/dump-handlers.test.ts` (the error-line rows of those seven commands and the
+  `orb auth login`, `logout` and `switch` rows).
+- Everything else the CLI writes to stdout or stderr: each call in `packages/cli/src` that writes to either stream
+  (`process.stdout.write`, `process.stderr.write`, `console`, `UI.println` and the helpers that forward to them) writes
+  literals, a count, Orbit's styles and text that passes `plain`, `progress`, `body`, `json` or `jsonLine` where it is
+  written. Any other part of what it writes is listed in the table of `packages/cli/test/terminal-writes.test.ts`, once for each time its file writes it, with
+  its reason: a value Orbit made, what the person typed, or text escaped where it was built, with the test that pins
+  that. The guard parses each file with TypeScript's parser, so no string, comment, regex literal or JSX text hides a
+  write from it, and a file the parser reports a syntax error in fails it. It reads a callee through `?.`, `["name"]`,
+  parentheses, `!`, `as` and `satisfies`. Every other way to reach the terminal is banned: each place that does is
+  listed in a second table by its text, once for each time its file has it, with what writes there, so a new place
+  fails even in a file already listed. The guard follows each reference to `process`, `console`, `Bun`, `require`,
+  `module`, `eval`, `Function` and the global object (`globalThis`, `global`, `self`, `window`, and a member of one of
+  them, by `.name` or `["name"]`), and each binding that imports, requires or destructures `fs` (and `fs.promises`, which is `fs/promises`), `tty` or `util`,
+  resolving names with TypeScript's checker so a local value of the same name is not one. A use is a place unless it is
+  a call the guard reads as a write, a read-only member of `process` (its environment, arguments, folder, platform,
+  exit, listeners), the size or the `write`, `on`, `off` and `once` calls of `process.stdout` and `process.stderr`, a
+  member of `Bun` that neither writes nor starts a child, `Bun.file` read at once or given a path, `Bun.write` to a path,
+  or a member of `fs`, `tty` or `util` that neither writes nor takes a descriptor (`fs`'s `writeFile`,
+  `writeFileSync`, `appendFile`, `appendFileSync` and `createWriteStream` only with a path: a string, a template, a
+  call of the path module or a constant set to one). The global object, a root handed to other code, a computed
+  member, `import.meta` other than a read of a member that is not `require`, and a module named at run time are places
+  too. So is
+  an import, require, `import()` or re-export of `process`, `console`, `bun`, `child_process`, `vm`, `module`,
+  `worker_threads`, `repl`, `cluster`, Clack, OpenTUI, the terminal UI or Mini, of Effect's `Stdio`, `Console`,
+  `Terminal` or `Logger` from any module, of the whole of Effect, and a re-export of a writer of `fs`, `tty` or `util`.
+  So are an `fd` option, a `stdio`, `stdout` or `stderr` option that holds a number, the string `inherit`, and a
+  string that names `/dev/`, `/proc/`, `\\.\`, `CON`, `CONIN$`, `CONOUT$` or `CONERR$`. The fill of `padEnd` and
+  `padStart` is read as written. So `orb mcp list`, `orb models`, `orb plugin list`,
+  `check` and `update`, `orb session import`, and the status line and server version of `orb api` write out what a
+  server, a plugin's package or a session file named. Proof:
+  `packages/cli/test/terminal-writes.test.ts` (one row per file that writes, a row per spelling of each banned way
+  that fails when its rule goes, with a control row beside each, and the two tables' own checks) and `packages/cli/test/dump-handlers.test.ts` ("$command writes what a server or a package named with
+  no control character", one row per command above that reads a server).
 - What `orb run` prints (`packages/cli/src/run`): every line of JSON, which is each event of `json` and `stream-json`,
   the `result` object and the error that `reportRunError` prints, goes through `jsonLine` from `@orbit/flow/plain`.
   Every error line goes through `UI.error`, which writes it out line by line with `progress`, and so do the label of a
   step, the request for permission and the note about a tool call that the output limit cut off. The answer and the
-  thinking lines of the default format are message content and still open (see Known gaps). The tool lines that
+  thinking lines of the default format go through `body`, which keeps line breaks and writes out the rest (pinned by
+  `packages/cli/test/run/noninteractive.test.ts` "writes out a part of the answer in the default format, on a pipe and on a
+  terminal" and the thinking-line row). The four JSON dumps (`orb debug config`, `orb session export`, `orb stats`, `orb auth
+export`) go through `json`, and so do `orb debug agents` and `orb auth list --format json`; the text of `orb stats --models`,
+  `orb stats --tools` and `orb auth list` puts each model, tool, integration and credential label through `plain` before it is
+  padded (pinned by `packages/cli/test/stats.test.ts` "writes out control characters in tool and model names in every layout" (models and tools, widths 48 and 100), `packages/cli/test/dump-handlers.test.ts` and `packages/cli/test/print-output.test.ts`, "orb stats --tools"
+  and "orb auth list" rows), and a log value or key (`packages/util/src/observability/logging.ts`, the file and
+  `--print-logs`) is bare only when it is printable ASCII, and JSON otherwise (`packages/util/test/logging.test.ts`). `plain`
+  and `progress` write out U+2028 and U+2029 as well (`packages/util/src/plain.test.ts`). The tool lines that
   `renderTool` and `renderToolError` draw in `run.ts` are closed: the title and the description of an inline tool, the
   title of a block, and the failed line go through `progress`, and a block body and the `--verbose` tool output go
   through `body`. So do the init, result, delta, `tool_label` and `prompt_suggestion` lines (`jsonLine`; the last two
@@ -1337,13 +1724,107 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/core/test/session-prompt.test.ts` ("refuses ... when the prompt is admitted"),
   `packages/core/test/session-runner.test.ts` ("structured output"), `packages/cli/test/print.test.ts`
   ("--json-schema") and `packages/cli/test/run/noninteractive.test.ts` ("structured output").
+- Files named on the command line: `-f`, the `files` of a stream-json `user` line and a `--json-schema` file are read by
+  one reader, `readInputFile` (`packages/cli/src/util/input-file.ts`). It resolves the name against the folder the run
+  works in, which is the process's own folder and never the one `PWD` names (class 3); refuses a share or device
+  spelling (`\\host\…`, `\\?\…`, `\\.\…`, a Windows named pipe) before it touches the disk, and on Windows a local path
+  that a link on the way leads to a share or a device, or through a chain of links not followed to its end, found with
+  `LinkShare.ofSync` by reading the links alone, as `--settings` does (class 4, class 6: `--json-schema` is read before
+  the trust answer, so a clone's `schema.json` that links to `\\host\…` would otherwise send the person's NTLM hash to
+  a host the clone chose, and one that links to `\\.\pipe\…` would connect to that pipe); opens the file read-only and,
+  where the platform has it, non-blocking, so a FIFO cannot stall the run; and reads only a regular file under the
+  input's limit (10 MiB for an attachment, 1 MiB for a schema), from the handle it checked. Each refusal names the input
+  and the reason, never the file's contents, and a failed open is named by its error code alone; a bad file of a
+  stream-json line costs only that line (class 7). `-f` and stream-json files are opened only after the trust answer,
+  so an untrusted clone whose file links to one outside sends nothing; in a trusted folder a link to a local file is
+  followed, as the person named it. Proof: `packages/cli/test/input-file.test.ts` ("CLI file inputs refuse anything but
+  a regular file without blocking", whose FIFO and link-loop rows run on POSIX and whose rows for a file link to a named
+  pipe or to an admin share run on Windows with file links, and "an untrusted clone's linked inputs reach no provider",
+  which needs file links, with its untrusted `--json-schema` rows for a link to a pipe and to a share on Windows) and
+  `packages/cli/test/start-folder.test.ts` ("every door runs in the folder it was started in, not $PWD").
+  `--append-system-prompt-file` is read by the same reader with the overlay's 4 MiB limit, before the server starts and
+  so before the trust answer; its text reaches a model only after that answer, as part of the private server's config,
+  and a file that is not there is named by the full path it was looked for at, never by what a file holds (class 4,
+  class 7). Proof: the `--append-system-prompt-file` column of "CLI file inputs refuse anything but a regular file
+  without blocking" and the `prompt.txt` link of "an untrusted clone's linked inputs reach no provider" in
+  `packages/cli/test/input-file.test.ts`.
+- The flags of a run that add a working folder or system prompt text, `--add-dir` and `--append-system-prompt(-file)`
+  (`packages/cli/src/config-overlay.ts`), are the person's own and travel in the overlay below as flag-scope
+  `additional_directories` and `append_system_prompt`, so they end with the run's private server and write nothing to
+  the session. They add no trust: `orb -p`, `orb run` and the terminal UI started with them still stop at (or ask
+  about) a folder that is not trusted before any model is asked (class 12). An `--add-dir` value is read from the folder
+  the person typed it in (`~` from the home folder) and refused as a usage error before any server starts when it is a
+  share or device spelling, or holds `*`, `?` or, outside Windows, `\`, as typed or as read, because the server places
+  an allow for each folder that would read those as wildcards or a separator (class 4). The value is read before the
+  trust answer, so on Windows a local name whose links lead to a share or a device (a clone's folder link to a host it
+  names, or to a named pipe) is refused the same way: its links are read with `LinkShare.ofSync`, part by part, before
+  the stat that tells a folder from a file would follow them and connect (class 4). Its real path is then asked the
+  same spelling rule, as the server's `WorkingDirectories` asks where a folder leads, so a folder on a mapped network
+  drive (whose real path is the share) or, outside Windows, a link to a folder whose name holds `*` is refused in one
+  line before any server starts (class 3, class 7). A folder that is not there is skipped, and a file is skipped with
+  one line. Known gap (FU-M6-016): the private server is not asked. A folder replaced after the CLI looked, by a file or
+  by a link to a share or to a folder whose name holds a wildcard, is skipped by that server's `WorkingDirectories` with
+  a warning in its log only, and the run asks for every read in it; a folder removed after the CLI looked is skipped
+  with a debug line, as the CLI skips one that is not there. Failing the launch with the server's reason needs the server
+  to report or refuse its flag-scope entries. Proof: `packages/cli/test/trust-doors.test.ts`
+  (the `--add-dir` and `--append-system-prompt` rows of `-p` and `run`, and "orb --add-dir asks about an untrusted
+  folder before anything runs, and runs once it is trusted"), `packages/cli/test/add-dir.test.ts` ("a local folder
+  link to … is a usage error before any server starts, and nothing is opened", with a local link as the control, "a
+  folder on a mapped network drive is a usage error before any server starts" and "a link to a folder whose name holds
+  - is a usage error before any server starts"), `packages/cli/test/config-overlay.test.ts` ("--add-dir … is refused in
+    one line") and `packages/cli/test/append-system-prompt.test.ts`.
+- A session's own working directories over HTTP, the SDK and ACP (`PUT /api/session/:sessionID/directories`,
+  `directories` on `POST /api/session`, ACP `additionalDirectories`): the route checks the session folder's trust
+  first (403), and `WorkingDirectories.set` and `WorkingDirectories.check` refuse the whole list, writing nothing, for an
+  entry that is not a folder that is there, that is a share or device spelling or leads to one, or whose name holds
+  `*`, `?` or, outside Windows, `\` (400, field `directories`); a create writes the list with the session, so a bad
+  entry creates nothing (class 4, class 7, class 12). Every door that names a working folder (`--add-dir`, ACP and these
+  routes) asks one spelling rule, `FolderName` (`packages/util/src/folder-name.ts`), before anything reads the disk, and
+  then reads a name's links one part at a time without following them, so a share, a device or a local link to one is
+  refused without being looked up (class 4, class 6). ACP refuses such a name, one whose real path the same rule
+  refuses (a folder on a mapped network drive, or outside Windows a link to a folder whose name holds `*`, which the
+  server's `WorkingDirectories` refuses too; class 3), one that is not there (a dangling link too) and one that is not a
+  folder as invalid params naming it, in that order and before it asks the server anything about the folder; it then
+  asks the server about each folder's trust. The server's answer to the list still decides (class 3): `session/new`
+  sends the list with the create, which the server refuses whole, and a `session/fork` whose `PUT` the server refuses,
+  or fails, removes the fork before the refusal goes back typed (class 13), so no fork stays behind without an ID the
+  editor knows; a removal that fails costs one log line and the editor still gets the refusal (class 7). A list already stored on a session is never
+  looked up for a share or device entry: a tool's check skips the entry and a `PUT` compares it as it reads. An imported
+  session file's `directories`, and a fork, carry no list. ACP never reads the `orbit.acp.additionalDirectories`
+  metadata key that older builds wrote, which an imported session file can carry: the key and the rules it names are
+  only taken away (class 5, class 8). Proof: `packages/server/test/session-directories.test.ts` ("PUT and create refuse
+  every share, device, link and missing spelling, and look none of them up", "an imported or stored list of share,
+  device and link spellings is never looked up"), `packages/cli/test/acp/additional-directories.test.ts` ("… refuses …
+  before anything looks it up" for `session/new`, `load`, `resume` and `fork`, "every door refuses a folder on a mapped
+  network drive before the server is asked", "… refuses a link to a folder whose name holds \* before the server is
+  asked", "a fork whose PUT the server refuses the list is removed, and the editor gets the answer", the same row for a
+  `PUT` that fails, and "a fork whose removal fails after its PUT is refused logs one line and answers the refusal"),
+  `packages/cli/test/acp/additional-directories.subprocess.test.ts` ("a fork of a folder on a mapped network drive is
+  refused and leaves no fork, and its local name forks", on the real server), `packages/cli/test/acp/trust-first.test.ts`
+  and `packages/sdk/test/promise.test.ts` ("session directories round-trip through the client", "session directories
+  refuse every share, device, link and missing spelling through the client"), each share and device row naming a pipe
+  that counts its connections (`packages/core/test/fixture/folder-spellings.ts`).
 - The run-scoped config of `--settings`, `--mcp-config` and `--agents` (`packages/cli/src/config-overlay.ts`), which
   reads a file by name, hands its content (or, for a `--settings` file, its real path) to a private server, and can
   start programs through `--mcp-config`. `--settings` decides file or inline by the value's shape alone, `stat`s a file
   before opening it (a device, pipe or directory is refused unopened), reads it the way core does (UTF-8, not UTF-16),
   and passes the real path in a version 2 envelope, never in `ORBIT_CONFIG`, which the private server's tools inherit.
   A flag document is the person's own and is never trust-stamped; core loads a file once, by real path (a link, case and a Windows 8.3 short name included), so naming the project's own
-  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). The values are the
+  `orbit.json` does not load it a second time, unstamped, in the flag scope (`Config.load`). A share spelling of a local
+  file cannot be matched to it without connecting, so an explicit file (`--settings <file>` or `ORBIT_CONFIG`) whose
+  path is a share or device spelling by `LinkShare.isShare` (`\\host\share`, `//host/share`, `\\?\`, `\\.\`, `\??\`)
+  is refused before any disk access, as typed; a relative name is not used at all (class 3). So is a local spelling that
+  reaches a share: a Windows path with a link on the way to a share (found by `LinkShare.blocked` or
+  `ofSync`, which read the links and follow none), and, after them, a file whose native real path is a share (a mapped
+  network drive). Core skips each with one warning (`ConfigDiscovery.discover`, pinned in
+  `core/test/config/config-trust.test.ts`, 'refuses an explicit file named by a share or device path', with the rows
+  'through a local file link to a share that is not there', 'through a local file link to the admin share of the
+  project's file', 'through a local link to the admin share of the project's folder', 'through a mapped network drive
+  on the admin share' and 'a relative name in a working folder on a share'), and the `--settings` door stops with the
+  same one error line before its stat, or, for the mapped drive, before its read, so it never hands the server a path
+  the server would drop (`cli/test/settings-flag.test.ts`, 'a network or device path is refused before it is opened'
+  and the rows 'a local file link to a share', 'a local link to a folder on a share' and 'a file on a mapped network
+  drive', each 'is refused in one line'). The values are the
   person's own, so they are read and checked in the folder the person typed them in, before `orb <directory>` changes
   folder (a clone at that directory may ship a file of the same name) and before any server starts. The overlay does not
   trust the folder: the private server keeps `ORBIT_TRUST_PROJECT` as it was, and `orb -p` still stops in an untrusted
@@ -1404,15 +1885,29 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   above it, is read by the terminal UI only once `trust.startup` says the start folder is trusted (a read that failed or
   did not decode is untrusted), and by Mini once `trustRefusal` lets it start. A custom theme replaces a built-in one of
   the same name, so a folder's theme read before trust could restyle the trust question itself. In both clients the
-  walk's root is the stricter of the client's own and the folder the server decided trust for (class 3): the terminal UI
-  takes that folder from `trust.startup`, and Mini from the answer `trustRefusal` lets it start with, for its first draw
-  and for a refresh of the theme. The class 6 rule holds too: a name that is, or leads through a link to, a share is
-  skipped before it is listed or read, and a theme that fails costs only itself. Proof: `packages/tui/test/trust-reference.test.ts` (the three theme rows), `test/mini/theme-project.test.ts`,
-  `test/mini/frontend.trust.test.ts` (the server's folder reaches Mini), `test/plugin-discovery.test.ts` (a `.git` file
-  the server rejects) and `test/theme-share.test.ts`.
-- Plugins that the terminal UI imports in its own process: `trustedPluginDirectories` with `trust.startup`, bounded by
-  the folder the server decided trust for where that is the narrower root. Proof: `test/plugin-trust.test.ts`,
-  `test/plugin-discovery.test.ts`.
+  walk's root is the folder the server decided trust for whenever that folder holds the start folder, above or below the
+  client's own root, and the client's own walk otherwise (class 3, `projectRoot`): the terminal UI takes that folder from
+  `trust.startup`, and Mini from the answer `trustRefusal` lets it start with, for its first draw and for a refresh of the
+  theme. The class 6 rule holds too: a name that is, or leads through a link to, a share is
+  skipped before it is listed or read, and a theme that fails costs only itself. Proof: `packages/tui/test/trust-reference.test.ts` (the theme rows, "a theme in the outer .orbit of the trusted project is listed" among them), `test/mini/theme-project.test.ts`
+  (the same row for Mini), `test/mini/frontend.trust.test.ts` (the server's folder reaches Mini),
+  `test/plugin-discovery.test.ts` (a `.git` file the server rejects, and a `.git` folder it passes over) and
+  `test/theme-share.test.ts`.
+- Plugins that the terminal UI imports in its own process: `trustedPluginDirectories` with `trust.startup`, which works
+  out the project's plugin folders only once the folder is trusted, from `pluginRoot`: the folder the server decided
+  trust for whenever it holds the start folder, and the terminal UI's own walk otherwise. Discovery stays inside that
+  root. `orb plugin list` also waits for a trusted answer before looking in the project's plugin folders. A server
+  without the trust route gives no such answer. Both check `LinkShare` before listing a plugins folder or calling
+  `stat` on a link in it. The terminal UI leaves shares out of the watch list (classes 1 and 6).
+  A plugins folder or entry that leads to a share, loops, dangles or cannot be read costs only itself. The terminal UI
+  logs the path and reason once and loads the rest. The command marks the skipped path with its reason and lists the
+  rest (class 7). A missing plugins folder is silent.
+  Proof: `packages/tui/test/plugin-trust.test.ts` ("a plugin in the outer .orbit of the trusted project loads, and none
+  loads before the grant" and "links in a project plugin, before and after the grant"),
+  `packages/tui/test/plugin-discovery.test.ts` ("an unreadable plugins folder costs only itself and a missing folder
+  is silent", "a plugin link past the system's stat limit costs only itself" and "plugin discovery skips a plugins
+  folder linked to a share"), and `packages/cli/test/dump-handlers.test.ts` ("orb plugin list follows project trust"
+  and "orb plugin list skips a plugin folder link").
 - The status line command (`status_line.command`, user config): it runs with the terminal UI's own working folder, the
   folder it was started in, and programs such as `bun` or `git` read a `bunfig.toml` preload or a `core.fsmonitor` from
   there. It is also handed the folder of the session in view as `cwd` and `project_dir`, which a status line commonly
@@ -1430,7 +1925,7 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   (`PromptSuggestionProvider` in `src/context/prompt-suggestion.tsx`, classes 1, 3 and 12), and only with
   `prompt.suggestions` on in the person's own `cli.json` (class 8).
   Mini asks for its own session, never for a subagent's (`createRuntimeLifecycle`), and checks no folder itself: `orb
-  mini` checked the folder it starts in, and a session it names in another folder (`orb mini -s`) is checked only by the
+mini` checked the folder it starts in, and a session it names in another folder (`orb mini -s`) is checked only by the
   server, whose `UntrustedFolderError` refuses the ask before any model call, so the stricter answer wins (class 3). The
   server stays the authority for both clients, and a refusal, a failure or an answer of another shape draws nothing and
   writes one log line (`createPromptSuggestions` in `src/prompt-suggestion.ts`, class 7). Both clients ask only after a
@@ -1632,6 +2127,51 @@ every other extension):
   trust. The terminals start the program that `find` returned as their own process, and type nothing into a shell. Proof:
   `test/program.test.ts` (planted `orb.exe` decoys, with the variable deleted, under Bun and under a real Node process)
   and `test/manifest.test.ts`.
+- The notices: `orbit.notifications` has application scope (FU-M3-087), so a repository's `.vscode/settings.json` cannot
+  turn off the notices that say Orbit needs a review. Proof: `test/manifest.test.ts` ("orbit.notifications has
+  application scope").
+- The permission mode: `orbit.allowDangerouslySkipPermissions`, the only VS Code setting that makes bypass available to a
+  session, has application scope and is read from the user's own setting only (`allowBypass` in `src/extension.ts`), so a
+  repository's `.vscode/settings.json` cannot turn it on. Without it the chat never asks for bypass: no create or change
+  carries `allow_bypass`, and a create names bypass only when the server says the chat starts in it (the configured
+  `permission_mode`), which starts that session in bypass whatever the create names; since a create that names bypass
+  starts the session in it even without `allow_bypass`, a bypass chosen before the setting was turned off never goes
+  otherwise ("the bypass door before the first session" in `test/recovery.test.ts`, the rows with the setting off). With
+  it, the chat asks only where the server says bypass is available (`permissions.bypass` of `config.effective`, read with
+  the starting mode): before the first session the menu offers bypass only then, and anything but a true `bypass` is
+  none, so the setting only ever hides bypass and never adds it. A message sent before that read answers asks for no
+  bypass, so its session is never offered it ("with the setting, a message sent before the mode is read starts a session
+  without bypass" in `test/controller.test.ts`). A session still starts in bypass, and
+  is offered it, when the configured `permission_mode` (the person's own config or a trusted project's) names it, as the
+  reference does, unless the organization or the root guard turns bypass off; a session started while the setting was
+  on keeps the server's offer, as the allowance is fixed per session. The button shows only a mode the server answered
+  (class 8). Before the first session that is the mode the server says a create that names none starts in
+  (`permissions.mode` of `config.effective`, decided as creation decides it), or the mode the person chose, whose
+  tooltip says the server has not confirmed it yet; until the server has said, after starting over too, the button claims
+  no mode, and an answer to a read made before starting over is not shown. A session
+  opened from history shows a reading state until its mode is read. A read or a history load that fails shows an error,
+  whose click reads the mode again. A server older than the permission modes answers their routes with 404 and no body,
+  and names no starting mode (class 7). There the session's agent stands in for the mode: Ask first and Plan switch it,
+  as the Build/Plan button did, and any other mode is a note that sends nothing. A server older than workspace trust is
+  asked nothing and leaves the button disabled. A first message whose session does not start in the mode the button
+  showed is not sent, with one note, except an Ask first that the create asked for, which every server starts in. Every
+  request about the mode is bounded, the agent read and switch included. A refusal's sentence is written out with
+  `plain`. Proof:
+  - `test/manifest.test.ts` ("has application scope");
+  - `packages/server/test/config.test.ts` ("reports the mode a session created without one starts in") and
+    `packages/server/test/config-root-guard.test.ts`;
+  - `test/extension-review.test.ts` ("only the person's own setting offers bypass", "draws the menu before the first
+    session again");
+  - `test/controller.test.ts` ("bypass is offered only with the setting", "a refused %s is a note", "a mode chosen
+    before the first session is sent on create", "before the first session the button shows the mode the chat starts
+    in");
+  - `test/extension-mode.test.ts`;
+  - `test/webview-mode.test.ts` ("without a state the button claims no mode", "an older server's menu");
+  - `test/recovery.test.ts` ("leaves the mode view as the server says", "a bypass chosen before the first session",
+    "opening a session: %s", "an older server and the mode: %s", "a mode %s the server holds ends at its time limit",
+    "before the first session the button shows the mode a chat starts in", "a first message when nothing was chosen",
+    "a first message whose chosen mode the server did not set", "the bypass door before the first session", "starting
+    over shows the reading state until the new read answers").
 - Config above the project: none is read (D7), so the question names none. Proof: `test/trust.test.ts` ("asks about a
   repository below an untrusted folder on its own").
 
@@ -1694,6 +2234,24 @@ every other extension):
 
 - What the compiled binary reads from the folder it starts in: `autoload` and `runtimeRequires`. Proof:
   `packages/cli/test/compile-autoload.test.ts`, `packages/cli/test/compile-runtime-requires.test.ts`.
+- What a source run's own private server and background service read from the folder they start in, which is the
+  folder the run works in: `selfCommand()` in `packages/cli/src/util/process.ts` starts both with the repository's
+  `bunfig.toml` (`--config`), `--no-env-file` and this checkout's JSX preload by its path, so that folder's
+  `bunfig.toml`, its preload and its `.env` files (`.env`, `.env.local`, `.env.<NODE_ENV>` and `.env.<NODE_ENV>.local`)
+  are never read (class 10). Proof: `packages/cli/test/start-folder-in-process.test.ts` ("the command a source run
+  starts itself with reads nothing from the folder it starts in", each file under the `NODE_ENV` Bun reads it under,
+  for both commands, each with a control that drops the closing word) and `packages/cli/test/start-folder.test.ts` ("a
+  .env of the folder that sets ORBIT_TRUST_PROJECT=1 is not read").
+- Every name the bundle leaves to the runtime, which may look it up in that folder: `verifyExternals` and
+  `leftToRuntime` in `packages/cli/script/verify-artifact.ts`, run on the metafile of each build, and
+  `refuseExternals` in `packages/cli/script/build-plugins.ts`, which fails the build when a plugin makes a name
+  external, and `verifyRuntimeLookups` in `packages/cli/script/runtime-lookups.ts` with `lookupsInDependencies` in
+  `packages/cli/script/runtime-requires.ts`, which parses the source of each input and denies each use of `require`,
+  `import()`, `import.meta` or another loader that `runtimeSurface` in `packages/cli/script/runtime-surface.ts`
+  classifies (among them a resolver, `createRequire`, `Worker`, `dlopen`, `loadExtension`, `runMain` and WebAssembly's
+  `instantiate`) that the bundler did not resolve, lookups that the metafile does not list, and each use of a module of
+  its `bannedModules` (`bun:ffi`, `node:vm`, `node:wasi`, `node:repl`, `node:inspector`). Proof:
+  `packages/cli/test/verify-externals.test.ts`.
 
 ## Adding a surface
 
@@ -1808,7 +2366,7 @@ its gate, before the first trust task. It names every surface that M1 found over
   ```
 
 - The terminal UI imports plugins itself, so the server's gate does not apply. Filter the directories with
-  `trustedPluginDirectories(directories, trust.startup.trusted(), trust.startup.above())`
+  `trustedPluginDirectories(directories, trust.startup.trusted(), trust.startup.root())`
   (`packages/tui/src/plugin/discovery.ts`) and import nothing before the first answer.
 - The runtime's resolver passes over a link that loops as if the entry were not there, so the server and the terminal UI
   ask the same question of every local plugin folder, global or project, before they read or import an entry:
@@ -1818,9 +2376,15 @@ its gate, before the first trust task. It names every surface that M1 found over
   with a `..` in `server/package.json`'s `main`. Proof: `packages/core/test/config/plugin-source-bad-entry.test.ts` for
   the server (the looping rows and the "main climbs to" rows, server and tui) and, for the terminal UI, the "a plugin
   folder with a looping link named like a tui entry" and "a plugin folder whose package.json main climbs out with .."
-  rows of `packages/tui/test/plugin-trust.test.ts`.
-- The terminal UI's startup walk (`localPluginDirectories`) runs before any answer and stats `.git`, `.hg` and each
-  `.orbit` above the working folder. It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
+  rows of `packages/tui/test/plugin-trust.test.ts`. The bound covers what the folder supplies as a plugin, the plugin
+  folder and its entries; a helper that a loaded plugin's own code imports is resolved by the runtime wherever it lies,
+  inside the project or out, in both loaders, and nothing of the project is imported before the grant. Proof: the
+  "links in a project plugin, before and after the grant" table of `packages/tui/test/plugin-trust.test.ts`, each row
+  untrusted and trusted.
+- The terminal UI's startup walk (`localPluginDirectories`) runs before any answer and stats `.git` and `.hg` above the
+  working folder, and the user's own `.orbit` in the home directory where the walk passes it. The project's `.orbit`
+  folders are stat-ed only after the grant (`trustedPluginDirectories`), from the folder the server decided; where that
+  walk passes the home directory and the startup walk did not, its `.orbit` is stat-ed then too, as the user's own. It asks `LinkShare.ofSync` (`@orbit/util/link-share`, shared with Core) first: a name
   that is a link to a share is "share", present but never stat-ed, and any other failure is one log line and an absent
   entry (class 6, 7). Proof: `packages/tui/test/plugin-discovery.test.ts`.
 - Look at what the libraries you call do by themselves: parsers, YAML tags, resolvers (classes 10 and 11).
@@ -1845,9 +2409,11 @@ what it carries with a structural reader that uses the runner's own validator, g
 runner agree.
 
 **Why:** A YAML workflow or JSON suite needs no import, yet `check` nodes run shell commands with no permission step,
-`permissions: auto` approves everything its agents ask, and the `agent` of a node picks whichever of the user's agents
-has the widest rules, because an agent's own rules come after the global ones and the last match wins. A fresh clone
-that holds only `workflow.yaml` could therefore act as the user.
+`permissions: auto` runs its agents in the bypass permission mode under `--auto`, which lets through what they would be
+asked about,
+and the `agent` of a node picks whichever of the user's agents has the widest rules, because an agent's own rules decide
+over Orbit's built-in ones and over the question no rule wrote (only a deny or an ask in the user's top-level rules holds whichever agent runs). A fresh clone that holds only
+`workflow.yaml` could therefore act as the user.
 
 **In M1:** modules, commands, approvals and agent choice were closed one at a time, in four commits over six hours, for
 what is one question: what does this file carry? The round-2 fix agent had declined to gate YAML commands because
@@ -1963,6 +2529,15 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   move and the `session_move` tool); `packages/server/test/trust-first.test.ts` 'a route that acts on a folder the
   request names refuses one that is not trusted, however it is spelled, though the Location is trusted' (dangling
   links, a file link outside Windows, the temporary folder).
+- The model's `session_move` takes its destination from `SessionMove.destination`, the same resolution and trust check
+  that a move makes, so a folder that is not trusted is refused before any question; it then asks the
+  `external_directory` question, with that folder in `metadata.paths`, when the folder is outside the session folder,
+  the project and the working directories, and moves to exactly that folder once answered. The move route and a
+  plugin's `session.move` are the person's and trusted code's doors and ask nothing (class 3, class 12). Proof:
+  `packages/core/test/tool-session-move.test.ts` 'session_move asks for a destination outside the working set and moves
+  to the folder it asked about', 'an untrusted destination is refused before any question' and 'a plugin's move asks
+  nothing, and still checks trust'; `packages/server/test/session-working-directories.test.ts` 'the move route asks
+  nothing for a folder outside, and still checks trust'.
 - Doors outside the server that act on a folder besides the one they were asked about: the Effect SDK's
   `sessions.create` checks the folder named, or the parent's, before it calls core (`packages/sdk/src/internal/host.ts`),
   and its `sessions.move` meets `SessionMove` (proof: `packages/sdk/test/trust-first.test.ts` 'the Effect SDK's
@@ -1971,13 +2546,166 @@ consumer, including the terminal UI and the CLI, which resolve roots themselves.
   `packages/cli/test/acp/trust-first.test.ts` 'every door that takes additional directories refuses one that is not
   trusted, and grants a trusted one'); a resumed flow or eval run uses a worktree that its run store names only when its
   real path is below the repository's own `.orbit/worktrees` (`Git.owns`; proof: `packages/flow/test/
-  runner-resume-untrusted.test.ts`, its outside, inside and link rows); the run store is found no higher than the
+runner-resume-untrusted.test.ts`, its outside, inside and link rows); the run store is found no higher than the
   project's folder the server resolved, from where the folder really is (`Git.holder` with a bound, used by every `orb
-  flow` reader, `orb eval` and the runner; proof: `packages/flow/test/git.test.ts` 'holder looks no higher than the
+flow` reader, `orb eval` and the runner; proof: `packages/flow/test/git.test.ts` 'holder looks no higher than the
   folder trust was decided for, and walks up from where the folder really is'); and the terminal UI's runs dialog reads
   and decides a run store only once the folder in view is trusted, within the same bound (proof:
   `packages/tui/test/component/dialog-flow-runs.test.tsx` 'reads no run store of an untrusted folder or above the
   project's folder, and does once both hold').
+- A Location's folder is never read from the server's working folder, nor from a host's. `Location.directory`
+  (`packages/core/src/location.ts`) takes a name only when `FSUtil.fullyAbsolute` calls it absolute on this platform (on
+  Windows a drive letter with a separator or a share, so not `\x`, `/x`, `C:x`, the `\\?\` and `\\.\` forms or `/c/x`)
+  and the disk takes it: a folder that is not there passes, and any other refusal of its real path is refused. It
+  returns the name as given. Every door that names a Location calls it before a Location is built: `requestRef` in
+  `packages/server/src/location.ts` (the query and the header, for the Location middleware, the form route's `global`
+  branch and the debug evict route), `session.create` and `session.import`, the plugin host (`locationRef` and
+  `session.create`) and the Effect SDK's `sessions.create`. A request that names no Location gets the server's default
+  one, the folder it was started in. Proof: `packages/server/test/location-directory.test.ts` "refuses a Location that
+  is not an absolute folder at every door, and never reads one from the server's own folder" (the server runs in
+  `cwd-trap`, which holds a trusted `repo`), `packages/core/test/plugin/host-location.test.ts` "a plugin's location and
+  an SDK host's location are refused when not absolute", `packages/core/test/plugin/host-agent-location.test.ts` "a
+  plugin's agent.get refuses a Location that is not absolute, and its doors serve its own Location",
+  `packages/sdk/test/host-location.test.ts` "a plugin's location and an SDK host's location are refused when not
+  absolute" and "a Promise SDK host gets the route's typed refusal for a Location that is not absolute",
+  `packages/server/test/debug-location.test.ts` "evicting a Location refuses a folder that is not absolute, and evicts
+  an absolute one" and `packages/core/test/location-directory.test.ts` "Location.directory takes an absolute folder that
+  is not there yet, spelled as it was given". Every Orbit variable that names a file, a folder or a program follows the
+  same rule, at one place: `Env.located` (`packages/cli/src/env.ts`) names `ORBIT_CONFIG`, `ORBIT_CONFIG_DIR`,
+  `ORBIT_MODELS_PATH`, `ORBIT_CA_CERTS` (each entry on its own), `ORBIT_CLIENT_CERT`, `ORBIT_CLIENT_KEY`,
+  `TACHYON_CERT_PATH`, `ORBIT_ZED_DB` and `ORBIT_PTY_RUNTIME_DIR` as files or folders and `ORBIT_GIT_BASH_PATH` and
+  `ORBIT_PTY_BIN` as programs, and `Runtime.run` calls `Env.locate` before any command's handler, then
+  `Network.install`, which `index.ts` no longer calls before it. A relative file or folder is made absolute against the
+  folder `orb` started in; a relative program, which a session would start from its own folder (class 10), is not used
+  by any command; `orb serve` uses no relative name it inherits; each name left out is logged once. The CLI's own
+  `Global`, built before any command, keeps a relative `ORBIT_CONFIG_DIR`: FU-M6-007. A test lists every `ORBIT_`,
+  `TACHYON_` and `XDG_` variable whose name says it names a path and requires it to be located or to have a reason not
+  to be. Past `orb`, `ConfigDiscovery.discover` uses only an absolute `ORBIT_CONFIG` or `config.file`, and `ShellSelect`
+  uses only an absolute `windows.gitbash` (one log line for the server) and starts only an absolute program or a bare
+  name it finds on the absolute `PATH` entries, so a relative `SHELL` or configured `shell` is not started from a
+  session's folder either. Proof: `packages/cli/test/env.test.ts` "Env.located names every variable that names a file, a
+  folder or a program, with its kind", "a relative name of a file or a folder is made absolute against the folder orb
+  started in, and a relative program, or anything relative given to orb serve, is not used", "each file of
+  ORBIT_CA_CERTS is made absolute on its own, and orb serve leaves out only the relative ones", "orb locates every
+  variable before a command runs, and logs each name it leaves out, for orb serve too" and "every variable whose name
+  says it names a path is located or has a reason not to be", `packages/cli/test/config-file-base.test.ts` "ORBIT_CONFIG
+  is read from the folder orb started in, and a server never reads one from its own folder" and "orb serve uses no
+  relative name it inherits, of any variable that names a file, a folder or a program",
+  `packages/core/test/config/config-file-base.test.ts` "the core config sources take only an absolute explicit file",
+  and `packages/core/test/shell-relative.test.ts` "a relative shell, configured shell or Git Bash path is never looked
+  up in the server's folder or started from the session's" (decoy `bash.exe` and `bash.bat` in the server's and the
+  session's folder), "a Git Bash path that is not absolute is not used, and Git Bash is found from git instead" and "a
+  Git Bash path that is not absolute is refused with one log line". The XDG base folders (`XDG_DATA_HOME`,
+  `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`) are not located: as the XDG Base
+  Directory spec says, each reader ignores one that `FSUtil.fullyAbsolute` does not call absolute and uses its default
+  (`xdgBase` in `packages/util/src/path.ts`, and the client's copy of the check in
+  `packages/client/src/service-file.ts`, which may not import it). So Orbit's global data, cache, config and state
+  folders, the `service.json` a client looks for, the terminal daemon's folder, the editor keybindings file the terminal
+  UI writes on Linux and the Drive registry name the same place whichever folder a process started in, and the service
+  in the home folder and `orb` started in a project agree. Proof: `packages/util/test/global-roots.test.ts` "an XDG base
+  folder that is not fully absolute is ignored", `packages/util/test/fs-util.test.ts` "FSUtil.fullyAbsolute" (which also
+  holds `xdgBase` to it), `packages/client/test/service-file.test.ts` "the client looks for service.json in the state
+  folder the service writes it to" and "the Effect and Promise clients discover the service in the home folder when
+  XDG_STATE_HOME is relative", `packages/core/test/persistent-pty-daemon.test.ts` "the terminal daemon's folder ignores
+  an XDG_RUNTIME_DIR that is not fully absolute", `packages/tui/test/util/terminal-setup.test.ts` "each editor keeps its
+  keybindings where the platform puts them" and `packages/simulation/test/manifest.test.ts` "the Drive registry ignores
+  an XDG_STATE_HOME that is not fully absolute".
+- Two server doors name a folder without naming a Location, and meet the same rule. `trust.revoke` matches a stored
+  grant by name, so it refuses a `directory` that `FSUtil.fullyAbsolute` does not call absolute with a 400 before any
+  grant is matched (`packages/server/src/handlers/location.ts`). `persistentPty.create` for a session the server does
+  not know takes only a `cwd` that `FSUtil.fullyAbsolute` calls absolute, so on Windows not `\x`, `C:x` or a device
+  form, which it would read from the server's own drive, and every terminal's resolved `cwd` passes the check of
+  `Location.directory` before the trust check (`packages/server/src/handlers/persistent-pty.ts`). Proof:
+  `packages/server/test/location-directory.test.ts` "revokes a stored grant only by a folder named absolutely, never by
+  one read from the server's own folder" and "starts a terminal for a session the server does not know only in a folder
+  named absolutely", with the server in `cwd-trap`.
+- A folder or file that a door names besides its Location is read once from a folder the door names, never from the
+  server's own: `FileAccess.resolveNamed` (`packages/core/src/file-access.ts`), which the terminal's `cwd` (for a
+  session the server knows), `pty.create` and `shell` `cwd`, the `fs` route's `path`, an MCP server's `cwd` (the route
+  and the core MCP config), `session.move`'s directory and `Worktree`'s `directory` and `from` call. On Windows a name
+  relative to a drive (`D:x`, `D:`, also behind `\\?\` or `\\.\`), which Windows reads from the reading process's own
+  folder on that drive, is read from that folder only when it is on the same drive; on any other drive it is no name,
+  which each door refuses as it refuses a name with a NUL. Proof: `packages/core/test/file-access.test.ts`
+  "FileAccess.resolveNamed" and `packages/server/test/location-directory.test.ts` "reads a session terminal's
+  drive-relative cwd only from the session's folder, never the server's own on that drive" (Windows: the session is on a
+  `subst` drive made from `cwd-trap`, the server in `cwd-trap` on its own drive).
+- The advice of a refusal names the folder it refuses unless that folder is the one a bare `orb trust` trusts: the
+  folder the command started in (`directory()` in `packages/cli/src/util/trust.ts`), with its `.` and `..` segments
+  resolved. A start folder reached through a link or spelled in another letter case is not resolved further, so its
+  refusal may name the folder instead, which is still advice that trusts the refused folder. A refused folder that is
+  another one, such as the folder of a session that lives elsewhere or the folder `orb session import --directory`
+  names, gets `orb trust` with that folder, quoted by `shellArgument`; a name no quoting makes safe gets no command to
+  paste (class 9). Proof: `packages/cli/test/trust-sessions.test.ts` 'every door names the refused folder in its advice
+  only when it is not the start folder' (`run --session`, `loop -s` and `session import --directory`, each from another
+  folder and from the start folder spelled with a trailing `/./`), 'the refusal for a session elsewhere names that
+  folder in its advice', 'a folder no quoting makes safe gets no command' and the control 'the refusal in the start
+  folder keeps orb trust'.
+- Every other refusal that can name a folder a person's shell need not be in says how to trust that folder with the same
+  words (`trustCommand` and `untrustedMessage` in `packages/util/src/trust-advice.ts`): the server's
+  `UntrustedFolderError` for work refused in a folder, such as a session created in or moved to another one, ACP's for
+  the folder an editor opens, the session move tool's for its destination, VS Code's notes for its chat's folder (the
+  editor's, built on the client), and the refusal of a call that a PreToolUse hook would judge while the session's
+  project folder is not trusted. Proof: `packages/util/test/trust-advice.test.ts` (a plain name, a name with a space
+  and a name with a terminal escape), `packages/server/test/trust-error.test.ts`,
+  `packages/cli/test/acp/trust-first.test.ts` 'the refusal of an editor's folder with a plain name / with a name with a
+  terminal escape names it in its advice only when it is safe to paste', `packages/core/test/plugin/move-spellings.test.ts`
+  (the destination's name, quoted off Windows and not quotable on Windows), `packages/vscode/test/trust-first.test.ts`
+  'the notes for a folder that is not trusted name it in their advice' (a plain name, and a name no quoting makes safe on
+  each platform) and `packages/core/test/plugin/lifecycle-hooks-untrusted.test.ts` 'the refusal of an untrusted guard
+  names the project folder' (a plain name and a name with a terminal escape). The class is closed by construction:
+  `packages/util/test/trust-advice.test.ts` 'no source gives a bare orb trust for a folder a person's shell need not be
+  in' lists every bare `orb trust` left in the sources with its reason (the start folder of a CLI command, the Mini's own
+  folder, "run `orb trust` in it" after a named folder, and the words to type), so a new one fails it.
+- Every heading of a CLI refusal names its folder through `plain` (class 9), however the server answered: a folder that
+  is not trusted (`refusal`, and `holderRefusal` for the folder of a flow's file), a server older than workspace trust
+  (`unanswered`), and a trust question that fails, as it does for a folder that is gone (`unchecked`). The headings get
+  the folder from `lead` in `packages/cli/src/util/trust.ts` only as `plain` writes it. The name can come from the
+  start folder, a session's stored folder or `orb session import --directory`, and under `--format json`, `stream-json`
+  and `result` the text is a value that a program reads back with every character it held, so escaping it on stderr
+  alone is not enough. Proof: `packages/cli/test/trust-sessions.test.ts` 'orb run names a folder through plain in every
+  refusal and every format, from the start folder and a session's' and 'eval --resume, loop -s, session import
+  --directory and a flow's file in another folder name it through plain too' (a real server behind a door that answers
+  as an older server or with a refusal; POSIX names hold an escape that sets the window title, a line break, U+202E and
+  U+009B, and Windows names hold the last two).
+- Orbit's temporary folder is named for one user: the system's temporary folder is shared off Windows, so Orbit's folder
+  there is `orbit-<uid>`, made with mode 0700 when Orbit creates it, and only the shared base is resolved through links,
+  so the path Orbit reports is the per-user name (`packages/util/src/global.ts`; proof:
+  `packages/util/test/global.test.ts` 'the temp root is private to the user' and 'a link at the per-user root is not
+  adopted as the root', which checks the reported path). Whatever another user puts at that name first costs only that
+  folder: Orbit starts with a file, a link to a folder, a file or nowhere, or a link to itself there, or with a temporary
+  folder that cannot be made, and logs one warning that names it (proof: `packages/util/test/global.test.ts` 'starts
+  with ... at the temporary folder's name', with nothing there as the control, and 'starts when the temporary folder
+  cannot be made, keeping its spelling'). A folder of the user's own there that other users may list or enter is closed
+  to them (mode 0700) when Orbit starts, with one warning that names it (proof: `packages/util/test/global.test.ts` 'a
+  folder of the user's own at mode ... is closed to other users', with 0700 left as it is as the control). Each of these
+  uses asks whether the temporary folder and its `sessions` folder are the user's own, by one check
+  (`Agent.foreignFolder`, which `SessionScratchpad.foreignFolder` is), and refuses anything else: the agents' allows for
+  the temporary folder and the scratchpads, written once when the agents are built (proof:
+  `packages/core/test/permission-scratchpad.test.ts` 'writes no allows with ... at the temporary folder / at the folder
+  of sessions', a link to a folder elsewhere and a file, with nothing there as the control, and off Windows 'writes no
+  allows for a temporary folder that is another user's' and 'writes no allows for a temporary folder that cannot be
+  looked at'); the scratchpad's instruction, which names no folder then (proof:
+  `packages/core/test/session-scratchpad.test.ts` 'names no folder with ... at the temporary folder / at the folder of
+  sessions', a link to a folder elsewhere, a link that leads nowhere and a file, with nothing there as the control, and
+  off Windows 'names no folder when the temporary folder is another user's' and 'names no folder when the temporary
+  folder cannot be looked at'); making a session's scratchpad and removing it (proof:
+  `packages/core/test/session-scratchpad.test.ts` 'makes no folder below ... at the temporary folder / at the folder of
+  sessions', 'a scratchpad remove does not follow a link at the sessions folder or at a session folder' and, off
+  Windows, 'a folder on the way that is another user's is refused'); the retention sweep; and `fs.write` (below), which
+  asks `Global.ownFolder` of the temporary folder alone. The allows are decided once, when the agents are built, so a
+  folder that another user puts at the name while Orbit runs, after the system's cleaning removed Orbit's, is refused by
+  the other uses but not by the allows.
+- No layer below `Global` resolves that folder through a link again (class 4). `Agent` writes Orbit's own allows for the
+  temporary folder and the scratchpads for the folder as named, and `Permission` does not respell a place a link at it
+  leads to as a place in it, for the person's rules either, so a link planted at `<tmp>/orbit-<uid>` makes no file where
+  it leads a place of Orbit's. Proof: `packages/core/test/permission-scratchpad.test.ts` 'a link at the temporary folder
+  makes no file where it leads a place of Orbit's' and 'a link at the temporary folder does not carry the person's allow
+  for it to where it leads', with 'a plain temporary folder, the control, allows its own scratchpad and nothing outside
+  it' (a symlink off Windows, a junction on Windows). `fs.write` stages a file in the temporary folder without a grant
+  only while `Global.ownFolder` finds it a folder that is not a link and, off Windows, the user's own; proof:
+  `packages/server/test/fs.test.ts` 'a write into a temporary folder that is a link is decided by the folder it lands
+  in', with 'a write into a temporary folder that is a plain folder needs no grant'. The ownership half cannot be tested
+  without a second user.
 - When the components disagree, take the stricter answer and log it.
 
 **How to test:**
@@ -2059,6 +2787,59 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 
 - Config references go through `ConfigVariable.substitute` with `within`, which expands no `{env:}`, refuses
   `{file://host/share}` before the disk is touched, and checks the real path of a file.
+- A working directory (`additional_directories`) is compared by real path: `WorkingDirectories` follows each entry with
+  `ProjectTrust.leads` after refusing a share or device spelling, and the allow `Permission` places for it decides a place
+  only when every lead of the place is in the real folder (`Agent.heldFolders` in `decide.contained`). So a link inside
+  a working directory that points out of it, a dangling one and a file not yet made under an outward link are asked
+  about where they lead, and the other case or the 8.3 name of the folder is the folder
+  (`test/permission-working-directories.test.ts`, `test/working-directories.test.ts`).
+- A session's move destination is a folder too: `SessionMove` asks `LinkShare.blocked` about it, reading only the links
+  on the way, before its stat or the project walk, and refuses a share or device spelling, or a folder that a link on
+  the way leads to a share, as `Session.DestinationUnavailableError`, so every door that calls it meets the refusal (the
+  route and the SDK answer `InvalidRequestError` "Directory is unavailable", and the model's `session_move` fails
+  without a question). Proof, on Windows:
+  `packages/core/test/tool-session-move.test.ts` 'session_move refuses a share, a device and a link to a share before
+  anything reads it or asks', `packages/server/test/session-working-directories.test.ts` 'the move route refuses a
+  share, a device and a link to a share before anything reads it' (both record every file system call and assert that
+  none names the share, and that the link is only read with `readLink`), and the share and device rows of
+  `packages/sdk/test/embedded.test.ts` 'sessions.move fails with the HTTP endpoint's errors'.
+- The language-server and formatter check (`ProjectTrust.trustedAt`) refuses a device spelling and a share spelling
+  outside the project's own folders before it reads anything, and then a file that a link on its way leads to one,
+  found by reading links only (`lead`), before `Project.root` or the trust store is asked about it. Proof:
+  `packages/core/test/lsp-trust.test.ts` "a link to a share or device is refused before any file system call" (the
+  recording file system sees no call that names the share or the device; a link inside the project is the control).
+  A share inside the project's own folders, as named or as real, is where the person opened the project, and is
+  allowed as `FileAccess.locate` allows it; a device never is. Proof, on Windows: `packages/core/test/lsp-trust.test.ts`
+  "a project opened at a share (Windows)" (the same share spelling of a trusted folder outside the project stays
+  refused) and `packages/core/test/tool-lsp.test.ts` "LSP tool: a project opened at a share (Windows)". What a language
+  server publishes is filed under the file's real long path, taken with `fs.real` after `trustedAt` allowed the file,
+  so a junction, subst or 8.3 spelling of a touched file finds it (`packages/core/test/lsp-reminder.test.ts` "a touched
+  file spelled another way"). A file that is not there keeps its own spelling; a file whose real path the system
+  refuses is skipped alone with one log line, and its siblings still drain (class 7;
+  `packages/core/test/lsp-drain.test.ts` "still hands over a sibling's problems when ...").
+- A prompt's editor path and its mentioned `file:` parts (from VS Code, the IDE bridge, ACP and any HTTP or SDK
+  caller) are located with the read tool's own `FileAccess.locate` in `SessionPrompt.readCheck`, so a share or device
+  spelling is refused before anything of it is looked at on disk, then the read rules decide the located place. The
+  field or the part is left out with its existing log line and the prompt is admitted (class 12: every door reaches
+  `SessionPrompt.prepare`). Before, the check resolved the path first, which statted `<project>\CON` on Windows and
+  `/dev/zero` elsewhere. Proof: `packages/core/test/session-prompt-editor.test.ts`, "device and share paths at
+  admission": `<project>\CON`, a pipe and a share on Windows and `/dev/zero` elsewhere, for the editor field and for a
+  mention, with a project file kept as the control, through a file system layer that records and refuses any call
+  naming the spelling and must record none.
+- Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
+  outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
+  is made: the folders are in the rule's `origin` with its mark (`Agent.held` for the Plan agent's folder, and every
+  allow of Orbit's own for a folder is written with them), `Agent.heldFolders` reads them, and `decide.contained` lets
+  one decide a place only when the place, or every place it leads to, is in one of them. The
+  class is Orbit's temporary, config and shell-output folders, the saved tool results, the scratchpad, the memory
+  folders, the working directories and the Plan agent's folder: a folder beside any of them, named as it is and a `\`,
+  is asked about (each writer in "every allow Orbit writes for a folder" in `test/agent.test.ts`, the held allows of
+  `test/plugin/plan.test.ts`, `test/permission-own-folder-sibling.test.ts`, and the backslash rows of
+  `test/permission-scratchpad.test.ts`, `test/permission-tool-output.test.ts`, `test/permission-memory.test.ts` and
+  `test/permission-working-directories.test.ts`). A copy of one of Orbit's allows keeps its folders with its origin.
+  The person's own rules and approvals are not held, nor is a rule of the same value that nobody marked ("a copy of one
+  keeps its folders, and a rule of the same value is the person's and is held to nothing" in `test/agent.test.ts`):
+  `Wildcard` reads them with portable separators by design.
 - Never decide containment with `FSUtil.resolve` or `fs.resolve`. Both return the lexical path for a part that is not
   there, so a new file under a link is judged to be inside while a write lands outside. With `repo\link` a junction to a
   folder outside, `FSUtil.resolve("repo\link\new.txt")` returns that same path and `FSUtil.contains` of `repo` and that
@@ -2100,6 +2881,12 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 - A name that becomes a file name is one plain name (the output style rule in
   `packages/core/src/plugin/output-style.ts`). Where the model names the file itself, as it does in the memory folder,
   the real place of the file decides, not its name (`inMemory` in `Permission`).
+- A recursive remove under the shared temporary folder follows no link: the scratchpad removal and the retention sweep
+  `lstat` the temporary folder and its `sessions` folder, each a folder of the user's own and not a link
+  (`SessionScratchpad.foreignFolder`), and the scratchpad removal `lstat`s the session's folder too, before `fs.rm`.
+  Proof: `packages/core/test/session-scratchpad.test.ts` 'a scratchpad remove does not follow a link at the sessions
+  folder or at a session folder' (a symlink off Windows, a junction on Windows) and
+  `packages/core/test/session-retention.test.ts` 'removes nothing under a temporary folder that is a link'.
 - Check at the moment of reading, not once when the file is discovered.
 
 **How to test:**
@@ -2316,7 +3103,12 @@ one table covers every spelling.
     The VS Code diff review refuses a share or device spelling before it touches the disk and a link that leads to a
     share before it takes a real path (`packages/vscode/test/diff-review.test.ts` "a share or device spelling is refused
     before the disk is touched", whose `link-to-share` row needs the right to make links on Windows).
-    Not covered, and still a gap: the terminal UI's plugin folders, the native watcher. (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
+    The plugin discovery checks above do not cover entry files inside a plugin or the native watcher.
+    `ProjectTrust.trustedAt`, which language servers and formatters ask, refuses a share outside the project's own
+    folders before it looks for the share's owner (`packages/core/test/lsp-trust.test.ts`, "a link to a share or device
+    is refused before any file system call"); a share that is the project's own folder is allowed as `FileAccess.locate`
+    allows it ("a project opened at a share (Windows)").
+    (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
     `orb flow run`.)
 
 **Review questions:**
@@ -2349,7 +3141,10 @@ against a service that was started before the upgrade (#18, #22). The pattern re
 **How to comply:**
 
 - Decode entry by entry, and report what is skipped at its path: `HookConfig.decode` in
-  `packages/schema/src/config/hook-config.ts`, called by `normalizeHooks` in `packages/core/src/config/normalize.ts`.
+  `packages/schema/src/config/hook-config.ts`, called by `normalizeHooks` in `packages/core/src/config/normalize.ts`,
+  and `ConfigPermissionLists.rules` (`packages/core/src/config/permission-lists.ts`), which reads the `allow`, `ask`
+  and `deny` lists of rule strings at every config door and in agent files, so a bad entry beside a deny costs only
+  itself and is reported once, written out through `plain` (`config/permission-lists.test.ts`, test 7).
 - Write the matrix before the gate: 404, 401, 5xx, a timeout, an undecodable answer, a server older than the feature,
   and a malformed entry beside a guard. Each row gets a result, and the result is to refuse or stay off.
 - For a command that checks trust, the older-server row is explicit. A command that only checks held-back config goes
@@ -2363,6 +3158,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the last answer (`packages/tui/src/context/trust.tsx`); a read that fails, times out or does not decode as a trust
   status keeps its prompts closed and opens the question ('a trust read that … keeps Home's prompt closed').
 - `ConfigTrust.classification` is exhaustive at compile time, and a field it does not know is held back.
+- A folder name the disk refuses for a reason other than its not being there (one too long for it, one below a part this
+  user may not search) is untrusted: `WorkspaceTrust.status`, `grant` and `revoke` answer so with one log line, and
+  store and publish nothing for it (`packages/core/test/workspace-trust.test.ts`, "answers untrusted for a name no file
+  system takes, and stores no grant for it" and "a folder below a part this user may not search is untrusted and covered
+  by no grant above it").
 - Bound what a parsed value comes to, not only its text. YAML keeps an alias as one more reference to the node its
   anchor names, so a few hundred bytes can stand for billions of values, or for a value that holds itself, and every
   reader that copies or serializes the value pays for each reference: the round 11 audit measured about 2 GB for a
@@ -2376,6 +3176,99 @@ against a service that was started before the upgrade (#18, #22). The pattern re
   the agent, skill and command readers and `parseOption`, at levels 6 to 8 against an alias-free control; the
   `ParsedSize.within` and `ConfigMarkdown` rows), the rule rows named in "Where each surface is gated", and the alias rows of
   `packages/flow/test/load.test.ts`.
+- Bound the work of matching a pattern a repository writes, and never test one with a backtracking regular expression,
+  since a check runs on the event loop. A native Read or Edit rule (`PathRules`) is run only when its pattern is at most
+  256 characters long and holds at most 8 wildcards (each `*` or run of them, `?`, or class), as
+  `packages/core/test/permission/rules-units.test.ts` "a pattern at either cap is run, and one past it is over the
+  budget" pins. Each `rules-*.test.ts` named here is in that folder, and a row named without a file is in
+  `rules-deadline.test.ts`. A pattern past either cap, or one whose expression holds a choice, a group or a repeat that
+  a person wrote with an escaped backslash before `|`, `(`, `)`, `*` or `+` or a `*` after a `[` that is not closed
+  before it, is over the budget (`PathRules.over`): lint reports it once (`rules-lint.test.ts` "permissions-3a test 9"),
+  and the rows of `rules-units.test.ts` "PermissionMatch.last: a native rule over the budget" pin what its rule does
+  instead: an allow is not applied; a deny or an ask asks for every path of its tool, unless the rules before it deny; a
+  `!` allow takes back every path the allows before it match; a `!` deny takes back nothing. A pattern under the caps
+  runs in `Gitignore`, which writes the expression the `ignore` library writes, each of its replacers in one pass
+  (`rules-differential.test.ts` "Gitignore writes the expression the library writes"; "patterns of 128 KB of each
+  backtracking shape are written and compiled inside the deadline"), and runs it as an automaton that keeps one set of
+  places per character: runs of one loop side by side are one loop, a place a later live loop stands in for is dropped,
+  plain characters run as the bits of one number, and a pattern that needs more characters or `/` than the path has is
+  not run. The rows of "Gitignore: the work of a check, per character of the subject" bound the count a character of
+  thirteen shapes, and the mutation of each reduction their comment names makes one of them count past it. The states a
+  pattern meets are kept with it: at most 16 new ones a check and 128 a pattern ("a check keeps at most 16 new states,
+  and a pattern at most 128"), and at most `Gitignore.HELD` units for every pattern together ("the states every pattern
+  keeps stay under one cap"). The check whose state would pass `Gitignore.HELD` lets every other pattern's kept states
+  go ("what each pattern keeps is counted once, and passing the cap lets every other pattern's go"). What each character
+  of the expression reads is worked out when the pattern is compiled, by class of code unit: a pattern has as many
+  classes as its sets tell apart ("a pattern has as many classes as its sets tell apart"), and `rules-units.test.ts`
+  "Gitignore: each set reads what the engine reads (review round 7)" compares each kind of set, and the folding, with
+  the engine over every code unit. `Gitignore.work` counts the steps of a check of a native path rule: each character
+  scanned and looked up, each place read (not each halving that finds a class's bits in a place's row), each way
+  followed, each live loop tested against each place, each state hashed and compared, each pattern whose kept states are
+  let go, each code unit a literal folds and compares, and what `PathRules.list` does around them (each rule asked about
+  or read for its list's `!` rules, each character of a key it builds, each level of a subject it reads, each halving of
+  its search for a `!` rule, resolving a subject, placing it below an anchor, a Location's folders and a rule's
+  document). "the counter counts every step of a check" and "the counter counts every step of a list" pin the exact
+  count of one check each, which changes under each mutation their comments name, and "letting the kept states go at the
+  cap is a step for each pattern let go" pins that step. The loop of `PermissionMatch.last` that visits each rule once
+  and compares its action, and a legacy rule's wildcard, are not counted. The count does not depend on how loaded the
+  machine is, so the rows below bound it rather than time it; no single formula is stated for every check. The folder a
+  rule's document anchors a `/x` pattern at is worked out when the rule is compiled (by lint, as the loader lints, or
+  else by its first check) and kept with it, a step a character of the document's name ("a rule's document is read once,
+  when it is compiled, a step a character"). A Location's session, config and home folders are worked out the first time
+  a check meets them, a step a character, and not again ("a Location's folders are worked out once, a step a
+  character"). A check resolves a relative subject once, however many anchors its rules stand at, a step a character of
+  what it resolves to ("a relative subject is resolved once per check, however many anchors its rules stand at";
+  "resolving a relative subject costs a step a character of what it resolves to"). It names an anchor by a short key,
+  places the resolved subject below a folder only when it is at least as long as the folder, and compares a literal no
+  further than the subject goes: name an anchor by its folder, place a subject below a longer folder, or compare a
+  literal's whole length, and the deep-document rows or the literal of 100,000 characters of "a check's budget in the
+  subject as given and as resolved, its list linted and its Location met" pass their budget. With `K` = 256, the rows
+  pin these budgets for one check through `PermissionMatch.last`. At most `K` steps a character of the subject and a
+  rule of the list: in "1,000 rules of each shape, at the caps and over them", twelve shapes at the caps (runs of `**/`,
+  `**/a/`, `**/*a` and `**/a*`, `*.` parts, `*a` parts, `?` parts, a `*` then a long name, a literal name, mixed parts,
+  the costliest pattern a search found, and literals) against paths of 200 characters, six of them (runs of `**/`,
+  `**/a/` and `**/*a`, `*.` parts, the costliest found, and literals) against paths of 4,096 characters, and five shapes
+  of names outside ASCII against paths of 200 characters; in "50 generated lists of 1,000 rules", 50 seeded lists
+  against paths of 200 code units, each list in a process of its own whose first check starts from nothing kept, with
+  the heap growing by no more than 20 MB; in "1,000 rules of character classes, the first check from nothing their
+  patterns kept", ten shapes at the caps against names of 197 characters, each in a process of its own whose first check
+  starts from nothing its patterns kept, with the heap growing by no more than 20 MB over six checks; and in "a list
+  whose every rule is taken back by the ! rule after it costs no more than K and TAKERS", lists of 20,000 and 160,000
+  rules each taken back by the `!` rule after it. What the deny of `*` before them counts and two steps a rule more: six
+  lists of 1,000 rules past the caps (`**/*a` 60 and 200 times, `**/a*` 60 times, `**/a/` forty times, top-level
+  choices, and repeated groups of choices) against paths of 1,000 and 4,096 characters, and the ten shapes of classes
+  past the caps, each rule reported by lint. At most `K` × (length of the subject as given + length of what it resolves
+  to) a rule, an empty subject with no Location counting as one character, with the list linted and the Location met
+  before the check: the rows of "a check's budget in the subject as given and as resolved, its list linted and its
+  Location met" (a project document 300, 500 and 1,000 folders deep; 1,000 rules of a document 300 deep and 1,000
+  documents 300 deep; a local document, a settings file, an agent file, the person's own document, inline config, a home
+  folder and a session folder 1,000 deep; relative subjects in a session folder 1,000 deep; the root, a drive's root, a
+  literal of 100,000 characters, and 1,000 `!` rules of documents 1,000 deep), and of "the budget holds for each
+  spelling these rows list" (fourteen spellings of a subject, in a session folder 2,000 deep, against a list with a rule
+  at each anchor, a literal, `!` rules and a deny over the caps). The three rows of "the steps a check takes once,
+  beyond the budget of its subject" pin that the first check counts exactly these steps more than the same check again,
+  which stays within that budget: a step a character of the three folders, for the first check of a Location 1,000 deep;
+  compiling its pattern and a step a character of its document, for the first check of a rule no lint compiled whose
+  document is 1,000 deep; and a step for each pattern let go, for a check of a one-rule list of `*` whose kept state
+  passes `Gitignore.HELD`. A pattern over the caps is never run and takes the outcome over the budget above, and past
+  `Gitignore.HELD` a check lets every other pattern's kept states go, as above. A saved path rule (`PathRules.exact`) is
+  a literal, `=` and the place from the root (`=/home/me/x`, `=/c/Users/me/x` on Windows, a trailing `/` for a folder
+  and what is in it), compared with the path code unit by code unit with case folded as the engine folds it: in
+  `rules.test.ts` "permissions-3a test 8", a name with each special character and whitespace at its start, middle and
+  end matches itself and no sibling, and each of 1,000 generated names matches itself and none of its 20 neighbours. A
+  pattern names a file whose name starts with `=` as `\=`, which lint keeps and its report of a `=` rule that names no
+  place gives (`rules-lint.test.ts` "PathRules.lint: a name that starts with ="). A legacy rule (`Wildcard.match`)
+  places each part between two `*`s at its first fit, and agrees with the regular expression it replaced on each pattern
+  and input `packages/core/test/util/wildcard.test.ts` draws. A list's `!` path rules are read only once one of its
+  rules matches, each is tested once per subject, and a rule that matches finds the first of them after it by halving
+  (`PathRules.list`, which `PermissionMatch.last` uses): the rows of "permissions-3a test 10" for 1,000 rules and 1,000
+  `!` rules and for 2,500 and 2,500 finish inside their Worker deadline and fail it under the mutation each names, and
+  the row of 20,000 and 160,000 rules above takes no more than `TAKERS`, which a scan for the first `!` rule after a
+  match passes. Each row that times a check runs it in a Worker or a child process and ends it at a deadline, so a check
+  that loops fails its row instead of blocking the test runner. Also timed: three backtracking shapes, and a legacy deny
+  of six `*` parts against a 400-character path ("permissions-3a test 10"). `rules-differential.test.ts` compares the
+  expression of each pattern of up to four characters the library's replacers read and of 30,000 longer ones drawn from
+  them, and the results of the patterns and lists it draws, with the library's.
 
 **How to test:**
 
@@ -2402,9 +3295,11 @@ against a service that was started before the upgrade (#18, #22). The pattern re
 approvals, scope order, aliases and wildcard host patterns. Classify it in the `ConfigTrust` table, give untrusted
 sources deny-only authority, and show approvers what they are approving.
 
-**Why:** An agent's own rules are appended after the user's global rules and the last match wins. Naming the user's most
-permissive agent, hiding built-in agents, widening a subagent set or approving `auto` therefore gets actions done with
-no question, while the user's `ask` rules look intact.
+**Why:** An agent's own rules come after Orbit's built-in rules for that agent and the last of them that matches wins,
+and an allow from any list lifts the question no rule wrote; only a deny or an ask that the user's top-level rules wrote
+holds whichever agent runs. Naming the user's most permissive agent, hiding built-in agents, widening a subagent set or
+approving `auto` therefore gets actions done with no question that another agent, a built-in rule or the default
+question would have asked.
 
 **In M1:** Plan mode let a session spawn any agent, and a `* * allow` rule after Plan's rules let a general child edit
 and run shell (#2). `default_agent`, `agents.*.disabled` and `warming` were classified inert (#14), and then a command's
@@ -2434,10 +3329,60 @@ runs" is a permission.
 
 - Classify each new field in `ConfigTrust.classification` (`info`, `agent` and `command`). Ask of every field: does it
   choose which rules, agent or mode apply? Then it is a permission, `withhold("permissions")`, and a permission list
-  keeps deny rules only (`denyRules`). `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
+  keeps deny rules only (`denyRules`); the `allow`, `ask` and `deny` lists of the native form are read into the same
+  list first, so only their denies survive (an agent file: `config/agent-entry-denies.test.ts`, test 10). A native `!`
+  deny of a path (`Read(!x)`, `Edit(!x)`) only takes back what a deny matched, so `denyRules` withholds it too and the
+  document lists `permissions` as withheld (`permission/managed-precedence.test.ts`, "ConfigTrust.sanitize keeps an
+  untrusted document's plain denies and withholds its negated ones"). That is the second gate: an untrusted folder's
+  documents are not read at all, with one "config source skipped" log line each ("the person's agents.build deny of
+  ~/.ssh/* holds against an untrusted project's deny of !~/.ssh/*"). In a trusted folder a `!` rule takes back only
+  what the rules of its own document block matched (`PathRules.list`; "A `!` path rule takes back only what its own
+  document matched" in `docs/upgrading.md`).
+  `sanitizeCommands` withholds a command's `agent`, and `warming` keeps only
   `false`. `tool_execution` keeps a `max_concurrency` at or below the default of 10 (`toolExecution`): the user's own
   value is not visible to the filter, so a repository cannot raise the cap above 10. It can still set a higher value
   than a user's own lower one, up to 10.
+- The top-level `permission_mode`, the mode a new top-level session starts in, is `withhold("permissions")`: bypass and
+  accept-edits answer requests that would otherwise ask. A clone whose `orbit.json`, `.orbit/orbit.json` or
+  `orbit.local.json` asks for bypass or accept-edits starts no session at all, as core `Session` refuses the folder
+  before it reads a mode, and the same folder trusted starts in the mode it names
+  (`packages/core/test/permission/mode-trust.test.ts` "a clone's permission_mode never sets the mode", with the
+  classification row there). A mode is kept per top-level session and never copied: a fork starts in default, and a
+  subagent session follows its top-level session's mode at each check (`packages/core/test/permission/mode.test.ts`).
+  `PermissionMode.Inputs.allowBypass` in
+  `packages/core/src/permission/mode.ts` keeps the one list of how a session gets bypass and loses it; every way in
+  holds only while the server's environment and policy allow bypass. It is given by the `allow_bypass` field of `POST
+/api/session` or of `POST /api/session/:sessionID/permission-mode`, and by a create whose session starts in bypass:
+  the mode it requests, or, when it requests none, the configured starting `permission_mode` in the person's own config
+  or a trusted project's. A configured bypass gives nothing to a create that requests another mode or says
+  `allow_bypass: false`. An import starts as a create that requests no mode and never reads the file's own
+  `allowBypass`. A selection with `allow_bypass: false` takes it away. The undo of a run's selection puts it back as it
+  was before the run, so it takes away bypass the run gave and gives back bypass the run took away. A fork starts
+  without it. Every create (no mode and each mode, with `allow_bypass` absent, true and false, with no config, with a
+  configured bypass, and with a configured bypass under policy), the selection's grant and take-away, and the other
+  ways that give nothing (the `session.*` keys, an untrusted folder, policy) are cells of "bypass availability comes
+  from these ways and no other" in
+  `packages/server/test/session-create-mode.test.ts`; the run's undo, both ways, is pinned by "a run-scoped selection is
+  reverted by the server" in `packages/server/test/session-permission-mode.test.ts`, and the import by
+  "SessionTransfer.import: the mode it starts in" in `packages/core/test/session-transfer.test.ts`. Being
+  the starting mode, `permission_mode` is `withhold("permissions")`, so an untrusted folder's bypass gives neither the mode nor
+  its availability (`mode-trust.test.ts` above). A create with `allow_bypass: false` keeps a configured bypass from
+  applying, and the session starts in default ("a configured bypass with allow_bypass false starts the session in
+  default", whose control pins the configured bypass, and "creating in bypass with allow_bypass false is refused as set
+  refuses it", whose control pins the create in bypass, both in `packages/server/test/session-create-mode.test.ts`).
+  Keys named `session.allow_bypass` or `session.permission_mode` reach nothing, in a project's or the person's
+  `orbit.json` ("no config key sets allow_bypass" there). The API and the SDK hosts set a mode through those two routes
+  (the effect host creates through `Session.create`), and each makes the core's one availability check; a create in
+  bypass with `allow_bypass: false` is refused in core `Session.create`, before availability, so every door refuses it
+  for that reason: the routes as 400 `bypass_in_use`, the effect host as `PermissionMode.BypassInUseError`
+  (`packages/sdk/test/permission-mode.test.ts`); a subagent session cannot set its own (class 12;
+  `packages/cli/test/permission-mode-doors.test.ts`, `packages/server/test/session-permission-mode.test.ts`).
+- The top-level `additional_directories`, folders that the file tools and the shell reach without the folder question,
+  is `withhold("permissions")`, and an untrusted folder's documents are not read at all, so a clone that lists the home
+  folder adds none; the same files trusted add theirs ("additional_directories under workspace trust" in
+  `packages/core/test/config/config-trust.test.ts`). A foreign settings file's `additionalDirectories` is read into that
+  file's own document, with its project or local scope, which is what trust decides on
+  (`packages/compat/test/settings.test.ts`).
 - A field that picks a model, a provider or a budget is withheld too, as `providers`, so that an untrusted folder
   cannot choose the most expensive of the models that you configured, another provider that you configured, or a larger
   step allowance. The owner decided this: `model` (top-level, in every agent, so also `title`, which
@@ -2676,8 +3621,8 @@ runs" is a permission.
   - the VS Code chat's card, and the title of its review or preview tab, which can answer while the card is hidden
     (`packages/vscode/test/approval-link.test.ts`, `webview-trust.test.ts`, `diff-review.test.ts`). A tab of the terminal
     UI's bridge has no warning in its title: the compact prompt beside it has it.
-  stream-json and the SDK pass the request whole, link included (`packages/cli/test/run/stream.test.ts`,
-  `edit-link.test.ts`).
+    stream-json and the SDK pass the request whole, link included (`packages/cli/test/run/stream.test.ts`,
+    `edit-link.test.ts`).
 - A name in those approvals cannot pass for a warning (class 9). `plainPath` (`packages/util/src/plain.ts`) writes out
   what `plain` does and every blank but one space between two words: runs of spaces, a space at either end, other
   spaces, U+2028 and U+2029, fillers and blank Braille (`packages/util/test/plain-path.test.ts`). It is the sink for the
@@ -2787,8 +3732,16 @@ runs" is a permission.
 - Some files reach the model with no Read check, as they do in the reference, and stay so: a file the person chose
   themselves (a pasted image path, `orb run -f`, stream-json `files`, Mini's initial files), which the reference reads
   without a deny check, and the files an instruction file imports with `@path`, to which the reference applies only its
-  own exclusion setting and no Read deny (FU-M5-019). The VS Code chat's problems summary is still a hidden message the
-  extension writes: it holds diagnostics, not the file's text.
+  own exclusion setting and no Read deny (FU-M5-019).
+- The VS Code chat sends the problems the editor reports in the open file as rows of the same `editor` field
+  (`problems`: line, column, severity, message, code and source), under the file's path, so the check that decides
+  the file decides them too: a file a Read rule denies, or a share or device spelling, sends neither its selection
+  nor its problems, and nothing goes as a hidden message the extension writes (FU-M4-35, classes 3 and 8). Before,
+  the problems went as a synthetic message admitted on its own, which no Read rule saw, so a denied file's name and
+  its diagnostics reached the model. `packages/vscode/test/controller.test.ts`, "editor context goes in the prompt's
+  field and the read rules apply: ...", through a real server: a file a Read rule denies, `\\host\share\device.env`
+  on Windows and `/dev/zero` elsewhere, and a file nothing denies as the control, each asserting no synthetic call and
+  no synthetic message in the history.
 - The checks that run no plugin hook (`Permission.denied` and `Permission.allowed`: the editor field and a mentioned
   file at admission, the file-change reminder's re-read and its seeding from history, and the shell guard's Read and
   Edit probes) take the
@@ -2925,6 +3878,146 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   sequences are removed, and `outputText` writes out what it leaves, such as a lone ESC, BEL and backspace. A new place
   that draws such text calls `bodyText` or `outputText`, and a new row goes into the test of the component that draws
   it, with a trusted control row.
+- The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
+  text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
+  a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. A streamed
+  delta that ends in the CR of a CRLF holds it for the next delta, so `body` reads the pair as one line break. The
+  controller also writes out a workflow agent's description, agent, phase and model and each to-do with `plain`. The
+  line that says what a tool did is drawn from the model's input, so `describe` (`packages/vscode/src/webview/present.ts`)
+  writes its target (a command, path, pattern, URL, query, description, a patch's file names or an MCP tool's first
+  argument) and its verb (an unknown tool's name, which a tool server chose) out with `plain`; `agentsOf` writes out a
+  subagent's description and agent, and the webview (`webview/main.ts`) writes out a workflow's description and, in a
+  clicked-open tool, its patches with `body`. The history picker lists titles through `plain`. A form (the question
+  tool's questions, the plan the model asks to approve, an MCP server's elicitation) is built by `formRequest` in the
+  controller, because VS Code draws a picker's title, placeholder and items as they are given: its title, each field's
+  title or key, each option's label and description and a description whose `plain` line fits the picker's 200
+  characters pass `plain`, any other description opens beside the chat as a separate `document` field that passes
+  `body` (the controller decides the place once, so `askForm` measures nothing), and keys and option values stay, as
+  the answer names them. Whatever the
+  code before it did, every string the extension hands VS Code or the chat webview then goes through one escape,
+  `shown` (`packages/vscode/src/notify.ts`), where it is handed over: `plain` for a line and `body` for text that keeps
+  its lines. A VS Code notification draws `[label](target)` as a link and runs a `command:` target on a click, so a
+  notification's text is `noticeText`'s, which is `shown` with a backslash before every bracket, parenthesis and
+  backtick; a modal dialog draws no link, so its text is `shown`'s alone and the trust question shows the folder exactly
+  (class 3). A post to the webview is `shownMessage`'s, which writes out its strings one by one. This holds by
+  construction (clients-ux-21 part 5, coordinator decision of 12 December). The escapes alone make the branded types
+  `Shown` and `Notice`, whose keys are symbols only `notify.ts` declares, and a `Posted`: an instance of a class whose
+  constructor is private and whose message is a `#` field, so only `shownMessage` makes one, and a spread or a literal
+  gives a plain object that is not a `Posted`. `post` in `ui.ts` takes only a `Posted` (review round 9 of part 5 found
+  that a spread of the earlier branded object, with raw text over one of its fields, kept the brand). The threat model
+  (coordinator decision of 12 December, after review round 12 of part 5): untrusted text arrives as data, such as a
+  server's answer, a decoded protocol message, a file, a model's output or a stored title, and data carries no method,
+  getter, Proxy or prototype. The types and the guard stop a mistake in Orbit's own code; a run-time check at the sink,
+  on a structured clone, stops any data that reaches it (review round 10 changed the item and the model list `sent()`
+  answered, and replaced `Posted.prototype.sent`, and each compiled). Code inside the extension that sets out to defeat
+  the check is out of scope, since it could as well delete the check. The check calls no method of what it was handed:
+  `checkedMessage` walks a structured clone of the message, and `pick`, `pickMany` and `choose` a structured clone of
+  their items, by length, index and own key (`each` in `ui.ts`), and VS Code gets only what was built from the clone. A
+  value that cannot be cloned (a function, a `toJSON` among them, or a Proxy) is refused, with one line of the log and
+  nothing shown or sent; a subclass of `Array` is cloned into a plain list. A list VS Code only looks up (the Runs views'
+  IDs) is read by its indexes too, and the reason a save was refused is awaited by a promise of `ui.ts`'s own, never
+  asked of the source's answer by its `catch`. Review round 12 handed the check a list with its own `map`, a Proxy whose
+  `get` trap answers `map` and an `Array` subclass, and the round-11 check, which read each list through its own `map`,
+  sent what that `map` answered, raw. Each function of `ui.ts` hands VS Code a string only when the escape for its
+  field (`shown` as a line or as lines, or `noticeText`) leaves it as it is; any other value it writes out there, as
+  the string it reads as, and names its field in one line of the extension's log. A value whose type is not text (the page's layout, a command, a
+  context key, a flag, a number, an enum) is checked there too: it reaches VS Code only when it is one its type allows,
+  and any other value is dropped, its field named in the log, so the page's body gets the side bar's layout in place
+  of a layout cast from text (review round 11 of part 5 cast raw text to `"editor"`, and it reached the page's HTML).
+  `post` hands VS Code what `checkedMessage` makes of whatever the
+  `Posted` answers: a copy of its structured clone with every string checked the same way, each one written out named
+  in the log, or nothing at all when it cannot be cloned. Besides, a `Posted`, its class and its prototype are frozen, and `sent()`
+  answers a frozen copy written out again, so the round-10 shapes throw. One file,
+  `packages/vscode/src/ui.ts`, hands text to VS Code, and each of its functions takes only a brand where VS Code shows
+  the text: notifications and their buttons, modal dialogs (message, detail and buttons), quick picks (each item's
+  label, description, detail and buttons' tooltips, the title and placeholder), input boxes (title, prompt,
+  placeholder, value and a validation's answer), the document beside the chat, terminal names and messages (nothing is
+  typed into a terminal: the guard finds `Terminal.sendText` in every file, and class 10 keeps it out of `ui.ts`), the
+  output
+  channel's name and lines, the status bar items' name, text and tooltip, the chat tab's title and the side bar's
+  description, the webview's page (made in `ui.ts` from the extension's own files) and every post to it, editor tab
+  titles (`vscode.diff`, `vscode.changes`) and every other command, the Runs views' description and message and their
+  tree items, the review's file system with its errors (`FileSystemError`) and the reason a save was refused, which VS
+  Code shows when the save fails, and the bridge's environment description. So the typecheck refuses raw text in each
+  of those fields, and also a compound assignment, a reassignment and a returned object that would carry it. A type
+  does not stop an object from carrying properties it does not name (an object made before the call, or a generic
+  item), so a function of `ui.ts` that takes an object never hands VS Code that object, a spread of it or a generic
+  value: it builds what VS Code gets from the fields its type names (quick pick items and options, input box options,
+  dialog buttons, terminal options, tree items), and answers a pick with the caller's own item. A property beyond the
+  type never reaches VS Code (review round 8 of part 5 found a quick pick item's `detail`, a button's `tooltip`, a
+  terminal's `message` and an input box's `value` handed over that way). `packages/vscode/test/shown-sinks.test.ts`
+  pins each part. Its typecheck rows pass raw text to each function of `ui.ts` and expect the typecheck to
+  refuse it, with a control that passes written-out text to every one, and the probe files of rounds 8 and 9
+  (`fixture/shown-sinks/probe-8-extra.ts`, `probe-9-spread.ts`) compile only while each of their shapes fails the
+  typecheck: round 9's are a `Posted` spread with raw text over a field, flat or nested, a spread alone, a copy with its
+  own `sent`, and a `Posted` constructed or extended outside `notify.ts`. Its run-time rows hand each function of
+  `ui.ts` objects that also carry raw text in properties VS Code reads but the type does not name, and check that every
+  string a stand-in VS Code is handed is one the escape leaves as it is; and they post one message of every kind the
+  webview takes (the typecheck fails when a kind has none) and check that the webview gets exactly what each
+  `Posted`'s `sent()` answers with nothing logged, that a field or a `sent` assigned onto a `Posted` throws, that a
+  spread of one sends nothing, and that one made past the private constructor sends its text written out. The run-time
+  check has rows of its own: every function of `ui.ts` called once with written-out text and once with the same text
+  raw past the types must hand VS Code the same strings, and the raw run must log every field the surface walker reads
+  as branded and the written-out run none; a label object reaches VS Code as a string; and each shape of
+  `fixture/shown-sinks/probe-10-sent.ts`, run as it compiles, throws, and what it would have made, answered by a
+  `Posted`, reaches VS Code written out with each field logged; a `Posted` answering a `toJSON` sends nothing and logs
+  the refusal; and each shape of `fixture/shown-sinks/probe-12-map.ts` (an own `map`, a Proxy, an `Array` subclass),
+  run through `post`, `choose`, `pick`, `pickMany`, a quick pick item's buttons and the Runs views' IDs, gets no raw
+  text to VS Code: the own `map` and the Proxy are refused with the field named in the log, and the subclass reaches
+  VS Code as its entries written out. A refused save whose source answers a promise with its own `catch` still fails
+  with the reason written out. Each value of `ui.ts` whose type is not text has a
+  row of its own, by the path the surface walker reads it at (a row fails when `ui.ts` takes one the table lacks):
+  given an allowed value it logs nothing, and given markup, ESC, BEL and U+202E past its type VS Code never gets the
+  text and the log names the field. Its
+  `whole` rule reads `ui.ts` and fails on a value whose type is not one `ui.ts` built (a type of the extension's own, a
+  generic one, `any`) that is handed to a function `ui.ts` does not declare (but the library's `structuredClone`, by
+  its symbol, which answers a copy and hands its argument nowhere), spread, asserted to a type `ui.ts` would
+  build, or assigned or answered where its type becomes one, with a row per shape in `fixture/shown-sinks/whole.ts`
+  (a clone handed on to VS Code is found).
+  Its surface row reads every parameter of every `ui.ts` export (and each property and callback answer in it) and
+  fails on one that takes text that is not a brand, unless it is a value VS Code does not show: an ID, a path, a
+  language or an icon, each listed. So a raw-string overload exported from `ui.ts` fails it. Its guard reads every
+  other file of the extension host with TypeScript's type checker, by symbol and by type, never by a name, and fails
+  on: a call or `new` VS Code declares that is given a value where its parameter can carry text; such a function or
+  method named where it is not called (taken off its call, by destructuring or by a string key); a write (`=`, `+=`,
+  `??=`, a destructuring target, a key held in a constant or a union of keys) of a VS Code property that can carry text;
+  a member of an object or class VS Code calls (a provider) whose answer can carry text; a VS Code object that shows
+  text, or an object or list that holds a brand, handed where its type is lost (a parameter its own signature types
+  generically or without it, as `Reflect.set`, `Object.defineProperty`, `Object.assign` and a setter of Orbit's own
+  do, an assertion, or a slot typed without it); a type that names a brand outside `notify.ts` and `ui.ts`; an `any`
+  or `never` value where a brand, or a value closed to what is not text, is expected; an assertion that makes a value
+  its type does not hold a string literal, a flag, a number or an enum (`text as "editor"`, except a key that only
+  indexes an object), with the shapes of round 11 in `fixture/shown-sinks/probe-11-layout.ts`; a call that answers a brand none of its values carried in; a `ui.ts`
+  function named where it is not called; a comment that turns the typecheck off; a call of a value typed `any`; and a
+  `Posted`'s `sent` named at all, by a property, a key or a destructuring.
+  Only text VS Code does not show (IDs, schemes, a terminal's program, folder and environment, icons and colours, URIs,
+  what a disposal answers, and a document's own text that a content provider answers, which the editor draws with its
+  control characters made visible) is left out, each named with its reason. A type left out whole (`Uri`,
+  `TextDocument`, `Tab`, `ThemeIcon`, `ThemeColor`) has each member that takes text, read from VS Code's own
+  declarations, listed with its reason (a resource, an icon or a colour VS Code looks up), and a row fails when VS
+  Code declares another; a terminal is not left out, since `sendText` types into the shell. Each rule is a row, the
+  reviewers' probe shapes of rounds 6 to 10 are compiled files in `packages/vscode/test/fixture/shown-sinks`, the
+  extension's own
+  files but `ui.ts` give no finding, and the guard finds every sink `ui.ts` wraps. A row per sink in
+  `extension-review.test.ts` ('the sink of ... writes its text out', 'the Runs view's sinks write their text out', 'a
+  refused save fails with the server's reason written out') hands it ESC ] 0 BEL, CSI 2 K, U+009B, U+202E and a command
+  link. Ask, Explain and Fix write the file name and a
+  diagnostic's message and source through `plain`. Core stores every session title through one escape,
+  `StoredTitle.of` (`packages/core/src/session/stored-title.ts`, `plain`), where it is written: `Session.create` and
+  `Session.rename` at their publish of `session.created` and `session.renamed`, so every caller is covered (the HTTP
+  create and update routes, `orb run --title`, the SDK and ACP, `session_rename`, an Agent call's or a workflow
+  agent's child, a subagent command's child, a plugin's session create and rename), the title generator
+  (`session/title.ts`), an import (`session/transfer.ts`) and both paths of the V1 migration
+  (`database/v1-migration.bun.ts`). `packages/core/test/session-title-writes.test.ts` parses core the same way and
+  fails on any publish of those two events, any SQL write of the title column and any projection write of the session
+  table whose title does not go through `StoredTitle.of`, and names the test that pins each write site with those
+  characters (`server/test/session-create.test.ts` for the routes, `v1-migration.test.ts` for the migration). Pinned
+  also by `controller.test.ts` ('titles are written out', 'notes, tool errors and model text are written out' and 'the
+  tool row draws the model's call written out', on a real server, live and reopened), `present.test.ts` (a row per
+  tool kind), `webview-tool.test.ts` (the drawn row, patch and workflow head), `recovery.test.ts` (with the forms of
+  each producer), `trust.test.ts`, `diff-review.test.ts`, `notify.test.ts`, `context.test.ts`, and in core
+  `session-title.test.ts`, `tool-orbit.test.ts`, `tool-subagent.test.ts`, `config/command-subagent.test.ts`,
+  `session-transfer.test.ts` and `plugin/session-remove.test.ts`.
 - The output of the status line command passes `printable` (`@orbit/util/plain`, used by `ansiSpans` in
   `packages/tui/src/util/ansi-spans.ts`). It writes out control characters as control pictures, lone surrogates and
   every format character, and keeps two things that `plain` would write out: the Private Use Area (Co glyphs,
@@ -3060,19 +4153,135 @@ kind in turn.
 - `autoload` in `packages/cli/script/autoload.ts` is spread into the compile options by `packages/cli/script/build.ts`.
   `autoloadBunfig`, `autoloadDotenv` and `autoloadTsconfig` are false, and `autoloadPackageJson` is true. Change none of
   them without a control build that changes only that option.
+- A source run starts its own server and background service through `selfCommand()`, in the folder it works in. Keep
+  its `--config`, `--no-env-file` and `--preload` by path, and start any new process of the source through it.
 - `runtimeRequires(replaced)` and `verifyRuntimeRequires(replaced)` in `packages/cli/script/runtime-requires.ts` are
-  three `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module), and
-  the build fails when a replacement matched no module. Add one when a dependency leaves a name to the runtime and the
-  lookup can load code. Two names are not replaced, because nothing loads code through either today (Known gaps, under
-  "Build checks"): `node-gyp`, which the bundle leaves to the runtime and npm only looks up, and `bufferutil`, which is
-  not in the bundle today and would be left to the runtime, and resolve from the working folder, if a change ever
-  bundled the npm `ws`.
+  four `onLoad` replacements (js-yaml's `js/function` type, Babel's `resolve-targets`, fff-bun's download module and
+  debug's lookup of `supports-color`), and the build fails when a replacement matched no module. Add one when a
+  dependency leaves a name to the runtime and the lookup can load code.
+- `verifyExternals(metafile, external)` in `packages/cli/script/verify-artifact.ts` runs on the bundler's metafile
+  after every build in `build.ts`, split or not. It fails the build on each import that the bundler left external and
+  that is not another output of the build, a module of the runtime (`ws` and `undici` among them, which Bun carries, so
+  their packages in the folder never run) or an entry of `leftToRuntime`, and names the kind,
+  the specifier and the input that asked. Each entry is exact: it names one specifier and the import kinds its reason
+  covers, and another subpath or kind of the same package fails. `leftToRuntime` holds `node-gyp/bin/node-gyp.js` as a
+  `require-resolve` (npm only looks up the path of node-gyp's script, and Orbit installs with scripts off) and the bare
+  `node-fetch` as a `dynamic-import` (Bun carries it, so a package of that name in the folder never runs), each with its
+  reason. `bufferutil` and `supports-color` are left out on purpose: a build that leaves either one to the runtime
+  fails until a replacement in `runtime-requires.ts` takes its place. A static import of a bare name or a `./` or `../`
+  path that Bun cannot resolve fails the build, except a name that Bun carries as a module of its own that `isBuiltin`
+  does not know (`node-fetch`, `utf-8-validate`, `isomorphic-fetch`, `@vercel/fetch` and `abort-controller`): the check
+  passes those, and a package of the same name in the folder never runs ("passes a static import of a name that Bun
+  carries", and the static imports in "a name the table holds because Bun carries it loads nothing from the folder the
+  binary starts in"). Such a static import fails when an entry of `external` covers it, read as Bun reads it: a name
+  covers its package and every subpath, and a name with one `*` covers each specifier that starts with the text before
+  the `*` and ends with the text after
+  it. Any other static import fails unless it names a module of the runtime: Bun builds an import of a specifier that
+  starts with `//` or a URL scheme without resolving it, and the compiled binary loads it through a network share on
+  Windows or as `./http:/...` from the folder on Linux. The plugins and external names that the build uses are in
+  `packages/cli/script/build-plugins.ts`, so the test builds the same graph.
+  `buildPlugins` passes every plugin through `refuseExternals`, which fails the build when a plugin's `onResolve`
+  returns a result marked `external` or a plugin changes `external` through `config` or `initialOptions`, because the
+  metafile records an import made external that way just as it records a dropped one.
+- `verifyRuntimeLookups(metafile)` in `packages/cli/script/runtime-lookups.ts` runs after `verifyExternals` and parses,
+  with the TypeScript parser, the source of every input that the JavaScript loader reads, because the metafile does not
+  list a lookup that the bundler did not resolve, and the compiled binary loads each one from the folder. It denies by
+  default and decides by where a loader is used, not by how it is spelled, so comments, parentheses, line breaks and
+  escapes change nothing. A call of the free `require` or `require.resolve`, or an `import()`, passes when it has one
+  argument (an `import()` may add attributes that are all string literals), is not called with `?.`, and the metafile
+  lists, for that input and that kind, the name that the argument spells with string literals, parentheses and `+`;
+  `verifyExternals` then judges what the bundler left to the runtime. A call of any other `require`, of
+  `import.meta.require` or `import.meta.resolve`, of what `createRequire` returns or its `.resolve`, of
+  `getBuiltinModule`, of `Bun.resolve` or `Bun.resolveSync`, and the calls above, also pass when their one argument is
+  a plain string literal that names a module of the runtime that `packages/cli/script/runtime-surface.ts` classifies; a
+  module of the runtime that it does not classify fails wherever it is imported or required (`node:quic`). So does each
+  module of `bannedModules` in runtime-surface.ts, which runs code as what it is for and is not classified member by
+  member: `bun:ffi` (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `node:vm`, `node:wasi`, `node:repl`, `node:inspector`
+  and `inspector/promises`, whatever an import, a `require`, an `import()` or `getBuiltinModule` takes from it. Every other
+  loader passes only through an entry of `lookupsInDependencies`. Every other call fails: a second argument, a spread,
+  a comma, `?.`, a computed name, a name spelled in parts that the metafile does not list, or a name that a resolver
+  returns. The loaders are not a list written from memory: `runtimeSurface` in runtime-surface.ts classifies each
+  member of the objects of the runtime that a walk of it reaches, as a loader, an owned loader, code from a string or
+  bytes, a program start or inert. The walk first reaches the objects that the check follows: the global object, each
+  module of the runtime that has a member that does more than return data, and each object that a member gives an
+  owner (`Bun`, `process`, `WebAssembly`, `Database`, `DatabaseSync`, CJS `Module`, `ModuleGraph` and their
+  prototypes). It then reaches everything that these objects and each other module of the runtime (`inertModules`,
+  which also says what each holds) reach: every member, named by a string or a symbol, the value that it holds or that
+  its getter returns (a getter of a prototype is not called: it reads an instance), every object that a member holds,
+  whether a function or not, and the prototype of every object. It goes into the value of an inert member, because
+  inert classifies a member and not what it holds, and stops only at data (a number, a string or another primitive,
+  which it does not list), at a loader or an owned loader, which the check denies, at a module of `bannedModules`, and
+  at `process.stdin`, `stdout`, `stderr` and `config` (`machineData`), whose values differ by machine and by run; the
+  objects that hold more than data and whose members are all inert are listed in
+  `packages/cli/script/runtime-surface-inert.ts`. "classifies every member of the runtime" fails when the walk of this
+  Bun reaches an object that holds more than data and has no entry, or a member that its entry does not classify, when
+  an entry or a classified member is not there, when an inert member holds what another member classifies as more than
+  inert (an owner, a loader, code from a string, a program, or a module of `bannedModules` or one of its members), when
+  an object of the second part holds an owned loader or an owner (the check would not follow it there), when a module of
+  `inertModules` holds a member that is not inert, and when a module of the runtime is not classified; "the walk of the
+  runtime fails %s" changes the table and shows each of these failing, among them the table of round 7, which
+  classified `ModuleGraph` as inert, and "the walk of the runtime reports %s" plants a loader in the runtime where the
+  walk of round 8 did not look (under a getter, under a symbol, in an object that is not a function of a member or of a
+  module of `inertModules`, on a prototype that only another prototype names, on the prototype of an object whose class
+  no member names, under another name than a loader's, a member of `node:vm` and the constructor of async functions)
+  and shows the walk reporting each. So a Bun that adds a member at one of those places fails until it is classified.
+  The walk does not reach an object that only a call returns (FU-M6-006). A loader (`require`, `createRequire`,
+  `Worker`, `dlopen`, `resolveSync`, `getBuiltinModule`, `setCustomSQLite`, `loadExtension`, `ShadowRealm`, `_load`,
+  `_resolveFilename`, `_findPath`, `_preloadModules`, `_extensions` and `_compile`) fails as a name, a member (`.x` or
+  `["x"]`), an import or destructuring that
+  renames one, or a name a declaration binds one to anywhere in the file, also where a variable or a parameter of the
+  same name shadows it. An owned loader has a name that ordinary code also uses (`runMain` and `register` of
+  `node:module`, `run` of `node:test`, `resolve`, `plugin`, `build`, `cron` and `FFI` of `Bun`, `compile`,
+  `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and `Instance` of `WebAssembly`, whatever bytes
+  they are given, `startRemoteDebugger` of `bun:jsc`, and `current` of `Bun.ModuleGraph` with `import` and `run` of its
+  prototype, so that `new Bun.ModuleGraph()`, which imports a module by a name or a path from the folder, fails, and
+  `Transpiler` of `Bun`, whose `scan`, `transform` and `transformSync` run the file that a `with { type: "macro" }`
+  import of the source they are given names; only its `scanImports` and a transpiler made with `macro: false` run
+  none, and the check does not follow what a constructor returns, so each use of the class fails), so it
+  fails
+  where it is read from its owner, and the check follows the owner: from its specifier, a member that is the owner
+  (`default`, `Module`, `test`, `ModuleGraph`, `prototype`, and `Bun` and `WebAssembly` read from anything), an import,
+  a destructuring,
+  a binding, a `require`, an
+  `await import()` or `getBuiltinModule`. Any other use of such an owner fails (passed on, an `import()` that is not
+  awaited, `export *` or an export of an owned loader or an owner), and so does a declaration that binds a loader or an
+  owner and is exported. "each loader of runtime-surface.ts has a row that fails it" pins that each loader of the
+  table has a row. A loader passes when it is read with `typeof` or `!`, and an owner for a member that is not an owned
+  loader or in a destructuring that takes none. A member of a `require` (the free one, `import.meta.require`,
+  `module.require` or what `createRequire` returns, which share one function in Bun 1.4.5) is judged as
+  `requireSurface` in runtime-surface.ts classifies it: `extensions`, which is node:module's `_extensions` and whose
+  `.node` handler opens the folder's file as a native library in the compiled binary, as that loader, through each
+  spelling (a dot or a quoted name, `?.`, a binding, a destructuring); `resolve` by the rule of `require.resolve`; and
+  `cache`, `main`, `length` and `name` pass. The walk of the runtime lists every member of that function and of its
+  prototypes, and fails on one the table does not classify, on an inert one that holds a loader, and on a loader one
+  that does not hold the loader it names. A read of a member of any other loader fails. `import.meta` passes only as a
+  read of `url`, `dir`, `dirname`, `file`, `filename`, `path`, `main` or `env`, a destructuring of only those names, or
+  one of the calls above. Every other use fails: passed as an argument, returned, assigned, stored in an object,
+  exported under another name, `.call`, `.apply`, `.bind`, or inside parentheses or after a comma. An input that does
+  not parse, and an input that is not a file, fail. `lookupsInDependencies` in `packages/cli/script/runtime-requires.ts`
+  holds each use in the real graph that these rules fail, with its input, its exact text and why it loads nothing from
+  the folder: Orbit's own loaders of what it loads on purpose, methods named `require`, the `loadExtension` that Orbit's
+  SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
+  `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `Bun.Transpiler` that scans the source of a
+  plugin Orbit loads on purpose just before it imports it, the `getBuiltinModule` of drizzle and of
+  provider-utils, the uses of `bun:ffi` by Orbit's pty and `packages/util/src/runtime/process-handle.bun.ts` (both open
+  `kernel32.dll` on Windows by absolute path from the `System32` folder of a validated `SystemRoot`, and the status
+  line and the spawner use the latter through `ProcessTree.stopWindows`),
+  the uses by OpenTUI, fff and bun-pty for the libraries that the binary embeds, the inspector `Session` of
+  Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
+  web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
+  embedded wasm), the modules that a replacement takes the place of, the Babel and browserslist lookups (among them the
+  `_compile` and the `require.extensions` handlers of a TypeScript config file) that Orbit's one call of Babel does not reach, and the branches for another target that a
+  compiled build drops (OpenTUI's import of each target's native package, isexe's `./mode.js` on Windows), whose
+  lookups the metafile of that build no longer lists. Another use in the same input fails. The check counts an entry
+  as used when its lookup is in the sources, held by it or passed because the metafile lists it, and the check of the
+  real graph fails on an entry that no input uses.
 - `Provider.loadPackage` (`packages/core/src/provider.ts`) fails with `LoadError` inside a compiled binary
   (`Bun.isStandaloneExecutable`) for a package that is not built in. Otherwise it installs with `npm.add` and resolves
   from the npm cache with `resolveModule`. A plain file path no longer loads: write a `file:` URL.
 - Find an executable with `which` in `packages/util/src/which.ts` and with nothing else. It feeds `gitExecutable`,
-  `RipgrepBinary`, `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI
-  check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
+  `RipgrepBinary` and `orb doctor` (both through `findRipgrep`), the doctor's git line, the git of `orb flow`,
+  `ShellSelect`, the built-in formatters and language servers, the sandbox tool and the Azure CLI check. It reads `PATH`, then Orbit's own `bin` folder, and never the working folder, unless an absolute `PATH` entry
   names it; a relative entry such as `.` is skipped (a child's own search is in Known gaps). It looks at each `PATH` entry
   by its full name, because the npm `which` package that it wraps searches `process.cwd()` first on Windows and has no
   option to skip it. An empty `PATH` entry, which a shell reads as the current folder, is skipped on every platform, a
@@ -3087,9 +4296,9 @@ kind in turn.
   so a variable that only the child has stops `.bat` decoys and lets an `.exe` run. The entries that call it are the
   `orb` CLI (`packages/cli/src/index.ts`, which also runs the server, the terminal UI, the services and the flow
   runner), `ServerProcess.start` (`packages/server/src/process.ts`), `EmbeddedHost.create`
-  (`packages/sdk/src/internal/host.ts`) and the npm launcher `packages/cli/bin/orb.cjs`, which has the line inline
-  because the file ships alone. A new entry (a binary, a worker host, an embedding) adds its own call. A process that is
-  not one of these does not have the variable. The VS Code extension host is one, and the extension does not call it
+  (`packages/sdk/src/internal/host.ts`), the PDF child (`runIfChild` in `packages/core/src/tool/pdf-child.ts`) and the
+  npm launcher `packages/cli/bin/orb.cjs`, which has the line inline because the file ships alone. A new entry (a
+  binary, a worker host, an embedding) adds its own call. A process that is not one of these does not have the variable. The VS Code extension host is one, and the extension does not call it
   there, because the host is shared with every other extension: it finds `orb` on PATH itself and starts it by its full
   path, so there is no bare name to look up (`find` and `launch` in `packages/vscode/src/program.ts`). An application
   that embeds `@orbit/client` and starts its default service command, a bare `orb`, has to do one of the two, as the SDK
@@ -3105,6 +4314,36 @@ kind in turn.
   up by name whatever its script starts, as npm's global command wrappers start `node`. A `.cmd` that `PATH` holds still
   starts by name. A bare name in a command line that the spawner runs with `shell` no longer finds a file that only the
   working folder holds, and `.\build.cmd` still works ([upgrading](upgrading.md)).
+- No log line above Debug holds the arguments of a program that Orbit starts, or the text of a command from config: an
+  argument can be the text of a command that was declined or never runs, such as a hook's shell command, and the log
+  can reach a configured OTLP endpoint (class 8).
+  - The spawner logs each start at INFO with the program, the number of its arguments and the folder, and the arguments
+    only at Debug (`ORBIT_LOG_LEVEL=DEBUG`). Proof: `packages/util/test/cross-spawn-spawner.test.ts` ("logs no arguments
+    at INFO", with "logs arguments only at Debug" as the control).
+  - The errors and results of the process layer name each program and the number of its arguments
+    (`CommandSummary.summarize`, `packages/util/src/command-summary.ts`), never the arguments, so a caller that logs one
+    of them in any shape logs no argument: the spawner's failed start, which also drops the `spawnargs` that Node and
+    Bun put on the error on Linux (a file that is not a program, which Bun throws for on Windows, fails the same typed
+    way), `AppProcess.run`'s failed start, time-out, abort and refused piped input, `runStream`'s non-zero exit,
+    `requireSuccess` and the run result, and the shell service's shell that cannot start, missing sandbox tool and
+    sandbox that the machine cannot give.
+  - The formatter's lines for a file it formats, a formatter that cannot start and one that exits non-zero, and the
+    terminal's "creating session" line, name the program and the number of its arguments. A hook that fails to run is
+    logged with its event and the error, a custom command that fails with its name and the kind of failure, and orb's
+    own "cli starting" and "cli process failed" lines carry no `args` field, as `Runtime.run`
+    (`packages/cli/src/framework/runtime.ts`) logs the arguments on a "cli arguments" line at Debug. The command text and
+    the arguments are on Debug lines. The `cause` of "cli process failed" is the error that ended the command, so it can
+    still name a value the person passed, such as a project folder or a session file to import that does not exist.
+  - Proof: `packages/core/test/command-text-log.test.ts` (a row per member above, each with a marker in its arguments,
+    written through the real file logger; at Info no line holds the marker and the row's line names the program or the
+    number of arguments, the error or result of each process row holds the marker in no string, and Debug is the
+    control) and `packages/cli/test/cli-log.test.ts` (orb's own arguments, at INFO and at Debug, through `Runtime.run` in
+    the test's process, and a table of `orb` children that names the lines holding the marker: none for an argument
+    `orb doctor` refuses, "cli arguments" at Debug, and only "cli process failed" for a missing project folder and a
+    missing session file to import).
+  - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
+    arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
+    to execute command") still names the command.
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with
@@ -3124,8 +4363,12 @@ kind in turn.
   with its task. A change must not widen one.
 - Do not hand the spawner a bare name that `which` could not find. `gitExecutable` does not: on Windows a git that is on
   no `PATH` becomes a path that is not there, and the call fails as it fails for a git that is not installed.
-- When a dependency or a dynamic import changes, look in the unminified bundle for `__require(`, a `require` that is
-  assigned, `createRequire`, `import.meta.resolve`, `new Function`, `eval`, `dlopen` and imports of `#` names. The
+- When a dependency or a dynamic import changes, look in the unminified bundle for what the build check does not
+  follow: `new Function`, `eval`, `.constructor`, `Reflect.get` and a member read by a computed name (FU-M6-005), and a
+  method of an object that a call of the runtime returns (FU-M6-006). When Bun changes, classify each
+  object and member that "classifies every member of the runtime" names in `packages/cli/script/runtime-surface.ts`
+  (or, when all its members are inert, in `packages/cli/script/runtime-surface-inert.ts`) before the binary is built
+  with it. The
   binary imports no `#name` at runtime, and a `package.json` `imports` field would map one to a file of the repository.
   When the set of dependencies changes, probe the build rather than reading it: put a marker-writing decoy in
   `node_modules` for each package name in `bun.lock` and see which ones run.
@@ -3304,6 +4547,53 @@ already guarded elsewhere.
   `packages/tui/src/context/trust.tsx`), so a key typed ahead is neither sent nor an answer to the question, which
   starts on Trust only while they are closed (`packages/tui/test/trust-first.test.ts`, 'typing ahead into Home before
   the question opens …').
+- Core `Session` holds the gate for sessions itself, so a caller that no route stands in front of (the embedded SDK
+  host's `sessions`, a plugin's session doors, the model's Agent and Workflow tools, any later in-core caller) meets the
+  refusal the routes give. `SessionTrust.requireFor` (a session's own folder, asked in its Location) and
+  `SessionTrust.requireAt` (a folder where no session works yet, by its project's canonical root) in
+  `packages/core/src/session/trust.ts` run first in each operation of `packages/core/test/session-trust.test.ts` "every
+  core session operation that starts work, reads the folder or asks a model refuses an untrusted folder" ("create, no
+  parent", "create, with a parent", "import", "fork", "prompt", "command", "skill", "synthetic", "shell", "generate",
+  "instructions", "context usage", "assist label", "assist suggestion", "recap", "compact" and "resume"), which fail
+  with `WorkspaceTrust.UntrustedError` once the folder's trust ends, while `get` and `messages`, the history reads,
+  still answer. The embedded SDK host's `sessions` meet the same refusal (`packages/sdk/test/host-session-trust.test.ts`
+  "an SDK host's core session operations refuse a folder whose trust ended, and its history still reads"), and so do a
+  plugin's session doors (`packages/core/test/plugin/host-session-trust.test.ts` "a plugin's session doors meet the core
+  gate once a session's folder is no longer trusted"). Through the real runner, a subagent and a workflow agent started
+  after a revoke end as a typed tool error (`packages/core/test/session-runner.test.ts` "a subagent started after a
+  revoke gets a typed tool error" and "a workflow agent started after a revoke gets a typed tool error").
+  `Session.notice`, which records the outcome of work that already ran (a shell command, a subagent), asks nothing, so
+  that outcome is kept: in "a background command's notice is kept when the folder's trust ends" the notice waits in the
+  inbox and no model is asked.
+- Each session route of the held-read table below checks the folder itself before core is reached and maps core's
+  refusal to `UntrustedFolderError`, so that refusal reaches it only when the folder's trust ends between the two
+  checks. `packages/server/test/trust-first.test.ts` "every session route that checks the folder or maps core's refusal
+  is in one list" reads the session handlers and sorts every one that does either. "directories" and "title" (an update
+  whose empty title asks a model for one) check the folder only at the route (FU-M6-023). "move" and "revert files"
+  check nothing at the route and map core's refusal. In "every session route answers the core gate's refusal as the
+  folder's 403" the server holds core's own trust read in each row ("create", "create a child", "import", "fork",
+  "prompt", "command", "skill", "synthetic", "shell", "compact", "generate", "recap", "assist label", "assist
+  suggestion", "instructions", "context usage", "command's prompt" and "command's subtask", the last two held at the
+  read after `Session.command`'s own). In "revoke while the gate's read is held" each answers 403 naming the folder with
+  no session stored, nothing in the inbox and no model asked; "release before the revoke (control)" releases the read
+  first. "a prompt is decided by the folder's trust when the gate reads it" holds a prompt's read the same way. A
+  session's route runs in the session's own Location (`sessionLocationMiddleware`), whatever Location the request names:
+  "a session's own folder decides its work, though the request names a trusted Location" pins that route check, not the
+  core mapping.
+- The refusal has one set of words, made in one place: `WorkspaceTrust.UntrustedError`'s own `message` is
+  `untrustedMessage` (the folder through `plain`, and how to trust it), so every edge that turns an error into text says
+  it without knowing about trust: the Agent and Workflow tool results, a subagent job's failure and the background
+  notice made from it (`packages/core/test/tool-subagent.test.ts` "a child core refused is answered with the untrusted
+  folder, or else the call site's own message"). `Command.execute` lets the error through as itself, so a command whose
+  own prompt or child is refused answers the route's 403 rather than a failed command: the
+  `packages/server/test/trust-first.test.ts` rows "command's prompt" and "command's subtask". A caller that switches a
+  session's agent or model before handing it work does it through `Session.prompt`'s `switchTo`, under the prompt's one
+  trust read, so a folder whose trust ended gets neither the switch nor the prompt
+  (`packages/core/test/session-trust-matrix.test.ts` "sweep-m6-b-trust-2 a switch that moves with a prompt" pins that a
+  switch is recorded only for what differs). "sweep-m6-b-trust-2 the refusal of a folder whose trust ended, at every
+  door and moment" runs each door ("Agent spawn", "Agent continue", "Workflow", "Agent background", "command inner
+  prompt" and "command subagent create") at each moment ("before", the call; "inside", at its own permission question;
+  "admitted", after admission and before the job's resume; and "never revoked").
 - `--trust` forces a private server and trusts for its lifetime without storing the grant (it rejects `--server`).
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and
@@ -3540,18 +4830,21 @@ decision that is still open. Do not claim otherwise in docs or in a PR, and do n
 is carried by it, and one that names none has no task yet: give it one. An entry reads `Accepted by the owner until
 <task>` once the owner has said so in writing. The owner's rules of 2026-10-14 ("What ever reference is doing") and
 2026-10-18 ("same as free-code-main repo does", "reference decides") count as that writing for the gaps the reference
-decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080 and FU-M1-088. The first two have an entry below that says
-so; the other three have no entry, and their register rows record the acceptance. Any other entry is not accepted, so a
+decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080, FU-M1-088 and FU-M6-025. FU-M1-013, FU-M1-026 and
+FU-M6-025 have an entry below that says so; the other three have no entry, and their register rows record the
+acceptance. Any other entry is not accepted, so a
 change that touches that surface fixes it or asks.
 
 The program-wide register of every follow-up, these gaps included, with each one's carrier and status, is [follow-ups.md](follow-ups.md).
 
-- **A drive letter mapped to a share is not told from a local drive by an import.** A trusted project's `@Z:/x.md` on a
-  mapped network drive is read, where it was always refused before the outside rule, and an untrusted repository's one is
-  still resolved and statted before `allow` refuses it (9b order). Unmapped `\\server` and `//server` spellings are
-  refused before any disk access. Carried by `permissions-3a` as FU-M3-003; see "A share named before anyone is asked" below.
-  Accepted by the owner until `permissions-3a` (FU-M1-026): the reference treats a drive letter as an ordinary path. A
-  word that a shell builds as it runs stays with `shell-safety-12`.
+- **Decided: a drive letter mapped to a share is an ordinary path.** A trusted project's `@Z:/x.md` on a mapped network
+  drive is read, where it was always refused before the outside rule, and an untrusted repository's one is still resolved
+  and statted before `allow` refuses it (9b order). Unmapped `\\server` and `//server` spellings are refused before any
+  disk access. `permissions-3a` closed FU-M3-003 by decision D9, which follows the reference: a mapped drive, a macOS
+  firmlink and a Linux bind mount are paths of their own, so a deny written for the drive's spelling refuses a read
+  through it and a deny written only for the share does not reach it (`permission/spellings.test.ts`, "permissions-3a
+  test 15"; its bind-mount row needs `mount --bind`, see `docs/known-failures.md`). A word that a shell builds as it runs
+  stays with `shell-safety-12`.
 - **Decided: `model`, a provider and a budget are withheld.** The owner decided on 2026-10-08, choosing "Withhold
   all, now": "Every field that picks a model, provider or budget (top-level model, agent model and steps, side/title
   models, fallback_model, output_token_cap) is withheld in untrusted folders; Orbit uses your own settings until you
@@ -3568,19 +4861,13 @@ The program-wide register of every follow-up, these gaps included, with each one
   fork lists (`dialog-timeline.tsx`, `dialog-fork.tsx`), the `/btw` answer (`btw.tsx`), the attachment names of a user
   message, the terminal and subagent rows of the composer (`terminals-tab.tsx`, `subagents-tab.tsx`, whose titles are
   session titles), the Mini subagent picker and footer (`footer.subagent.tsx`), and the width checks of Mini form
-  rows. Open, with no sanitizer: `orb run`, whose default format writes the answer and the thinking lines as the model
-  made them (its JSON formats write the same text out with `jsonLine`, and its tool lines are escaped); the text of
+  rows. Open, with no sanitizer: the text of
   the desktop notification that `notifications.ts` sends through `context.attention.notify`, which carries the
   "Session failed" message (its title passes `plain`, below); the markdown export of a session; the prompt history search and the
   stash list, which draw text that the person typed or pasted. Session titles that pass `plain` but have no frame test:
   the session-deleted toast (`app.tsx`), the toast of `plugin/api.tsx` and the notification title (`notifications.ts`).
   The window title passes `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText`
   when `clients-ux-27` lands.
-- **A leading wildcard in a host allow.** A rule whose pattern starts with a wildcard, such as `*example.com/*` or
-  `*://example.com/*`, also matches the `METHOD url` resource of a write, so it allows `POST https://example.com/x`. The
-  upgrade note for Code Mode `fetch` says that a rule written for a URL, an origin or a host never allows a write, which
-  holds only without a leading wildcard. The review of #3 left it to the owner: change what such a pattern matches, or
-  say so in the note.
 - **The `webfetch` tool and a proxy (the owner's exception, 2026-10-19, FU-M1-008).** `webfetch` asks per hop and, for a
   request that goes direct, passes `AddressGuard.check` and connects to the checked address, as Code Mode `fetch` does.
   The proxy is the first of `https_proxy`, `HTTPS_PROXY`, `http_proxy` and `HTTP_PROXY` that holds an `http:` or `https:`
@@ -3634,53 +4921,207 @@ The program-wide register of every follow-up, these gaps included, with each one
   `test/editor.test.ts` "starts the prompt editor from PATH and never a code.cmd, code.exe or vim.bat in the folder it
   runs in" (Windows; decoys, a control that runs each decoy by its path, and `NoDefaultCurrentDirectoryInExePath` deleted
   first). A value that needs `cmd.exe` no longer starts (upgrading notes).
-- **VS Code, more than one folder.** The chat works in one folder, the one in view when it first connected, and its
-  trust question and banner are about that folder. The Runs view and the terminals follow the editor in view, so in a
-  workspace of several folders they can act in another one. What they start gates itself in its own process
-  (`orb flow resume` refuses an untrusted folder, `packages/cli/test/trust.test.ts`), but the extension does not ask
-  about that folder. No task yet. The diff review is not one of these: it reads only inside the session's folders as the
-  server names them and inside a window folder (`packages/vscode/test/diff-review.test.ts`, "the session's folders as
-  the server names them").
-- **VS Code, the part that loads `vscode`.** `extension.ts`, `runs-view.ts` and the webview import `vscode` or the DOM.
+- **VS Code, more than one folder** is fixed (FU-M1-015, task `clients-ux-21` part 5). The chat works in one folder,
+  the one in view when it first connected, and its trust question and banner are about that folder. The Runs view and
+  the terminals now take that same folder from `Controller.workFolder`, which is given only when the server says the
+  folder is trusted: an action connects and asks about it first (the chat's gate, once), a listing asks nothing, and a
+  refusal names the folder in the advice form, or tells a service older than workspace trust to restart. A listing never
+  connects: before the chat has, the Runs view lists the folder of the file in view through `orb flow ls`, whose own
+  gate refuses an untrusted folder, and follows the editor to another root. The views list again when the trust answer
+  changes, the chat connects or the workspace's roots change, and name the folder by its whole path when another root
+  has the same name. A refresh reads the folder's trust once, and each expanded run lists its steps in the folder that
+  refresh named, with no trust read of its own; a run whose steps cannot be read shows the error as its one child and
+  leaves the views' description and message alone. Proof: `packages/vscode/test/extension-folders.test.ts` (two roots,
+  the chat in one and the editor in the other; the untrusted folder, trusted later; a failed trust read, an old service
+  and an `orb` that does not start; a listing before the chat connects; two roots of the same name; a root removed,
+  reordered or added; 'a refresh of the Runs view reads trust once ...'; 'a node listing that fails shows its error on
+  that run only, and the views still name the folder'). The diff review
+  reads only inside the session's folders as the server names them and inside a window folder
+  (`packages/vscode/test/diff-review.test.ts`, "the session's folders as the server names them").
+- **VS Code, the part that loads `vscode`.** `extension.ts`, `runs-view.ts`, `forms.ts`, `ui.ts` and the webview import
+  `vscode` or the DOM.
   `test/extension-trust.test.ts` and `test/extension-review.test.ts` load `extension.ts` with a stand-in `vscode`, and
   the review's glue (the file system it registers, the diff it opens, the tabs it closes, its commands and messages) is
-  pinned there; the real editor is not. What they do with trust (the banner, the status bar item, the dialog, the command and the
-  terminals) is not exercised by any test or by a recorded manual run. The logic behind it is in `Controller`,
+  pinned there; the real editor is not. `test/extension-folders.test.ts` does the same for the terminals and the Runs
+  view, whose folder and trust question it pins. What the rest does with trust (the banner, the status bar item, the
+  dialog and the command) is not exercised by any test or by a recorded manual run. The logic behind it is in `Controller`,
   `trust.ts` and `program.ts`, which are tested. That includes the refetch of the model list when the trust check starts
   to answer after a restart of an old service. No task yet.
 - **Resuming a run in a folder that is not trusted** (M4 round 6, register row FU-M4-r6-resume-store). `orb flow
-  resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before they open its run store, because a store
+resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before they open its run store, because a store
   that a clone ships decides where a resumed run's reviewer and checks work and which sessions its team continues
   (`packages/cli/test/trust.test.ts`, the rows for a run store that the clone ships). Letting them run there again needs a
   narrower check: accept a stored worktree only when it is the folder `Git.worktree` makes for that repository, run and
   node, accept a team member's session only when the run made it, and take no default model or eval models from the
   store, since the owner withholds the choice of a model from an untrusted folder. In a trusted folder a resumed run
   still takes all of these from the store as it records them. No task yet.
-- **Build checks.** `verifyArtifact` fails the build on an import or a `require` of a `#` name in the forms Bun writes in an unsplit build (`import("#x")`, `import"#x"`, `from"#x"`, `__require("#x")` and a call through the minified `import.meta.require` alias)
-  (`packages/cli/test/verify-artifact.test.ts`), and `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the
-  autoload options instead of copying them. The alias set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly, and a `splitting: true` build, where a chunk imports the alias from an earlier or later chunk, is not covered and has no test. It still does not fail the build on a stray bare name: a text scan of the
-  compiled binary finds hundreds of candidates, most of them guarded optional requires in dependencies (`ajv/dist/...`,
-  `node-fetch`, `@aws-sdk/signature-v4-crt`) and bytecode noise, so a reliable check needs the bundler's own list of
-  unresolved imports. Two names are not replaced in `packages/cli/script/runtime-requires.ts`, because nothing loads code through either
-  today. `bufferutil` is not in the bundle: the server uses the `ws` that Bun carries, and Bun carries `utf-8-validate`
-  but not `bufferutil`, so nothing asks for it. The npm `ws` package asks for it when it loads, so if a change ever
-  bundled that package, `bufferutil` would be left to the runtime, resolve from the working folder's `node_modules` and
-  run from there. `node-gyp/bin/node-gyp.js`, which the bundle does leave to the runtime, is only a path that npm looks
-  up with `require.resolve` and does not load, and Orbit installs with scripts off. Replace the first before the binary
-  imports the npm `ws`, and re-check the second before Orbit installs with scripts on.
-- **PDF parsing runs in the server process, bounded in time for the page tree but not in memory.** Read counts and cuts
-  the pages of a PDF in process (`Pdf` in `packages/core/src/tool/pdf.ts`). Read is allowed for every path by default,
-  so a PDF in a project is parsed without a prompt. Measured on the library as pinned: a page tree whose nodes list the
-  same child twice made `getPageCount` block the event loop for 3.2 s at 2,636 bytes and 88 s at 3,040 bytes (2^depth
-  leaves; a 100 ms timer never fired). Closed in `Pdf`: it walks the tree itself, iteratively, refuses a node reached
-  twice as corrupt, and does so before the library's recursive walk (`tool-read-pdf.test.ts`, depth 40, in a child
-  process with a deadline, whole and by range, with a valid deep tree as the control). Still open: the library inflates
-  object streams whole at load time and follows filter arrays, so a 1,407-byte file with `[/FlateDecode /FlateDecode]`
-  took the process from 79 MiB to 1,629 MiB peak RSS. The 32 MiB source cap bounds neither that nor any other time or
-  memory a hostile file can take, so a crafted PDF can still exhaust the memory of the server process, which every session shares. The library also interns every distinct `n g R` reference in a module-global pool that is never cleared: a 28 MiB one-page PDF with 2.5M distinct references took heapUsed from 67 MiB to 567 MiB, and it stayed there after a full GC and further reads (RSS 1.9 GiB), until the process exits. A worker that exits after each parse would free it. The reference bounds both
-  with subprocess timeouts. Parsing in a worker with a time and memory limit was deferred as a follow-up on the premise
-  that the cap was enough; these numbers say it is not, so it goes back to the owner for a new decision. The parser
-  evaluates nothing (`tool-read-pdf.test.ts` plants a script action and a marker).
+- **Build checks.** The build fails on every name that the bundler leaves to the runtime of the compiled binary,
+  unless it is another output of the build, a module of the runtime or an entry of `leftToRuntime`: `verifyExternals`
+  reads the bundler's metafile, so it covers a split build, a guarded `require`, a caught `import()`, a `#` name and a
+  name in the build's `external` option alike (`packages/cli/test/verify-externals.test.ts`, which also builds the real
+  CLI graph with the plugins of `build.ts` and checks it). It reads a `*` in `external` as Bun does ("reads the external
+  entry %p as Bun does for %p", each row asking Bun first). A plugin that makes a name external fails the build where
+  it does so, through an `onResolve` result or a change to `config.external` or `initialOptions.external`, in `setup`
+  or in `onStart` ("refuses %s"); the metafile cannot tell such an import from a dropped one, so the check could not
+  fail it afterwards. A plugin with native code (`onBeforeParse`) is not covered, and the build uses none. An entry of
+  the table passes only its exact specifier and the import kinds its reason covers, so a `require` of node-gyp or of
+  its script, a static import of it and an `import()` of a subpath of `node-fetch` fail ("fails %s, which the table's
+  reason does not cover"). A static import of a specifier that starts with `//` or a URL scheme fails, since Bun
+  builds it without resolving it ("fails a static import of %s (%s)": `http:`, `https:` and `//host` fail the check,
+  `file:` fails the build), and "a static import of a // or URL specifier runs a file that the build does not hold"
+  shows a compiled binary loading one through this machine's administrative share on Windows and from `./http:/` in the
+  folder on Linux. The metafile does not list a lookup that the bundler did not resolve, so `verifyRuntimeLookups`
+  parses the source of every input and denies each lookup that no rule of it passes ("fails %s", one row for each
+  spelling and use: among them `?.["require"]`, a parenthesised `import.meta`, a comment inside it, `import.meta` bound
+  to a name or read with `Reflect.get`, a `Worker` in parentheses, by its quoted name, aliased, imported or destructured
+  under another name, named with a unicode escape, through `Reflect.construct`, of a name in parentheses, after a
+  comment, with `as`, `!`, `satisfies`, an assertion, a spread, a comma, a conditional or a join; `require` through
+  `.call`, `.apply`, a comma, an alias or `globalThis`; what `createRequire` returns, called, aliased, imported under
+  another name or read from `node:module`; `dlopen` of `bun:ffi` and `process.dlopen` of a file; a free `require` with
+  a second argument, of a spread, of a name after a comma or called with `?.`, and an `import()` of a name after a
+  comma; a `require`, an `import()` or a `Worker` of a name that `import.meta.resolve`, `require.resolve`, the
+  `.resolve` of a `createRequire` result, `Bun.resolveSync` or `Bun.resolve` returns; each of those resolvers asked for
+  a fixed name, read as a value or reached through `Bun` bound to another name or destructured; and a computed name
+  given to `require`, `import()`, `new Worker`, `dlopen` or a `createRequire` result, a `Worker` of a path beside the
+  module or of a URL, and a loader's name taken by a variable or a destructured parameter; and for the loaders that
+  `runtimeSurface` adds, `cc` of `bun:ffi` through its namespace, its `default`, a `require`, an awaited `import()`,
+  `getBuiltinModule`, a quoted name and a destructuring under another name, `bun:ffi` and `node:module` passed on, an
+  `import()` of `bun:ffi` that is not awaited, `loadExtension` of a `Database`, of a `node:sqlite` `DatabaseSync` and
+  renamed, `Database.setCustomSQLite`, `Bun.FFI.dlopen`, `importValue` of a `ShadowRealm`, `runMain`, `_load`,
+  `_preloadModules`, `_resolveFilename`, `_findPath` and `register` of `node:module`, `run` of `node:test` and of its
+  `test` function, `Bun.plugin`, `Bun.build`, `Bun.cron`, a `ModuleGraph` of `Bun` asked to import a file by a
+  relative path or a path under the working folder, destructured under another name, bound to a name from the global
+  `Bun`, read from an awaited `import()` of `bun`, its `current` and the `run` of its prototype, `scan`, `transform`
+  and `transformSync` of a `Bun.Transpiler`, and a `Transpiler` imported from `bun`, destructured under another name,
+  bound to a name from the global `Bun` or read from a required `bun`, `Bun` read from the global object or
+  destructured,
+  `getBuiltinModule` of a computed name, and a `require` or `import()` of `node:quic`, a module of the runtime that the
+  table does not classify). The rows that sit at the top of a module are whole files ("fails %s" of `declaredLookups`:
+  an import of `cc`, `run`, `plugin` or `runMain`, renamed or by a quoted name, a default or TypeScript import used for
+  an owned loader, a re-export of `cc`, of all of `bun:ffi`, of it as a namespace or of the default of `node:module`,
+  `bun:ffi` or `require` in an exported declaration, an import of `ModuleGraph` from `bun`, and `import "node:quic"`),
+  and "passes imports and exports of a
+  module the check follows that take nothing that loads" is their control. "each lookup that verifyRuntimeLookups
+  refuses loads the folder's code in the compiled binary" shows every row that loads code running the folder's file
+  (among them `importValue` of a `ShadowRealm`, both `runMain` rows and the five `ModuleGraph` rows that import a file;
+  "a ModuleGraph of the compiled binary loads the folder's file, and fails for one the folder does not hold" is their
+  control, and the seven `Transpiler` rows run the folder's macro file; "a Bun.Transpiler of the compiled binary runs
+  the folder's macro file, except through scanImports or macro: false" is theirs), and the folder's file opened for each row that
+  names a `./native-` file: each `dlopen` row, each `cc` row, whose binary compiles the folder's C file, and the three
+  `loadExtension` rows. `setCustomSQLite`, `_load`, `_preloadModules`, `register`, `run` of `node:test`, `Bun.plugin`,
+  `Bun.build` and `Bun.cron` have no compiled proof; the check denies them by their classification. The spellings that the bundler does follow, a
+  `require` or `import()` of a name in parentheses, after a comment, joined or in a template, `(require)(...)`,
+  `require?.(...)` and `module.require`, are listed in the metafile ("verifyExternals fails %s"). A read that loads
+  nothing, a module of the runtime named by a plain string literal, a type, a declaration, and a free `require`,
+  `require.resolve` or `import()` whose name the metafile lists pass ("passes %s"), an input that does not parse fails
+  ("fails an input that does not parse"), and only inputs that the JavaScript loader reads are parsed ("reads each input
+  the JavaScript loader reads, and only those"). Each entry of `lookupsInDependencies` passes only its own text in its
+  own input ("passes a lookup that lookupsInDependencies names, in its input only"). The held `dlopen` tests reject
+  literal first arguments and check Orbit's two calls against their source. The source scan also checks files outside
+  the CLI graph for `dlopen`, `process.dlopen` and `LoadLibrary` variants. In "a lookup that lookupsInDependencies
+  holds loads nothing from the folder the binary starts in", the compiled fixture opens `kernel32.dll` by bare name.
+  Windows loads it from System32, while on Linux Bun opens the folder's file. The fixture also loads OpenTUI, which
+  never asks Bun for `node:ffi`, while on Linux Bun finds a `node:` name that it does not know in the folder's
+  `node_modules`. "a native library that lookupsInDependencies holds for being embedded loads from inside the
+  binary" pins the reason of the fff and bun-pty entries: a build that compiles as `build.ts` does folds the platform,
+  the architecture and `FFF_LIBC` and embeds each library, so the binary opens its own copy while the folder holds a
+  file of each name that the lookups would find there. The other reasons describe the code of a dependency at its
+  pinned version, and no test pins them: re-read an entry when its package changes, which the check of the real graph
+  forces, since a changed lookup is a new text. "an entry holds a lookup that the build for one target drops and the
+  build for another lists" builds isexe's branch with `process.platform` defined as a compiled build defines it: for
+  Windows the metafile does not list `require('./mode.js')` and the entry holds it, for Linux the metafile lists it,
+  and in another input it fails. The check parses the source file, so it judges the source of an input
+  that a plugin replaces (js-yaml's `js/function` type, fff-bun's download module, debug's lookup of `supports-color`
+  and the watcher binding, which `lookupsInDependencies` holds for that reason), not what the plugin returns.
+  `verifyArtifact` still scans the output text for a `#` name in the forms Bun writes in an unsplit build
+  (`packages/cli/test/verify-artifact.test.ts`), which catches a name that a dependency builds while it runs; its alias
+  set covers the whole file, so a minifier that reuses the alias name for another call could fail the build wrongly.
+  That is why `verifyRuntimeLookups` reads the sources, where an alias is bound in the file that uses it: in the
+  minified binary the runtime's own alias of `import.meta.require` and the bundle's take one-letter names that many
+  other calls in the bundle share. `provider-compiled.test.ts` and `pdf-compiled.test.ts` import the autoload options
+  instead of copying them. The code-loading APIs of the ban list fail the build wherever the bundle uses them, whatever
+  their argument, unless an entry of `lookupsInDependencies` holds the use with its reason: any use of `bun:ffi`
+  (`dlopen`, `cc`, `linkSymbols`, `CFunction`), `Bun.FFI` and `process.dlopen`, `loadExtension` of a SQLite database,
+  `node:vm` and `node:wasi`, `createRequire`, `_load`, `_resolveFilename`, `_extensions` and `_compile` of
+  `node:module`, `Bun.plugin`, and `compile`, `compileStreaming`, `instantiate`, `instantiateStreaming`, `Module` and
+  `Instance` of `WebAssembly`; and with them `node:repl`, `node:inspector`, `startRemoteDebugger` of `bun:jsc` and a
+  `ShadowRealm`. "fails %s" has a row for each spelling that round 9 reported (`vm.runInThisContext` of a file's text
+  through a default import, `runInNewContext` imported by name, a `require`, an awaited `import()`, `getBuiltinModule`
+  and `import.meta.require` of `node:vm`, `new WASI`, `linkSymbols`, `CFunction` and `ptr` of `bun:ffi`, and each
+  loader of `WebAssembly` given a file's bytes), and "each lookup that verifyRuntimeLookups refuses loads the folder's
+  code in the compiled binary" shows the `node:vm` rows running the folder's script and the `WebAssembly` and WASI rows
+  running the folder's program. What remains open (FU-M6-005) is a loader reached through reflection: a name that the
+  source computes and binds to a name that is not a loader's (`const load = globalThis[name]`, `Reflect.get(globalThis,
+"Worker")`, a module namespace such as `nodeModule[key]`), or an object read through `Object.getPrototypeOf` or
+  `.constructor`; and code compiled from a string by `eval`, `Function` or the constructor of an async or generator
+  function, which `runtimeSurface` classifies as `string` and the check does not follow. A loader on an object that
+  only a call of the runtime returns is open too (FU-M6-006). Starting a program (`node:child_process`, `fork` and
+  `setupPrimary` of `node:cluster`, `Bun.spawn`, `Bun.$`, `Bun.which`, `process.execve`, and on the prototypes the walk
+  reaches, `spawn` of a `ChildProcess`, `run` of a `Bun.$` promise, `Bun.$.Shell`, a `Bun.Terminal` and the page a
+  `Bun.WebView` shows) is the program lookup rule's, not this check's. Look for those in the unminified bundle when a
+  dependency changes. The real CLI graph holds no use that `verifyRuntimeLookups` refuses
+  outside the table, and the table no entry that the graph does not use ("the cli build graph has no external outside
+  the table" runs the check on it). A
+  caught `import()` of a name the bundle does not hold loads the package from the folder the binary starts in, unless
+  Bun carries the name itself: "a name the table holds because Bun carries it loads nothing from the folder the binary
+  starts in" pins both, the bare `node-fetch` and two controls that run the folder's code, `node-fetch/lib/index.js` and
+  a name that Bun does not carry. The same row pins that a guarded `require` of a name Bun does not carry runs nothing
+  from the folder on Bun 1.4.5; the check fails it all the same, so that a change in Bun cannot open that lookup.
+  The `node-gyp` entry holds only while Orbit installs with scripts off: re-check it before that changes.
+- **The PDF child has no memory cap.** Read no longer parses a PDF in the server (FU-M1-019, closed by
+  `sweep-m6-b-pdf`). `Pdf.read` (`packages/core/src/tool/pdf.ts`) starts one child per read
+  (`packages/core/src/tool/pdf-child.ts`, or the compiled binary again with `ORBIT_PDF_CHILD` set) in the temporary
+  folder, with only that variable in its environment, and gives it the bytes, never a path. It starts the child through
+  the host's own spawner, never the spawner of a Location placed on a workspace, and a host that can start no process
+  refuses the read as one whose reader could not be started. The count and the cut share one walk of the page tree,
+  down from the root through `/Kids` on a stack of its own and at most 1,000 levels deep: a root that is not a page-tree
+  node or names a parent, a node with kids but no `/Type /Pages`, and a node or page whose `/Parent` is not the node
+  that lists it are refused as corrupt. A `/Kids` entry that names a node already reached, names a missing object or is
+  no dictionary is passed over where it is read (class 7: one bad entry costs only itself). The walks use parallel
+  index stacks with no frame object, closure or map per node. The nesting check shares one stack of dictionary
+  values and the cut shares one stack of keys. Neither walk allocates an array per dictionary to enumerate its
+  children. In `tool-read-pdf.test.ts`,
+  "counting pages raises peak memory by less than 1.2 times the increase from parsing alone" checks that bound
+  for eight files. Three list one page reference followed by 300,000, 500,000 or 650,000 in-place pages.
+  The others contain 6,000,000 one-element arrays, 500,000 empty `/Pages` children, 15,000,000 numbers in
+  `/Kids`, an array of 4,000,000 numbers, or 5,000,000 references to the same page.
+  A page reads the keys it inherits from one slot per key and open level, filled from the level above as each node
+  opens, so the count costs time in its pages, not its pages times its depth: "a valid deep, wide page tree is counted
+  in time linear in its pages" counts a 999-level chain over 1,000,000 and over 600,000 in-place pages within 5 s of
+  processor time each, and its Read row is asked for a range for the 1,000,000-page file within the count's deadline.
+  The page tree's depth limit, `MAX_NESTING`, also holds for arrays and dictionaries
+  nested in place: a file with one deeper in any object is refused as corrupt by the count, so for every range too,
+  because the library's parse and its save of a cut go down nested values on the call stack (measured on
+  Windows, the smallest stack: they fail past about 13,000 levels). The cut copies the pages of the range that walk
+  found, with what they inherit, and copies each object they refer to once, and fills each nested array and dictionary,
+  in one loop, so neither a long chain of references nor deep nesting costs stack. Every value the
+  pages inherit is copied once for the whole range too, whatever its kind: a reference names its one copy, a number
+  (a few hundred bytes of text at most) stays on each page, and any other value written in place (an array, a
+  dictionary, a string, a hex string, a name, a stream, a boolean) is written once and each page names it by reference
+  ("cuts pages 1-20 with one copy of every kind of value they inherit, under each inheritable key"; "cutting pages 1-20
+  that inherit 600,000 in-place arrays grows the peak less than 2.6 times the parse's", where a copy per page grew it 20
+  times; "cutting pages 1-20 that inherit a 20 MB in-place string adds less than 10 times the source's size to the
+  parse's peak", with the hex string, name and stream rows beside it, where a copy per page added about 100 times). A
+  reference to a page of the range names its copy; every other page or page-tree node the copy meets, named by a
+  reference or written in place (a page's `/Parent`, a link, an annotation's page, an action, a form's dictionary, a
+  private entry), is written as null, so a cut holds the pages asked for and nothing of any other page. A page that
+  holds an inherited key as null takes the inherited value too, and the cut's copy of it never reads the target's own
+  references as the source's ("a page that holds an inheritable key as null inherits it, and the cut takes no other
+  page's object", one row per kind under each key, where another page's content stream had taken the value's place).
+  The child writes the count, then for a range the cut from the same parse, and exits,
+  so the library's memory and its pool of interned references go with it. The count must arrive within 10 s of the
+  start and the cut within 120 s of the count; a missed deadline, a child that ends without the line it owes and an
+  answer past the stdout bound each end the child and refuse the read with one log line, and an interrupted read ends
+  it too. Proof: the "Read parses a PDF in a child that exits after each read" rows of
+  `packages/core/test/tool-read-pdf.test.ts` (P2 to P9 and P12, the workspace and no-spawner rows, the depth row, the
+  nesting row with eight places a nested value can sit at the limit and one past it, the cut's stack row, and
+  2,000 generated page trees, some with nested values, cut for every range in a child process, and "a cut holds only the pages asked for,
+  whatever names another page", eight ways to name a page crossed with eight kinds of page object), its "a hostile PDF costs the reading process no memory" rows (five reads of a doubled-Flate file and a
+  file of 500,000 references grow the reading process's heap by less than 50 MiB, against more than 50 MiB when the
+  same files load in process), and `packages/core/test/pdf-compiled.test.ts`. Still open: the child itself is not
+  capped in memory, as the reference caps neither of its programs, so a hostile file can still take a lot of memory
+  for up to 130 s, in the child only. The parser evaluates nothing (`tool-read-pdf.test.ts` plants a script action and
+  a marker).
 - **A rejection with feedback inside Code Mode, and ACP.** The step stops its tool queue when a direct tool call fails
   with a permission correction (`session-runner.test.ts`, `mcp.test.ts`). A Code Mode program turns the same rejection
   into an error result, so the calls queued behind its `execute` call still start and can ask (task `tool-runtime-6`
@@ -3714,12 +5155,12 @@ The program-wide register of every follow-up, these gaps included, with each one
   passes false, and with it false the runner starts no git and finds the run store from the files; since round 6
   `resume` and `replay` refuse an untrusted folder before they open the store;
   `packages/cli/test/trust.test.ts`, the rows for `core.fsmonitor`, `filter.<driver>.clean` and `hooks/post-checkout`, each with a
-  trusted control; the tasks of an eval still run agents, whose sessions take no undo snapshot while the folder is not trusted); a repository with no config of its own, which shows no
-  branch, changes or diff while it is not trusted, and no dialog or indicator says why (FU-M4-003, the owner's call, as
-  for hooks and stdio MCP servers below); and the question that decides whether
-  a trusted folder's git may follow its `.git` elsewhere (`Git.repo.used` and `Git.root` of the flow, which run `rev-parse`):
-  git reads the config of the repository it lands in, includes and all, before Orbit has decided anything about that
-  repository, so it can open a file or a share that an include there names. A project is still named by the remote URL in the folder's config, which a
+  trusted control; the tasks of an eval still run agents, whose sessions take no undo snapshot while the folder is not trusted).
+  Two gaps listed here are closed: a folder that is not trusted shows no branch, changes or diff, and the trust question
+  and the footer's "Untrusted" mark now show for every such folder, whatever it holds (FU-M4-003; the reference reads
+  nothing from git before trust either), and the question whether a trusted folder's git may follow its `.git`
+  elsewhere is now answered from the files before git starts, so git no longer reads the config of an untrusted
+  repository, includes and all, to answer it (FU-M4-344, the `GitAccess` bullet in the inventory). A project is still named by the remote URL in the folder's config, which a
   clone can write (Shared approvals, above). Mercurial was never part of this gap: neither `Project.resolve` nor the
   Mercurial VCS provider starts an `hg` in a folder that `WorkspaceTrust` does not trust
   (`packages/core/test/project-hg-trust.test.ts` and `test/vcs-hg-trust.test.ts`, each with a trusted control that does
@@ -3750,9 +5191,18 @@ The program-wide register of every follow-up, these gaps included, with each one
   `-C`) is not checked as a write, and a word shaped like an assignment as an argument (`cat x=~/s`) has its `~` read literally, although
   bash expands it (`paths.test.ts`; `dd if=~/x of=~/y` is expanded, as bash does, and `sed` refuses such a word); both were reverted in round 9 after the placement kept opening holes, and are follow-ups carried by
   `shell-safety-12`. Other writers and interpreters are not modelled.
-- **A search of a folder and Read rules.** Grep and Glob ask the Read rules about the path they search, but not about
-  each file that a search of a folder finds, so a Grep of `.` reads a `.env` in it under a Read deny of `*.env` unless a
-  rule covers the folder. Task `permissions-3` (M6) carries a Read check for each file a search returns.
+- **A search of a folder and Read rules (closed by `permissions-3`).** Grep and Glob ask the Read rules about the path
+  they search, and then about each file a search of a folder finds, by its own path, with no question
+  (`SearchFilter.make` in `tool/plugin/search-filter.ts`): a file that a Read of it would be denied is left out of every
+  Grep mode and of Glob before anything is sorted, counted or paged, and a file whose check fails, or is made after the
+  service has closed, is left out too (class 7, `tool-grep-read-rules.test.ts`). Ripgrep does not follow a link while
+  it walks, so a link in the folder to a denied file is not searched; a folder that is itself reached through a link has
+  each file decided by where the link really leads as well (`FileAccess.realPlace`), in a trusted project and in an
+  untrusted one that the link leads out of (class 4, "a deny of the real place holds for a file found through the link"
+  and "... through a link out of an untrusted project"). Only a deny leaves a file out,
+  as the reference does: an ask on a found file, such as the `.env` ask, neither asks nor stops the search. The `LSP`
+  tool checks only the file it is called on, as the reference does: the places it returns in other files are listed
+  whatever their Read rules say (`tool-lsp.test.ts`, "references in a file under a Read deny are listed").
 - **A share named before anyone is asked (closed for the file tools by `permissions-23`).** `FileAccess.resolve` now
   refuses a UNC, `\\?\Volume{…}` or `\\.\` path with `file.spelling` before any disk is read, unless the path is in
   the project's folder. `ProjectTrust.escapes` reads a link's target one part at a time and names a share as the link
@@ -3794,18 +5244,240 @@ The program-wide register of every follow-up, these gaps included, with each one
   that is made from the project's folder (`subst Q: <project>`) is anchored too, because the root is the first part
   asked about. An 8.3 short name of the project's folder, or of a folder above it, is expanded to the long name first, and the anchor, not a difference from the long name, says the path is in the project (the review found that the first version decided such a spelling as outside it, because the expansion gave the project's own name). The core table and the `orb acp` table have these rows, and fail on a Windows volume that makes no 8.3 names rather than pass without them. What remains: a path that goes through a link that is not in the project and that leads into it by a
   route this walk cannot read (a mapped network drive); a word of a command that a shell builds as it runs.
-- **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23`).** A place a link
-  leads to is decided without Orbit's own allows (`Agent.folders`). They are now marked where they are made (the rule
-  objects are kept in a `WeakSet`, so the mark is not a field that a config file, stored rule or decoded value can
-  carry), and `Permission` leaves out the marked rules instead of comparing values, so a rule of the person's with the
-  same action, folder and effect decides that place, as an allow, an ask or a deny (`permission.test.ts`, "lets the
-  person's rule with the value of one of Orbit's own allows decide a folder a link leads to"; `agent.test.ts` pins the
-  mark on a new agent). What remains: the mark follows the object, so a copy of a rule (a spread, a structured clone, a
-  JSON round trip or a schema decode) counts as the person's, which is the looser reading. The production plugin host
-  hands the agent editor over without copying, so Explore's rules keep the mark by reference; `agent.test.ts` ("keeps
-  the mark of Orbit's own folder allows in every built-in agent, Explore among them") builds the agents through the
-  real `orbit.agent` plugin with an editor that does not copy and fails when Explore copies its rules. The copying
-  `agentHost` of the test fixtures does not keep the mark.
+  `permissions-3a` part 2 closed three more spellings, pinned by `permission/spellings.test.ts` (and the slices of its
+  spelling table, `spellings-part2.test.ts` to `spellings-part4.test.ts`) through the runner:
+  a session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` has
+  each file tool's place also decided under the folder's real spelling, as a lead that a deny or an ask meets and an
+  allow does not ("permissions-3a test 12", FU-M3-058; `FSUtil.Service.resolve` now gives long names, FU-M3-125); a
+  shell word that climbs with `..` after a link is placed both by its name and where the system opens it, the link
+  followed first, on every platform and in every shell (`FileAccess.opens`, "a link followed by ..", FU-M3-325;
+  `permission/shell-climb.test.ts`). Orbit places words only in code it models, a list: straight-line code (commands
+  joined by `;`, `&&`, `||`, `|` and `&`), whose folder changes it follows in order and both ways, by every spelling of a
+  change (`builtin cd`, `command cd`, FU-M3-237), with a literal script a shell is given (`bash -c`, `sh -c`,
+  `powershell -Command`) starting in the folders of the command that starts it; and a loop, `if`, subshell, substitution
+  or PowerShell block that changes no folder, whose words all run from where it starts. Anything else cannot be placed: a
+  folder change inside a loop, condition, `if`, subshell or substitution, a PowerShell block in input that changes
+  location, a change whose target cannot be told (`cd "$X"`, `popd`), code a command hands on unread (`eval`, `trap`,
+  `source`, `xargs`, `find -exec` and `-execdir`, `command bash -c`, a shell or interpreter fed from input, PowerShell's
+  dot-source, Invoke-Expression and script files), and input the analysis cannot walk that holds a folder change or such
+  code, or a command with its own folder option (`env -C`, `git -C`, `make -C`, `tar -C`, `npm --prefix`, `pnpm -C`,
+  `yarn --cwd`, `cargo --manifest-path`, `sudo -D`, `chroot`, `-WorkingDirectory`; one table, `FOLDER_OPTIONS`). Such a
+  command (`ShellGuard`'s `unplaced`; FU-M3-236) is decided in the owner's order of 14 Oct: a deny of its text or a
+  fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder it starts
+  in closed under its plain folder changes and option folders, both ways, up to 64 folders), refuses it in every mode.
+  Each word, target and option value is read by the one reader the straight-line walk of bash shares (`ShellWords`),
+  which follows the shell only in the forms its rows list (`shell-words.test.ts`): quotes, backslash escapes, `$'...'`,
+  a literal brace list of up to 64 words and PowerShell's backtick escapes. For a PowerShell folder change,
+  `ShellWords.parenthesised` also accepts one quoted literal in `(...)` or `@(...)`. For file arguments the reader
+  also handles flat lists. An unreduced path argument makes the whole input unplaced, even without a folder change
+  (see "Shell reads and the deny floor" below). One reader decodes a PowerShell backtick
+  (`ShellWords.powerShellEscape`) for these words,
+  for a command's name (`ShellWords.powershellName`, the name the analysis and the PowerShell security checks know a
+  command by, so `` Get-Conten`u{74} `` is Get-Content and `` Set-Locatio`u{6e} `` a folder change), for the fragments
+  the guard's raw scan and `ShellSafety.fragments` cut (`ShellWords.unescapedPowerShell`), and for the portable scanner
+  (`ShellScan`), as pwsh 7
+  reads it, outside single quotes, in a bare word and inside double quotes alike: `` `u{hex} `` (one to six hex digits,
+  up to U+10FFFF) is that character, `` `0 `a `b `e `f `n `r `t `v `` are their control characters, and a backtick before
+  any other character is that character. Before a word starts, a backtick before a blank or a line break (a CR and LF
+  together) continues the line; inside a word a backtick before a CR escapes the CR alone, and the LF after it ends the
+  statement, so the next line is a command (pwsh 7.4 and Windows PowerShell 5.1 both run it). A malformed `` `u{ ``,
+  which pwsh will not parse, and a backtick that ends the text leave the word not a literal, and a command name that is
+  not a literal is a computed name, which asks; in the fragments such a backtick is dropped. Windows PowerShell 5.1
+  reads `` `u `` and `` `e `` as `u` and `e` (`shell-words.test.ts`, "PowerShell escape", "PowerShell continued",
+  "PowerShell command name" and "PowerShell unescaped"; `permission/shell-climb.test.ts`, "a PowerShell command name as
+  pwsh reads it (round 14)", which also covers a command started by `&` or `.`;
+  `shell-scan/powershell-syntax.test.ts`, "reads a backtick before a line break or a blank as pwsh does";
+  `shell-guard.test.ts`, "reads a PowerShell escape as pwsh does"; `shell-analysis/safety.test.ts`, "an unparsed
+  PowerShell text", "the escaped name", "a command name the escape reader cannot read" and "the fragments read a
+  backtick as pwsh does"). A word in any other form is not a literal, among them a
+  tilde prefix other than `~` and `~/` (`~+`, `~-`, `~2`, `~user`) and a brace list past 64 words, so a folder change to
+  it leaves the folders untold. The folders count as told only by positive accounting: every
+  command of the input is a keyword, builtin, program or cmdlet of a closed list that changes no folder (`STILL`,
+  `STILL_CMDLETS`), or a folder change to one plain folder once read, after any assignments and redirections, and no
+  code runs unread in the shell itself (a name off the lists, a wildcard or built target, a substitution anywhere, an
+  assignment to `HOME`, `OLDPWD`, `CDPATH` or `PWD`, `cdable_vars`, `source`, `.`, `eval`, a sourced or called
+  PowerShell script, a script block made from a string and a program named as it runs all leave them untold), and where
+  they cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`). This placement
+  check is separate from the scan of every command below. A word that is still a wildcard once read meets a deny of a
+  file it could match (`AssertInput.glob`, `PermissionWitness`), in placed code too (`shell-words.test.ts`;
+  `shell-climb.test.ts`, "words as the shell reads them" and "bounded only by positive accounting";
+  `shell-guard.test.ts`, "keeps the folders told only
+  for changes it knows"; `mode-working.test.ts`, "a wildcard word meets a deny"); then
+  a rule for its whole text decides; otherwise it asks with no "always", which bypass and an allow of the shell with no
+  specifier lift and a prefix allow does not. A folder outside the project it can change to is asked about, and the
+  root of the drive where its folders reach it or cannot be told (`shell-guard.test.ts`, "cannot place a word in a
+  construct whose order or folder it does not model" and "a generated program is placed rightly or not at all";
+  `shell-climb.test.ts`, "a script a command starts, and every folder change" and "what lifts a command Orbit cannot
+  place"; `permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed" and "a word whose
+  folder cannot be told meets a deny as a trailing path");
+  and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
+  disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
+  S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
+  ("permissions-3a test 14", FU-M3-335). FU-M6-025 below describes the limits of placement and fragment matching.
+- **Shell commands that name denied files (class 4, rounds 19 to 21).** `rawFragments` in `ShellGuard` scans every Bash and
+  PowerShell input, placed or unplaced. It cuts the raw text, unescaped text and words as `ShellWords` reads them.
+  Orbit refuses a command in every mode, including bypass, if a fragment names a file under a Read or Edit deny.
+  This includes commands that only print the name. The refusal identifies the fragment and the deciding rule.
+  - A rule must name a place. Empty parts and parts made only of stars do not count. A tool-wide `*` names no file.
+  - `Permission` tries every suffix of each fragment after the last `..`, splitting at either `/` or `\` on every
+    platform. Anything before the separator is ignored. A deny of `repo/plain/s.txt` therefore meets
+    `$PWD/plain/s.txt`, `~+/plain/s.txt`, `D:/other/s.txt` and `deep/s.txt`. Absolute paths and home paths
+    (`~`, `~/…` or `~\…`) also get a direct check. At least one part of an aligned suffix containing a character
+    other than `*` or `?` must overlap a nonempty rule part that is not all stars. A wildcard part is filled as for
+    a trailing word. The file deny meets `s*` and `[s].txt`, and a one-part pattern such as `*.env` meets `x.env`.
+  - For a leading dash, the scan also tries values glued to option letters (`-as.txt`, `-aplain/s.txt`) or
+    following `=` or `:` (`--file=s.txt`, `-Path:s.txt`). The same suffix rule applies to those values.
+  - A folder deny covers a mention of its own folder. For trailing `**` parts the scan also aligns the folder
+    itself and checks a sample path inside it against the original deny. Both native and legacy `repo/plain/**`
+    stop `tar -cf - plain | tar -xOf -`. Ancestors such as `repo`, `.` and `..` do not name `plain`. A deny of
+    `~/.ssh/**` meets `$HOME/.ssh/id_rsa` and `.ssh`. Neither `id_rsa` nor `ls` names that folder.
+  - Each candidate must be covered by the rule it came from before the usual lists decide it. A later allow in
+    that list still applies. The internal `named` probes only check denies. See "checks the fragment against its
+    own deny before deciding with the whole list" in `packages/core/test/permission/mode-working.test.ts` and
+    "path suffixes", "glued options", "native folder deny", "legacy folder deny" and "the isolated home and
+    its .ssh folder" in the round 20 table in `packages/core/test/permission/shell-climb.test.ts`.
+  - `ShellGuard` also probes every glob argument of every analysed command for Read denies, from that command's
+    possible working folders. This includes `cd plain && echo *` even though `echo` has no file role. These
+    probes only add denials. See "a glob without a file role" and "sed globs" in the same round 20 table.
+    `ShellPaths` records each `sed` input file as a read and also as a write for in-place edits. See
+    `sed -n p f g` and `sed -i s/a/b/ f` in `packages/core/test/shell-analysis/paths.test.ts`.
+  - Round 21: text cannot see another spelling of a place, so `ShellGuard` also looks up on the disk every fragment
+    that is not a wildcard and checks its real place. Links and junctions are followed through `ProjectTrust.leads`,
+    which names a share without reading it; then the system's real path and long names (`FSUtil` `real` and
+    `resolve`) take an 8.3 short name, and the trailing dots and spaces Windows drops, to the file itself. A fragment
+    is looked up from the working folder, from each folder a command of the input runs in and from every folder
+    unplaced input can reach. A relative one is also looked up by what it ends in after each separator
+    (`$PWD\plain\SECRET~1.TXT`), and an option by every value glued inside its letters and by the absolute path at
+    their end (`xargs -aplain/SECRET~1.TXT`, `xargs -a/c/x/elsewhere/s.txt`). A `\\?\` or `\\.\` prefix before a
+    drive path is looked up as that path. Each real place meets the denies as a `named` fragment, and the refusal
+    names the fragment as written (`lnk`). A fragment on a share, and a place a link leads to on one, is never looked
+    up (class 6). The scan has a budget of 1,024 checks per command (`CHECKS`). Rounds 22 and 23 below describe
+    the limit and its cost. See the round 21 table in
+    `packages/core/test/permission/shell-climb.test.ts`
+    ("8.3 names", "trailing dots and spaces", "links under a … deny", "an absolute value glued to an option" and, on
+    Linux and macOS, "link into the isolated home's .ssh folder") and "fragments looked up on the disk (round 21)" in
+    `packages/core/test/shell-guard.test.ts`.
+  - `Permission` tries only the suffixes of a fragment that a deny's place can line up with (as many parts as the
+    longest place), and glued option names no longer than a file name (255), so the scan is linear in the length of a
+    fragment ("round 21 checks a 20,000-separator fragment" in `permission/mode-working.test.ts`).
+  - A wildcard word meets every deny, legacy and native, absolute and relative: a relative legacy rule (`plain/**`)
+    is read from the session folder, as the file tools read it ("globs under a relative legacy … deny" in the round 21
+    table).
+  - Round 22: links resolve on every path, and the budget never opens the floor. A wildcard fragment is expanded on
+    the disk from each folder a fragment is looked up from: the part before its first wildcard part is placed as a
+    plain fragment, each wildcard part is matched (case ignored, dot names included, and `.` and `..` for a part that
+    starts with a dot) against the listing of each folder reached, and each match that is not a plain file is followed
+    to its real place. A place that is not there yet is the real place of its nearest folder that is, with the rest
+    appended without Windows' trailing dots and spaces, so `perl -e 'open(F, ">", "lnk/n.txt")'` meets an Edit deny
+    of the folder `lnk` leads to. A literal word of one part costs a check only when its folder lists it (case ignored) or, on
+    Windows, when it may be another spelling of a name (`~`, `:`, a trailing dot or space), so ordinary text costs
+    nothing. A folder or wildcard on a share is never listed, and neither is a working folder on one (class 6). A
+    match, and a run of literal parts after a wildcard part, is followed as a plain fragment is, through `ProjectTrust`,
+    so a link to a share that a wildcard reaches is never read (the test gate on 3fdac214 found the expansion asking the
+    disk for the real place of such a link, which waited about 20 seconds on the share). Past the budget `ShellGuard`
+    adds a `crowded` probe for Read and for Edit, which any deny of that action that names a place meets, in every mode,
+    with a message that the deny rules could not be checked for that many paths; with none, the command is unplaced as
+    before. See the round 22 table in `packages/core/test/permission/shell-climb.test.ts` ("a wildcard through a link
+    or junction into a denied folder" and "a new file written through a link into an Edit-denied folder" for bash,
+    Windows PowerShell and pwsh, "past the budget: refused under a deny, unplaced with none" and "a long message of
+    ordinary words keeps its prefix allows"), and "links resolve on every path (round 22)", "at most 1,024 checks" and
+    "never looks up a place a link leads to on a share" in `packages/core/test/shell-guard.test.ts`.
+  - Round 23 (classes 4 and 6). Literal and wildcard fragments share one walk. Before opening a match that could
+    be a link, `ShellGuard` asks `ProjectTrust.leads` where it leads. The Windows row
+    "a wildcard never opens a link to a share" in `packages/core/test/shell-guard.test.ts` records the calls for
+    `l*/s.txt`, `lnk/*` and `l?k/s.txt`. `Glob.name` treats leading `#` and `!` literally. After expanding `de*`,
+    the walk follows `jl` before applying `..` and also checks the path with `jl/..` removed. The round 23 rows
+    in that file and `packages/core/test/permission/shell-climb.test.ts` check the resulting places and refusals.
+    Each folder listing and each distinct disk step costs one check. A separated spelling stops spending at the
+    first missing part. The guard checks the boundary with 1,023 and 1,024 missing first parts, and the runner
+    checks a Git dry run with 120 existing files. Each entry compared against a wildcard costs one check, even
+    when it misses. The 1,000 misses in 10,000 entries exhaust the budget in a child process.
+    The runner checks refusal under a Read deny for that input and for a single wildcard, in default and bypass.
+  - Round 24 (classes 4, 6 and 13), with the coordinator's decision on the conflict with the owner's rule of
+    2026-10-13. A walk step whose link leads to a share or device spelling is decided by `FileAccess.resolve`, as
+    the file tools decide it: in a folder that is not trusted the command is refused with `FileAccess.shareFailure`
+    for the fragment as written (for a working folder reached through such a link, for that folder); in a trusted
+    folder the share folder is one `external_directory` question, the rest of the word is unplaced, and nothing on
+    the share is listed or opened before the answer. A chain `ProjectTrust.leads` cannot follow to its end refuses
+    in every mode. The round 24 table in `packages/core/test/permission/shell-climb.test.ts` checks `l*/s.txt`,
+    `l?k/s.txt` and `lnk/s.txt` through a loopback share under a Read deny, with a prefix allow, in bypass and
+    with every tool allowed: refused when not trusted; when trusted, one folder question naming the share with a
+    prefix allow (rejected, nothing printed), and in bypass and with every tool allowed the outcome a Read of
+    `lnk/s.txt` gets. The control reads `other.txt`. In `packages/core/test/shell-guard.test.ts`, the round 21 and
+    23 share rows, the starting-folder rows and the writable-root rows, each trusted and not, record that the walk
+    never opens the link. `link-chain.test.ts` (85 links) and the round 23 `loop1/x` case check the unresolved
+    chain. In a trusted folder bypass lifts the share folder question for every tool, so a Read deny of the real
+    place behind a loopback share is not applied there; that is the owner's rule of 2026-10-13 for all tools. Every entry costs a check at every wildcard part, even a plain file
+    skipped before the last part. The guard rows "pays each listing" and "charges plain files even when another
+    part follows" check the exact boundary for `s*/x` and the crowded probes for `*/x`, respectively.
+    The runner's "bash past the budget" row checks the advice to use a narrower pattern.
+- **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
+  reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
+  Read deny and ask rules.
+  - PowerShell looks up the resolved cmdlet in `READERS`, including aliases and module-qualified names. The native
+    forms of `cat`, `type` and `gc` use the `Get-Content` entry on all platforms. A named path is exact. Other constant
+    values are guesses, including the word after an unknown parameter. Orbit reduces bare words and quoted strings
+    that the parser reports as constants, one level of `(...)` or `@(...)` around a quoted literal or flat comma list
+    of quoted literals, and comma arrays whose elements all reduce. A leading comma keeps `(,'a')` and `@(,'a')`
+    as one-element arrays. Array paths still fail the read-only check.
+  - If any PowerShell argument used for a read or write candidate fails to reduce, the whole input is unplaced.
+    This includes array elements, colon-bound values and new names for creation or renaming. Orbit keeps literal
+    siblings. Nested parentheses, separate statements in `@(...)`, `$(...)`, variables and script blocks in path
+    positions can therefore leave the input unplaced. A block passed to `Where-Object` stays outside this placement
+    check. The fragment scan runs either way. After deny checks and any rule for the whole text, the plain ask has
+    no "always" option. Bypass and a tool-wide shell allow lift it. See "round 18 unreduced Get-Content expressions",
+    "round 18 unreduced cmdlet, alias and native reads", "round 18 unreduced write paths, leaves and siblings",
+    "round 18 literal paths stay reduced", "round 18 non-path expressions stay out of scope", "PowerShell fallback
+    keeps named paths distinct from guesses", "PowerShell keeps unary comma expressions as one-element arrays" and
+    "bound array paths reach the cmdlet binder without becoming auto-allowable" in
+    `packages/core/test/shell-analysis/paths.test.ts`.
+  - In both shells the native reader lookup drops the folder and a final `.exe`, `.com`, `.cmd` or `.bat`. PowerShell
+    checks `NATIVE_READERS` (`findstr`, `tree`, `file`) and the Bash table `READ_CLASS`. Constant words, including
+    options, are guesses. So are values after an option's first `:` or `=`, the directories in `findstr /D:` and the
+    remaining text after each leading letter in a short option cluster (`-rfa` gives `fa` and `a`).
+    See "PowerShell reader policy covers reading cmdlets and natives", "Linux pwsh reader",
+    "Windows PowerShell reader" and "native PowerShell guesses include words and option values" in `paths.test.ts`.
+  - Bash finds the reader behind `command` (optional `-p` then optional `--`), `builtin` (optional `--`),
+    `exec` (with `-c`, `-l`, `-a NAME` and `--`) and wrappers that `ShellWrappers.unwrap` recognizes, in any order.
+    The "round 18 reader" rows in `paths.test.ts` cover separate and clustered `exec` options, including
+    `command exec -c -a x -- cat` and `exec -la x cat`. The lookup forms `command -v`, `-V`, `-pv` and
+    `-pV` do not count as reads. If an inner wrapper's options cannot be parsed, Orbit records the `wrapper` refusal
+    and treats every following non-option word as a guessed read. See "round 18 lookup" and
+    "round 18 unknown wrapper" in `paths.test.ts`. Programs in `READ_CLASS` keep their operands even with unknown
+    options. A declared path flag takes the next word, even one starting with a dash. Orbit also guesses the text
+    after a declared short path flag anywhere in a cluster (`-xFfile`) and after the first `=` in any `--name=value`
+    option, including abbreviations (`--pidf=file`). A known output still counts as a write. See "bash reader policy
+    keeps operands and path flags with an unknown option", "bash guesses paths in clusters and long option values",
+    "long output flags keep the write and add a guessed read", "bash reader head and flags", "Windows bash reader
+    head" and "bash path flags keep a following word that starts with a dash" in `paths.test.ts`.
+  - `packages/core/test/permission/shell-climb.test.ts` rounds 16 through 18 check the deny in default and bypass and
+    run controls on another file. Round 18 covers "unreduced paths" and "bash: readers behind builtins and wrappers".
+    "what lifts a command Orbit cannot place" checks the order of the ask and the deny.
+    Round 19 includes pipelines, wrappers, `perl -pe 1 plain/s.txt`, Windows `certutil -dump plain\s.txt` and
+    `[IO.File]::ReadAllText('plain/s.txt')`. A program can still open a denied file whose name it builds at runtime
+    when the text does not name it and bypass or a tool-wide shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
+- **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-025).** For such a
+  command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
+  and an allow of the shell with no specifier lift that ask. Orbit also checks each word from every folder the input
+  can reach and scans raw fragments of every command, including placed commands. Both checks are best-effort.
+  They cover only the forms that `ShellWords` and the placement code recognize. A spelling that evades both runs
+  when bypass, a tool-wide shell allow or an allow of the command's whole text lifts the ask. A prefix allow still
+  leaves the command asking. A deny of its whole text or of one of its fragments still refuses it in every mode
+  (`permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed";
+  `shell-climb.test.ts`, "what lifts a command Orbit cannot place"). Accepted by the owner until `shell-safety-12` (the
+  rule of 2026-10-14, "What ever reference is doing"), next to FU-M3-314. Not accepted, and fixed where found: a
+  spelling that makes input Orbit cannot place count as placed, or one that defeats the deny match of the whole text or
+  of its fragments.
+- **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23` and
+  `permissions-3`).** A place a link leads to is decided without Orbit's own allows (`Agent.folders`). They are marked
+  where they are made, and `Permission` leaves out the marked rules instead of comparing values, so a rule of the
+  person's with the same action, folder and effect decides that place, as an allow, an ask or a deny
+  (`permission.test.ts`, "lets the person's rule with the value of one of Orbit's own allows decide a folder a link
+  leads to"; `agent.test.ts` pins the mark on a new agent). The mark is the rule's `origin` (class 8), so a copy of the
+  rule (a spread or a structured clone) keeps it (`agent.test.ts`, "each mark reads the same on a clone as on the rule it
+  was made on"). No rule from outside the server can carry one: every door that reads rules (a config document, an
+  agent file, a managed file, a session's create and update, a session file's import) drops the `origin` a rule brings
+  and sets its own, and a session stores none (`permission/origin.test.ts`, O1 to O36 and the update row).
 - **An ACP tool call's diff still comes from its input's text.** The approval and the updates after it name the places
   the server put on the request or that the tool reported in its progress, and the settled record keeps those places
   (`places` in the metadata of a completed or failed call), so a replay on `session/load` names them too and names none
@@ -3820,29 +5492,67 @@ The program-wide register of every follow-up, these gaps included, with each one
   without `--trust` now runs no hook and starts no stdio server. The owner has not yet said whether headless runs keep
   the reference's implicit trust for hooks.
 
-- **Envelope look-alikes are escaped at the sinks `reminder-text.ts` is called from, and at no others.** While a request
-  is lowered, `ReminderText.neutralize` escapes the opening bracket of a `<system-reminder>` or `<system-update>` tag in
-  tool results and tool errors (local and MCP, including a wrapped error's response body, and a text or JSON file in a result, such as an MCP resource: its base64 data URL is decoded, escaped and encoded again, while images and PDFs stay byte for byte), text and directory
-  attachments (an ACP editor's embedded text resource is sent as one; a text file from `orb run -f`, stream-json `files` or Mini's initial files is escaped inline) and an attached file's location, the Code Mode
-  tool listing (MCP tool descriptions; baseline and updates), a tool result's text parts together (an adapter joins them
-  with nothing or with a line break, so `ReminderText.neutralizeParts` escapes a tag cut across parts), the notice that a background or user shell command leaves (its output and
-  command), a background subagent's reply, the instruction files `InstructionDiscovery` renders and the ones
-  `SessionInstructions` loads when a file is read (baseline and updates), MCP server instructions, the git snapshot
-  (branch, user, status and commit subjects), and a checkpoint's summary and recent text (a summary checkpoint without recent text is the resume message of `to-llm-message.ts`, which escapes the summary the same way; the `<analysis>` draft never reaches a stored summary, pinned by the "analysis never stored" rows of `session-compaction.test.ts`). The editor's open file and selection reach the model as the prompt's
-  `editor` field, whose note `to-llm-message.ts` writes with the path and the selected text as data. The VS Code chat's
-  problems summary is the one editor context still sent as a hidden message; it escapes it with the rules in
-  `@orbit/util/reminder-text` (its one-line file name and problem messages inside the envelope), and ACP escapes the
-  assistant-audience text it submits.
-  Synthetic messages are
-  recognized by `metadata.source` (`shell`, `subagent`) or `metadata.instruction`, except a reminder row, which holds
-  Orbit's own envelope; an unmarked synthetic stays as stored. Pinned by the sink table in `session-reminders.test.ts`
-  (most rows build each message through its real producer; the nested instruction file row writes the message by hand),
-  `session-reminder-files.test.ts` (a text file in a tool result, 12 spellings, compiled for two provider adapters, with an image control; the name of a PDF in a Read result and in an attachment, 12 spellings, compiled for three provider adapters, with an untagged control), `skill/instructions-budget.test.ts` and `agent-instructions-fields.test.ts` (the agent and skill listings), `session-reminder-joins.test.ts` (the request bodies of two chat-completions adapters, one joining parts with nothing and one with a line break), `codemode/instructions.test.ts`, the ACP subprocess
-  row in `prompt-content.subprocess.test.ts`, the end-to-end case in `session-shell.test.ts`, `mcp-instructions.test.ts` and
-  `instruction-discovery.test.ts`. Not covered (register row FU-M4-36): the reference listing, the descriptions of direct MCP tools (`codemode: false`), the text of a
-  plugin-supplied system part, host-supplied instruction entries, a hosted tool's provider-format result, and the opaque
-  window of a native compaction; instruction text the person chose to run (an activated skill's body, command templates, MCP prompt commands); image and PDF bytes, which cannot be escaped; Unicode spellings of the tag are FU-M4-38. A new sink that puts text from a file or a
-  tool into a request needs the same call and a row in that table.
+- **Core requires typed model text.** Instruction sources, frozen System updates, core synthetic rows and reminder
+  bodies take only `ModelText.Text`. A raw string does not compile. Outside text goes through `ModelText.block` to
+  make a `Block`. Orbit's own wording uses `Orbit`. The `orbit` template accepts only model text and numbers
+  between its literal parts. A client or installed plugin may still send a string through `session.synthetic`
+  (D3), just as a person may type a prompt.
+
+  `ModelText.block` escapes the opening bracket of a `<system-reminder>` or `<system-update>` look-alike. For a name
+  or heading, `"line"` also flattens controls and line breaks. `TAG` and `DANGLING` in `@orbit/util/reminder-text`
+  share the separators around the optional slash and between words, including whitespace, underscores, Unicode
+  dashes and zero-width characters. Both accept mixed case and a fullwidth opening bracket.
+  `DANGLING` escapes a bracket that starts an unfinished tag at the end of the piece, even a lone `<`.
+  A tag crossing a join would need just such a tail in the piece where it starts. Neither a block nor the Orbit
+  text before it has one, and `&lt;` introduces no bracket. Joining them preserves Orbit's own literal tags.
+
+  The first `${ORBIT_TOOL_GUIDANCE}` slot separates two authored blocks in an agent prompt, `system_prompt` or
+  `system_prompt_file`. An agent's prompt is also escaped for use as stored in title requests and if the hook fails.
+  The append, style name and body, and each git attribution are separate blocks. Attribution is escaped before
+  indentation. The identity part uses a separate line block for each of the model name, provider ID and model ID.
+  The meta overlay fills the model name last, after tool guidance, with its own line block. A replacer function
+  keeps `$&` literal. Each prompt skill, activated skill, command fragment and shell-span result gets its own block.
+  Typed prompts and arguments stay as written. An MCP prompt becomes one block after its messages are joined.
+
+  Other sinks include agent, skill, reference and Code Mode listings, MCP instructions, direct tool descriptions
+  and schema titles and descriptions, instruction files, patches, host-supplied entry values and rule headings.
+  The working-folder listing puts each path on one line for both `--add-dir` and `additional_directories`.
+  Job titles, plan and scratchpad paths, environment paths, memory instructions, the git snapshot, rehydration
+  notes, attachments, shell output, subagent replies, tool errors and checkpoint text also pass through blocks.
+  Lowering still escapes older synthetic rows marked as shell, subagent or instruction data. Reminder envelopes
+  and unmarked synthetic rows stay as stored.
+  For a tool file, `ProviderShared.toolFile` gives the declared type precedence over the data URL's type.
+  Inline text includes `text/*`, JSON and XML and their structured suffixes, JavaScript, selected script types,
+  YAML and TOML. Decoding uses the declared charset, the URL's charset, a UTF-16 byte order mark or UTF-8, in that
+  order. Only changed text is encoded again as UTF-8. Undecodable items pass through. HTTP and HTTPS URLs stay
+  with the provider. Editor selections and problem reports follow the envelope as fenced data. The server renders
+  the problems of a prompt's `editor` field: the envelope holds Orbit's sentence and the count, and the file's path
+  and the rows, each written on one line through `plain`, follow it in a block labelled `Problems in <path>`
+  (`packages/core/test/session-runner-context-notes.test.ts`, "the problems rows are outside the envelope" and
+  "hostile text in ... stays on one line and cannot close the reminder", a row each for the path, a message, a code
+  and a source).
+
+  `packages/core/test/model-text-guard.test.ts` checks casts to the model text types, calls to `orbit` as a
+  function and uses of `bundled` without a text import. It checks that core publishes the two events through
+  `session/model-events.ts`. Its two exceptions for direct escapes must both be in use. `neutralizeContent` in
+  `session/runner/to-llm-message.ts` checks tool-result parts together because adapters join them with nothing or
+  a line break. `escapeImported` in `session/transfer.ts` escapes rows when storing an imported session.
+  `model-text.test.ts` checks split tags and Orbit's own tails. Its typecheck rows reject raw strings for personal
+  pieces, guidance fills, attribution, styles, identity, instruction renders, updates, synthetic events, notices
+  and reminders. `session-working-directories.test.ts` checks the initial listing and later System updates on
+  recorded requests. `session-instructions.test.ts`, `session-shell.test.ts`, `tool-shell.test.ts`,
+  `session-execution.test.ts` and `session-runner.test.ts` check the text stored before lowering.
+  In `session-reminders.test.ts`, 'joins of outside text, on the recorded request' covers agent prompts with
+  an append and a style, empty guidance on root and child sessions and both replacement keys, the style heading
+  and body, attribution, the configured model name (J13), the muse overlay name and guidance placement (J13b),
+  a model ID with a tag and a line break (J13c), skills, arguments and span output. `plugin/identity.test.ts`
+  checks tags and line breaks in all three identity fields through the context hook. The other sink rows,
+  `session-reminder-files.test.ts`, `session-reminder-joins.test.ts`, `instruction-discovery.test.ts` and
+  `packages/util/src/reminder-text.test.ts` cover individual sources, files, adapter joins, paths and spellings.
+
+  Image and PDF bytes are accepted because rewriting them would corrupt the file. A hosted tool's provider-format
+  result and the native compaction window are opaque provider state replayed for continuity. System parts added by
+  third-party plugin hooks are accepted because installed code can write any request.
 
 ## Review checklist
 

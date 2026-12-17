@@ -3,8 +3,9 @@ export * as ShellPaths from "./paths.js"
 import { FSUtil } from "@orbit/util/fs-util"
 import type { Command, Context, Word } from "./analysis.js"
 import type { PowerShellParse } from "./powershell-parse.js"
-import { CMDLETS, type Entry } from "./paths-table.js"
+import { CMDLETS, type Entry, NATIVE_READERS, READ_CLASS, READERS } from "./paths-table.js"
 import { ShellReadOnly } from "./readonly.js"
+import { ShellWrappers } from "./wrappers.js"
 
 // The files a shell command names, as data: which words are paths, what the command does to each, and in which places a
 // relative spelling may land. Nothing here allows or denies, and nothing here touches the disk or reads process.platform:
@@ -45,8 +46,23 @@ export type Operand = {
   bases: string[]
   /** Absolute places the spelling may name, joined lexically with each base. Empty for a dynamic, share or device operand. */
   candidates: string[]
+  /**
+   * The spellings of the word that climb with `..`, each from a folder the shell may be in, as written: `from` is an
+   * absolute folder and `path` the spelling from it, folder changes and all. The candidates apply `..` to the name; the
+   * system, Git Bash, `cd -P` and `set -P` follow a link before a later `..`, so the guard also places each climb on the
+   * disk (`FileAccess.opens`) and checks both. Absent when no spelling of the word climbs, or it has no candidates.
+   */
+  climbs?: Trail[]
+  /**
+   * The analysis only guesses that the word is a path: it is a word of a read command whose program may take it as
+   * text, such as a `grep` pattern or a `git` revision. Absent for a word the program opens as a file.
+   */
+  guess?: true
   flags: Flag[]
 }
+
+/** A folder the shell may be in, or a word from it, as spelled: an absolute folder and the spelling from it. */
+export type Trail = { from: string; path: string }
 
 export type Reason =
   | "option"
@@ -65,6 +81,8 @@ export type Reason =
 export type Facts = {
   /** Every write-class operand, every source, every write redirect, and the read paths of the read-class commands. */
   files: Operand[]
+  /** At least one PowerShell path argument or array element could not be reduced to literals. */
+  unreduced: boolean
   /** Commands whose paths cannot be told from their text. A fixed code, never text from the command. */
   unvalidatable: { command: number; reason: Reason }[]
   /** Counted directory changes; in PowerShell only when the input has more than one command. */
@@ -73,12 +91,16 @@ export type Facts = {
   links: boolean
   /** Whether accept-edits may allow the input once the guard has judged every operand. */
   fileEdit: boolean
-  /** By command index: the folders a relative spelling may resolve from when that command starts, and whether an earlier directory change led somewhere unknown. */
-  scopes: { bases: string[]; lost: boolean }[]
+  /**
+   * By command index: the folders a relative spelling may resolve from when that command starts, by name (`bases`) and
+   * as spelled (`trails`, whose `..` the guard also places on the disk), and whether an earlier directory change led
+   * somewhere unknown.
+   */
+  scopes: { bases: string[]; trails: Trail[]; lost: boolean }[]
 }
 
 export function empty(): Facts {
-  return { files: [], unvalidatable: [], directoryChanges: 0, links: false, fileEdit: false, scopes: [] }
+  return { files: [], unreduced: false, unvalidatable: [], directoryChanges: 0, links: false, fileEdit: false, scopes: [] }
 }
 
 /** The cmdlets in the table, for the tests that compare it with recorded hosts. */
@@ -97,6 +119,11 @@ type State = {
   /** `HOME` is assigned in the input, so a `~` is not the home folder. */
   homeChanged: boolean
   bases: string[]
+  /**
+   * The same folders as spelled from the working folder, `..` kept. A folder change keeps both views whatever its options
+   * (`cd -P`, `cd -L`, an earlier `set -P`) say, since they only choose which of the two the shell uses.
+   */
+  trails: Trail[]
   /** An earlier directory change leads somewhere unknown. */
   lost: boolean
   /** An earlier command maps a drive letter (New-PSDrive), so a drive path may lead anywhere. */
@@ -113,13 +140,16 @@ type Input = {
   glob?: boolean
   tilde?: boolean
   flags?: Flag[]
+  guess?: true
 }
 
 function start(ctx: Context, powershell: boolean, homeChanged: boolean): State {
   const set = ctx.env.HOME
   // Git Bash may set HOME; PowerShell's `~` is its own $HOME, the profile folder, whatever HOME says.
   const home = !powershell && set !== undefined && set !== "" && ctx.path.isAbsolute(set) ? set : ctx.home
-  return { ctx, powershell, home, homeChanged, bases: [ctx.cwd], lost: false, drives: false, facts: empty() }
+  // A script that a command starts is in the folders that command starts in (`ShellAnalysis.nest`), not the session's.
+  const from = ctx.start ?? { bases: [ctx.cwd], trails: [{ from: ctx.cwd, path: "" }], lost: false }
+  return { ctx, powershell, home, homeChanged, bases: [...from.bases], trails: [...from.trails], lost: from.lost, drives: false, facts: empty() }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -133,6 +163,11 @@ function show(text: string) {
 }
 
 function operand(state: State, input: Input): Operand {
+  return located(state, input).operand
+}
+
+// The operand of a word, and every spelling of it from the folders the shell may be in, for a folder change to extend.
+function located(state: State, input: Input) {
   const ctx = state.ctx
   const win = ctx.platform === "win32"
   // PowerShell opens a path as Windows does: it knows nothing of Git Bash, Cygwin or WSL drive spellings (`/c/x` is `\c\x`
@@ -168,9 +203,14 @@ function operand(state: State, input: Input): Operand {
     }
   }
 
-  // A share or a device is judged by its spelling alone: the guard must not touch the disk for either.
-  const device = (win || state.powershell) && /^[\\/]{2}[?.][\\/]/.test(text)
-  const share = win ? ShellReadOnly.windowsShare(text) : state.powershell && (/^\/\/[^/]/.test(text) || SHARE_WORDS.test(text))
+  // A share or a device is judged by its spelling alone: the guard must not touch the disk for either. A `\\?\` or `\\.\`
+  // prefix before a drive path names that path on the local disk (`FSUtil.windowsPath`), so it is placed as the path. A
+  // bare `\\.\C:` is the raw volume, a device, so a separator must follow the drive's colon.
+  const drive = win && /^[\\/]{2}[?.][\\/][A-Za-z]:[\\/]/.test(text)
+  const device = (win || state.powershell) && !drive && /^[\\/]{2}[?.][\\/]/.test(text)
+  const share = win
+    ? ShellReadOnly.windowsShare(drive ? text.slice(4) : text)
+    : state.powershell && (/^\/\/[^/]/.test(text) || SHARE_WORDS.test(text))
   if (device) flags.add("device")
   if (share) flags.add("share")
   if (win && input.literal) {
@@ -198,17 +238,23 @@ function operand(state: State, input: Input): Operand {
   }
 
   const wildcards = win && !state.powershell ? /[*?[\]{}]/ : /[*?[\]]/
-  // A device path is judged by its spelling alone: the question mark of its prefix is not a wildcard.
+  // A device path is judged by its spelling alone, and a drive path is placed without its prefix: the question mark of a
+  // prefix is not a wildcard.
+  const placed = drive ? FSUtil.windowsPath(text, ctx.platform) : text
   // Bash expands only an unquoted wildcard, but a Windows program may expand any, and PowerShell's own cmdlets do.
-  const glob = !dynamic && !device && wildcards.test(text) && (input.glob === true || win || state.powershell)
+  const glob = !dynamic && !device && wildcards.test(placed) && (input.glob === true || win || state.powershell)
   const closed = dynamic || device || share
-  const prefix = glob ? globPrefix(text, wildcards, win || state.powershell) : undefined
+  const prefix = glob ? globPrefix(placed, wildcards, win || state.powershell) : undefined
   // `resolveFrom` would expand a leading `~` itself; one the shell left alone is a folder of that name here.
-  const place = (prefix ?? text).startsWith("~") && !state.powershell && input.tilde === false ? `./${prefix ?? text}` : (prefix ?? text)
+  const place = (prefix ?? placed).startsWith("~") && !state.powershell && input.tilde === false ? `./${prefix ?? placed}` : (prefix ?? placed)
   const candidates = closed
     ? []
     : [...new Set(state.bases.map((base) => (plain ? FSUtil.windowsTrim(ctx.path.resolve(base, place), ctx.platform) : FSUtil.resolveFrom(base, place, state.home, ctx.platform))))]
-  return {
+  // Every spelling of the word from each folder the shell may be in, as written. Those with a `..` are placed on the disk
+  // too, on every platform and in every shell (the coordinator's decision of 11 Dec): no branch picks one placement.
+  const trails = closed ? [] : distinct(state.trails.map((trail) => along(trail, place, ctx)))
+  const climbs = trails.filter((trail) => trail.path.split(win || state.powershell ? /[\\/]/ : "/").includes(".."))
+  const made: Operand = {
     command: input.command,
     role: input.role,
     via: input.via ?? "argument",
@@ -217,9 +263,38 @@ function operand(state: State, input: Input): Operand {
     ...(prefix === undefined ? {} : { prefix: show(prefix) }),
     bases: [...state.bases],
     candidates,
+    ...(climbs.length > 0 ? { climbs } : {}),
+    ...(input.guess ? { guess: true as const } : {}),
     flags: [...flags],
   }
+  return { operand: made, trails }
 }
+
+/** `word` spelled from a folder the shell may be in, as `FileAccess.opens` takes it: an absolute word stands alone. */
+export function along(trail: Trail, word: string, ctx: Context): Trail {
+  const alone = trail.path === "" || ctx.path.isAbsolute(FSUtil.windowsPath(word, ctx.platform))
+  return { from: trail.from, path: alone ? word : `${trail.path}/${word}` }
+}
+
+function distinct(trails: Trail[]) {
+  return trails.filter((trail, index) => trails.findIndex((other) => other.from === trail.from && other.path === trail.path) === index)
+}
+
+// A folder change to a word: the shell is then in one of the places the word names, by name or as spelled, or still where
+// it was (the change may fail). A word that cannot be placed leaves later relative paths unknown. Each change can double
+// the folders the shell may be in, so past `FOLDERS` of them later relative paths are unknown too, and asked about.
+function move(state: State, input: Input, record: boolean) {
+  const found = located(state, input)
+  if (record) state.facts.files.push(found.operand)
+  if (found.operand.form !== "literal" || found.operand.candidates.length === 0) return void (state.lost = true)
+  const bases = [...new Set([...state.bases, ...found.operand.candidates])]
+  const trails = distinct([...state.trails, ...found.trails])
+  if (bases.length > FOLDERS || trails.length > FOLDERS) return void (state.lost = true)
+  state.bases = bases
+  state.trails = trails
+}
+
+const FOLDERS = 64
 
 // The folder before the first wildcard, "." when none, or the whole path when `..` follows a wildcard (the wildcard may
 // then stand for a folder that the climb leaves, so the folder part alone would hide where the path ends up).
@@ -243,13 +318,29 @@ function refuse(state: State, command: number, reason: Reason) {
   if (!state.facts.unvalidatable.some((item) => item.command === command && item.reason === reason)) state.facts.unvalidatable.push({ command, reason })
 }
 
-function word(state: State, command: number, role: Role, item: Word, via: "argument" | "redirect" = "argument") {
-  return add(state, { command, role, via, text: item.value, literal: item.literal, glob: item.glob, tilde: item.tilde })
+function word(state: State, command: number, role: Role, item: Word, via: "argument" | "redirect" = "argument", guess?: true) {
+  return add(state, { command, role, via, text: item.value, literal: item.literal, glob: item.glob, tilde: item.tilde, guess })
 }
 
-// The read paths the read-only check reported, already expanded by it.
-function reads(state: State, command: number, paths: string[]) {
-  for (const text of paths) add(state, { command, role: "read", text, literal: !text.includes(UNKNOWN), glob: true })
+// Read paths with home prefixes already expanded.
+function reads(state: State, command: number, paths: string[], guess?: true) {
+  for (const text of paths) add(state, { command, role: "read", text, literal: !text.includes(UNKNOWN), glob: true, guess })
+}
+
+// Programs that open every word they read as a file or a folder. Any other program's read words may be text (a pattern,
+// a revision, a filter), so they are only guessed to be paths.
+const OPENERS = new Set(
+  "cat head tail tac nl wc ls stat file strings hexdump od base64 md5sum sha1sum sha256sum less more cd chdir pushd".split(" "),
+)
+
+function guessed(name: string) {
+  return OPENERS.has(name) ? undefined : (true as const)
+}
+
+// Only the reader tables use this key. A path to a program does not make it eligible for automatic approval.
+export function readerName(head: string, ctx: Context) {
+  const base = head.slice(Math.max(head.lastIndexOf("/"), head.lastIndexOf("\\")) + 1)
+  return (ctx.platform === "win32" ? base.toLowerCase() : base).replace(/\.(exe|com|cmd|bat)$/, "")
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -539,7 +630,10 @@ function sed(words: Word[], sink: Sink) {
   sources.forEach((item) => sink("source", item))
   // The files a script of the command line names itself (`w out`, `s/a/b/w out`, `r in`). A script read from a file is not seen.
   scripts.forEach((script) => sedFiles(script.value).forEach((found) => sink(found.role, { ...script, value: found.file, glob: false, tilde: false })))
-  if (inPlace) files.forEach((item) => sink("write", item))
+  files.forEach((item) => {
+    sink("read", item)
+    if (inPlace) sink("write", item)
+  })
   return ok
 }
 
@@ -617,6 +711,11 @@ export type BashInput = {
   ctx: Context
   /** `HOME` is assigned somewhere in the input. */
   homeChanged: boolean
+  /**
+   * `CDPATH` is assigned, before a command or on its own, or `cdable_vars` is named somewhere in the input, so a `cd` may
+   * look its target up in another folder (`CDPATH=b cd a` goes to `b/a`: permissions-3a-p2, review round 8).
+   */
+  lookup: boolean
   /** The first command is a `cd` into the working folder that the analysis drops. */
   dropped: boolean
   /** The input assigns a variable that changes which program or library runs (`PATH`, `LD_PRELOAD`). */
@@ -630,17 +729,58 @@ export function bash(input: BashInput): Facts {
   // the command reads are still read, so `cat /etc/shadow > notes` reports both.
   const verdicts = input.commands.map((command) => bareVerdict(input.commands, command, ctx))
   input.commands.forEach((command, index) => {
-    state.facts.scopes[index] = { bases: [...state.bases], lost: state.lost }
+    state.facts.scopes[index] = { bases: [...state.bases], trails: [...state.trails], lost: state.lost }
     const verdict = verdicts[index]
-    if (verdict.ok) reads(state, index, verdict.reads)
-    else operands(state, index, command, ctx)
-    if (command.wrapper) refuse(state, index, "wrapper")
     const name = headName(command.inner[0] ?? "", ctx)
     const words = command.argv.slice(command.argv.length - command.inner.length + 1)
-    if (DIRECTORY.has(name)) {
+    const inner = command.inner
+    // Analysis already stripped outer wrappers. A builtin can expose another wrapper, whose suffix still
+    // indexes the original words. Leave lookup options (-v, -V and their clusters) in front of the name.
+    let at = 0
+    while (at < inner.length) {
+      const head = inner[at]
+      if (head === "command" || head === "builtin" || head === "exec") {
+        at++
+        while (head === "exec" && inner[at]?.startsWith("-") && inner[at] !== "--") {
+          const option = inner[at]
+          if (!/^-[cla]+$/.test(option)) {
+            at = inner.length
+            break
+          }
+          at += option.includes("a") ? 2 : 1
+        }
+        if (head === "command" && inner[at] === "-p") at++
+        if (inner[at] === "--") at++
+        continue
+      }
+      if (at === 0) break
+      const wrapper = ShellWrappers.unwrap(inner.slice(at))
+      const offset = inner.length - wrapper.inner.length
+      if (wrapper.unanalysable) {
+        refuse(state, index, "wrapper")
+        for (const item of words.slice(offset))
+          if (!item.value.startsWith("-")) word(state, index, "read", item, "argument", true)
+        at = inner.length
+        break
+      }
+      if (offset === at) break
+      at = offset
+    }
+    const reader = readerName(inner[at] ?? "", ctx)
+    // sed emits its own file operands even when the read-only check accepts the script.
+    if (verdict.ok && name !== "sed") reads(state, index, verdict.reads, guessed(reader))
+    if (!verdict.ok && at < inner.length) operands(state, index, reader, at ? words.slice(at) : words)
+    if (command.wrapper) refuse(state, index, "wrapper")
+    const moved = folderChange(command.inner, ctx)
+    if (moved) {
       if (!(input.dropped && index === 0)) state.facts.directoryChanges++
-      change(state, index, name, words)
-    } else if (name === "xargs" && words.some((item) => PATH_COMMANDS.has(item.value))) refuse(state, index, "stdin")
+      // A change the read-only check refused (an option such as `-P`) reported no read, so its target is recorded here.
+      change(state, index, moved.name, words.slice(moved.at), !verdict.ok, input.lookup)
+    } else if (name === "eval" && words.some((item) => !item.literal || /(?:^|[\s;&|(])(?:cd|chdir|pushd|popd)(?:[\s;&|)]|$)/.test(item.value)))
+      // `eval` runs its words as a script: one that changes folder, or that is built as the command runs, leaves later
+      // relative paths unknown.
+      state.lost = true
+    else if (name === "xargs" && words.some((item) => PATH_COMMANDS.has(item.value))) refuse(state, index, "stdin")
     else if (PATH_COMMANDS.has(name)) {
       const sink: Sink = (role, item) => void word(state, index, role, item)
       if (!emit(name, words, sink, state)) refuse(state, index, name === "dd" ? "operand" : "option")
@@ -650,34 +790,44 @@ export function bash(input: BashInput): Facts {
       add(state, { command: index, role: "write", via: "redirect", text: redirect.target, literal: redirect.literal, glob: redirect.glob, tilde: redirect.tilde !== false })
     }
   })
-  state.facts.fileEdit = !input.sensitive && bashFileEdit(input, state.facts, verdicts)
+  state.facts.fileEdit = !input.sensitive && bashFileEdit(input, state.facts)
   return state.facts
 }
 
-const READ_CLASS = new Set(
-  "ls find tree cat head tail sort uniq wc cut paste column tr file stat diff awk strings hexdump od base64 nl grep rg jq sha256sum sha1sum md5sum".split(" "),
-)
-
-// A read-class command that the read-only check does not pass still reads what it names, so a read rule or an allow rule
-// for the command must not hide it: every word that is not an option (and every word after `--`) is a read operand. `git`
-// names paths only in `diff --no-index`. The files that an output option names (`sort -o`, `find -fprint`) are writes,
-// and `rg --pre` names a program, so the command cannot be judged from its words.
-function operands(state: State, index: number, command: Command, ctx: Context) {
-  const name = headName(command.inner[0] ?? "", ctx)
-  const words = command.argv.slice(command.argv.length - command.inner.length + 1)
+// Keep operands and declared path option values even when another option is unknown. Output options such as
+// `sort -o` and `find -fprint` name writes. The separate git fallback handles `diff --no-index`.
+function operands(state: State, index: number, name: string, words: Word[]) {
   const found = outputs(name, words)
   if (found.unvalidatable) refuse(state, index, "option")
   found.writes.forEach((item) => word(state, index, "write", item))
-  const named = name === "git" ? (words.some((item) => item.value === "diff") && words.some((item) => item.value === "--no-index") ? words.slice(words.findIndex((item) => item.value === "diff") + 1) : []) : READ_CLASS.has(name) ? words : []
-  let ended = false
-  for (const item of named) {
-    if (!ended && item.value === "--") {
-      ended = true
-      continue
+  const flags = Object.hasOwn(READ_CLASS, name) ? READ_CLASS[name] : undefined
+  const diff = name === "git" && words.some((item) => item.value === "--no-index")
+    ? words.findIndex((item) => item.value === "diff")
+    : -1
+  if (!flags && diff < 0) return
+  const short = flags?.filter((flag) => flag.length === 2)
+  const named = diff < 0 ? words : words.slice(diff + 1)
+  const end = named.findIndex((item) => item.value === "--")
+  const read = (item: Word) => word(state, index, "read", item, "argument", guessed(name))
+  named.forEach((item, at) => {
+    if (found.skip.has(item)) return
+    if ((end >= 0 && at > end) || !item.value.startsWith("-")) return read(item)
+    if (!flags) return
+    if (at > 0 && flags.includes(named[at - 1].value)) read(item)
+    const guess = (value: string) => {
+      if (value) word(state, index, "read", { ...item, value, tilde: false }, "argument", true)
     }
-    if (found.skip.has(item)) continue
-    if (ended || !item.value.startsWith("-")) word(state, index, "read", item)
-  }
+    // A long option may be abbreviated. Its value can match a Read rule even when it also names an output.
+    if (item.value.startsWith("--")) {
+      const equals = item.value.indexOf("=")
+      if (equals > 2) guess(item.value.slice(equals + 1))
+      return
+    }
+    if (!short?.length) return
+    item.value.split("").forEach((letter, offset) => {
+      if (offset >= 1 && short.includes(`-${letter}`)) guess(item.value.slice(offset + 1))
+    })
+  })
 }
 
 type Outputs = {
@@ -778,8 +928,24 @@ function headName(raw: string, ctx: Context) {
   return raw.toLowerCase().replace(/\.exe$/, "")
 }
 
+/**
+ * The folder change a command makes, by every spelling of it: `cd`, `chdir`, `pushd` and `popd`, also after `builtin` or
+ * `command` (`-p` included; `-v` and `-V` only look the name up). `at` is the index in the command's words (its argv after
+ * the program) of the first word after the change's own name.
+ */
+export function folderChange(inner: readonly string[], ctx: Context) {
+  const at = inner.findIndex((item, index) => {
+    const name = headName(item, ctx)
+    if (DIRECTORY.has(name)) return true
+    // Every word before the change is `builtin`, `command` or an option of `command` that still runs it.
+    return !(index < inner.length - 1 && (name === "builtin" || name === "command" || (/^-p+$/.test(item) && inner[index - 1] === "command")))
+  })
+  if (at < 0 || !DIRECTORY.has(headName(inner[at]!, ctx))) return undefined
+  return { name: headName(inner[at]!, ctx), at }
+}
+
 // `cd`, `pushd` and `popd`. A literal target adds a base; anything the text cannot place leaves later relative paths unknown.
-function change(state: State, index: number, name: string, words: Word[]) {
+function change(state: State, index: number, name: string, words: Word[], record: boolean, cdpath: boolean) {
   const ctx = state.ctx
   if (name === "popd") return void (state.lost = true)
   const targets = words.filter((item, at) => !(at < 2 && (item.value === "--" || /^-[LPe@]+$/.test(item.value))))
@@ -787,35 +953,33 @@ function change(state: State, index: number, name: string, words: Word[]) {
   if (!target) {
     // `cd` goes home; `pushd` with nothing swaps the top two folders.
     if (name === "pushd") return void (state.lost = true)
-    return place(state, index, { value: "~", literal: true, quoted: false, glob: false, arithmetic: false, tilde: true })
+    return move(state, { command: index, role: "read", text: "~", literal: true, tilde: true }, record)
   }
   const text = target.value
-  const search = (ctx.env.CDPATH ?? "") !== "" && !/^(?:\.\.?\/|\/)/.test(text) && !text.startsWith("~")
+  const search = (cdpath || (ctx.env.CDPATH ?? "") !== "") && !/^(?:\.\.?\/|\/)/.test(text) && !text.startsWith("~")
   if (targets.length > 1 || text === "-" || /^[+-]\d+$/.test(text) || !target.literal || target.glob || search) return void (state.lost = true)
-  place(state, index, target)
+  move(state, { command: index, role: "read", text: target.value, literal: target.literal, glob: target.glob, tilde: target.tilde }, record)
 }
 
-function place(state: State, index: number, target: Word) {
-  const probe = operand(state, { command: index, role: "read", text: target.value, literal: target.literal, glob: target.glob, tilde: target.tilde })
-  if (probe.form !== "literal" || probe.candidates.length === 0) return void (state.lost = true)
-  state.bases = [...new Set([...state.bases, ...probe.candidates])]
-}
+// The file-system commands accept-edits allows: every command of the input is one of them, run directly (no wrapper, no
+// environment prefix), and `sed` only to substitute in place. A list that mixes in any other command, read-only or not,
+// is asked as it would be in default.
+const FILE_SYSTEM = ["mkdir", "touch", "rm", "rmdir", "mv", "cp"]
 
-// Mirrors the reference: a command that edits files may be allowed in accept-edits mode when it is one of a few plain
-// programs, run directly (no wrapper, no environment prefix), and every other command is read-only.
-function bashFileEdit(input: BashInput, facts: Facts, verdicts: ShellReadOnly.Verdict[]) {
+function bashFileEdit(input: BashInput, facts: Facts) {
   if (input.commands.length === 0 || facts.unvalidatable.length > 0 || facts.directoryChanges > 0) return false
   if (facts.files.some((item) => item.role !== "read" && (item.form !== "literal" || item.flags.length > 0))) return false
-  return input.commands.every((command, index) => {
+  return input.commands.every((command) => {
     const direct = command.inner.length === command.argv.length && command.env.length === 0 && !command.wrapper
+    const name = headName(command.argv[0]?.value ?? "", input.ctx)
+    if (!direct || (!FILE_SYSTEM.includes(name) && name !== "sed")) return false
+    // A redirect that reads a file names a place that is no operand, so the guard never places it, and reading a share
+    // connects to its host (class 4, 6). Such a command is asked as it would be in default.
+    if (command.redirects.some((redirect) => redirect.read)) return false
     // A program in the working folder (a relative PATH entry, or a local file of that name) is not the system's `rm`.
-    if (
-      direct &&
-      ["mkdir", "touch", "rm", "rmdir", "mv", "cp"].includes(headName(command.argv[0]?.value ?? "", input.ctx)) &&
-      !ShellReadOnly.projectLocal(command.argv[0].value, input.ctx)
-    )
-      return true
-    return verdicts[index].ok
+    if (ShellReadOnly.projectLocal(command.argv[0].value, input.ctx)) return false
+    if (name !== "sed") return true
+    return ShellReadOnly.inPlaceSubstitution(command.argv.slice(1).map((item) => item.value))
   })
 }
 
@@ -888,7 +1052,11 @@ export type PowerShellInput = {
   summary: PowerShellParse.Summary
   /** The analysis index of each parser command. */
   index: Map<PowerShellParse.Command, number>
-  reads: string[][]
+  /**
+   * For each command, the reads reported by an accepting read-only verdict (possibly empty), or `undefined` if the
+   * verdict refuses it, in which case the cmdlet and native reader tables supply the read candidates.
+   */
+  reads: (string[] | undefined)[]
 }
 
 type Value = { text: string; literal: boolean; escape?: boolean }
@@ -898,10 +1066,20 @@ export function powershell(input: PowerShellInput): Facts {
   const ctx = input.ctx
   const fed = fedByExpression(input.summary)
   input.commands.forEach((command, index) => {
-    state.facts.scopes[index] = { bases: [...state.bases], lost: state.lost }
-    reads(state, index, input.reads[index] ?? [])
+    state.facts.scopes[index] = { bases: [...state.bases], trails: [...state.trails], lost: state.lost }
     const source = command.source
     if (!source || source.placeholder) return
+    const exact = input.reads[index]
+    if (exact !== undefined) reads(state, index, exact)
+    if (exact === undefined && !command.dynamicHead) {
+      const name = readerName(command.head, ctx)
+      const reader = Object.hasOwn(READERS, command.head)
+        ? READERS[command.head]
+        : ["cat", "type", "gc"].includes(name) ? READERS["get-content"] : undefined
+      if (reader) readOperands(state, index, reader, source)
+      if (!reader && (Object.hasOwn(NATIVE_READERS, name) || Object.hasOwn(READ_CLASS, name)))
+        nativeReads(state, index, name, source)
+    }
     const head = ctx.platform === "win32" && command.head === "mkdir" ? "new-item" : command.head
     const table = compile(head)
     if (LOCATION.has(head)) state.facts.directoryChanges++
@@ -915,6 +1093,57 @@ export function powershell(input: PowerShellInput): Facts {
   redirects(state, input)
   state.facts.fileEdit = powershellFileEdit(input, state.facts)
   return state.facts
+}
+
+// Only a named path is certain. An unknown parameter may be a switch, so its next word stays a candidate,
+// as does a value attached with a colon. A pattern or stream name that looks like a path is only a guess.
+function readOperands(state: State, index: number, reader: (typeof READERS)[string], source: PowerShellParse.Command) {
+  const paths = reader.paths.flatMap((name) => name.toLowerCase().split("|"))
+  let named = false
+  let hasPath = false
+  for (const argument of source.arguments) {
+    const parameter = argument.kind === "CommandParameterAst"
+    if (parameter) {
+      named = paths.includes(argument.parameter?.toLowerCase() ?? "")
+      if (!argument.bound) continue
+    }
+    const candidates = constants(state, argument).map((value) => ShellReadOnly.expandHome(value, state.ctx))
+    reads(state, index, candidates, named ? undefined : true)
+    hasPath ||= named || (!parameter && reader.positional)
+    named = false
+  }
+  if (!hasPath && reader.default) reads(state, index, [reader.default])
+}
+
+// Keep literal siblings for ordinary path checks even when another element makes the whole input unplaced.
+function constants(state: State, argument: PowerShellParse.Argument) {
+  const value = argument.bound ?? argument
+  const words = value.kind === "ArrayLiteralAst" ? value.elements ?? [] : [value]
+  const literals = words.flatMap((word) => CONSTANT.has(word.kind) && word.value !== undefined ? [word.value] : [])
+  if (!literals.length || literals.length !== words.length) state.facts.unreduced = true
+  return literals
+}
+
+function nativeReads(state: State, index: number, name: string, source: PowerShellParse.Command) {
+  const candidates = source.arguments.flatMap((argument) => {
+    const words = argument.kind === "CommandParameterAst" && !argument.bound ? [] : constants(state, argument)
+    // PowerShell parses a fused native option such as `-fa` as a parameter named `fa`.
+    if (argument.kind === "CommandParameterAst" && (!argument.bound || words.length)) words.push(argument.text)
+    return words.flatMap((text) => {
+      if (!/^[-/]/.test(text)) return [text]
+      const split = text.search(/[:=]/)
+      const guesses = [text]
+      if (split >= 0) guesses.push(text.slice(split + 1))
+      if (name === "findstr" && /^\/d:/i.test(text)) guesses.push(...text.slice(3).split(";"))
+      // Any letter of the leading cluster may take the rest of the word as its value.
+      const cluster = /^-[a-z]+/i.exec(text)?.[0]
+      cluster?.split("").forEach((_, offset) => {
+        if (offset >= 1 && offset + 1 < text.length) guesses.push(text.slice(offset + 1))
+      })
+      return guesses
+    })
+  })
+  reads(state, index, candidates.map((value) => ShellReadOnly.expandHome(value, state.ctx)), true)
 }
 
 // A command that follows a pipeline element that is not a command: the piped value binds to a path parameter.
@@ -931,10 +1160,6 @@ function fedByExpression(summary: PowerShellParse.Summary) {
   return fed
 }
 
-function constant(argument: PowerShellParse.Argument): Value | undefined {
-  return CONSTANT.has(argument.kind) && argument.value !== undefined ? { text: argument.value, literal: true, escape: argument.text.includes("`") } : undefined
-}
-
 function bind(state: State, table: Compiled, head: string, command: Command, source: PowerShellParse.Command, index: number, piped: boolean) {
   const given = new Set<string>()
   const bare: PowerShellParse.Argument[] = []
@@ -944,32 +1169,31 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
   let link = false
   let stream = false
   const bad = (reason: Reason) => refuse(state, index, reason)
-  const take = (param: Param, argument: PowerShellParse.Argument, value: PowerShellParse.Argument | undefined) => {
-    // The value of `-Name:value` is the parameter's bound expression; otherwise it is the argument after it.
-    const known = argument.bound ? (CONSTANT.has(argument.bound.kind) && argument.bound.value !== undefined ? { text: argument.bound.value, literal: true, escape: argument.bound.text.includes("`") } : undefined) : value && constant(value)
-    const raw = argument.bound ? argument.bound.text : value?.text ?? ""
+  const take = (param: Param, expression: PowerShellParse.Argument) => {
     if (param.name === "stream") stream = true
     if (param.kind === "path" || param.kind === "leaf" || param.kind === "sibling") {
+      const literals = constants(state, expression)
       // An array makes the paths unvalidatable; its constant elements are still reported for deny rules.
-      if (!argument.bound && value?.kind === "ArrayLiteralAst") {
+      if (expression.kind === "ArrayLiteralAst") {
         bad("array")
-        for (const element of value.elements ?? [])
-          if (param.kind === "path" && element.value !== undefined) found.push({ role: param.role!, value: { text: element.value, literal: true } })
+        if (param.kind === "path")
+          for (const text of literals) found.push({ role: param.role!, value: { text, literal: true } })
         return
       }
-      if (!known) {
+      if (!literals.length) {
         bad("dynamic")
-        if (param.kind === "path") found.push({ role: param.role!, value: { text: raw, literal: false } })
+        if (param.kind === "path") found.push({ role: param.role!, value: { text: expression.text, literal: false } })
         return
       }
+      const known = { text: literals[0], literal: true, escape: expression.text.includes("`") }
       if (param.kind === "path") found.push({ role: param.role!, value: known })
       else if (/[\\/]/.test(known.text) || known.text === "." || known.text === "..") bad("leaf")
       else (param.kind === "leaf" ? leaves : siblings).push(known)
       return
     }
     // A value parameter: consumed, and not a path. A value that is not a constant leaves the command unvalidatable.
-    if (!known) return bad("dynamic")
-    if (param.name === "itemtype" && !LINK_FREE.has(known.text.toLowerCase())) link = true
+    if (!CONSTANT.has(expression.kind) || expression.value === undefined) return bad("dynamic")
+    if (param.name === "itemtype" && !LINK_FREE.has(expression.value.toLowerCase())) link = true
   }
 
   for (let at = 0; at < source.arguments.length; at++) {
@@ -982,13 +1206,14 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
     if (param === "unknown" || param === "ambiguous") {
       bad("parameter")
       // A colon-bound value of an unknown parameter is still reported, so a deny rule can match it.
-      if (argument.bound?.value !== undefined && CONSTANT.has(argument.bound.kind)) found.push({ role: "write", value: { text: argument.bound.value, literal: true } })
+      if (argument.bound)
+        for (const text of constants(state, argument.bound)) found.push({ role: "write", value: { text, literal: true } })
       continue
     }
     given.add(param.name)
     if (param.kind === "switch") continue
     if (argument.bound) {
-      take(param, argument, undefined)
+      take(param, argument.bound)
       continue
     }
     const next = source.arguments[at + 1]
@@ -997,7 +1222,7 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
       continue
     }
     at++
-    take(param, argument, next)
+    take(param, next)
   }
 
   // Bare arguments bind to the cmdlet's positional parameters in order, skipping any that were given by name.
@@ -1008,7 +1233,7 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
     const slot = slots[at]
     const param = slot === undefined ? undefined : table.params.find((item) => item.name === slot)
     if (!param) return bad("positional")
-    take(param, { kind: "CommandParameterAst", text: "", parameter: param.name }, argument)
+    take(param, argument)
   })
 
   const paths = found.filter((item) => item.role !== "chdir")
@@ -1032,7 +1257,8 @@ function bind(state: State, table: Compiled, head: string, command: Command, sou
   const wrote = state.facts.files.some((item) => item.command === index && item.via === "argument" && item.role !== "read")
   if (writes && !wrote && !table.entry.onlyWithPath && !piped) bad("no-path")
   if (head === "new-psdrive") state.drives = true
-  if (LOCATION.has(head)) target(state, index, head, found.filter((item) => item.role === "chdir").map((item) => item.value), given.has("stackname"))
+  if (LOCATION.has(head))
+    target(state, index, head, found.filter((item) => item.role === "chdir").map((item) => item.value), given.has("stackname"), piped || command.input !== undefined)
 }
 
 function join(parent: string, name: string) {
@@ -1044,14 +1270,20 @@ function sibling(old: string, name: string) {
   return cut < 0 ? name : old.slice(0, cut + 1) + name
 }
 
-// Set-Location and Push-Location with a constant target add a base; everything else leaves later paths unknown.
-function target(state: State, index: number, head: string, values: Value[], stack: boolean) {
+// Set-Location and Push-Location with a constant target, or one that a variable the shell defines for folders names
+// (`ctx.folder`), add a base; a Set-Location with no target goes home (PowerShell 7), and one with a stack name only
+// chooses the stack. Everything else leaves later paths unknown, as does a target the pipeline may give (`piped`).
+function target(state: State, index: number, head: string, values: Value[], stack: boolean, piped: boolean) {
   const only = values.length === 1 ? values[0] : undefined
-  if (head === "pop-location" || head === "new-psdrive" || stack || !only || !only.literal || only.text === "-" || only.text === "+")
+  // New-PSDrive moves no location: the drive paths it may change are judged by `state.drives`.
+  if (head === "new-psdrive" || (head === "set-location" && stack && !piped)) return
+  if (head === "set-location" && values.length === 0 && !piped)
+    return move(state, { command: index, role: "read", text: state.home, literal: true }, false)
+  if (head === "pop-location" || piped || !only || only.text === "-" || only.text === "+")
     return void (state.lost = true)
-  const probe = operand(state, { command: index, role: "read", text: only.text, literal: true })
-  if (probe.form !== "literal" || probe.candidates.length === 0) return void (state.lost = true)
-  state.bases = [...new Set([...state.bases, ...probe.candidates])]
+  const text = only.literal ? only.text : state.ctx.folder?.(only.text)
+  if (text === undefined) return void (state.lost = true)
+  move(state, { command: index, role: "read", text, literal: true }, false)
 }
 
 function redirects(state: State, input: PowerShellInput) {
@@ -1071,8 +1303,9 @@ function redirects(state: State, input: PowerShellInput) {
   }
 }
 
-// Mirrors the reference: only a plain pipeline of commands, each a content edit or a harmless output step, with no
-// redirect to a file and nothing that moves the working folder or creates a link.
+// The content edits accept-edits allows: a plain pipeline in which every command is one of the four cmdlets, with
+// arguments read before it runs, no redirect to a file and nothing that moves the working folder or creates a link. A
+// pipeline that mixes in any other command, read-only or not, is asked as it would be in default.
 function powershellFileEdit(input: PowerShellInput, facts: Facts) {
   const commands = input.commands
   const summary = input.summary
@@ -1088,7 +1321,7 @@ function powershellFileEdit(input: PowerShellInput, facts: Facts) {
   return commands.every((command) => {
     if (command.application || command.dynamicHead || command.source?.placeholder) return false
     if (command.source?.redirects.some((item) => item.kind === "file" && !item.nullSink)) return false
-    if (!EDITS.has(command.head)) return command.readOnly
+    if (!EDITS.has(command.head)) return false
     return command.source!.arguments.every((argument) =>
       argument.kind === "CommandParameterAst"
         ? argument.bound === undefined || (CONSTANT.has(argument.bound.kind) && argument.bound.value !== undefined && !/[$(@{[]/.test(argument.bound.text))

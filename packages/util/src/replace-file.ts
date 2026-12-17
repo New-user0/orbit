@@ -7,6 +7,21 @@ import { code, DEADLINE_MS, FIRST_DELAY_MS, held, MAX_DELAY_MS } from "./replace
 // and the asynchronous form.
 export { DEADLINE_MS, replaceFile } from "./replace-file-plain.js"
 
+export const writeGlobalTemp = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  temp: string,
+  target: string,
+  text: string,
+) {
+  const mode = yield* fs.stat(target).pipe(
+    Effect.map((info) => info.mode & 0o777),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(0o600)),
+  )
+  yield* fs.writeFileString(temp, text, { mode })
+  // Creation applies the process umask, which can take away bits the replaced file had.
+  if (process.platform !== "win32") yield* fs.chmod(temp, mode)
+})
+
 /** `replaceFile` through an Effect file system, for the writers that use one. */
 export function replaceFileEffect(fs: FileSystem.FileSystem, from: string, to: string) {
   return fs.rename(from, to).pipe(

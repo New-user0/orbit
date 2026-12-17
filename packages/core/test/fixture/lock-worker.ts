@@ -1,5 +1,6 @@
 import { spawn } from "child_process"
 import path from "path"
+import { CORE_STALL_LIMIT } from "./runner-stall"
 
 const root = path.join(import.meta.dir, "../..")
 
@@ -43,7 +44,7 @@ export async function stopLockWorker(proc: ReturnType<typeof spawnLockWorker>) {
   await closed
 }
 
-export async function waitForFile(file: string, timeout = 3_000) {
+export async function waitForFile(file: string, timeout = CORE_STALL_LIMIT - 10_000) {
   const stop = Date.now() + timeout
   while (Date.now() < stop) {
     if (await Bun.file(file).exists()) return

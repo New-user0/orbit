@@ -373,7 +373,13 @@ const POWERSHELL: Record<string, PsSpec> = {
     binding: true,
   }),
   // Never /F: (a list of files read from a file), /OFF, or /S, which follows directory links and junctions inside the tree.
-  findstr: { flags: names("/b /e /l /r /i /x /v /n /m /o /p /c /g /d /a"), native: true, positional: "any", findstr: true },
+  findstr: {
+    flags: names("/b /e /l /r /i /x /v /n /m /o /p /c /g /d /a"),
+    paths: names("/g /d"),
+    native: true,
+    positional: "any",
+    findstr: true,
+  },
   "get-cimclass": cmdlet("classname namespace methodname propertyname qualifiername"),
   ipconfig: { flags: names("/all /displaydns /allcompartments"), native: true, positional: false },
   netstat: { flags: names("-a -b -e -f -n -o -p -q -r -s -t -x -y"), native: true, positional: "any" },
@@ -396,6 +402,28 @@ const POWERSHELL: Record<string, PsSpec> = {
   gh: { flags: "any", native: true, program: "gh" },
   docker: { flags: "any", native: true, program: "docker" },
   dotnet: { flags: "any", native: true, program: "dotnet" },
+}
+
+// The policy tests compare these specs with the independent fallback tables.
+export function readers() {
+  return {
+    bash: Object.entries(BASH).map(([name, spec]) => ({
+      name,
+      reads: spec.operands?.read === true || spec.search !== undefined,
+      flags: [
+        ...(spec.filePaths ?? []),
+        ...Object.entries(spec.flags === "any" ? {} : spec.flags).flatMap(([flag, kind]) =>
+          kind === "path" || kind === "patterns" ? [flag] : [],
+        ),
+      ],
+    })),
+    powershell: Object.entries(POWERSHELL).map(([name, spec]) => ({
+      name,
+      native: spec.native === true,
+      reads: spec.reads === true || spec.binding === true || spec.findstr === true,
+      flags: [...(spec.paths ?? [])],
+    })),
+  }
 }
 
 const COMMON = names("verbose debug erroraction warningaction informationaction progressaction errorvariable warningvariable informationvariable outvariable outbuffer pipelinevariable")
@@ -839,8 +867,18 @@ function sound(value: string, ctx: ShellAnalysis.Context) {
 /** `~` and `~/x` through the injected path module; undefined for a word that is not a plain path. */
 export function expandHome(value: string, ctx: ShellAnalysis.Context) {
   if (value === "~") return ctx.home
-  if (value.startsWith("~/") || (ctx.platform === "win32" && value.startsWith("~\\"))) return ctx.path.join(ctx.home, value.slice(2))
+  if (value.startsWith("~/") || (ctx.platform === "win32" && value.startsWith("~\\"))) return joined(ctx.home, value.slice(2), ctx)
   return value
+}
+
+/**
+ * `file` in `folder`. A `..` is never applied here: the system may follow a link before it, so the spelling keeps it for
+ * the guard to place both ways (`ShellPaths.Operand.climbs`), on every platform.
+ */
+function joined(folder: string, file: string, ctx: ShellAnalysis.Context) {
+  const separator = ctx.platform === "win32" ? /[\\/]/ : /\//
+  const raw = `${folder.replace(new RegExp(`${separator.source}+$`), "")}${ctx.path.sep}${file}`
+  return raw.split(separator).includes("..") ? raw : ctx.path.join(folder, file)
 }
 
 // Anywhere in the word, so `--from-file=//host/share/x` counts. `scheme://` does not: a colon before the slashes.
@@ -959,7 +997,7 @@ function searched(kind: "grep" | "rg" | "fd", scanned: NonNullable<ReturnType<ty
   const under = (path: string) => {
     if (base === undefined || path === base) return path
     const home = expandHome(path, ctx)
-    return ctx.path.isAbsolute(home) ? home : ctx.path.join(expandHome(base, ctx), home)
+    return ctx.path.isAbsolute(home) ? home : joined(expandHome(base, ctx), home, ctx)
   }
   const reads = [...scanned.reads.map(under), ...files.map(under)]
   if (files.length > 0 || scanned.seen.some((item) => item.name === "--search-path")) return reads
@@ -1060,14 +1098,30 @@ function sed(args: string[], ctx: ShellAnalysis.Context): Verdict {
     if (!script.ok || !script.commands.every((item) => item.name === "p" && item.addresses.every((address) => address.kind === "line"))) return refuse("sed:script")
     return { ok: true, reads: operands.slice(1).map((path) => expandHome(path, ctx)) }
   }
-  if (substituting && operands.length === 1) {
-    const script = SedScript.parse(operands[0])
-    if (!script.ok || script.commands.length !== 1) return refuse("sed:script")
-    const item = script.commands[0]
-    if (item.name !== "s" || item.addresses.length > 0 || item.delimiter !== "/" || !SUBSTITUTE_FLAGS.test(item.flags)) return refuse("sed:script")
-    return { ok: true, reads: [] }
-  }
+  if (substituting && operands.length === 1) return plainSubstitution(operands[0]) ? { ok: true, reads: [] } : refuse("sed:script")
   return refuse("sed:shape")
+}
+
+// One `s` command with no address, `/` as its delimiter and only flags that neither write a file nor run a command.
+function plainSubstitution(text: string) {
+  const script = SedScript.parse(text)
+  if (!script.ok || script.commands.length !== 1) return false
+  const item = script.commands[0]
+  return item.name === "s" && item.addresses.length === 0 && item.delimiter === "/" && SUBSTITUTE_FLAGS.test(item.flags)
+}
+
+/**
+ * Whether `sed` with these arguments only rewrites its files in place by one plain substitution: `-i` with no backup
+ * suffix (a suffix can name another folder), at most `-E`, `-r` or `--posix` beside it, the script that `sed s/a/b/`
+ * reads as read-only, and at least one file. Accept-edits allows it, as it allows `mkdir` or `rm`, when every file is in
+ * the working directories.
+ */
+export function inPlaceSubstitution(args: string[]) {
+  const flags = args.filter(isFlag)
+  const operands = args.filter((arg) => !isFlag(arg))
+  if (!flags.includes("-i") && !flags.includes("--in-place")) return false
+  if (!flags.every((flag) => ["-i", "--in-place", "-E", "-r", "--regexp-extended", "--posix"].includes(flag))) return false
+  return operands.length > 1 && plainSubstitution(operands[0])
 }
 
 const XARGS_TARGETS = new Set(["echo", "wc", "grep", "head", "tail"])
@@ -1252,8 +1306,10 @@ export function powershell(command: ShellAnalysis.Command, ctx: ShellAnalysis.Co
         const value = text.slice(flag.length + 1)
         // /G: names a file of patterns, /D: a list of folders, /C: the search text. The values are judged like any argument.
         if (flag === "/c") found.search = true
-        if ((flag === "/g" || flag === "/d") && (text.length === flag.length || value === "")) return refuse("flag")
-        if ((flag === "/g" || flag === "/d") && (namedProvider(value) || share(value, ctx) || drive(value))) return refuse("provider")
+        if (spec.paths?.has(flag)) {
+          if (!value) return refuse("flag")
+          if (namedProvider(value) || share(value, ctx) || drive(value)) return refuse("provider")
+        }
         if (flag === "/g") {
           found.search = true
           found.files.push(value)
@@ -1280,7 +1336,7 @@ export function powershell(command: ShellAnalysis.Command, ctx: ShellAnalysis.Co
     // With /C: or /G: every word is a file; otherwise the first word is the search text. A /D: list is each file's base, but findstr
     // opens a file with a drive or a root as written, so the file itself is read too.
     const files = found.search ? words : words.slice(1)
-    reads.push(...found.files, ...found.directories, ...files.flatMap((item) => (found.directories.length > 0 ? [item, ...found.directories.map((dir) => ctx.path.join(dir, item))] : [item])))
+    reads.push(...found.files, ...found.directories, ...files.flatMap((item) => (found.directories.length > 0 ? [item, ...found.directories.map((dir) => joined(dir, item, ctx))] : [item])))
   }
   if (spec.first && positional === 0) return refuse("positional")
   if (spec.reads && reads.length === 0 && spec.default) reads.push(spec.default)

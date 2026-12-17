@@ -14,6 +14,8 @@ import { CommandMap, Definitions } from "../src/config/v1/keybind"
 import { EditorContextProvider, useEditorContext } from "../src/context/editor"
 import { Keymap } from "../src/context/keymap"
 import { ThemeProvider } from "../src/context/theme"
+import { ClientProvider } from "../src/context/client"
+import { createApi, createFetch } from "./fixture/tui-client"
 import { DialogProvider, useDialog } from "../src/ui/dialog"
 import { ToastProvider } from "../src/ui/toast"
 import { emptyThemeSource, tmpdir } from "./fixture/fixture"
@@ -70,11 +72,13 @@ test("the /config dialog lists Diff tool only while linked to an editor", async 
             <Keymap.Provider>
               <ThemeProvider mode="dark" source={emptyThemeSource}>
                 <ToastProvider>
-                  <DialogProvider>
-                    <EditorContextProvider compat={() => false}>
-                      <Settings />
-                    </EditorContextProvider>
-                  </DialogProvider>
+                  <ClientProvider api={createApi(createFetch().fetch)}>
+                    <DialogProvider>
+                      <EditorContextProvider compat={() => false}>
+                        <Settings />
+                      </EditorContextProvider>
+                    </DialogProvider>
+                  </ClientProvider>
                 </ToastProvider>
               </ThemeProvider>
             </Keymap.Provider>
@@ -119,9 +123,11 @@ test("the /config dialog opened without a link state does not list Diff tool", a
           <Keymap.Provider>
             <ThemeProvider mode="dark" source={emptyThemeSource}>
               <ToastProvider>
-                <DialogProvider>
-                  <Fixture />
-                </DialogProvider>
+                <ClientProvider api={createApi(createFetch().fetch)}>
+                  <DialogProvider>
+                    <Fixture />
+                  </DialogProvider>
+                </ClientProvider>
               </ToastProvider>
             </ThemeProvider>
           </Keymap.Provider>
@@ -310,6 +316,9 @@ test("preserves migrated v1 keybind defaults", () => {
     ["session.delete", "session_delete"],
     ["session.list", "session_list"],
     ["agent.list", "agent_list"],
+    // clients-ux-20 (§2.3): Shift+Tab moved from the agent ring to the permission mode ring in both forms.
+    ["permission.mode.cycle", "permission_mode_cycle"],
+    ["agent.cycle", "agent_cycle"],
   ] as const
 
   pairs.forEach(([command, name]) => {
@@ -617,6 +626,46 @@ test("reloads the keybindings file when it changes, and a broken one does not di
   }
 })
 
+// Bun's fs.watch drops a change event for a file that comes within about 2 ms of the last one it delivered for it, so a
+// save landing just after the read an event started may bring no event of its own. This host forces that moment every
+// time: the first read returns the old cli.json and the new one lands as it returns, with no event for it.
+test("reads the folder once more after the last change event, so a save whose own event never comes is not missed", async () => {
+  await using folder = await configFolder()
+  let info: Info = { mouse: false }
+  const host: Interface = {
+    path: folder.cli,
+    get: async () => {
+      const seen = info
+      info = { mouse: true }
+      return seen
+    },
+    update: async () => info,
+  }
+  let context: ReturnType<typeof useConfig> | undefined
+
+  function Consumer() {
+    context = useConfig()
+    return <text>config</text>
+  }
+
+  const app = await testRenderTimed(() => (
+    <ConfigProvider config={resolve(info, { terminalSuspend: true })} service={host}>
+      <Consumer />
+    </ConfigProvider>
+  ))
+  try {
+    if (!context) throw new Error("Config context was not provided")
+    const current = () => context!.data
+    expect(current().mouse).toBe(false)
+
+    // A new folder beside cli.json is one event: the watcher reads once for it and gets the old cli.json.
+    await mkdir(path.join(folder.path, "trigger"))
+    await until(() => current().mouse === true)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("attention defaults: the bell is off and the idle reminder waits 60 seconds", () => {
   const attention = resolve({}, { terminalSuspend: true }).attention
   expect(attention.bell).toBe(false)
@@ -675,9 +724,11 @@ test("prompt.suggestions is a boolean, off by default, with an Input row in sett
           <Keymap.Provider>
             <ThemeProvider mode="dark" source={emptyThemeSource}>
               <ToastProvider>
-                <DialogProvider>
-                  <Fixture />
-                </DialogProvider>
+                <ClientProvider api={createApi(createFetch().fetch)}>
+                  <DialogProvider>
+                    <Fixture />
+                  </DialogProvider>
+                </ClientProvider>
               </ToastProvider>
             </ThemeProvider>
           </Keymap.Provider>

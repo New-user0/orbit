@@ -219,9 +219,7 @@ export const Info = Schema.Struct({
       new_location: Schema.optional(Schema.Literals(["launch", "inherit"])).annotate({
         description: "Start new sessions in the TUI launch directory or inherit the active session location",
       }),
-      permissions: Schema.optional(Schema.Literals(["prompt", "autoaccept"])).annotate({
-        description: "Prompt for permission requests or accept them automatically",
-      }),
+      permissions: Schema.optional(Schema.Unknown),
       recap: Schema.optional(
         Schema.Struct({
           after_minutes: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))).annotate({
@@ -323,9 +321,8 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "recap" | "tps"> & {
+  session: Omit<NonNullable<Info["session"]>, "new_location" | "recap" | "tps"> & {
     new_location: "launch" | "inherit"
-    permissions: "prompt" | "autoaccept"
     recap: { after_minutes: number }
     terminal: boolean
     tps: boolean
@@ -395,7 +392,6 @@ export function resolve(
     session: {
       ...input.session,
       new_location: input.session?.new_location ?? "launch",
-      permissions: input.session?.permissions ?? "prompt",
       recap: { after_minutes: input.session?.recap?.after_minutes ?? 5 },
       // Persistent terminal panes need the orbit-pty daemon, which does not ship Windows binaries.
       terminal: process.platform !== "win32",
@@ -450,19 +446,31 @@ export function ConfigProvider(props: {
     return info
   }
   let reload = Promise.resolve()
+  let settle: ReturnType<typeof setTimeout> | undefined
   // The keybindings file sits in the directory that holds cli.json, so this one watcher covers both.
   const watcher = host?.path
     ? watch(path.dirname(host.path), () => {
-        reload = reload
-          .then(() => read(host))
-          .then((next) => {
-            keybindings = next.keybindings
-            apply(next.info)
-          })
-          .catch(() => {})
+        const load = () => {
+          reload = reload
+            .then(() => read(host))
+            .then((next) => {
+              keybindings = next.keybindings
+              apply(next.info)
+            })
+            .catch(() => {})
+        }
+        load()
+        // Bun drops a change event for a file when it comes within about 2 ms of the last one it delivered for that
+        // file, so a save landing just after the read above would never be read. One more read once the folder has
+        // been quiet for 50 ms picks it up.
+        clearTimeout(settle)
+        settle = setTimeout(load, 50)
       })
     : undefined
-  onCleanup(() => watcher?.close())
+  onCleanup(() => {
+    clearTimeout(settle)
+    watcher?.close()
+  })
   return (
     <ConfigContext.Provider value={{ data: config, path: host?.path, update }}>{props.children}</ConfigContext.Provider>
   )

@@ -9,6 +9,7 @@ import { Flock } from "@orbit/util/flock"
 import { Global } from "@orbit/util/global"
 import { Hash } from "@orbit/util/hash"
 import { removeTree } from "../fixture/remove-tree"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // A contender creates the lock's folder with mkdir. On Windows that mkdir answers EPERM while the folder of the lock that
 // the last holder just released is still being deleted (another handle to it is open), and withLock then failed instead
@@ -174,7 +175,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Each lock and each folder it makes while the denial lasts: the lock's own folder, and the breaker a contender makes
@@ -220,7 +221,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   test.skipIf(!deniable).each([
@@ -243,7 +244,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // Only Windows answers EPERM for a folder whose deletion is pending. Elsewhere a mkdir that answers EPERM is refused for
@@ -269,7 +270,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    30_000,
+    CORE_STALL_LIMIT,
   )
 
   // A stale lock is taken over by removing its folder and making it again. On Windows the new mkdir can answer EPERM
@@ -305,7 +306,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // Removing a folder fails on Windows while another handle holds a file in it without sharing deletion (EBUSY). The
@@ -332,7 +333,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test.skipIf(process.platform !== "win32")(
@@ -359,7 +360,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // EffectFlock's release removed the folder and ignored every error, so a lingering handle left the folder behind with a
@@ -390,7 +391,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test.skipIf(process.platform !== "win32")(
@@ -417,7 +418,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test.skipIf(process.platform !== "win32")(
@@ -434,7 +435,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   // Only Windows lets a handle delay a removal for a moment; elsewhere a removal that fails is refused for good, and
@@ -473,7 +474,7 @@ describe("Flock.withLock on Windows", () => {
         await removeTree(dir)
       }
     },
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   test.skipIf(process.platform !== "win32")(

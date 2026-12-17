@@ -7,6 +7,7 @@ import { useDialog } from "../ui/dialog"
 import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
+import { errorMessage } from "../util/error"
 
 // Orbit Flow runs of the current directory, their nodes, and decisions on gates waiting for one. The run store is a
 // local SQLite file, so this reads it directly, once the folder is trusted; @orbit/flow loads only when the dialog opens.
@@ -21,10 +22,16 @@ const marks = { running: "…", waiting: "?", succeeded: "✓", failed: "✗" }
 // so nothing reads or writes it before the person trusts the folder (the server is asked each time, and a failed answer
 // counts as no, class 7), and it is found no higher than the project's folder the server resolved, which is the folder
 // that decision covers (`Git.holder`, class 3, class 12).
+//
+// A store that cannot be opened, such as one that leads to a network share (`Store.ShareError`, class 6), closes the
+// dialog with why, through `plain`, and gives "failed" to every dialog here (class 13). Left in a resource, the error
+// would throw again where the dialog reads it, up to the root ErrorBoundary, which replaces the whole UI.
 function useStore() {
   const location = useLocation()
   const data = useData()
   const client = useClient()
+  const dialog = useDialog()
+  const toast = useToast()
   const directory = () => location.current?.directory ?? data.location.default().directory
   return {
     directory,
@@ -33,7 +40,11 @@ function useStore() {
       if (status?.trusted !== true) return undefined
       const found = await client.api.location.get({ location: { directory: folder } }).catch(() => undefined)
       const { openStore } = await import("@orbit/flow")
-      return openStore(folder, found?.project.directory ?? folder)
+      return openStore(folder, found?.project.directory ?? folder).catch((error: unknown) => {
+        dialog.clear()
+        toast.show({ variant: "error", message: `Could not open the run store: ${plain(errorMessage(error))}` })
+        return "failed" as const
+      })
     },
   }
 }
@@ -43,7 +54,7 @@ export function DialogFlowRuns() {
   const store = useStore()
   const [runs] = createResource(store.directory, async (folder) => {
     const opened = await store.open(folder)
-    if (!opened) return []
+    if (opened === undefined || opened === "failed") return []
     const list = opened.runs(50)
     opened.close()
     return list
@@ -72,7 +83,7 @@ export function DialogFlowRun(props: { readonly run: string }) {
   const store = useStore()
   const [nodes] = createResource(store.directory, async (folder) => {
     const opened = await store.open(folder)
-    if (!opened) return []
+    if (opened === undefined || opened === "failed") return []
     const list = [...opened.nodes(props.run).values()]
     opened.close()
     return list
@@ -117,6 +128,7 @@ export function DialogFlowGate(props: { readonly run: string; readonly gate: str
   const store = useStore()
   const decide = async (approved: boolean, note?: string) => {
     const opened = await store.open(store.directory())
+    if (opened === "failed") return
     if (!opened) return toast.show({ title: "Not decided", message: "This folder is not trusted.", variant: "error" })
     const error = opened.decide(props.run, props.gate, approved, note)
     opened.close()

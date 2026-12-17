@@ -109,6 +109,7 @@ test("the matrix has every tool, every spelling and both trust states", () => {
     "Patch",
     "Patch (add over)",
     "Patch (move onto)",
+    "Patch (move then update)",
     "Patch (move)",
     "Read",
     "Write",
@@ -277,6 +278,15 @@ async function drawCompact(row: Row, editor = "Test Editor", focusAlways = false
   }
 }
 
+// clients-ux-20 T15 for the short prompt (a test gate row): it names the mode the question was asked in, as the full
+// dialog does. Mutation: leave the mode out of the short prompt.
+test("the terminal UI's compact prompt names the mode it was asked in", async () => {
+  const row = rows.find((item) => item.tool === "Edit")!
+  const flat = (await drawCompact({ ...row, request: { ...row.request, mode: "plan" } as Row["request"] })).replace(/\s+/g, "")
+  expect(flat).toContain("ReviewinginTestEditor")
+  expect(flat).toContain("askedinplanmode")
+})
+
 // With Always allow focused, the short prompt says what the grant covers, as the full dialog does: for an Edit or Write
 // that is every edit in the project, not this one file. The question and the link warning stay on screen.
 for (const row of rows.filter((item) => item.tool === "Edit" || item.tool === "Write"))
@@ -318,7 +328,16 @@ test("the compact prompt writes out the editor name it is given", async () => {
 
 test("the link rows of the matrix name where the link leads", () => {
   // Without these the link checks above would be vacuous.
-  const changes = ["Edit", "Write", "NotebookEdit", "Patch", "Patch (add over)", "Patch (move onto)", "Patch (move)"]
+  const changes = [
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "Patch",
+    "Patch (add over)",
+    "Patch (move onto)",
+    "Patch (move then update)",
+    "Patch (move)",
+  ]
   for (const tool of changes)
     for (const spelling of ["link", "link inside"]) {
       const linked = golden.filter((row) => row.id.startsWith(`${tool}/${spelling}/`))

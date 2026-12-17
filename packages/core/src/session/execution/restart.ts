@@ -1,21 +1,24 @@
 export * as SessionRestart from "./restart.js"
 
-import { Context, Effect, Layer } from "effect"
+import { Cause, Context, Effect, Exit, Layer } from "effect"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { Bus } from "../../bus.js"
+import { Database } from "../../database/database.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
+import { LocationServiceMap } from "../../location-service-map.js"
+import { ManagedPolicy } from "../../managed-policy.js"
+import { PermissionMode } from "../../permission/mode.js"
 import { Session } from "../../session.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
+import { SessionInbox } from "../inbox.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { ShellResult } from "../../shell/result.js"
+import { ModelText } from "../model-text.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
-
-const CONTINUE_AFTER_SERVER_RESTART =
-  "The server restarted while you were working. Continue from where you left off without repeating completed work."
 
 const RESUME_EXHAUSTED = {
   type: "aborted",
@@ -43,6 +46,22 @@ export interface Interface {
    * the resume path leaves the same orphaned claim for the next boot.
    */
   readonly resumeSuspendedSessions: Effect.Effect<void>
+  /**
+   * What a server that recovers awaits before it admits any request; it forks only `resumeSuspendedSessions`. First it
+   * holds every claimed top-level Session (`SessionExecution.hold`), so a prompt admitted before recovery reaches one
+   * waits for the recovered busy period instead of running ahead of the turn the stopped process left; recovery takes
+   * or releases each. Then it undoes every run's selection of the mode that a stopped server left armed
+   * (`PermissionMode.revertAll`): the runs that made them ended with it, so no prompt runs in a mode a dead run left
+   * behind. It runs once per service: later calls, `resumeSuspendedSessions`'s own among them, wait for that one, hold
+   * nothing claimed since and undo nothing armed since by this server's runs.
+   */
+  readonly revertRuns: Effect.Effect<void>
+  /**
+   * Undoes every run's selection of the mode that this server process armed and that is still armed. A server that
+   * does not recover runs this when it stops, since no start of its own will undo them; another server's are left to
+   * that server.
+   */
+  readonly revertOwnRuns: Effect.Effect<void>
 }
 
 /**
@@ -71,11 +90,38 @@ export const layer = (options?: Options) =>
       const store = yield* SessionStore.Service
       const execution = yield* SessionExecution.Service
       const bus = yield* Bus.Service
+      const undo = {
+        bus,
+        db: (yield* Database.Service).db,
+        policy: yield* ManagedPolicy.Service,
+        host: yield* PermissionMode.Probe,
+        locations: yield* LocationServiceMap.Service,
+      }
+      const boot = (yield* PermissionMode.Boot).id
+      const hold = yield* Effect.cached(store.listSuspended().pipe(Effect.tap(execution.hold)))
+      const revertRuns = yield* Effect.cached(hold.pipe(Effect.andThen(PermissionMode.revertAll(undo))))
       const jobs = yield* Job.Service
       const sessions = yield* Session.Service
       const instances = yield* Instance.Service
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+
+      // The recovered busy period, then one wake for the input it leaves pending when it fails: the wake that admitted
+      // that input died with the stopped process, so a turn the recovered drain ends at a limit, or as blocked, would
+      // otherwise leave a queued prompt unanswered until something else woke the Session. The successor busy period
+      // answers it, as the live doorbell would have. A busy period that succeeded left nothing it could deliver, and one
+      // that was interrupted leaves its input parked, as an interruption does.
+      const recover = (sessionID: SessionSchema.ID) =>
+        execution.resume(sessionID, { recover: true }).pipe(
+          Effect.exit,
+          Effect.flatMap((exit) =>
+            Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)
+              ? SessionInbox.has(undo.db, sessionID, "input").pipe(
+                  Effect.flatMap((pending) => (pending ? execution.wake(sessionID) : Effect.void)),
+                )
+              : Effect.void,
+          ),
+        )
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         // A Session whose folder is no longer trusted is not resumed, and its claim and its count of attempts stay as
@@ -97,12 +143,8 @@ export const layer = (options?: Options) =>
           )
           return false
         }
-        yield* bus.publish(SessionEvent.Synthetic, {
-          sessionID,
-          text: CONTINUE_AFTER_SERVER_RESTART,
-          description: "Continuing after restart",
-          metadata: { notice: "restart" },
-        })
+        // The resumed drain tells the turn it continues at its first step boundary, once its rows are settled, what was
+        // pending is delivered and the step's limit check lets it go on.
         return true
       })
 
@@ -113,15 +155,15 @@ export const layer = (options?: Options) =>
         const state = background.status === "running" ? "cancelled" : background.status
         const text =
           background.status === "running"
-            ? "Command cancelled because the server restarted"
+            ? ModelText.orbit`Command cancelled because the server restarted`
             : state === "completed"
-              ? (background.output ?? "Command completed")
+              ? ModelText.block("tool_result", background.output ?? "Command completed")
               : state === "error"
-                ? (background.error ?? "Command failed")
-                : "Command cancelled"
+                ? ModelText.block("tool_result", background.error ?? "Command failed")
+                : ModelText.orbit`Command cancelled`
 
         yield* sessions
-          .synthetic({
+          .notice({
             id: background.notificationID,
             sessionID: recovery.sessionID,
             description: recovery.command,
@@ -183,7 +225,7 @@ export const layer = (options?: Options) =>
           title: recovery.description,
           notificationID: background.notificationID,
           recovery,
-          run: execution.resume(recovery.childSessionID).pipe(
+          run: execution.resume(recovery.childSessionID, { recover: true }).pipe(
             Effect.andThen(store.context(recovery.childSessionID)),
             Effect.map((messages) => {
               const assistant = messages.findLast(
@@ -202,8 +244,9 @@ export const layer = (options?: Options) =>
         )
       })
 
-      return Service.of({
-        resumeSuspendedSessions: Effect.gen(function* () {
+      // `taken` collects the Sessions whose recovered drain it forks.
+      const sweep = (taken: Set<SessionSchema.ID>) =>
+        Effect.gen(function* () {
           const active = yield* execution.active
           const pending = yield* jobs.pendingBackground
           const children = pending.flatMap((background) =>
@@ -234,13 +277,38 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             (yield* store.listSuspended()).filter((sessionID) => !resumed.has(sessionID)),
             (sessionID) =>
-              execution
-                .resume(sessionID)
-                .pipe(Effect.ignore, Effect.forkIn(scope), Effect.when(prepareResume(sessionID))),
+              Effect.sync(() => taken.add(sessionID)).pipe(
+                Effect.andThen(recover(sessionID).pipe(Effect.forkIn(scope))),
+                Effect.when(prepareResume(sessionID)),
+              ),
             { concurrency: "unbounded", discard: true },
           )
           // Async observers consult this set at delivery; later completions wake parents normally.
           suspended.clear()
+        })
+
+      return Service.of({
+        revertRuns,
+        revertOwnRuns: PermissionMode.revertAll(undo, (owner) => owner === boot),
+        resumeSuspendedSessions: Effect.gen(function* () {
+          // Before any execution resumes, a subagent's included, so that none runs in a mode its run left behind. A
+          // server that awaited it before serving finds it done.
+          yield* revertRuns
+          const held = yield* hold
+          // A held Session whose recovered drain is forked is taken by that drain. Every other one is released once the
+          // sweep ends, however it ends, and the wake it kept rings then.
+          const taken = new Set<SessionSchema.ID>()
+          yield* sweep(taken).pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                Effect.forEach(
+                  held.filter((sessionID) => !taken.has(sessionID)),
+                  execution.release,
+                  { discard: true },
+                ),
+              ),
+            ),
+          )
         }),
       })
     }),
@@ -249,5 +317,17 @@ export const layer = (options?: Options) =>
 export const node = makeGlobalNode({
   service: Service,
   layer: layer(),
-  deps: [SessionStore.node, SessionExecution.node, Bus.node, Job.node, Session.node, Instance.node],
+  deps: [
+    SessionStore.node,
+    SessionExecution.node,
+    Bus.node,
+    Database.node,
+    ManagedPolicy.node,
+    PermissionMode.probeNode,
+    PermissionMode.bootNode,
+    LocationServiceMap.node,
+    Job.node,
+    Session.node,
+    Instance.node,
+  ],
 })

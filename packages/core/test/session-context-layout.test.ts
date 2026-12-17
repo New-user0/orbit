@@ -37,6 +37,7 @@ import { SessionContext } from "@orbit/core/session/context"
 import { SessionHistory } from "@orbit/core/session/history"
 import { InstructionEntry } from "@orbit/core/session/instruction-entry"
 import { SessionMicrocompaction } from "@orbit/core/session/microcompaction"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionReminders } from "@orbit/core/session/reminders"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
@@ -70,7 +71,8 @@ const KEY = "core/tool-results"
 const GUIDE = "core/memory-guide"
 const HEADING = "# Clearing of old tool output"
 const ADVICE = "note it in your reply"
-// The built-in sources in the order the baseline lists them, the tool-results section last among them.
+// The built-in sources in the order the baseline lists them: the tool-results section after the scratchpad, and only the
+// session's working directories after it.
 const BUILT_INS = [
   "core/codemode",
   "core/mcp-guidance",
@@ -88,6 +90,7 @@ const BUILT_INS = [
   "core/vcs-snapshot",
   "core/scratchpad",
   KEY,
+  "core/working-directories",
 ]
 const ids = {
   main: SessionSchema.ID.make("ses_layout_main"),
@@ -104,7 +107,10 @@ const source = (key: string) =>
     key: Instructions.Key.make(key),
     codec: Schema.toCodecJson(Schema.String),
     read: Effect.succeed(key),
-    render: { initial: (value) => `value of ${value}`, changed: (_previous, value) => `now ${value}` },
+    render: {
+      initial: (value) => ModelText.block("instruction", `value of ${value}`),
+      changed: (_previous, value) => ModelText.block("instruction", `now ${value}`),
+    },
   })
 const stub = (key: string) => Effect.succeed(source(key))
 
@@ -272,7 +278,7 @@ describe("the layout of the baseline", () => {
       expect(at(HEADING)).toBeLessThan(at("from the API"))
       expect(at(ADVICE)).toBeGreaterThan(at(HEADING))
       // The preview and the runner's baseline read the same list, so their text is the same.
-      expect(preview.initial).toEqual((yield* readInitial(list)).text)
+      expect<string>(preview.initial).toEqual((yield* readInitial(list)).text)
     }),
   )
 })
@@ -368,7 +374,7 @@ describe("the tool-results section's text", () => {
   test("renders nothing for a stored value it cannot read, and the next value as new", () => {
     // A string, a negative number, a fraction and an object do not decode; none renders, and none throws.
     for (const stored of ["five", -1, 2.5, {}, [5], true])
-      expect(Instructions.renderInitial(on, { [KEY]: stored })).toBe("")
+      expect<string>(Instructions.renderInitial(on, { [KEY]: stored })).toBe("")
     // The value that follows renders as a section that appeared, which is the initial text, not an "is now on" change.
     const next = Instructions.renderUpdate(on, { [KEY]: "five" }, { [KEY]: Option.some(5) })
     expect(next).toBe(Instructions.renderInitial(on, { [KEY]: 5 }))
@@ -394,7 +400,7 @@ describe("the tool-results section's text", () => {
     expect(turnedOn.text).toContain("is now on")
     expect(turnedOn.text).toContain("5 latest")
     // The baseline renders from the stored values, so neither change touches its bytes.
-    expect(Instructions.renderInitial(list, initial.values)).toBe(initial.text)
+    expect<string>(Instructions.renderInitial(list, initial.values)).toBe(initial.text)
     // A setting that did not change adds nothing.
     expect((await Effect.runPromise(readUpdate(list, turnedOn))).changed).toBe(false)
   })
@@ -695,7 +701,10 @@ describe("the tool-results section in the runner's request", () => {
               s.reminders.durable = [
                 {
                   name: "marker",
-                  run: () => Effect.succeed([{ kind: "marker", text: "MARK", data: { label: "file", content: "payload" } }]),
+                  run: () =>
+                    Effect.succeed([
+                      { kind: "marker", text: ModelText.orbit`MARK`, data: { label: "file", content: "payload" } },
+                    ]),
                 },
               ]
             }),

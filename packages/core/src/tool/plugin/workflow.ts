@@ -138,7 +138,7 @@ export const Plugin = {
                     Effect.gen(function* () {
                       const admitted = yield* spawn.admit(context, call.agent ?? "general")
                       const override = call.model === undefined ? undefined : yield* spawn.resolveModel(call.model)
-                      const model = override ?? admitted.agent.model ?? admitted.parent.model
+                      const model = override ?? admitted.agent.model ?? (yield* admitted.inherited)
                       const child = yield* sessions
                         .create({
                           parentID: context.sessionID,
@@ -146,12 +146,7 @@ export const Plugin = {
                           agent: admitted.agent.id,
                           model,
                         })
-                        .pipe(
-                          Effect.mapError(
-                            (error) =>
-                              new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
-                          ),
-                        )
+                        .pipe(Effect.mapError(SubagentTool.refused(`Parent session not found: ${context.sessionID}`)))
                       yield* record(child.id, (list) => [
                         ...list,
                         {
@@ -170,11 +165,7 @@ export const Plugin = {
                           text: call.prompt,
                           metadata: { origin: "agent" },
                         })
-                        .pipe(
-                          Effect.mapError(
-                            (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
-                          ),
-                        )
+                        .pipe(Effect.mapError(SubagentTool.refused(`Failed to prompt subagent: ${child.id}`)))
                       const recovery = {
                         kind: "subagent" as const,
                         parentSessionID: context.sessionID,

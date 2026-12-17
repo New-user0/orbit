@@ -69,7 +69,9 @@ const CreateBody = Schema.Struct({
   location: Schema.Struct({ directory: Schema.String }),
   permissions: Schema.optional(Permissions),
   metadata: Schema.optional(Metadata),
+  directories: Schema.optional(Schema.Array(Schema.String)),
 })
+const DirectoriesBody = Schema.Struct({ directories: Schema.Array(Schema.String) })
 const UpdateBody = Schema.Struct({ permissions: Schema.optional(Permissions), metadata: Schema.optional(Metadata) })
 const ModelBody = Schema.Struct({
   model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) }),
@@ -739,9 +741,19 @@ function startServer(options: WireOptions, changed: () => void) {
               ...makeSession("", { cwd: input.location.directory }),
               ...(input.permissions ? { permissions: [...input.permissions] } : {}),
               ...(input.metadata ? { metadata: input.metadata } : {}),
+              ...(input.directories ? { directories: [...input.directories] } : {}),
             }),
           }),
         ),
+      },
+      // The session's own working directories, replaced as a whole, as `WorkingDirectories.set` replaces them.
+      "/api/session/:sessionID/directories": {
+        PUT: body(DirectoriesBody, (req, input) => {
+          const session = fake.sessions.get(req.params.sessionID)
+          if (!session) return notFound(req.params.sessionID)
+          session.directories = [...input.directories]
+          return noContent()
+        }),
       },
       "/api/session/:sessionID": {
         GET: route((req) => {
@@ -769,7 +781,8 @@ function startServer(options: WireOptions, changed: () => void) {
           if (invalid) return invalid
           const source = fake.sessions.get(req.params.sessionID)
           if (!source) return notFound(req.params.sessionID)
-          const forked = createSession(source)
+          // A fork starts with no session directories of its own (permissions-6 D3), as the server's fork does.
+          const forked = createSession({ ...source, directories: undefined })
           fake.messages.set(forked.id, [...(fake.messages.get(source.id) ?? [])])
           return Response.json({ data: forked })
         }),

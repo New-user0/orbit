@@ -8,6 +8,7 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
+import { DevicePath } from "./device-path.js"
 import { LinkShare } from "@orbit/util/link-share"
 import { ConfigTrust } from "./config/trust.js"
 import { Git } from "./git.js"
@@ -124,10 +125,12 @@ export interface Interface {
   readonly trustedSource: (source: Source) => Effect.Effect<boolean>
   /**
    * Whether Orbit may run git in `directory` (the Location's folder when not given): this Location's project is trusted,
-   * and git, asked which repository it works in there without looking above the project's folder, names a work tree, a
-   * git directory and a common directory that this decision covers or whose own folder is trusted (`GitAccess.check`).
-   * Ask it before any git command that can run a program the repository's config names. Git's answer is kept until
-   * trust changes, and the trust of each folder is read at every call. A refusal is logged once.
+   * the `.git` there, read from the files, leads only to folders that this decision covers or that are trusted in their
+   * own right, and git, asked which repository it works in there without looking above the project's folder, names a
+   * work tree, a git directory and a common directory that pass the same rule (`GitAccess.check`). Ask it before any git
+   * command that can run a program the repository's config names. Git's answer is kept until trust changes, and a start
+   * of git that failed is not kept; the files and the trust of each folder are read at every call. A refusal is logged
+   * once.
    */
   readonly git: (directory?: string) => Effect.Effect<boolean>
   /**
@@ -158,10 +161,13 @@ const layer = Layer.effect(
 
     // The repository git works in from each folder that Orbit starts it in, as git answered, until trust changes. The
     // question runs in a fiber of the layer, so a caller that is interrupted leaves no interrupt behind for the next one.
+    // A start of git that failed is no answer: the callers joined to it get the failure, and the start takes itself out,
+    // so the next caller starts git again. It does so in its own fiber, because every caller waiting on it may have been
+    // interrupted and none of them would see the failure.
     const vcs = yield* Git.Service
     const bus = yield* Bus.Service
     const scope = yield* Effect.scope
-    const used = new Map<string, Fiber.Fiber<Git.Repository | undefined>>()
+    const used = new Map<string, Fiber.Fiber<Git.Used>>()
     // The refusals already logged, so that a refusal is logged once.
     const refused = new Set<string>()
     // On the live channel, which the bus makes when it starts. The channel of one event is made by its first subscriber,
@@ -180,8 +186,16 @@ const layer = Layer.effect(
         const known = used.get(directory)
         if (known !== undefined) return Fiber.join(known)
         return vcs.repo.used(AbsolutePath.make(directory), AbsolutePath.make(location.project.directory)).pipe(
+          Effect.tap((answer) =>
+            Effect.withFiber((self) =>
+              Effect.sync(() => {
+                // Only the entry that still holds this start: a trust event may have put a newer one there.
+                if (answer.type === "failed" && used.get(directory) === self) used.delete(directory)
+              }),
+            ),
+          ),
           Effect.forkIn(scope),
-          Effect.tap((fiber) => Effect.sync(() => used.set(directory, fiber))),
+          Effect.tap((started) => Effect.sync(() => used.set(directory, started))),
           Effect.flatMap(Fiber.join),
         )
       })
@@ -352,10 +366,19 @@ const layer = Layer.effect(
       // config, so each folder on the spelling that is a link, and is not on the real path's own walk, must lead to
       // a folder inside the project or to one with a trusted owner: a link in a folder with no marker, which owns
       // itself, cannot lend it a trusted folder's `.git`.
+      // A share or a device, by its spelling or where a link leads, is refused before anything asks about it: a stat
+      // there connects to the host the repository named, or opens the device. A share in the project's own folders is
+      // where the person opened it, as `FileAccess.locate` allows it; a device never is. A walk of links that never
+      // ended is spelled as a share outside every folder.
       trustedAt: Effect.fn("ProjectTrust.trustedAt")(function* (file) {
         if (!(yield* trust.status(root)).trusted) return false
+        const unreachable = (place: string) =>
+          (LinkShare.isShare(place) && ![...folders, ...real].some((folder) => FSUtil.contains(folder, place))) ||
+          DevicePath.blocked(place)
         const spelled = path.resolve(file)
+        if (unreachable(spelled)) return false
         const leads = yield* lead(file)
+        if (unreachable(leads)) return false
         // The owner is the nearest folder above that holds `.git` or `.hg`, else the folder itself.
         const ownerTrusted = Effect.fnUntraced(function* (folder: string) {
           if ([...folders, ...real].some((item) => FSUtil.contains(item, folder))) return true
@@ -376,7 +399,10 @@ const layer = Layer.effect(
       supplies,
       trustedSource,
       git: Effect.fn("ProjectTrust.git")(function* (directory = location.directory) {
-        const answer = yield* GitAccess.check({ fs, trust }, { decision: root, folders, used: repositoryOf(directory) })
+        const answer = yield* GitAccess.check(
+          { fs, trust },
+          { decision: root, folders, directory, top: location.project.directory, used: repositoryOf(directory) },
+        )
         if (answer.repository !== undefined) return true
         const key = `${directory}\0${answer.refused?.reason}`
         if (answer.refused === undefined || refused.has(key)) return false

@@ -8,13 +8,17 @@ import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { ConfigTrust } from "../trust.js"
 import { FSUtil } from "@orbit/util/fs-util"
+import { plain } from "@orbit/util/plain"
 import { Global } from "@orbit/util/global"
 import { Permission } from "../../permission.js"
 import { ManagedPolicy } from "../../managed-policy.js"
+import { ManagedSettings } from "../../managed-settings.js"
 import { ProjectTrust } from "../../project-trust.js"
 import { ConfigPermissionExpand } from "../expand-permissions.js"
 import { AgentFile } from "./agent-file.js"
 import { PlanMode } from "../../plan-mode.js"
+import { GUIDANCE_SLOT } from "../../plugin/prompt-config.js"
+import { SessionSystemPrompt } from "../../session/system-prompt.js"
 import { ToolNames } from "../../tool/names.js"
 import { MemoryStore } from "../../memory/store.js"
 
@@ -36,19 +40,38 @@ export const Plugin = define({
     const runSync = Effect.runSyncWith(yield* Effect.context<never>())
     // The documents that come from a file under agent/ or agents/, which define an agent instead of tuning it.
     const definitions = new WeakSet<Document>()
-    const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
+    // What the agent files reported, so a reload of an unchanged file reports nothing new.
+    const reported = new Set<string>()
+    const loadEntry = Effect.fnUntraced(function* (entry: Entry, held: AgentFile.Held[]) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
       // Until the folder is trusted, a file that a link leads out of it is not the repository's to define an agent with.
-      const documents = yield* AgentFile.load(fs, entry.path, (file) => trust.supplies(entry, file))
+      const documents = yield* AgentFile.load(fs, entry.path, (file) => trust.supplies(entry, file), reported, held)
       return documents.map((document) => {
         const inherited = inherit(entry, document)
         if (document.path !== undefined && AgentFile.defines(entry.path, document.path)) definitions.add(inherited)
         return inherited
       })
     })
+    // A note about a rule whose tool Orbit does not know waits in the config until the tools are known, and is then
+    // logged once, as every other note is.
     const load = Effect.fn("ConfigAgentPlugin.load")(function* () {
-      return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
+      const held: AgentFile.Held[] = []
+      const documents = yield* Effect.forEach(yield* config.entries(), (entry) => loadEntry(entry, held))
+      if (config.holdNames !== undefined)
+        yield* config.holdNames(
+          "agent files",
+          held.map((item) => ({
+            tool: item.tool,
+            report: (note = "") =>
+              Effect.suspend(() => {
+                if (reported.has(item.note)) return Effect.void
+                reported.add(item.note)
+                return Effect.logWarning(plain(item.note + note))
+              }),
+          })),
+        )
+      return documents.flat()
     })
     const loaded = { documents: [] as Document[] }
     const reload = load().pipe(
@@ -84,11 +107,14 @@ export const Plugin = define({
       // managed document adds none. Under managed_permissions_only no document adds any: the agents keep only their
       // built-in rules.
       const only = managed.current().restrictions.managed_permissions_only === true
-      const permissions = ConfigPermissionExpand.expandPermissions(
-        loaded.documents.flatMap((document) =>
-          document.scope === "managed" || only ? [] : (document.info.permissions ?? []),
-        ),
-        global.home,
+      // Each document's rules carry where they were read from, so `Permission` decides them as one list per document.
+      const permissions = loaded.documents.flatMap((document, index) =>
+        document.scope === "managed" || only
+          ? []
+          : ManagedSettings.withOrigin(
+              ConfigPermissionExpand.expandPermissions(document.info.permissions ?? [], global.home),
+              origin("config", document, index),
+            ),
       )
       const configuredDefault = Config.latest(loaded.documents, "default_agent")
       if (configuredDefault !== undefined) editor.default(Agent.ID.make(configuredDefault))
@@ -112,7 +138,7 @@ export const Plugin = define({
       // came from. The first entry after it that is not held back records that, as if it had created the agent.
       const unowned = new Set<Agent.ID>()
 
-      for (const document of loaded.documents) {
+      for (const [index, document] of loaded.documents.entries()) {
         for (const [id, item] of Object.entries(document.info.agents ?? {})) {
           const agentID = Agent.ID.make(id)
           if (item.disabled) {
@@ -202,7 +228,11 @@ export const Plugin = define({
             // An agent's own prompt makes a session skip the person's `system_prompt`, and its description and first
             // message are text the model reads, so a folder that is not trusted may write them only for an agent that
             // no trusted source names.
-            if (item.system !== undefined && !held) agent.system = item.system
+            if (item.system !== undefined && !held) {
+              // Escape the prompt here because title requests use it as stored, as do sessions if SubagentPromptPlugin
+              // fails. Keep the slot for the guidance the hook fills from the tools on offer.
+              agent.system = SessionSystemPrompt.authorSides("agent_prompt", item.system).join(GUIDANCE_SLOT)
+            }
             if (item.description !== undefined && !held)
               agent.description = item.description
             if (item.mode !== undefined) agent.mode = item.mode
@@ -210,7 +240,12 @@ export const Plugin = define({
             if (item.color !== undefined) agent.color = item.color
             if (item.steps !== undefined || item.max_turns !== undefined) agent.steps = item.steps ?? item.max_turns
             if (item.permissions !== undefined && document.scope !== "managed" && !only) {
-              agent.permissions.push(...ConfigPermissionExpand.expandPermissions(item.permissions, global.home))
+              agent.permissions.push(
+                ...ManagedSettings.withOrigin(
+                  ConfigPermissionExpand.expandPermissions(item.permissions, global.home),
+                  origin("agent", document, index),
+                ),
+              )
             }
           })
         }
@@ -232,6 +267,14 @@ export const Plugin = define({
     })
   }),
 })
+
+// Where a document's rules came from. Whatever origin a rule of the document claims is dropped for this one (class 8).
+// A document read from no file (a well-known remote one, inline flag content) is named by its place in the load
+// (`index`), so two such documents of one scope stay two lists of rules and neither lifts the other's deny or ask.
+function origin(source: "config" | "agent", document: Document, index: number): Permission.Origin {
+  const scope = document.scope ?? "user"
+  return { source, scope, document: document.path ?? `(${scope} document ${index + 1})` }
+}
 
 // A copy the transform may edit: the document it came from stays as it was read.
 function mutable<A>(value: A) {

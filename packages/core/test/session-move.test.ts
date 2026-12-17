@@ -13,10 +13,12 @@ import { Location } from "@orbit/core/location"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import type { LocationServices } from "@orbit/core/location-services"
 import { Project } from "@orbit/core/project"
-import { AbsolutePath } from "@orbit/core/schema"
+import { upsertProject } from "@orbit/core/project/sql"
+import { AbsolutePath, RelativePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { SessionEvent } from "@orbit/core/session/event"
 import { SessionExecution } from "@orbit/core/session/execution"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionMove } from "@orbit/core/session/move"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunner } from "@orbit/core/session/runner/index"
@@ -26,10 +28,12 @@ import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { Global } from "@orbit/util/global"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
+import { defaultPermissionMode } from "./fixture/permission-mode"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 import { trustedProject } from "./fixture/project-trust"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -61,6 +65,7 @@ const itWithActiveExecution = testEffect(
                 Layer.succeed(SessionRunner.Service, { drain: () => Effect.never }),
                 // A drain starts only in a trusted folder (trust-first).
                 trustedProject,
+                defaultPermissionMode,
               ) as unknown as Layer.Layer<LocationServices>,
           ),
         ),
@@ -190,7 +195,12 @@ describe("Session.move", () => {
           Global.node.replace(tempGlobalLayer),
           Project.node.replace(globalProjectNode),
           SessionExecution.node.replace(SessionExecution.noopLayer),
-          SessionMove.node.replace(Layer.succeed(SessionMove.Service, { move: () => Effect.fail(rejection) })),
+          SessionMove.node.replace(
+            Layer.succeed(SessionMove.Service, {
+              destination: () => Effect.succeed(directory),
+              move: () => Effect.fail(rejection),
+            }),
+          ),
           offlineModels,
         ]),
       )
@@ -225,7 +235,7 @@ describe("Session.move", () => {
           expect((yield* session.get(created.id)).location.directory).toBe(destination)
           expect(yield* session.inbox(created.id)).toEqual([])
         }),
-      { timeout: 15_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
 
@@ -257,7 +267,7 @@ describe("Session.move", () => {
         expect((yield* session.get(created.id)).location.directory).toBe(destination)
         expect(yield* session.inbox(created.id)).toEqual([])
       }),
-    { timeout: 15_000 },
+    { timeout: CORE_STALL_LIMIT },
   )
 
   for (const broken of [false, true]) {
@@ -323,9 +333,9 @@ describe("Session.move", () => {
           const context = yield* Layer.build(AppNodeBuilder.build(Session.node, replacements))
           const session = Context.get(context, Session.Service)
           const created = yield* session.create({ id: selectedID, location: source })
-          const pending = yield* session.synthetic({
+          const pending = yield* session.notice({
             sessionID: created.id,
-            text: "Keep pending",
+            text: ModelText.orbit`Keep pending`,
             delivery: "queue",
             resume: false,
           })
@@ -338,7 +348,7 @@ describe("Session.move", () => {
           if (broken) expect(inbox).toEqual([pending])
           if (!broken) expect(inbox.slice(1)).toMatchObject([{ type: "move", delivery: "queue" }])
         }),
-      { timeout: 15_000 },
+      { timeout: CORE_STALL_LIMIT },
     )
   }
 
@@ -347,7 +357,11 @@ describe("Session.move", () => {
       Effect.gen(function* () {
         const fixture = yield* sourceProbe()
         const created = yield* fixture.session.create({ location: Location.Ref.make({ directory: fixture.source }) })
-        const pending = yield* fixture.session.synthetic({ sessionID: created.id, text: "Keep pending", resume: false })
+        const pending = yield* fixture.session.notice({
+          sessionID: created.id,
+          text: ModelText.orbit`Keep pending`,
+          resume: false,
+        })
         const moving = yield* fixture.session
           .move({ sessionID: created.id, directory: fixture.destination })
           .pipe(Effect.forkScoped)
@@ -414,9 +428,9 @@ describe("Session.move", () => {
       Effect.gen(function* () {
         const fixture = yield* sourceProbe()
         const created = yield* fixture.session.create({ location: Location.Ref.make({ directory: fixture.source }) })
-        const pending = yield* fixture.session.synthetic({
+        const pending = yield* fixture.session.notice({
           sessionID: created.id,
-          text: "Cancel pending",
+          text: ModelText.orbit`Cancel pending`,
           resume: false,
         })
         const moving = yield* fixture.session
@@ -578,6 +592,77 @@ describe("Session.move", () => {
             location: { directory: destination },
             subpath: undefined,
           })
+        }),
+      ),
+    ),
+  )
+
+  // `worktree.resolved` moves the sessions inside the folder that are under its previous project or under `global`, and
+  // leaves a session that is already under the folder's project as it is. Each event names another project as previous,
+  // so only `global` itself can move the session.
+  it.effect("moves a session under global into a folder's new identity, and leaves one already under it", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const bus = yield* Bus.Service
+          const database = yield* Database.Service
+          const folder = AbsolutePath.make(tmp.path)
+          yield* upsertProject(database.db, {
+            id: Project.ID.make("adopting"),
+            canonical: folder,
+          }).pipe(Effect.orDie)
+          const created = yield* session.create({
+            location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "inside")) }),
+          })
+          expect(created).toMatchObject({ projectID: Project.ID.global, subpath: undefined })
+
+          yield* bus.publish(Worktree.Event.Resolved, {
+            projectID: Project.ID.global,
+            directory: folder,
+            previous: Project.ID.make("other"),
+          })
+          expect(yield* session.get(created.id)).toMatchObject({ projectID: Project.ID.global, subpath: undefined })
+
+          yield* bus.publish(Worktree.Event.Resolved, {
+            projectID: Project.ID.make("adopting"),
+            directory: folder,
+            previous: Project.ID.make("other"),
+          })
+          expect(yield* session.get(created.id)).toMatchObject({ projectID: "adopting", subpath: "inside" })
+        }),
+      ),
+    ),
+  )
+
+  // An event that names its sessions moves exactly those, to the folder it names for each: the resolve decided them by
+  // each session's real folder, which the projection cannot read. A session under `global` inside the folder that the
+  // event leaves out stays. Mutation: projecting such an event by the folder rule of older events moves the other one.
+  it.effect("moves exactly the sessions a worktree.resolved event names", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const bus = yield* Bus.Service
+          const database = yield* Database.Service
+          const folder = AbsolutePath.make(tmp.path)
+          yield* upsertProject(database.db, { id: Project.ID.make("adopting"), canonical: folder }).pipe(Effect.orDie)
+          const named = yield* session.create({
+            location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "named")) }),
+          })
+          const left = yield* session.create({
+            location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "left")) }),
+          })
+
+          yield* bus.publish(Worktree.Event.Resolved, {
+            projectID: Project.ID.make("adopting"),
+            directory: folder,
+            previous: Project.ID.global,
+            sessions: [{ id: named.id, path: RelativePath.make("named/app") }],
+          })
+
+          expect(yield* session.get(named.id)).toMatchObject({ projectID: "adopting", subpath: "named/app" })
+          expect(yield* session.get(left.id)).toMatchObject({ projectID: Project.ID.global, subpath: undefined })
         }),
       ),
     ),

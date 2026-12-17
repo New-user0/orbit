@@ -1,6 +1,12 @@
 export * as WebFetchCache from "./webfetch-cache.js"
 
-import { Clock, Effect } from "effect"
+import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { Clock, Context, Effect, Layer } from "effect"
+
+/** How long a stored page is served, counted from when it was stored. */
+export const TTL_MS = 15 * 60 * 1000
+/** The most page content the cache holds at once, for the whole server. */
+export const MAX_BYTES = 50 * 1024 * 1024
 
 /** One followed redirect: the URL that answered, the URL it pointed to and its status. */
 export interface Hop {
@@ -19,6 +25,11 @@ export interface Entry {
   readonly bytes: number
   /** The redirects that were followed to reach the page, in order, so a hit can be asked about as a live call is. */
   readonly hops: ReadonlyArray<Hop>
+  /**
+   * True when a request of the chain was checked while loopback and private addresses were allowed. Such a page is served
+   * only where they are allowed at the time of the hit, so the address guard is never stepped around by a cache.
+   */
+  readonly local?: boolean
   readonly storedAt: number
 }
 
@@ -71,3 +82,14 @@ export function make(options: { readonly ttl: number; readonly maxBytes: number 
       ),
   }
 }
+
+export type Interface = ReturnType<typeof make>
+
+export class Service extends Context.Service<Service, Interface>()("@orbit/WebFetchCache") {}
+
+/** The page cache of the server process: the WebFetch tool of every Location reads and fills this one instance. */
+export const node = makeGlobalNode({
+  service: Service,
+  layer: Layer.sync(Service, () => Service.of(make({ ttl: TTL_MS, maxBytes: MAX_BYTES }))),
+  deps: [],
+})

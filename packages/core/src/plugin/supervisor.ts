@@ -244,6 +244,9 @@ export const layer = Layer.effectDiscard(
       )
       // Activate everything available locally before waiting on missing package installs.
       const immediate = yield* resolve(modules, pre, post, operations, false, running, managed)
+      // Every local plugin this activation keeps was read by the resolve above, so the folders of the others stop being
+      // rescued (class 1).
+      yield* modules.prune()
       const source = (source: Plugin.Source) =>
         source.type === "package"
           ? {

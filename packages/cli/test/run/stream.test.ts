@@ -12,6 +12,7 @@ import {
   write,
   slow,
 } from "../fixture/stream-run"
+import { CLI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 test("two user lines give two result lines in order, and the second sees the first", async () => {
   await scripted(["first answer", "second answer"], async (own, home) => {
@@ -29,7 +30,7 @@ test("two user lines give two result lines in order, and the second sees the fir
     expect(own.steps.map((step) => step.user)).toEqual(["one", "two"])
     expect(JSON.stringify(own.steps[1].body.messages)).toContain("one")
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("with --json-schema every user line asks for its own answer and gets its own result line", async () => {
   const schema = path.join(root, "answer-schema.json")
@@ -60,7 +61,7 @@ test("with --json-schema every user line asks for its own answer and gets its ow
       expect(JSON.stringify(own.steps.map((step) => step.body.messages))).not.toContain("JSON Schema")
     },
   )
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // Each decision of the controller on an ask for a write, and what follows from it.
 test.each([
@@ -101,7 +102,7 @@ test.each([
       else expect(done.code).toBe(0)
     })
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 test("a write outside the folder asks about the resolved folder, from the server's request and not the model's input", async () => {
@@ -126,7 +127,7 @@ test("a write outside the folder asks about the resolved folder, from the server
       expect(await Bun.file(path.join(outside, "escape.txt")).exists()).toBe(false)
     },
   )
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // m5-link-warning: stream-json and the SDK's view of a request are the request itself, so the link is in it.
 test("a notebook edit through a link carries the link on the permission request", async () => {
@@ -169,14 +170,22 @@ test("a notebook edit through a link carries the link on the permission request"
       expect(JSON.stringify(ask.line)).not.toContain("MODEL-ADDED-KEY")
     },
   )
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("always saves the rule, so the same write asks nothing the second time", async () => {
-  const name = "always.txt"
-  await scripted([write(name), "first done", write(name), "second done"], async (own, home) => {
-    const run = controller(home, own)
+  // An "always" lifts only the question nobody wrote, so the write goes to a folder outside a project of its own, which has
+  // none of the shared workspace's written `edit` ask: the default question for that folder is the one asked.
+  const project = path.join(root, "always-project")
+  const file = path.join(root, "always-outside", "always.txt")
+  await fs.mkdir(project, { recursive: true })
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const outside = { tool: { name: "Write", input: { file_path: file, content: "written" } } }
+  await scripted([outside, "first done", outside, "second done"], async (own, home) => {
+    const run = controller(home, own, [], project)
     run.send({ type: "user", text: "write it" })
     const ask = await run.until((line) => line.type === "permission_request")
+    expect(ask.line.request.action).toBe("external_directory")
+    expect(ask.line.request.save?.length).toBeGreaterThan(0)
     run.send({ type: "permission_reply", requestID: ask.line.request.id, decision: "always" })
     const first = await run.until((line) => line.type === "result", ask.next)
     run.send({ type: "user", text: "write it again" })
@@ -186,8 +195,9 @@ test("always saves the rule, so the same write asks nothing the second time", as
 
     expect(run.lines.filter((line) => line.type === "permission_request")).toHaveLength(1)
     expect(results(run.lines).map((line) => line.result)).toEqual(["first done", "second done"])
+    expect(await Bun.file(file).text()).toBe("written")
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("an interrupt during a model call gives an interrupted result and the next message still runs", async () => {
   await scripted([slow, "after"], async (own, home) => {
@@ -208,7 +218,7 @@ test("an interrupt during a model call gives an interrupted result and the next 
     expect(results(run.lines)[1].result).toBe("after")
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("an interrupt while idle writes nothing, and the next message runs", async () => {
   await scripted(["ok"], async (own, home) => {
@@ -224,7 +234,7 @@ test("an interrupt while idle writes nothing, and the next message runs", async 
     expect(run.lines.filter((line) => line.type === "error")).toEqual([])
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 // A line that does not decode costs only itself, and says which field was at fault without quoting the line.
 test.each([
@@ -269,7 +279,7 @@ test.each([
       expect(done.code).toBe(0)
     })
   },
-  240_000,
+  CLI_STALL_LIMIT,
 )
 
 test("extra keys are ignored, a CRLF line and a first line with a byte-order mark decode", async () => {
@@ -285,7 +295,7 @@ test("extra keys are ignored, a CRLF line and a first line with a byte-order mar
     expect(run.lines.filter((line) => line.type === "error")).toEqual([])
     expect(own.steps.map((step) => step.user)).toEqual(["first", "second"])
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a final line without a newline is handled when the input ends", async () => {
   await scripted(["ok"], async (own, home) => {
@@ -298,7 +308,7 @@ test("a final line without a newline is handled when the input ends", async () =
     expect(own.steps.map((step) => step.user)).toEqual(["last"])
     expect(done.code).toBe(0)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a multi-byte character split across two writes arrives intact", async () => {
   await scripted(["ok"], async (own, home) => {
@@ -316,7 +326,7 @@ test("a multi-byte character split across two writes arrives intact", async () =
 
     expect(own.steps.map((step) => step.user)).toEqual(["snow ☃ and \u{1F680}"])
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("a reply for a request that was never shown, or that was answered already, gets unknown_request and no server call", async () => {
   await scripted([write("unknown.txt"), "done"], async (own, home) => {
@@ -336,7 +346,7 @@ test("a reply for a request that was never shown, or that was answered already, 
     // The second reply was not sent to the server: the write stayed rejected.
     expect(await Bun.file(path.join(workspace, "unknown.txt")).exists()).toBe(false)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)
 
 test("an interrupt withdraws the ask that is open with request_cancelled", async () => {
   await scripted([write("cancelled.txt"), "done"], async (own, home) => {
@@ -354,4 +364,4 @@ test("an interrupt withdraws the ask that is open with request_cancelled", async
     })
     expect(await Bun.file(path.join(workspace, "cancelled.txt")).exists()).toBe(false)
   })
-}, 240_000)
+}, CLI_STALL_LIMIT)

@@ -1,6 +1,6 @@
 import { sqliteTable, text, integer, index, primaryKey, real, uniqueIndex } from "drizzle-orm/sqlite-core"
 import { sql } from "drizzle-orm"
-import { directoryColumn, pathColumn } from "../database/path.js"
+import { absoluteArrayColumn, directoryColumn, pathColumn } from "../database/path.js"
 import { ProjectTable } from "../project/sql.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionInbox } from "./inbox.js"
@@ -12,6 +12,7 @@ import type { Workspace } from "@orbit/schema/workspace"
 import { Timestamps } from "../database/schema.sql.js"
 import type { Instruction } from "@orbit/schema/instruction"
 import type { Session } from "@orbit/schema/session"
+import type { SessionEvent } from "@orbit/schema/session-event"
 import type { CompactionPayload, MovePayload, SyntheticPayload, UserPayload } from "@orbit/schema/session-inbox"
 import type { RevertV1 } from "@orbit/schema/session-revert"
 import type { Schema } from "effect"
@@ -53,6 +54,24 @@ export const SessionTable = sqliteTable(
     tokens_cache_write: integer().notNull().default(0),
     revert: text({ mode: "json" }).$type<Session.Revert | RevertV1>(),
     permission: text({ mode: "json" }).$type<Permission.Ruleset>(),
+    /** The selected mode as written, which may be one this build does not know; null is default. */
+    permission_mode: text(),
+    /** Whether bypass may be selected; null is false. */
+    allow_bypass: integer({ mode: "boolean" }),
+    /**
+     * What undoing a run's selection returns to, while one is armed: its restore target, `back`, the agent the session
+     * ran as when the run armed (null when no event named it), `moved`, whether the agent switched after the run's
+     * latest selection, and `owner`, the server process that armed it (`PermissionMode.Boot`).
+     */
+    permission_run: text({ mode: "json" }).$type<
+      NonNullable<SessionEvent.PermissionModeSelected["data"]["restore"]> & {
+        readonly back?: string | null
+        readonly moved: boolean
+        readonly owner?: string
+      }
+    >(),
+    /** A top-level session's own working directories (`session.directories.updated`); null is none. */
+    directories: absoluteArrayColumn(),
     agent: text(),
     model: text({ mode: "json" }).$type<{
       id: string
@@ -68,6 +87,13 @@ export const SessionTable = sqliteTable(
     /** The execution claim timestamp (historical column name; see SessionStore.claim). */
     time_suspended: integer(),
     resume_attempts: integer().notNull().default(0),
+    /**
+     * The sequence of the Session's newest message when the start counted its latest resume (SessionStore.countResume),
+     * or -1 when it had none. The recovered drain reads the turn as it stood at that point to decide where it enters
+     * and whether the stop left it mid-work (SessionRunner's turnState); a turn that a later delivery begins, such as a
+     * queued prompt, starts after it.
+     */
+    resume_seq: integer().notNull().default(-1),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
@@ -176,6 +202,33 @@ export const SessionUsageTable = sqliteTable(
     primaryKey({ columns: [table.session_id, table.seq] }),
     index("session_usage_time_idx").on(table.time_created),
   ],
+)
+
+/**
+ * The one-shot calls charged to a Session that were sent and have recorded nothing yet (`SessionEvent.CallSent`), each
+ * with the estimate it records if it never ends. A row is removed in the commit that records what the call spent.
+ */
+export const SessionCallTable = sqliteTable(
+  "session_call",
+  {
+    id: text().primaryKey(),
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+    kind: text().$type<"title" | "side_query">().notNull(),
+    purpose: text().notNull(),
+    provider_id: text().notNull(),
+    model_id: text().notNull(),
+    cost: real().notNull(),
+    tokens_input: integer().notNull(),
+    tokens_output: integer().notNull(),
+    tokens_reasoning: integer().notNull(),
+    tokens_cache_read: integer().notNull(),
+    tokens_cache_write: integer().notNull(),
+  },
+  (table) => [index("session_call_session_idx").on(table.session_id)],
 )
 
 /**

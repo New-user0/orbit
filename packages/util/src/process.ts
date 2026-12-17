@@ -2,10 +2,12 @@ import { Context, Duration, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
+import { CommandSummary } from "./command-summary.js"
 import { CrossSpawnSpawner } from "./cross-spawn-spawner.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 
 export class AppProcessError extends Schema.TaggedError<AppProcessError>()("AppProcessError", {
+  /** The program and how many arguments it had (`CommandSummary`), never the arguments: the message reaches logs. */
   command: Schema.String,
   exitCode: Schema.optional(Schema.Number),
   stderr: Schema.optional(Schema.String),
@@ -40,6 +42,7 @@ export interface RunStreamOptions {
 }
 
 export interface RunResult {
+  /** The program and how many arguments it had (`CommandSummary`), never the arguments. */
   readonly command: string
   readonly exitCode: number
   readonly output?: Buffer
@@ -83,13 +86,6 @@ export const requireExitIn =
             stderr: result.stderr.toString("utf8"),
           }),
         )
-
-const describeCommand = (command: ChildProcess.Command): string => {
-  if (command._tag === "StandardCommand") {
-    return command.args.length ? `${command.command} ${command.args.join(" ")}` : command.command
-  }
-  return `${describeCommand(command.left)} | ${describeCommand(command.right)}`
-}
 
 const wrapError = (description: string, cause: unknown): AppProcessError =>
   cause instanceof AppProcessError ? cause : new AppProcessError({ command: description, cause })
@@ -146,7 +142,7 @@ const layer = Layer.effect(
     const spawner = yield* ChildProcessSpawner
 
     const runCommand = (command: ChildProcess.Command, options?: RunOptions) => {
-      const description = describeCommand(command)
+      const description = CommandSummary.summarize(command)
       const collect = Effect.scoped(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(command)
@@ -204,7 +200,7 @@ const layer = Layer.effect(
       if (options?.stdin === undefined) return yield* runCommand(command, options)
       if (command._tag !== "StandardCommand") {
         return yield* new AppProcessError({
-          command: describeCommand(command),
+          command: CommandSummary.summarize(command),
           cause: new Error("stdin option only supports StandardCommand; received PipedCommand"),
         })
       }
@@ -219,7 +215,7 @@ const layer = Layer.effect(
       command: ChildProcess.Command,
       options?: RunStreamOptions,
     ): Stream.Stream<string, AppProcessError> => {
-      const description = describeCommand(command)
+      const description = CommandSummary.summarize(command)
       const okExitCodes = options?.okExitCodes
       const built: Stream.Stream<string, AppProcessError | PlatformError> = Stream.unwrap(
         Effect.gen(function* () {

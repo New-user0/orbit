@@ -23,6 +23,7 @@ import { recordedFileSystem } from "./fixture/recorded-fs"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Class 6 and 7, task permissions-23: each row must finish in well under the 45 to 60 seconds the connection took before. Windows follows a chain of up to 63 links, so a chain of 41 to 63 links in a
 // repository that ends at a share, or at a file that is not there yet outside the project, has to be judged like a short
@@ -31,7 +32,7 @@ import { permissionLayer } from "./lib/permission"
 // a host that failed. Rows that need a link to a file end where the account cannot make one.
 
 // A parallel run shares the machine with other files, so a row gets time to finish; the bound below it is what pins the speed.
-setDefaultTimeout(90_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 const win = process.platform === "win32"
 const noHost = PowerShellParse.Service.of({ parse: () => Effect.succeed({ valid: false, reason: "no-host" }) })
 const counts = [40, 41, 63, 85] as const
@@ -238,7 +239,7 @@ describe.skipIf(!canLinkFile)("a chain of links that ends at a file outside the 
                   ctx,
                   cwd: yield* access.resolve({ path: project, kind: "directory" }),
                   directories: [],
-                })
+                }).pipe(Effect.exit)
               }),
             )
             return { target, guard, leads: yield* trust.leads(path.join(project, "l0")) }
@@ -260,12 +261,24 @@ describe.skipIf(!canLinkFile)("a chain of links that ends at a file outside the 
               ]).effect,
             ).toBe("deny")
           }
-          for (const found of seen.guard) {
-            expect(found.places.map((place) => place.status)).toEqual([resolved ? "external" : "unresolved"])
-            if (resolved)
-              expect(found.external.map((target) => target.externalDirectory?.directory.toLowerCase())).toEqual([
-                real.toLowerCase(),
-              ])
+          // A chain the walk cannot follow to its end refuses the command, as a share does (the coordinator's decision of
+          // 17 Dec after review round 24 of permissions-3a-p2).
+          for (const exit of seen.guard) {
+            if (!resolved) {
+              expect(exit).toMatchObject({
+                _tag: "Failure",
+                cause: expect.objectContaining({
+                  reasons: [expect.objectContaining({ error: expect.objectContaining({ code: "file.spelling", message: FileAccess.shareFailure("l0").message }) })],
+                }),
+              })
+              continue
+            }
+            expect(exit._tag).toBe("Success")
+            if (exit._tag !== "Success") continue
+            expect(exit.value.places.map((place) => place.status)).toEqual(["external"])
+            expect(exit.value.external.map((target) => target.externalDirectory?.directory.toLowerCase())).toEqual([
+              real.toLowerCase(),
+            ])
           }
           // The disk agrees: Windows writes through a chain of up to 63 links, and Linux refuses one of more than 40.
           const written = yield* Effect.promise(() =>

@@ -3,6 +3,7 @@ import path from "node:path"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // The status line command is the person's own and stands in for a hook, so it follows the organization's hook switches
 // as the hook runners do (class 7: an answer that is missing, old or failed does not run it). The real app draws it; the
@@ -67,7 +68,7 @@ test.each(rows)("the status line, with $name", async (row) => {
   expect(frame.includes("LINE-DRAWN")).toBe(row.ran)
   if (row.notice) expect(frame).toContain(row.notice)
   else expect(frame).not.toContain("Status line off")
-}, 30_000)
+}, TUI_STALL_LIMIT)
 
 // The reference shows every non-empty line of the output; a leading blank line must not hide the rest.
 test("the status line draws every non-empty line, below one another, and skips a leading blank line", async () => {
@@ -89,4 +90,4 @@ test("the status line draws every non-empty line, below one another, and skips a
   const at = (text: string) => rows.findIndex((row) => row.includes(text))
   expect([at("LINE-ONE"), at("LINE-TWO"), at("LINE-THREE")]).toEqual([at("LINE-ONE"), at("LINE-ONE") + 1, at("LINE-ONE") + 2])
   expect(at("LINE-ONE")).toBeGreaterThanOrEqual(0)
-}, 30_000)
+}, TUI_STALL_LIMIT)

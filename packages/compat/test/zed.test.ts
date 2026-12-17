@@ -74,10 +74,12 @@ interface Fixture {
   readonly selections?: readonly (readonly [number, number])[]
 }
 
-// A Zed database with one active pane and one active item in each workspace.
+// A Zed database with one active pane and one active item in each workspace. It is built in memory and written with one
+// asynchronous write: built in the file, each statement was a transaction that SQLite syncs to disk while the event
+// loop waits, and a Linux runner whose disk stalled held two rows past their 5 s (compat of run 48111822785).
 const database = (file: string, workspaces: readonly Fixture[]) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => new Database(file)),
+    Effect.sync(() => new Database(":memory:")),
     (db) =>
       Effect.sync(() => {
         db.exec(schema)
@@ -104,7 +106,7 @@ const database = (file: string, workspaces: readonly Fixture[]) =>
           for (const [start, end] of item.selections ?? [])
             db.run("insert into editor_selections values (?, ?, ?, ?)", [item.workspace, item.workspace, start, end])
         }
-      }),
+      }).pipe(Effect.andThen(() => Effect.promise(() => Bun.write(file, db.serialize())))),
     (db) => Effect.sync(() => db.close()),
   )
 
@@ -254,8 +256,11 @@ describe("CompatZed.activeSelection", () => {
       const unrelated = path.join(fixture, "unrelated.sqlite")
       yield* write([[text, "this is not SQLite"]])
       yield* Effect.acquireUseRelease(
-        Effect.sync(() => new Database(unrelated)),
-        (db) => Effect.sync(() => db.exec("create table notes (body text)")),
+        Effect.sync(() => new Database(":memory:")),
+        (db) =>
+          Effect.sync(() => db.exec("create table notes (body text)")).pipe(
+            Effect.andThen(() => Effect.promise(() => Bun.write(unrelated, db.serialize()))),
+          ),
         (db) => Effect.sync(() => db.close()),
       )
 

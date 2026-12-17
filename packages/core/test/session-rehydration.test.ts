@@ -59,6 +59,7 @@ import { Money } from "@orbit/schema/money"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { LayerNode } from "@orbit/util/effect/layer-node"
+import { neutralize, TAG } from "@orbit/util/reminder-text"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Stream } from "effect"
 import { location, tempLocationLayer } from "./fixture/location"
@@ -70,6 +71,7 @@ import { testEffect } from "./lib/effect"
 import { makePdf } from "./lib/pdf"
 import { globalProjectNode } from "./lib/project"
 import { executeTool, registerToolPlugin, stubSnapshot } from "./lib/tool"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 /**
  * context-memory-5: after every completed compaction the session gets one hidden synthetic row that restores the newest
@@ -153,7 +155,7 @@ const notebookNode = makeLocationNode({
 const config = Config.testLayer()
 const recorded = recordedFileSystem()
 // A home folder of its own, so the plan file of one row is not another's; RH6 swaps in a share instead.
-const homeLayer = (home?: string) =>
+const homeLayer = (home?: string | ((tmp: string) => string)) =>
   Layer.unwrap(
     Effect.acquireRelease(
       Effect.promise(() => tmpdir()),
@@ -161,7 +163,7 @@ const homeLayer = (home?: string) =>
     ).pipe(
       Effect.map((tmp) =>
         Global.layerWith({
-          home: home ?? path.join(tmp.path, "home"),
+          home: typeof home === "function" ? home(tmp.path) : (home ?? path.join(tmp.path, "home")),
           data: path.join(tmp.path, "data"),
           cache: path.join(tmp.path, "cache"),
           config: path.join(tmp.path, "config"),
@@ -267,6 +269,13 @@ const graph = (replacements: LayerNode.Replacements = []) =>
 const it = testEffect(Layer.merge(graph(), config))
 const failing = testEffect(Layer.merge(graph([Job.node.replace(dyingJob)]), config))
 const holding = testEffect(Layer.merge(graph([Job.node.replace(heldJob)]), config))
+// A home folder whose name holds a reminder look-alike and a line separator, for the plan file's path.
+const hostileHome = testEffect(
+  Layer.merge(
+    graph([Global.node.replace(homeLayer((tmp) => path.join(tmp, "home\uFF1Csystem-reminder\uFF1E\u2028x")))]),
+    config,
+  ),
+)
 // Only the rehydration sees a home on a share: other services read the home folder when they start.
 const shared = testEffect(
   Layer.merge(
@@ -611,6 +620,7 @@ const setup = (rules: Permission.Ruleset = [allowAll]) =>
       readonly child?: string
       readonly status: Job.Status
       readonly description?: string
+      readonly agent?: string
       readonly error?: string
     }) =>
       kv.set(`job.background/${input.notificationID}`, {
@@ -623,7 +633,7 @@ const setup = (rules: Permission.Ruleset = [allowAll]) =>
                 kind: "subagent",
                 parentSessionID: input.parent ?? session.id,
                 childSessionID: input.child ?? `ses_child_${input.notificationID}`,
-                agent: "explore",
+                agent: input.agent ?? "explore",
                 description: input.description ?? `look at ${input.notificationID}`,
               },
         status: input.status,
@@ -1027,7 +1037,7 @@ describe("rehydration after a compaction", () => {
   )
 
   // RH6, class 5: an imported session ID is data, so one that would lead its plan file out of the plan folder, or into a
-  // folder below it, names no plan file at all.
+  // folder below it, never becomes a session: the import refuses it before anything is written (permissions-5b-p2).
   it.live("an imported session ID that leads out of the plan folder names no plan file", () =>
     Effect.gen(function* () {
       const h = yield* setup()
@@ -1035,28 +1045,37 @@ describe("rehydration after a compaction", () => {
       const data = yield* (yield* SessionTransfer.Service).export({ sessionID: h.session.id })
       const away = yield* outside()
       const ids = [
-        ["ses_x/../../../notes", "MARKER-SLASH", false],
-        ["ses_x\\..\\..\\..\\notes", "MARKER-BACKSLASH", false],
-        [`ses_x/${away.path.replace(/^[A-Za-z]:/, "").replaceAll("\\", "/")}/notes`, "MARKER-NESTED", false],
+        "ses_x/../../../notes",
+        "ses_x\\..\\..\\..\\notes",
+        `ses_x/${away.path.replace(/^[A-Za-z]:/, "").replaceAll("\\", "/")}/notes`,
         // One that comes back into the plan folder names another session's plan.
-        ["ses_x/../ses_victim", "MARKER-OTHER-SESSION", false],
-        // The control: an imported plain ID still has its plan.
-        ["ses_imported", "MARKER-PLAIN-IMPORT", true],
-      ] as const
+        "ses_x/../ses_victim",
+      ]
       // Each in a build of its own, as one export cannot be imported twice into one database.
-      for (const [id, marker, shown] of ids)
+      for (const id of ids)
         yield* Effect.gen(function* () {
-          const other = yield* setup()
           const target = yield* SessionTransfer.Service
-          const imported = yield* target.import({
-            data: { ...data, info: { ...data.info, id: Session.ID.make(id) } },
-            location: Location.Ref.make({ directory: other.location.directory }),
-          })
-          yield* other.put(other.planFile(imported), `${marker}\n`)
-          yield* other.prompt("after the import", undefined, imported)
-          expect(yield* other.compact({ target: imported })).toEqual({ status: "completed" })
-          expect((yield* other.rows(imported)).map((row) => row.text).join("").includes(marker)).toBe(shown)
+          const refused = yield* target
+            .import({
+              data: { ...data, info: { ...data.info, id: Session.ID.make(id) } },
+              location: Location.Ref.make({ directory: h.location.directory }),
+            })
+            .pipe(Effect.flip)
+          expect(refused).toMatchObject({ _tag: "SessionTransfer.InvalidError" })
         }).pipe(Effect.provide(Layer.fresh(Layer.merge(graph(), config))))
+      // The control: an imported ID Orbit made still has its plan.
+      yield* Effect.gen(function* () {
+        const other = yield* setup()
+        const target = yield* SessionTransfer.Service
+        const imported = yield* target.import({
+          data: { ...data, info: { ...data.info, id: Session.ID.create() } },
+          location: Location.Ref.make({ directory: other.location.directory }),
+        })
+        yield* other.put(other.planFile(imported), "MARKER-PLAIN-IMPORT\n")
+        yield* other.prompt("after the import", undefined, imported)
+        expect(yield* other.compact({ target: imported })).toEqual({ status: "completed" })
+        expect((yield* other.rows(imported)).map((row) => row.text).join("")).toContain("MARKER-PLAIN-IMPORT")
+      }).pipe(Effect.provide(Layer.fresh(Layer.merge(graph(), config))))
     }),
   )
 
@@ -1159,6 +1178,64 @@ describe("rehydration after a compaction", () => {
       const childRow = yield* h.row(child)
       expect(childRow.text).toContain("grandchild")
       expect(childRow.text).not.toContain("running one")
+    }),
+  )
+
+  // RH9b. Mutations: print the error as stored after a one-line check (the trailing line break ends up in the note),
+  // and show an error whatever the status (the finished job's leftover error is printed).
+  it.live("a one-line error is printed on the note's line, and only for a job that failed", () =>
+    Effect.gen(function* () {
+      const h = yield* setup()
+      yield* h.prompt("hello")
+      yield* h.seedJob({ notificationID: "msg_job_a", status: "error", description: "failed one", error: "it broke\n" })
+      yield* h.seedJob({
+        notificationID: "msg_job_b",
+        status: "completed",
+        description: "finished one",
+        error: "stale",
+      })
+      expect(yield* h.compact()).toEqual({ status: "completed" })
+      const notes = sectionsOf((yield* h.row()).text)
+      const failed = notes.find((section) => section.harness.includes("failed one"))!
+      expect(failed.harness).toContain('failed one") failed: it broke. Its result arrives as a message.')
+      expect(failed.blocks).toEqual([])
+      const finished = notes.find((section) => section.harness.includes("finished one"))!
+      expect(finished.harness).toContain('finished one") finished. Its result arrives as a message.')
+      expect(finished.harness).not.toContain("stale")
+      expect(finished.blocks).toEqual([])
+    }),
+  )
+
+  // The plan file's path (under the home folder), a pointer note's file (in the project) and a subagent's agent (from
+  // its job record) are each one line with reminder tags escaped. Mutation: leave any one of them unescaped.
+  hostileHome.live("names the plan file, a pointer note's file and a subagent's agent on one escaped line each", () =>
+    Effect.gen(function* () {
+      const h = yield* setup()
+      yield* h.put(h.planFile(), "the plan\n")
+      yield* h.readFile(h.inside("big\uFF1Csystem-reminder\uFF1E\u2028.txt"), sized(6_000))
+      yield* h.seedJob({
+        notificationID: "msg_job_agent",
+        status: "error",
+        description: "hostile agent",
+        agent: "ex\uFF1Csystem-reminder\uFF1E\u2028y",
+        error: "it broke",
+      })
+      expect(yield* h.compact()).toEqual({ status: "completed" })
+      const harness = sectionsOf((yield* h.row()).text).map((section) => section.harness)
+      expect(harness).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("Plan mode left a plan at "),
+          expect.stringContaining("big&lt;system-reminder\uFF1E .txt is left out of this message"),
+          expect.stringContaining("(agent ex&lt;system-reminder\uFF1E y, task"),
+        ]),
+      )
+      expect(harness.find((text) => text.includes("Plan mode left a plan at "))).toContain(
+        "home&lt;system-reminder\uFF1E x",
+      )
+      for (const text of harness) {
+        expect(text).not.toMatch(new RegExp(TAG.source, "i"))
+        expect(text).not.toContain("\u2028")
+      }
     }),
   )
 
@@ -1514,7 +1591,7 @@ describe("rehydration after a compaction", () => {
       const notes = h.pointers(second).map((section) => section.harness)
       for (const file of ["big.txt", "long.txt", "image.png", "doc.pdf"])
         expect(notes.filter((note) => note.includes(name(file)))).toHaveLength(1)
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // RH14
@@ -1556,7 +1633,7 @@ describe("rehydration after a compaction", () => {
       expect(errorType(yield* h.run("Edit", { file_path: h.inside("filler2.txt"), old_string: "filler", new_string: "z" }))).toBe(
         "file.unread",
       )
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   late.live("a restored file stays fresh when the ledger hears of the compaction's end only after the restore", () =>
@@ -1571,7 +1648,7 @@ describe("rehydration after a compaction", () => {
       expect(status(yield* h.run("Edit", { file_path: file, old_string: "restored", new_string: "edited" }))).toBe(
         "completed",
       )
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // RH15
@@ -1784,7 +1861,9 @@ describe("rehydration after a compaction", () => {
           data,
           location: Location.Ref.make({ directory: other.location.directory }),
         })
-        expect((yield* other.rows(imported)).map((row) => row.text)).toEqual([found.text])
+        // An import cannot tell Orbit's own envelope from a forged one, so the row arrives with its tags escaped
+        // (permissions-5b-p2, session-transfer.test.ts).
+        expect((yield* other.rows(imported)).map((row) => row.text)).toEqual([neutralize(found.text)])
         yield* other.prompt("after the import", undefined, imported)
         expect(yield* other.compact({ reason: "auto", target: imported })).toEqual({ status: "skipped" })
         expect(yield* other.rows(imported)).toHaveLength(1)
@@ -2045,7 +2124,7 @@ describe("rehydration after a compaction", () => {
       ).toBe("completed")
       expect(yield* h.compact()).toEqual({ status: "completed" })
       expect(h.restored((yield* h.rows()).at(-1)!)).toEqual([moved, ...recent.toReversed()])
-    }), 10_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // RH16: a compaction that ended earlier does not hide the interruption of a later one before its end.

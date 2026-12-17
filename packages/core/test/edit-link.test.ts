@@ -49,6 +49,7 @@ import { testEffect } from "./lib/effect"
 import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
 import { installPolicy } from "./fixture/policy"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const sessionID = Session.ID.make("ses_link")
 const identity = { agent: Agent.ID.make("test"), messageID: SessionMessage.ID.make("msg_link") }
@@ -223,7 +224,9 @@ const seed = (directory: string, effect: "ask" | "allow", rules: Permission.Rule
     const agents = yield* Agent.Service
     yield* agents.transform((editor) =>
       editor.update(identity.agent, (agent) => {
-        agent.permissions = [{ action: "*", resource: "*", effect }, ...rules]
+        // To ask, the agent has no rule of its own, so each change is the question nobody wrote, which offers "always"
+        // (an ask that a rule wrote offers none).
+        agent.permissions = effect === "ask" ? [...rules] : [{ action: "*", resource: "*", effect }, ...rules]
       }),
     )
   })
@@ -344,7 +347,7 @@ describe("an Edit or Write through a link names where it leads, and says whether
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 
@@ -394,7 +397,7 @@ describe("an Edit or Write in a project folder that is itself reached through a 
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 
@@ -565,7 +568,7 @@ describe("every kind of file change names the link it is reached through, by eve
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 
@@ -717,7 +720,7 @@ describe("a Patch or NotebookEdit at the edges of what a link is", () => {
           (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
         ),
         // Measured: rows of this table reached the 5 s default on Windows under CI-like load (4 cores, 2 workers).
-        20_000,
+        CORE_STALL_LIMIT,
       )
 })
 
@@ -1649,9 +1652,11 @@ describe("a rule for the ../ spelling of a path a link leads out of decides the 
                   .filter((evaluation) => evaluation.action === "Edit")
                   .flatMap((evaluation) => Object.values(evaluation.leads ?? {}).flat(2))
                   .filter((lead) => !path.isAbsolute(lead))
-                // A trusted folder asks with the `../` spelling itself, and its lead is the real place outside the
-                // project, which no project spells relative to the session folder.
-                expect([...new Set(relatives)]).toEqual(trusted ? [] : ["../out/b.txt"])
+                // A trusted folder asks with the `../` spelling itself, and its lead from the disk is the real place
+                // outside the project, which no project spells relative to the session folder. A session folder reached
+                // through a link has one more lead, the place under the folder's real path (permissions-3a, D4), which
+                // the project spells as the request does.
+                expect([...new Set(relatives)]).toEqual(trusted && session === "direct" ? [] : ["../out/b.txt"])
               }),
             (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
           ),

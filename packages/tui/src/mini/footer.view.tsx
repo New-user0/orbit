@@ -112,6 +112,7 @@ type RunFooterViewProps = {
   onFormCancel: (input: FormCancel) => void | Promise<void>
   onCycle: () => void
   onInterrupt: () => boolean
+  onCycleMode?: () => void
   onBackground?: () => void
   onQueuedPromptAction?: (action: QueuedPromptAction, inboxID: string) => Promise<void>
   onEditorOpen: (input: { value: string }) => Promise<string | undefined>
@@ -243,6 +244,8 @@ export function RunFooterView(props: RunFooterViewProps) {
     const current = model()?.model ?? props.state().model.trim()
     const variant = props.currentVariant()
     const details = [busy() ? "running" : "idle", `agent ${props.currentAgent()}`]
+    const mode = props.state().permissionMode
+    if (mode) details.push(mode)
     if (current) details.push(variant ? `${current} ${variant}` : current)
     if (contextUsage()) details.push(contextUsage())
     if (cost()) details.push(cost())
@@ -494,6 +497,7 @@ export function RunFooterView(props: RunFooterViewProps) {
       work: contextHintCandidates(),
       model: info ? { name: info.model, variant: info.variant } : undefined,
       agent: agentStatus(),
+      permissionMode: props.state().permissionMode,
       context:
         footerDetails() && contextUsage()
           ? {
@@ -572,6 +576,12 @@ export function RunFooterView(props: RunFooterViewProps) {
         title: "Open command palette",
         group: "Prompt",
         run: openCommand,
+      },
+      {
+        id: "permission.mode.cycle",
+        title: "Cycle the permission mode",
+        group: "Session",
+        run: () => props.onCycleMode?.(),
       },
       {
         id: "variant.cycle",

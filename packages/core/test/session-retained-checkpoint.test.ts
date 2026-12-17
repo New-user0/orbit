@@ -32,6 +32,7 @@ import { PlanReminders } from "@orbit/core/plan/reminders"
 import { TodoReminders } from "@orbit/core/tool/todo-reminders"
 import { Verification } from "@orbit/core/session/verification"
 import { InstructionEntry } from "@orbit/core/session/instruction-entry"
+import { ModelText } from "@orbit/core/session/model-text"
 import { Location } from "@orbit/core/location"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { AbsolutePath } from "@orbit/core/schema"
@@ -1496,7 +1497,7 @@ scenario("a chain of retained checkpoints loads a view without walking down it",
 scenario("a derived reminder keyed to the epoch's first or newest run stands next to the newest prompt", function* (s) {
   const probe = (after: "start" | "tail"): SessionReminders.Derived => ({
     name: "probe",
-    run: () => [{ after, kind: "probe", text: "PROBE" }],
+    run: () => [{ after, kind: "probe", text: ModelText.orbit`PROBE` }],
   })
   const lines = (request: LLMRequest | undefined) =>
     labelled(shape(request)).map((line) => (line.includes("PROBE") ? "PROBE" : line))

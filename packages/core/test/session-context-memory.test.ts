@@ -26,6 +26,7 @@ import { Project } from "@orbit/core/project"
 import { ReferenceInstructions } from "@orbit/core/reference/instructions"
 import { AbsolutePath } from "@orbit/core/schema"
 import { SessionContext } from "@orbit/core/session/context"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionProjector } from "@orbit/core/session/projector"
 import { SessionRunnerModel } from "@orbit/core/session/runner/model"
 import { SessionSchema } from "@orbit/core/session/schema"
@@ -68,7 +69,10 @@ const source = (key: string) =>
     key: Instructions.Key.make(key),
     codec: Schema.toCodecJson(Schema.String),
     read: Effect.succeed(key),
-    render: { initial: (value) => `value of ${value}`, changed: (_previous, value) => `now ${value}` },
+    render: {
+      initial: (value) => ModelText.block("instruction", `value of ${value}`),
+      changed: (_previous, value) => ModelText.block("instruction", `now ${value}`),
+    },
   })
 
 const models = Layer.mock(SessionRunnerModel.Service)({

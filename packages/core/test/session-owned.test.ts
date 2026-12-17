@@ -107,6 +107,8 @@ const setup = Effect.fnUntraced(function* (options?: {
       }),
     awaitIdle: () => Effect.void,
     interrupt: () => Effect.succeed(false),
+    hold: () => Effect.void,
+    release: () => Effect.void,
     wake: (id) =>
       Effect.gen(function* () {
         const pending = yield* SessionInbox.list(database.db, id)
@@ -128,11 +130,10 @@ const setup = Effect.fnUntraced(function* (options?: {
     Layer.succeed(PluginHooks.Service, hooks),
     Layer.mock(Image.Service, {}),
     options?.shell ?? Layer.mock(Shell.Service, {}),
-    // A mentioned file is resolved and checked against the read rules at admission; no rule denies one here
+    // A mentioned file is located and checked against the read rules at admission; no rule denies one here
     // (session-prompt-editor.test.ts holds the rules' rows).
     Layer.mock(FileAccess.Service, {
-      resolve: (input) =>
-        Effect.succeed({ absolute: AbsolutePath.make(input.path), place: AbsolutePath.make(input.path), resource: input.path }),
+      locate: (file) => Effect.succeed({ absolute: AbsolutePath.make(file), place: AbsolutePath.make(file), resource: file }),
       externalRequest: () => undefined,
       link: () => undefined,
     }),
@@ -647,6 +648,8 @@ describe("Session-owned handles", () => {
               yield* coordinator.run(id)
             }),
           wake: coordinator.wake,
+          hold: coordinator.hold,
+          release: coordinator.release,
           awaitIdle: coordinator.awaitIdle,
           interrupt: (id, options) =>
             Effect.sync(() => void interrupts.push({ sessionID: id, options })).pipe(

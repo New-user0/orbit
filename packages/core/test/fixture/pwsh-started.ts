@@ -1,4 +1,6 @@
+import { quietEnvironment } from "./pwsh-quiet"
 import { runProgram } from "./run-program"
+import { CORE_STALL_LIMIT } from "./runner-stall"
 
 // PowerShellParse gives its host five seconds from the moment it spawns it (ORBIT_PWSH_PARSE_TIMEOUT_MS), and a host that
 // does not answer in time is reported as a failed run that the caller asks about. The first start of PowerShell on a
@@ -11,7 +13,11 @@ const started = new Map<string, Promise<void>>()
 export function pwshStarted(program: string) {
   const known = started.get(program)
   if (known) return known
-  const start = runProgram([program, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", "1"], { deadline: 120_000 }).then(
+  // PowerShell 7's usage data and update check are off, as for every pwsh Orbit starts.
+  const start = runProgram([program, "-NoProfile", "-NonInteractive", "-NoLogo", "-Command", "1"], {
+    deadline: CORE_STALL_LIMIT - 10_000,
+    env: quietEnvironment(),
+  }).then(
     (result) => {
       if (!result.success)
         throw new Error(`${program} did not start: exit ${result.exitCode}\n${Buffer.from(result.stderr).toString()}`)

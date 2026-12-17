@@ -12,8 +12,8 @@ import path from "node:path"
 // Under the test runner (tools/test/watchdog.ts sets ORBIT_TEST_START_SLOTS to a fresh folder for each run), the slots
 // are files in that folder, so every worker of the run shares them and a CI job admits ORBIT_TEST_STARTS (3) starts in
 // all. Without the runner each process keeps its own count.
-export async function startSlot<T>(run: () => Promise<T>) {
-  const release = await takeStartSlot()
+export async function startSlot<T>(run: () => Promise<T>, signal?: AbortSignal) {
+  const release = await takeStartSlot(signal)
   try {
     return await run()
   } finally {
@@ -21,15 +21,50 @@ export async function startSlot<T>(run: () => Promise<T>) {
   }
 }
 
+/**
+ * Runs `body` with the gate pointed at `folder` (none: this process's own count) and limited to `limit`; the gate reads
+ * both when a slot is taken. For the tests of the gate itself.
+ */
+export async function withGate<T>(folder: string | undefined, limit: number, body: () => Promise<T>) {
+  const previous = { folder: process.env.ORBIT_TEST_START_SLOTS, limit: process.env.ORBIT_TEST_STARTS }
+  setEnv("ORBIT_TEST_START_SLOTS", folder)
+  process.env.ORBIT_TEST_STARTS = String(limit)
+  try {
+    return await body()
+  } finally {
+    setEnv("ORBIT_TEST_START_SLOTS", previous.folder)
+    setEnv("ORBIT_TEST_STARTS", previous.limit)
+  }
+}
+
+function setEnv(name: string, value: string | undefined) {
+  if (value === undefined) delete process.env[name]
+  else process.env[name] = value
+}
+
 let running = 0
 const queue: Array<() => void> = []
 
-/** Waits for a start slot and returns the function that gives it back. */
-export async function takeStartSlot() {
+/**
+ * Waits for a start slot and returns the function that gives it back. With `signal`, the wait ends when it aborts,
+ * rejecting with its reason, and a slot that comes at that moment is given back at once, so nothing starts after the
+ * abort and no slot is left held.
+ */
+export async function takeStartSlot(signal?: AbortSignal) {
+  // An abort that came before the wait fires no listener of it.
+  signal?.throwIfAborted()
   const limit = Math.max(1, Number(process.env.ORBIT_TEST_STARTS) || 3)
   const folder = process.env.ORBIT_TEST_START_SLOTS
-  if (folder) return takeShared(folder, limit)
-  if (running >= limit) await new Promise<void>((resolve) => queue.push(resolve))
+  const release = folder ? await takeShared(folder, limit, signal) : await takeLocal(limit, signal)
+  if (signal?.aborted) {
+    release()
+    throw signal.reason
+  }
+  return release
+}
+
+async function takeLocal(limit: number, signal?: AbortSignal) {
+  if (running >= limit) await queued(signal)
   else running++
   return () => {
     // Hand the slot straight to the next waiter, so `running` stays at the limit while the queue is not empty.
@@ -39,9 +74,23 @@ export async function takeStartSlot() {
   }
 }
 
-async function takeShared(folder: string, limit: number) {
+// A waiter that the abort ends leaves the queue, so a slot given back later goes to the next live waiter.
+async function queued(signal?: AbortSignal) {
+  const waiter = Promise.withResolvers<void>()
+  const leave = () => {
+    const index = queue.indexOf(waiter.resolve)
+    if (index >= 0) queue.splice(index, 1)
+    waiter.reject(signal?.reason)
+  }
+  queue.push(waiter.resolve)
+  signal?.addEventListener("abort", leave, { once: true })
+  await waiter.promise.finally(() => signal?.removeEventListener("abort", leave))
+}
+
+async function takeShared(folder: string, limit: number, signal?: AbortSignal) {
   const slots = Array.from({ length: limit }, (_, index) => path.join(folder, String(index)))
   for (;;) {
+    signal?.throwIfAborted()
     const file = slots.find(claim)
     if (file) return () => fs.rmSync(file, { force: true })
     await Bun.sleep(100)

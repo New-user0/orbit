@@ -1,5 +1,8 @@
 export * as Mime from "./mime.js"
 
+/** The most bytes of one image or PDF that a read sends to a model. */
+export const MAX_INGEST_BYTES = 20 * 1024 * 1024
+
 export function detect(bytes: Uint8Array) {
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png"
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return "image/jpeg"
@@ -110,7 +113,9 @@ function jpeg(bytes: Uint8Array, view: DataView) {
     const length = view.getUint16(offset + 2)
     if (length < 2) return undefined
     if (code >= 0xc0 && code <= 0xcf && code !== 0xc4 && code !== 0xc8 && code !== 0xcc) {
-      if (offset + 9 > bytes.length) return undefined
+      // A frame header holds its precision, height, width and component count, eight bytes with the length; a shorter
+      // segment has no size of its own, and reading one would take it from whatever follows.
+      if (length < 8 || offset + 9 > bytes.length) return undefined
       return { width: view.getUint16(offset + 7), height: view.getUint16(offset + 5) }
     }
     offset += 2 + length

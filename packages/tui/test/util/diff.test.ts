@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import path from "node:path"
+import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
 
 // Two files in the shape the Patch tool joins into one request's `diff`: each starts with `Index:` and `===`.
 const file = (name: string, before: string, after: string) =>
@@ -16,7 +17,7 @@ test("a patch that joins several files splits into hunks without spinning", asyn
       `const { splitPatchHunks } = await import(${JSON.stringify(path.join(import.meta.dir, "../../src/util/diff.ts"))})
 console.log(JSON.stringify(splitPatchHunks(${JSON.stringify(joined)}).map((hunk) => hunk.header)))`,
     ],
-    { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+    { stdout: "pipe", stderr: "pipe", timeout: TUI_STALL_LIMIT - 10_000 },
   )
   const output = await new Response(child.stdout).text()
   expect(await child.exited).toBe(0)

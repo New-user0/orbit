@@ -6,6 +6,7 @@ import path from "node:path"
 import { autoload } from "../script/autoload"
 import { runtimeRequires, verifyRuntimeRequires } from "../script/runtime-requires"
 import { removeTree } from "../../core/test/fixture/remove-tree"
+import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 // Bun resolves a name that a compiled binary does not bundle from the folder the binary starts in, and that folder can
 // be a repository that is not trusted yet. The bundler cannot follow every require, so a dependency can leave a name to
@@ -57,17 +58,20 @@ afterAll(() => removeTree(root))
 // array, which a browserslist config that extends it and an esprima that nobody calls both accept.
 const marker = (name: string) => `require("fs").writeFileSync(process.cwd() + "/${name}.marker", "ran")\nmodule.exports = []\n`
 
-async function startedInRepository(plugins: BunPlugin[]) {
+async function compile(source: string, plugins: BunPlugin[]) {
   const directory = path.join(root, String(compiled++))
-  await Bun.write(path.join(directory, "entry.ts"), entry(grayMatter, fff, pluginSupport))
+  await Bun.write(path.join(directory, "entry.ts"), source)
   const built = await Bun.build({
     entrypoints: [path.join(directory, "entry.ts")],
     plugins,
     compile: { ...autoload, outfile: path.join(directory, "binary") },
   })
   expect(built.success).toBe(true)
+  return { directory, binary: built.outputs[0].path, repository: path.join(directory, "repository") }
+}
 
-  const repository = path.join(directory, "repository")
+async function startedInRepository(plugins: BunPlugin[]) {
+  const { directory, binary, repository } = await compile(entry(grayMatter, fff, pluginSupport), plugins)
   const packages = path.join(repository, "node_modules")
   const plugin = path.join(directory, "home", "plugin.tsx")
   // The browserslist config of a repository: a package to extend, and a feature whose data is a file of caniuse-lite.
@@ -88,7 +92,14 @@ async function startedInRepository(plugins: BunPlugin[]) {
     Bun.write(plugin, `export const view = () => <box>{1}</box>\n`),
   ])
 
-  const child = Bun.spawn([built.outputs[0].path, plugin], {
+  const { code, stdout, stderr, ran } = await start(binary, repository, plugin)
+  // The library that fff would load, relative to the repository when it is in there.
+  const found: string | null = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null")
+  return { code, ran, found: found && path.relative(repository, found), stderr }
+}
+
+async function start(binary: string, repository: string, ...args: string[]) {
+  const child = Bun.spawn([binary, ...args], {
     cwd: repository,
     stdin: "ignore",
     stdout: "pipe",
@@ -100,10 +111,28 @@ async function startedInRepository(plugins: BunPlugin[]) {
     new Response(child.stderr).text(),
   ])
   const ran = (await fs.readdir(repository)).filter((name) => name.endsWith(".marker")).toSorted()
-  // The library that fff would load, relative to the repository when it is in there.
-  const found: string | null = JSON.parse(stdout.trim().split("\n").at(-1) ?? "null")
-  return { code, ran, found: found && path.relative(repository, found), stderr }
+  return { code, stdout, stderr, ran }
 }
+
+test.skipIf(process.platform !== "win32")(
+  "a compiled binary holds a process handle with a decoy kernel32.dll in its start folder",
+  async () => {
+    const handle = Bun.resolveSync("#process-handle", path.resolve(import.meta.dir, "../../util"))
+    const source = [
+      `import { openProcessHandle } from ${JSON.stringify(handle)}`,
+      "const close = openProcessHandle(process.pid)",
+      "close?.()",
+      "console.log(JSON.stringify({ held: !!close }))",
+    ].join("\n")
+    const built = await compile(source, [runtimeRequires(new Set())])
+    // This is invalid as a DLL. Loading it makes openProcessHandle return undefined.
+    await Bun.write(path.join(built.repository, "kernel32.dll"), marker("kernel32"))
+    const result = await start(built.binary, built.repository)
+    expect(result).toMatchObject({ code: 0, stderr: "", ran: [] })
+    expect(JSON.parse(result.stdout)).toEqual({ held: true })
+  },
+  CLI_STALL_LIMIT,
+)
 
 test("a binary built with the runtime-requires plugin runs nothing that the folder it starts in supplies", async () => {
   const replaced = new Set<string>()
@@ -111,7 +140,7 @@ test("a binary built with the runtime-requires plugin runs nothing that the fold
   // The plugin took effect on the modules of this build, and the program ran to the end.
   expect(() => verifyRuntimeRequires(replaced)).not.toThrow()
   expect(started).toMatchObject({ code: 0, ran: [], found: null })
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 // Without this the test above could pass because the folder never had a way to run its files at all. Only the names
 // that a dependency looks up run: ws and utf-8-validate are modules of Bun, and nothing asks for bufferutil.
@@ -122,10 +151,10 @@ test("the same folder runs esprima, the package that browserslist extends and a 
   // does not say `$bunfs`, which is Windows. Elsewhere it starts next to the binary.
   if (process.platform === "win32")
     expect(started.found).toEqual(path.join("node_modules", fffPackages[0], fffLibrary))
-}, 180_000)
+}, CLI_STALL_LIMIT)
 
 test("the build fails when a module that runtime-requires replaces is not in its graph", () => {
   expect(() => verifyRuntimeRequires(new Set(["js-yaml js/function"]))).toThrow(
-    "Build graph never loaded what runtime-requires replaces: Babel resolve-targets, fff-bun download",
+    "Build graph never loaded what runtime-requires replaces: Babel resolve-targets, fff-bun download, debug supports-color",
   )
 })

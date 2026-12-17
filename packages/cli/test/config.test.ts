@@ -1,11 +1,13 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { Flock } from "@orbit/util/flock"
 import { Global } from "@orbit/util/global"
-import { Effect, FileSystem, Option, Schema } from "effect"
+import { Effect, FileSystem, Logger, Option, Schema } from "effect"
 import { expect, test } from "bun:test"
 import { parse } from "jsonc-parser"
+import { existsSync } from "node:fs"
 import path from "path"
 import { Config } from "../src/config"
+import { sharedTranspilerCache } from "./fixture/environment"
 import { tmpdir } from "./fixture/tmpdir"
 
 function run<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
@@ -487,7 +489,19 @@ test("serializes migration and updates across processes", async () => {
   const updateReady = path.join(directory.path, "update-ready")
   await Bun.write(file, `{"keybinds":{"session_delete":"ctrl+d"}}`)
   const worker = path.join(import.meta.dir, "fixture/config-concurrency.ts")
+  // Both children load the config module from source. With the test's own environment each wrote into the home: Bun's
+  // transpiler cache (about 9 MB from cold) and Orbit's cache folder, under XDG_CACHE_HOME or the home's .cache, which on
+  // a Windows runner is on C:, the system disk the test folders were moved off for its stalls. There the row took 3.7 to
+  // 23 s and then past its 30 s (Windows cli 3/6 of run 47352319948). They keep their caches in the row's folder and
+  // share the run's transpiler cache.
+  const childEnv = {
+    ...process.env,
+    XDG_CACHE_HOME: path.join(directory.path, "cache"),
+    XDG_DATA_HOME: path.join(directory.path, "data"),
+    ...sharedTranspilerCache(),
+  }
   const migrate = Bun.spawn([process.execPath, worker, "migrate", directory.path, started, release, migrateReady], {
+    env: childEnv,
     stdout: "ignore",
     stderr: "pipe",
   })
@@ -495,6 +509,7 @@ test("serializes migration and updates across processes", async () => {
   try {
     await waitForFile(started, migrate)
     const update = Bun.spawn([process.execPath, worker, "update", directory.path, started, release, updateReady], {
+      env: childEnv,
       stdout: "ignore",
       stderr: "pipe",
     })
@@ -506,6 +521,8 @@ test("serializes migration and updates across processes", async () => {
       expect(await new Response(update.stderr).text()).toBe("")
       expect([migrateCode, updateCode]).toEqual([0, 0])
       expect(await Bun.file(file).json()).toEqual({ keybinds: { "session.delete": "ctrl+d" }, mouse: false })
+      // The children kept Orbit's cache folder in the row's folder, not in the home.
+      expect(existsSync(path.join(directory.path, "cache", "orbit"))).toBe(true)
     } finally {
       update.kill()
       await update.exited
@@ -630,6 +647,292 @@ test("updates a config draft while preserving JSONC comments", async () => {
   expect(await Bun.file(path.join(directory.path, "cli.json")).text()).toContain("// Keep this comment")
 })
 
+// FU-M3-069, class 7, D3: cli.json decoded all or nothing, so one bad value dropped every setting. Each top-level key now
+// costs only itself, and the warning names the key, never the value. Each row runs from the file and again from
+// ORBIT_CLI_CONFIG_CONTENT. An unknown key is dropped as it was, with no claim about a warning.
+test("one bad value drops only its own setting", async () => {
+  const rows = [
+    {
+      name: "a nested value out of range",
+      config: { theme: { name: "kept" }, attention: { volume: 2 } },
+      dropped: "attention",
+    },
+    {
+      name: "a top-level value of the wrong type",
+      config: { theme: { name: "kept" }, animations: "marker-value" },
+      dropped: "animations",
+    },
+    { name: "an unknown key", config: { theme: { name: "kept" }, nope: "marker-value" }, dropped: undefined },
+  ]
+  for (const row of rows) {
+    for (const source of ["file", "ORBIT_CLI_CONFIG_CONTENT"] as const) {
+      await using directory = await tmpdir()
+      if (source === "file") await Bun.write(path.join(directory.path, "cli.json"), JSON.stringify(row.config))
+      const read = await withContent(source === "file" ? undefined : JSON.stringify(row.config), () =>
+        runLogged(
+          directory.path,
+          Effect.gen(function* () {
+            const service = yield* Config.Service
+            return yield* service.get()
+          }),
+        ),
+      )
+      expect({ row: row.name, source, config: read.value }).toEqual({
+        row: row.name,
+        source,
+        config: { theme: { name: "kept" } },
+      })
+      if (!row.dropped) continue
+      expect({ row: row.name, source, warnings: read.warnings.length }).toEqual({ row: row.name, source, warnings: 1 })
+      expect(read.warnings[0]).toContain(row.dropped)
+      expect(read.warnings[0]).not.toContain("marker-value")
+    }
+  }
+})
+
+// clients-ux-20 (§2.7, §5.0 row 12, row 81 of the M6 ownership table): `session.permissions` is retired and its value is
+// ignored, so a bad value of it costs only itself: the other `session` settings and the rest of cli.json apply, from the
+// file and from ORBIT_CLI_CONFIG_CONTENT. Mutation: keep the old literal schema for the retired key, and the whole
+// `session` key is dropped with it.
+test("one bad value drops only its own setting: a retired session.permissions of the wrong type", async () => {
+  const config = { theme: { name: "kept" }, session: { permissions: 42, thinking: "hide" } }
+  for (const source of ["file", "ORBIT_CLI_CONFIG_CONTENT"] as const) {
+    await using directory = await tmpdir()
+    if (source === "file") await Bun.write(path.join(directory.path, "cli.json"), JSON.stringify(config))
+    const read = await withContent(source === "file" ? undefined : JSON.stringify(config), () =>
+      runLogged(
+        directory.path,
+        Effect.gen(function* () {
+          const service = yield* Config.Service
+          return yield* service.get()
+        }),
+      ),
+    )
+    expect({ source, theme: read.value.theme, thinking: read.value.session?.thinking }).toEqual({
+      source,
+      theme: { name: "kept" },
+      thinking: "hide",
+    })
+  }
+})
+
+test("one bad value drops only its own setting: a valid file decodes whole, and one that is not JSON gives the defaults", async () => {
+  await using valid = await tmpdir()
+  const whole = { theme: { name: "kept" }, attention: { volume: 0.5 }, animations: false }
+  await Bun.write(path.join(valid.path, "cli.json"), JSON.stringify(whole))
+  await using broken = await tmpdir()
+  await Bun.write(path.join(broken.path, "cli.json"), '{ "theme": { "name": "kept" ')
+  const get = Effect.gen(function* () {
+    const service = yield* Config.Service
+    return yield* service.get()
+  })
+
+  expect(await run(valid.path, get)).toEqual(whole)
+  expect(await run(broken.path, get)).toEqual({})
+})
+
+for (const row of [
+  { key: "terminal", legacy: { copy_on_select: false }, migrated: { copy: "manual" } },
+  { key: "keybinds", legacy: { session_list: "ctrl+l" }, migrated: { "session.list": "ctrl+l" } },
+]) {
+  test(`migrates ${row.key} beside an invalid attention setting`, async () => {
+    await using directory = await tmpdir()
+    const file = path.join(directory.path, "cli.json")
+    const attention = { volume: 2 }
+    await Bun.write(file, JSON.stringify({ [row.key]: row.legacy, attention }))
+    const read = await runLogged(
+      directory.path,
+      Effect.gen(function* () {
+        const service = yield* Config.Service
+        return yield* service.get()
+      }),
+    )
+
+    expect(read.value).toEqual({ [row.key]: row.migrated })
+    expect(await Bun.file(file).json()).toEqual({ [row.key]: row.migrated, attention })
+    expect(read.warnings).toHaveLength(1)
+    expect(read.warnings[0]).toContain("attention")
+  })
+}
+
+test("leaves the file unchanged when the migrated terminal setting is invalid", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  const text = JSON.stringify({ terminal: { copy_on_select: false, title: "x" } })
+  await Bun.write(file, text)
+  const config = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.get()
+    }),
+  )
+
+  expect(config).toEqual({})
+  expect(await Bun.file(file).text()).toBe(text)
+})
+
+test("an update succeeds beside a bad key it does not touch, and fails on a bad value it writes", async () => {
+  await using beside = await tmpdir()
+  const besideFile = path.join(beside.path, "cli.json")
+  await Bun.write(besideFile, JSON.stringify({ attention: { volume: 2 }, animations: true }))
+  const updated = await run(
+    beside.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        draft.animations = false
+      })
+    }),
+  )
+  expect(updated).toEqual({ animations: false })
+  expect(await Bun.file(besideFile).json()).toEqual({ attention: { volume: 2 }, animations: false })
+
+  await using writes = await tmpdir()
+  const writesFile = path.join(writes.path, "cli.json")
+  await Bun.write(writesFile, JSON.stringify({ animations: true }))
+  const failed = await run(
+    writes.path,
+    Effect.flip(
+      Effect.gen(function* () {
+        const service = yield* Config.Service
+        return yield* service.update((draft) => {
+          draft.attention = { volume: 5 }
+        })
+      }),
+    ),
+  )
+  expect(failed.message).toBe("Failed to update CLI config")
+  expect(failed.cause).toEqual(new Error("Invalid CLI config update"))
+  expect(await Bun.file(writesFile).json()).toEqual({ animations: true })
+})
+
+const invalidAttention = `{
+  "attention": {
+    "volume": 2,
+    // Keep my notification settings
+    "notifications": true,
+    "sound_pack": "mine"
+  }
+}
+`
+
+test("an update inside invalid attention fails without overwriting its siblings", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  await Bun.write(file, invalidAttention)
+  const failed = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* Effect.flip(
+        service.update((draft) => {
+          draft.attention ??= {}
+          draft.attention.sound = true
+        }),
+      )
+    }),
+  )
+
+  expect(failed.cause).toEqual(new Error("Invalid CLI config update"))
+  expect(await Bun.file(file).text()).toBe(invalidAttention)
+})
+
+test("an update repairing attention.volume preserves its siblings", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  await Bun.write(file, invalidAttention)
+  const updated = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        draft.attention ??= {}
+        draft.attention.volume = 1
+      })
+    }),
+  )
+
+  expect(updated).toEqual({ attention: { volume: 1, notifications: true, sound_pack: "mine" } })
+  const text = await Bun.file(file).text()
+  expect(parse(text)).toEqual(updated)
+  expect(text).toContain("// Keep my notification settings")
+})
+
+// An update never writes into a cli.json that does not parse: an empty file or half-written one is refused and kept as it
+// is, since an edit of it would read as the whole file and drop what it held. Mutation: skip the check, and the update
+// writes a new file over the unreadable one.
+test("an update of a cli.json that does not parse is refused and leaves the file as it is", async () => {
+  for (const content of ["", '{ "animations": ']) {
+    await using tmp = await tmpdir()
+    const file = path.join(tmp.path, "cli.json")
+    await Bun.write(file, content)
+    const failed = await run(
+      tmp.path,
+      Effect.flip(
+        Effect.gen(function* () {
+          const service = yield* Config.Service
+          return yield* service.update((draft) => {
+            draft.animations = false
+          })
+        }),
+      ),
+    )
+    expect(failed.message).toBe("Failed to update CLI config")
+    expect(failed.cause).toEqual(new Error("Invalid CLI config update"))
+    expect(await Bun.file(file).text()).toBe(content)
+  }
+})
+
+test("an update beside a bad key warns once, naming the key and not its value", async () => {
+  await using directory = await tmpdir()
+  await Bun.write(path.join(directory.path, "cli.json"), JSON.stringify({ attention: { volume: 2 }, animations: true }))
+  const read = await runLogged(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        // Reads the saved value: an update built on anything but the file's own settings flips it the wrong way.
+        draft.animations = !draft.animations
+      })
+    }),
+  )
+
+  expect(read.value).toEqual({ animations: false })
+  expect(read.warnings).toHaveLength(1)
+  expect(read.warnings[0]).toContain("attention")
+})
+
+// Runs the effect as `run` does and keeps the text of each warning it logged, building the layer included.
+async function runLogged<A, E>(directory: string, effect: Effect.Effect<A, E, Config.Service>) {
+  const warnings: string[] = []
+  const logger = Logger.make((entry) => {
+    if (entry.logLevel === "Warn") warnings.push(JSON.stringify(entry.message))
+  })
+  const value = await Effect.runPromise(
+    effect.pipe(
+      Effect.provide(Config.layer),
+      Effect.provide(Global.layerWith({ config: directory, state: directory })),
+      Effect.provide(NodeFileSystem.layer),
+      Effect.provide(Logger.layer([logger])),
+    ),
+  )
+  return { value, warnings }
+}
+
+// Runs `body` with ORBIT_CLI_CONFIG_CONTENT set to `content`, or unset when it is undefined, and puts the old value back.
+async function withContent<A>(content: string | undefined, body: () => Promise<A>) {
+  const previous = process.env.ORBIT_CLI_CONFIG_CONTENT
+  if (content === undefined) delete process.env.ORBIT_CLI_CONFIG_CONTENT
+  else process.env.ORBIT_CLI_CONFIG_CONTENT = content
+  try {
+    return await body()
+  } finally {
+    if (previous === undefined) delete process.env.ORBIT_CLI_CONFIG_CONTENT
+    else process.env.ORBIT_CLI_CONFIG_CONTENT = previous
+  }
+}
+
 // Waits for the file a child writes once it has got that far, for as long as the row's limit allows: a fixed five
 // seconds here was shorter than a loaded Windows runner took to start the child and load the config (Windows cli 3/6 of
 // run 45771612425). A child that exits first fails the row with its exit code and what it wrote to stderr.
@@ -640,5 +943,7 @@ async function waitForFile(file: string, child: { exited: Promise<number>; stder
   })
   while (!state.exited && !(await Bun.file(file).exists())) await Promise.race([Bun.sleep(10), exited])
   if (await Bun.file(file).exists()) return
-  throw new Error(`the child exited with ${await child.exited} before it wrote ${file}: ${await new Response(child.stderr).text()}`)
+  throw new Error(
+    `the child exited with ${await child.exited} before it wrote ${file}: ${await new Response(child.stderr).text()}`,
+  )
 }

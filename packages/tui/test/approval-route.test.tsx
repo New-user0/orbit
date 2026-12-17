@@ -6,6 +6,7 @@ import { expect, test } from "bun:test"
 import { createAppFixture, promptReady } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
 import { json } from "./fixture/tui-client"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
 const patch = "--- a\n+++ a\n@@ -1,1 +1,1 @@\n-old\n+new\n"
 const location = { directory: "/work", project: { id: "proj", directory: "/work" } }
@@ -261,7 +262,7 @@ for (const screen of SCREENS)
       for (const part of ["AND-NO", "enterconfirm", "esccancel"])
         expect([...cell, part, typed.includes(part)]).toEqual([...cell, part, true])
       expect(app.replies).toEqual([])
-    }, 90_000)
+    }, TUI_STALL_LIMIT)
 
 for (const height of [6, 7, 8, 12, 24])
   test(`fullscreen at 80x${height} keeps the options and the end in reach of the keys`, async () => {
@@ -275,7 +276,7 @@ for (const height of [6, 7, 8, 12, 24])
       ])
       expect([stage, (await readByKeys(app, first)).includes("QEND")]).toEqual([stage, true])
     }
-  }, 60_000)
+  }, TUI_STALL_LIMIT)
 
 test("the docks give an approval the rows it needs, from the bottom up, and paint over nothing", async () => {
   const bash = { action: "Bash", resources: ["echo x"], save: ["echo *"], metadata: {} }

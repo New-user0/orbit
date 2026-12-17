@@ -3,6 +3,7 @@ import { LocationServiceMap } from "@orbit/core/location-services"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { InvalidRequestError } from "@orbit/protocol/errors"
+import { FSUtil } from "@orbit/util/fs-util"
 import { Effect, Layer, Schema } from "effect"
 import { HttpServerRequest } from "effect/unstable/http"
 import { HttpApiMiddleware } from "effect/unstable/httpapi"
@@ -12,6 +13,7 @@ export type LocationServices = Layer.Success<ReturnType<(typeof LocationServiceM
 
 export class LocationMiddleware extends HttpApiMiddleware.Service<LocationMiddleware, { provides: LocationServices }>()(
   "@orbit/HttpApiLocation",
+  { error: InvalidRequestError },
 ) {}
 
 export function response<A, E, R>(data: Effect.Effect<A, E, R>) {
@@ -36,15 +38,32 @@ export const sessionInfo = Effect.fnUntraced(function* (sessions: Session.Interf
   return yield* sessions.get(id).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
 })
 
-export function requestRef(request: HttpServerRequest.HttpServerRequest): Location.Ref {
+/**
+ * The folder a request names for a Location, or in the request's `field`, checked once here. The server's own working
+ * folder is no base for a name that is not absolute, so such a name, and one no file system takes, is refused with a
+ * 400 (class 3, class 13).
+ */
+export const locationDirectory = (fs: FSUtil.Interface, directory: string, field = "location.directory") =>
+  Location.directory(directory).pipe(
+    Effect.provideService(FSUtil.Service, fs),
+    Effect.mapError((error) => new InvalidRequestError({ message: `Invalid ${field}: ${error.reason}`, field })),
+  )
+
+/**
+ * The Location a request names in its query or its `x-orbit-directory` header. A request that names none gets the
+ * server's default Location, the folder it was started in.
+ */
+export const requestRef = Effect.fnUntraced(function* (
+  fs: FSUtil.Interface,
+  request: HttpServerRequest.HttpServerRequest,
+) {
   const query = new URL(request.url, "http://localhost").searchParams
-  const directory =
-    query.get("location[directory]") ||
-    (request.headers["x-orbit-directory"] ? decode(request.headers["x-orbit-directory"]) : process.cwd())
+  const header = request.headers["x-orbit-directory"]
+  const named = query.get("location[directory]") ?? (header === undefined ? undefined : decode(header))
   return Location.Ref.make({
-    directory: AbsolutePath.make(directory),
+    directory: named === undefined ? AbsolutePath.make(process.cwd()) : yield* locationDirectory(fs, named),
   })
-}
+})
 
 function decode(input: string) {
   try {
@@ -58,10 +77,11 @@ export const layer = Layer.effect(
   LocationMiddleware,
   Effect.gen(function* () {
     const locations = yield* LocationServiceMap.Service
+    const fs = yield* FSUtil.Service
     return LocationMiddleware.of((effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
-        return yield* effect.pipe(Effect.provide(locations.get(requestRef(request))))
+        return yield* effect.pipe(Effect.provide(locations.get(yield* requestRef(fs, request))))
       }),
     )
   }),

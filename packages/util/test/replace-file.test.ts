@@ -6,6 +6,7 @@ import { Effect, FileSystem } from "effect"
 import { NodeFileSystem } from "@effect/platform-node"
 import { DEADLINE_MS, replaceFile, replaceFileEffect } from "../src/replace-file.js"
 import { held } from "../src/replace-file-plain.js"
+import { UTIL_STALL_LIMIT } from "../../core/test/fixture/runner-stall.js"
 
 // On Windows a rename over a file that another handle has open fails until that handle closes, and every reader holds
 // one for a moment. tui/test/util/persistence.test.ts pins the session-tabs writer; these rows pin the helper itself and
@@ -63,7 +64,7 @@ describe("replacing a file by rename", () => {
       expect(await fs.readFile(files.target, "utf8")).toBe("new")
       expect(await fs.readdir(files.dir)).toEqual(["target.json"])
     },
-    30_000,
+    UTIL_STALL_LIMIT,
   )
 
   // A reader that never lets go still fails the write, with the rename's own error, once the deadline passes.
@@ -86,7 +87,7 @@ describe("replacing a file by rename", () => {
         await reader.close()
       }
     },
-    30_000,
+    UTIL_STALL_LIMIT,
   )
 
   // Only Windows holds a renamed-over file for its readers, so elsewhere the same codes mean a lasting refusal (a folder
@@ -111,7 +112,7 @@ describe("replacing a file by rename", () => {
         await reader.close()
       }
     },
-    30_000,
+    UTIL_STALL_LIMIT,
   )
 
   // Which refusals a replace waits out. A reader on Windows makes the rename answer EPERM or EACCES, and a handle that
@@ -144,20 +145,36 @@ describe("replacing a file by rename", () => {
 
 // Every writer that writes a file whole by renaming a temporary file over it. The background service's registration and
 // config are read by clients while they are replaced; the TUI's state files by another TUI; the config files by a
-// reload. A rename that is not one of these replaces a running program or a folder: see the notes beside each.
-const writers = [
+// reload. The extra entries name the exact moves that do not replace a file's contents.
+const writers: readonly [file: string, call: string, ...moves: string[]][] = [
   ["tui/src/util/persistence.ts", "replaceFile("],
+  ["cli/src/commands/handlers/mcp/add.ts", "replaceFile(temp, plan.target)"],
   ["cli/src/commands/handlers/plugin/add.ts", "replaceFile("],
   ["cli/src/commands/handlers/plugin/remove.ts", "replaceFile("],
   ["cli/src/config/config.ts", "replaceFileEffect("],
   ["cli/src/config/migrate.ts", "replaceFileEffect("],
   ["cli/src/services/service-config.ts", "replaceFileEffect("],
   ["cli/src/services/service-registration.ts", "replaceFileEffect("],
+  ["core/src/config.ts", "replaceFileEffect(fs, temp, target)"],
+  // Carry-over moves existing notes. A version refresh swaps whole skill directories, including rollback.
+  [
+    "core/src/memory/instructions.ts",
+    "replaceFileEffect(fs, temp, file)",
+    "fs.rename(path.join(folder, file), path.join(target, file))",
+  ],
+  [
+    "core/src/skill/discovery.ts",
+    "replaceFileEffect(fs, temp, destination)",
+    "fs.rename(root, backup)",
+    "fs.rename(staging, root)",
+    "fs.rename(backup, root)",
+  ],
   ["vscode/src/ide-bridge.ts", "replaceFile("],
-] as const
+]
 
-test.each(writers)("%s replaces its file through the helper", async (file, call) => {
+test.each(writers)("%s replaces its file through the helper", async (file, call, ...moves) => {
   const source = await fs.readFile(path.join(import.meta.dir, "../..", file), "utf8")
   expect(source).toContain(call)
-  expect(source).not.toMatch(/(?<![\w.])rename(Sync)?\(|fs\.rename(Sync)?\(/)
+  const remaining = moves.reduce((text, move) => text.replace(move, ""), source)
+  expect(remaining).not.toMatch(/(?<![\w.])rename(Sync)?\(|fs\.rename(Sync)?\(/)
 })

@@ -17,6 +17,7 @@ import { traced } from "./fixture/git-trace"
 import { runProgram } from "./fixture/run-program"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // Decided at load, so a host without git-lfs reports its row as skipped and not as a pass.
 const lfsInstalled = (await runProgram(["git", "lfs", "version"])).exitCode === 0
@@ -34,7 +35,7 @@ const lfsInstalled = (await runProgram(["git", "lfs", "version"])).exitCode === 
 // trust check out of the comparison and the restore fails "fails to compare or restore ..."; dropping the log line fails
 // the rows that count it.
 const it = testEffect(Layer.empty)
-const SLOW = 90_000
+const SLOW = CORE_STALL_LIMIT
 const windows = process.platform === "win32"
 const notice = "no snapshot while the folder is not trusted: undo is unavailable for these steps"
 
@@ -476,14 +477,14 @@ const watch = Effect.acquireRelease(
       }
     })()
     // The run starts once the cache has been read once, so that a lookup at its start is still cached at the next poll.
-    await until(() => polls.count > 0, 30_000)
+    await until(() => polls.count > 0, CORE_STALL_LIMIT - 10_000)
     return {
       stop: async (control: string) => {
         const from = polls.count
         // A name that resolves to nothing takes seconds to fail by LLMNR, but its queries go out at once, so the watch
         // waits for them, not for the open.
         void fs.stat(`\\\\${control}\\share\\x`).catch(() => undefined)
-        await until(() => names.has(control) && polls.count >= from + 2, 30_000)
+        await until(() => names.has(control) && polls.count >= from + 2, CORE_STALL_LIMIT - 10_000)
         return new Set(names)
       },
       close: async () => {

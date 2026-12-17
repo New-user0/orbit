@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { Permission } from "@orbit/schema/permission"
 import { AbsolutePath } from "@orbit/schema/schema"
 import { Skill } from "@orbit/schema/skill"
 
@@ -51,6 +52,20 @@ export class SessionBusyError extends Schema.TaggedError<SessionBusyError>()(
   "SessionBusyError",
   {
     sessionID: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
+/**
+ * A session interrupt ended a prompt's admission while it was still being prepared, so nothing was admitted. A request
+ * that names the same message ID again gets this answer while the server keeps it. The message is a fixed sentence.
+ */
+export class PromptInterruptedError extends Schema.TaggedError<PromptInterruptedError>()(
+  "PromptInterruptedError",
+  {
+    sessionID: Schema.String,
+    messageID: Schema.String,
     message: Schema.String,
   },
   { httpApiStatus: 409 },
@@ -303,4 +318,33 @@ export class UntrustedFolderError extends Schema.TaggedError<UntrustedFolderErro
     message: Schema.String,
   },
   { httpApiStatus: 403 },
+) {}
+
+/**
+ * A permission mode that policy forbids for the session: organization policy turns it off (`managed`), or the session
+ * was not given bypass (`not_allowed`). A reason this client does not know is one of a newer server's, and is read as
+ * forbidden too. `message` is the server's own text.
+ */
+export class PermissionModeForbiddenError extends Schema.TaggedError<PermissionModeForbiddenError>()(
+  "PermissionModeForbiddenError",
+  {
+    mode: Permission.Mode,
+    reason: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 403 },
+) {}
+
+/**
+ * A permission mode that cannot run where the server runs: it runs as root outside a sandbox (`environment`), or nothing
+ * can decide the mode's requests yet (`unsupported`). `message` is the server's own text.
+ */
+export class PermissionModeUnavailableError extends Schema.TaggedError<PermissionModeUnavailableError>()(
+  "PermissionModeUnavailableError",
+  {
+    mode: Permission.Mode,
+    reason: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 400 },
 ) {}

@@ -37,6 +37,12 @@ import type {
   SessionStatsOutput,
   SessionCreateInput,
   SessionCreateOutput,
+  SessionDirectoriesSetInput,
+  SessionDirectoriesSetOutput,
+  SessionPermissionModeGetInput,
+  SessionPermissionModeGetOutput,
+  SessionPermissionModeSetInput,
+  SessionPermissionModeSetOutput,
   SessionImportInput,
   SessionImportOutput,
   SessionExportInput,
@@ -82,6 +88,8 @@ import type {
   SessionContextOutput,
   SessionContextUsageInput,
   SessionContextUsageOutput,
+  SessionTurnUsageInput,
+  SessionTurnUsageOutput,
   SessionCostInput,
   SessionCostOutput,
   SessionDiffInput,
@@ -719,6 +727,9 @@ export function make(options: ClientOptions) {
               location: input?.["location"],
               metadata: input?.["metadata"],
               permissions: input?.["permissions"],
+              permission_mode: input?.["permission_mode"],
+              allow_bypass: input?.["allow_bypass"],
+              directories: input?.["directories"],
             },
             successStatus: 200,
             declaredStatuses: [400, 401, 403, 404],
@@ -726,6 +737,50 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ).then((value) => value.data),
+      directories: {
+        set: (input: SessionDirectoriesSetInput, requestOptions?: RequestOptions) =>
+          request<SessionDirectoriesSetOutput>(
+            {
+              method: "PUT",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/directories`,
+              body: { directories: input["directories"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      permissionMode: {
+        get: (input: SessionPermissionModeGetInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionPermissionModeGetOutput }>(
+            {
+              method: "GET",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/permission-mode`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        set: (input: SessionPermissionModeSetInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionPermissionModeSetOutput }>(
+            {
+              method: "POST",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/permission-mode`,
+              body: {
+                mode: input["mode"],
+                allow_bypass: input["allow_bypass"],
+                expected: input["expected"],
+                scope: input["scope"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
       import: (input: SessionImportInput, requestOptions?: RequestOptions) =>
         request<{ readonly data: SessionImportOutput }>(
           {
@@ -1018,6 +1073,18 @@ export function make(options: ClientOptions) {
             path: `/api/session/${encodeURIComponent(input.sessionID)}/context/usage`,
             successStatus: 200,
             declaredStatuses: [400, 401, 403, 404, 409, 503],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      turnUsage: (input: SessionTurnUsageInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: SessionTurnUsageOutput }>(
+          {
+            method: "GET",
+            path: `/api/session/${encodeURIComponent(input.sessionID)}/turn/usage`,
+            query: { message: input["message"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 500],
             empty: false,
           },
           requestOptions,
@@ -2442,6 +2509,7 @@ export function make(options: ClientOptions) {
               shell: input?.["shell"],
               output_style: input?.["output_style"],
               language: input?.["language"],
+              permission_mode: input?.["permission_mode"],
               memory: input?.["memory"],
             },
             successStatus: 204,

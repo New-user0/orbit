@@ -10,6 +10,7 @@ import { Global } from "@orbit/util/global"
 import { Hash } from "@orbit/util/hash"
 import { runLockWorker, spawnLockWorker, stopLockWorker, waitForFile } from "../fixture/lock-worker"
 import { tmpdir } from "../fixture/tmpdir"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 function lock(dir: string, key: string) {
   return path.join(dir, Hash.fast(key) + ".lock")
@@ -338,7 +339,7 @@ describe("util.effect-flock", () => {
           await fs.rm(tmp, { recursive: true, force: true })
         }
       }),
-    60_000,
+    CORE_STALL_LIMIT,
   )
 
   it.live(
@@ -352,7 +353,7 @@ describe("util.effect-flock", () => {
         const proc = spawnLockWorker(worker, { key: "eflock:crash", dir, ready, holdMs: 120_000 } satisfies Msg)
 
         try {
-          await waitForFile(ready, 5_000)
+          await waitForFile(ready)
           await stopLockWorker(proc)
 
           // Backdate lock files so they're past STALE_MS (60s)
@@ -371,6 +372,6 @@ describe("util.effect-flock", () => {
           await fs.rm(tmp, { recursive: true, force: true })
         }
       }),
-    30_000,
+    CORE_STALL_LIMIT,
   )
 })

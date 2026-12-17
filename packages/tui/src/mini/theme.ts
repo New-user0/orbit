@@ -312,8 +312,8 @@ async function themeSource(
   if (name === "system" && colors) return generateSystem(colors, mode)
   const { Global } = await import("@orbit/util/global")
   // Mini starts only once the folder is trusted (`trustRefusal`), so the project's own themes are read with the user's,
-  // and nothing above the project's root (D7). `root` is the folder the server decided trust for: the walk never starts
-  // above it, even where the mini's own walk would take a marker the server rejects (class 3).
+  // and nothing above the project's root (D7). `root` is the folder the server decided trust for, and the walk starts
+  // there whenever it holds the start folder, wherever the mini's own walk would stop (class 3).
   const custom = await discoverThemes(
     await themeDirectories({
       config: process.env.ORBIT_CONFIG_DIR ?? Global.Path.config,

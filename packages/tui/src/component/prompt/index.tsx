@@ -1496,7 +1496,7 @@ export function Prompt(props: PromptProps) {
       // immediately — enter feels sent even while the create round-trip is in
       // flight. Sends against the new session gate on the request.
       const newSessionID = args.takeNewSessionID()
-      const created = data.session.create({
+      const created = local.permission.create(data.session.create, {
         id: newSessionID,
         location: directory ? { directory } : location,
         agent: agent.id,
@@ -1518,7 +1518,7 @@ export function Prompt(props: PromptProps) {
         recover: (error) => {
           toast.show({
             title: data.session.get(created.id) ? "Failed to set up session" : "Creating a session failed",
-            message: errorMessage(error),
+            message: plain(errorMessage(error)),
             variant: "error",
           })
           const active =
@@ -2267,10 +2267,10 @@ export function Prompt(props: PromptProps) {
         <box width="100%" flexDirection="row" justifyContent="space-between" gap={2}>
           <box flexDirection="row" flexShrink={0} gap={1} paddingLeft={1}>
             <PromptMetadataRow
-              mode={store.mode}
+              promptMode={store.mode}
               vimMode={store.mode !== "shell" && dialog.stack.length === 0 ? vimLabel() : undefined}
               agent={agentLabel()}
-              auto={local.permission.mode === "autoaccept"}
+              mode={local.permission.mode}
               model={promptDisplay().modelLabel}
               provider={promptDisplay().providerLabel}
               variant={promptDisplay().variant}

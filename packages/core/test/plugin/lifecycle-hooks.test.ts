@@ -29,9 +29,11 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { grantFolder } from "../fixture/grant"
 import { location, tempLocationLayer } from "../fixture/location"
 import { tmpdirScoped } from "../fixture/tmpdir"
+import { fakePwsh, withoutPwshSettings } from "../fixture/pwsh-quiet"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { ProjectTrust } from "@orbit/core/project-trust"
+import { CORE_STALL_LIMIT } from "../fixture/runner-stall"
 
 // The shared plugin fixture has no shell selection; hooks need it to pick the shell their commands run in.
 const it = testEffect(
@@ -497,7 +499,7 @@ describe("LifecycleHooksPlugin under workspace trust", () => {
         yield* Fiber.join(revoked)
         expect(yield* everything).toEqual({ read: true, shell: false, grep: false })
       }).pipe(Effect.provide(projectConfig(home, project)))
-    }), 20_000,
+    }), CORE_STALL_LIMIT,
   )
 
   // The attack as a marker file: the person's own hook runs a program in the clone's folder, and the clone's file is
@@ -538,6 +540,70 @@ describe("LifecycleHooksPlugin under workspace trust", () => {
         yield* fire
         expect([yield* ran("marker.txt"), yield* ran("prompt-marker.txt")]).toEqual([true, true])
       }).pipe(Effect.provide(projectConfig(home, project)))
-    }), 20_000,
+    }), CORE_STALL_LIMIT,
+  )
+})
+
+// A hook runs in the shell the selection gives it, pwsh here: a program named pwsh that prints PowerShell 7's usage-data
+// and update-check variables stands in for it, and `sh` is the control.
+let hookShell = "sh"
+const withShell = testEffect(
+  Layer.mergeAll(
+    PluginTestLayer,
+    Config.testLayer(),
+    Layer.succeed(
+      ShellSelect.Service,
+      ShellSelect.Service.of({
+        resolve: () => Effect.sync(() => hookShell),
+        transform: () => Effect.die("unused shell.transform"),
+        reload: () => Effect.die("unused shell.reload"),
+      }),
+    ),
+  ),
+)
+
+describe("LifecycleHooksPlugin and PowerShell's usage data", () => {
+  if (process.platform === "win32") return
+  withShell.live("starts a hook in pwsh with PowerShell's usage data off, under the person's own value, and sh as it is", () =>
+    withoutPwshSettings(
+      Effect.gen(function* () {
+        const registry = yield* PluginHooks.Service
+        const config = yield* Config.Test
+        const directory = (yield* tmpdirScoped()).path
+        const pwsh = yield* Effect.promise(() => fakePwsh(directory))
+        const document = (env: Record<string, string>) =>
+          new Document({
+            type: "document",
+            info: decode({
+              env,
+              hooks: { UserPromptSubmit: [command('echo "probe:$POWERSHELL_TELEMETRY_OPTOUT:$POWERSHELL_UPDATECHECK:sh"')] },
+            }),
+          })
+        yield* LifecycleHooksPlugin.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service))
+        const prompted = (env: Record<string, string>) =>
+          Effect.gen(function* () {
+            yield* config.setEntries([document(env)])
+            const prompt = { sessionID: base.sessionID, messageID: base.messageID, prompt: { text: "go" }, delivery: "steer" as const }
+            yield* registry.trigger("session", "prompt", prompt)
+            return prompt.prompt.text
+          })
+        hookShell = pwsh
+        expect(yield* prompted({})).toContain("probe:1:Off")
+        expect(yield* prompted({ POWERSHELL_TELEMETRY_OPTOUT: "0" })).toContain("probe:0:Off")
+        // A value the process holds is passed on, not replaced.
+        process.env.POWERSHELL_UPDATECHECK = "Default"
+        expect(yield* prompted({}).pipe(Effect.ensuring(Effect.sync(() => delete process.env.POWERSHELL_UPDATECHECK)))).toContain(
+          "probe:1:Default",
+        )
+        hookShell = "sh"
+        expect(yield* prompted({})).toContain("probe:::sh")
+      }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          hookShell = "sh"
+        }),
+      ),
+    ),
   )
 })

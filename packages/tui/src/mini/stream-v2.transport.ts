@@ -56,6 +56,7 @@ type StreamInput = {
   onCommit?: (commit: StreamCommit) => void
   onSessionTitle?: (title: string) => void
   /** Sees every live event of the session tree, for attention notifications. */
+  onModeRefresh?: (sessionID?: string) => void
   onEvent?: (event: RunV2Event) => void
   /** Whether the session is running a turn, each time the transport loads or reloads it. */
   onActive?: (active: boolean) => void
@@ -1033,6 +1034,8 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       void refreshCatalog(attempt)
       return
     }
+    if (event.type === "config.updated") return input.onModeRefresh?.()
+    if (event.type === "session.permission.mode.selected") return input.onModeRefresh?.(event.data.sessionID)
     const source = sessionID(event)
     if (
       source === "global" &&
@@ -1514,6 +1517,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         try {
           const first = await nextEvent(stream, connection.signal)
           if (first.done || first.value.type !== "server.connected") throw new Error("Event stream disconnected")
+          input.onModeRefresh?.()
           const buffered: RunV2Event[] = []
           let booting = true
           const consume = (async () => {

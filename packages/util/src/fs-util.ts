@@ -1,11 +1,12 @@
 import path, { dirname, isAbsolute, join, relative, sep } from "path"
 import { realpathSync } from "fs"
-import { readdir } from "fs/promises"
+import { lstat, readdir, realpath } from "fs/promises"
 import { lookup } from "mime-types"
 import { Context, Effect, FileSystem, Layer, Schema } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { Glob } from "./glob.js"
 import { LinkShare } from "./link-share.js"
+import { fullyAbsolutePath } from "./path.js"
 import { serviceUse } from "./effect/service-use.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { filesystem } from "./effect/app-node-platform.js"
@@ -48,6 +49,12 @@ export namespace FSUtil {
     readonly writeWithDirs: (path: string, content: string | Uint8Array, mode?: number) => Effect.Effect<void, Error>
     readonly readDirectoryEntries: (path: string) => Effect.Effect<DirEntry[], Error>
     readonly resolve: (path: string) => Effect.Effect<string>
+    /**
+     * The real path the system gives for `path` (`realpath` without the part-by-part walk): every link followed and, on
+     * Windows, the case and 8.3 short names the disk uses. A path that is not there answers `undefined`; any other
+     * failure, such as a name the disk refuses, is an error.
+     */
+    readonly real: (path: string) => Effect.Effect<string | undefined, Error>
     readonly findUp: (target: string, start: string, stop?: string) => Effect.Effect<string[], Error>
     readonly up: (options: UpOptions) => Effect.Effect<string[], Error>
     readonly globUp: (pattern: string, start: string, stop?: string) => Effect.Effect<string[], Error>
@@ -104,9 +111,26 @@ export namespace FSUtil {
 
       const resolve = Effect.fn("FileSystem.resolve")(function* (input: string) {
         const resolved = path.resolve(windowsPath(input))
-        return yield* fs.realPath(resolved).pipe(
+        const real = yield* fs.realPath(resolved).pipe(
           Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(resolved)),
           Effect.orDie,
+        )
+        return yield* Effect.promise(() => longNames(real))
+      })
+
+      const real = Effect.fn("FileSystem.real")(function* (file: string) {
+        // Bun answers the asynchronous `realpath` from the system, as `realpathSync.native`, without blocking the thread.
+        return yield* Effect.tryPromise({
+          try: () => realpath(file),
+          catch: (cause) => new FileSystemError({ method: "real", cause }),
+        }).pipe(
+          Effect.catchIf(
+            (error) =>
+              error.cause instanceof Error &&
+              "code" in error.cause &&
+              (error.cause.code === "ENOENT" || error.cause.code === "ENOTDIR"),
+            () => Effect.succeed(undefined),
+          ),
         )
       })
 
@@ -219,6 +243,7 @@ export namespace FSUtil {
         isFile,
         readDirectoryEntries,
         resolve,
+        real,
         readJson,
         writeJson,
         ensureDir,
@@ -233,6 +258,27 @@ export namespace FSUtil {
   )
 
   export const node = makeGlobalNode({ service: Service, layer: layer, deps: [filesystem] })
+
+  // Windows opens a file by its 8.3 short name too, and `realPath` gives such a name back as it was spelled. The
+  // system's own answer (`realpath`, as `realpathSync.native`) has each part's long name, but it also turns a drive made
+  // with `subst`, or one mapped to a share, into the folder or share behind it, and to the rules a mapped drive is an
+  // ordinary path. So only a part with `~`, the one kind that can be a short name, takes a name from the system: the last
+  // name of its own real path, under the drive and folders spelled above it. A path that is not there is given as it is
+  // spelled, links and all, and the real path of a part below a link is under the link's target, whose names do not line
+  // up with the parts spelled above it; the last name is the part's own wherever the link leads. A part that is a link
+  // keeps its spelling, as its real path names its target, and so does a part that is not there.
+  async function longNames(file: string) {
+    if (process.platform !== "win32") return file
+    const root = path.parse(file).root
+    const parts = file.slice(root.length).split(sep).filter((part) => part !== "")
+    if (!parts.some((part) => part.includes("~"))) return file
+    return parts.reduce(async (above, part) => {
+      const entry = join(await above, part)
+      if (!part.includes("~") || (await lstat(entry).catch(() => undefined))?.isSymbolicLink()) return entry
+      const system = await realpath(entry).catch(() => undefined)
+      return system === undefined ? entry : join(await above, path.basename(system))
+    }, Promise.resolve(root))
+  }
 
   // Pure helpers that don't need Effect (path manipulation, sync operations)
   export function mimeType(p: string): string {
@@ -282,6 +328,11 @@ export namespace FSUtil {
     )
   }
 
+  /** Whether a path names the same place whichever process reads it (`fullyAbsolutePath` in `path.ts`). */
+  export function fullyAbsolute(input: string, platform: NodeJS.Platform = process.platform) {
+    return fullyAbsolutePath(input, platform)
+  }
+
   /**
    * An absolute path as Windows opens it: a part that ends in one period loses it, and the last part loses every trailing
    * period and space. Bun's own file calls keep them, but a shell, ripgrep and `Bun.write` do not, so `cfg.` is `cfg` and
@@ -326,6 +377,23 @@ export namespace FSUtil {
       ),
       platform,
     )
+  }
+
+  /**
+   * A folder or file that a request, a plugin or a config names, resolved once against the folder it is relative to, so
+   * that the folder a door checks and the folder it then acts in are one value (class 3). A name with a null byte, which
+   * no file system takes, gives undefined. Otherwise it is `resolveFrom`'s answer (an empty name is `base`, `~` and `~/`
+   * are the home folder, the Git Bash, Cygwin and WSL drive forms are that drive, an absolute path is normalized and a
+   * relative one is read from `base`) in Unicode's composed form. `base` is a folder the door names, such as a session's
+   * or a Location's, never the server process's own. So on Windows a name relative to a drive (`D:x`, `D:`), which Windows
+   * reads from the reading process's own folder on that drive, is read from `base` only when `base` is on that drive, and
+   * gives undefined on any other.
+   */
+  export function resolveNamed(base: string, input: string, home: string) {
+    const drive = process.platform === "win32" ? /^[a-zA-Z]:(?![\\/])/.exec(windowsPath(input))?.[0] : undefined
+    if (input.includes("\0") || (drive !== undefined && drive.toUpperCase() !== base.slice(0, 2).toUpperCase()))
+      return undefined
+    return resolveFrom(base, input, home).normalize("NFC")
   }
 
   export function overlaps(a: string, b: string) {

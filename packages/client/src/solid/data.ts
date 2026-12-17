@@ -751,6 +751,7 @@ export function createData(config: CreateDataInput) {
           }
           const adopted = Worktree.adopt(
             {
+              id: sessionID,
               projectID: info.projectID,
               directory,
             },
@@ -1512,8 +1513,9 @@ export function createData(config: CreateDataInput) {
         model?: ModelRef
         location?: LocationRef
         projectID?: string
+        send?: OrbitClient["session"]["create"]
       }) {
-        const { projectID, ...payload } = input
+        const { projectID, send, ...payload } = input
         const id = payload.id ?? SessionID.create()
         const location = payload.location ?? defaultLocation()
         const fresh = !store.session.info[id]
@@ -1539,7 +1541,7 @@ export function createData(config: CreateDataInput) {
         }
         // Wrapped so even a synchronous client failure reaches the rollback.
         const request = Promise.resolve()
-          .then(() => api().session.create({ ...payload, id, location }))
+          .then(() => (send ?? api().session.create)({ ...payload, id, location }))
           .then((info) => {
             sessionOutbox.delete(id)
             result.session.remember(info)

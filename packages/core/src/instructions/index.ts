@@ -3,6 +3,7 @@ export * as Instructions from "./index.js"
 import { createHash } from "crypto"
 import { Instruction } from "@orbit/schema/instruction"
 import { Data, Effect, Option, Schema } from "effect"
+import { ModelText } from "../session/model-text.js"
 
 export const Key = Instruction.Key
 export type Key = Instruction.Key
@@ -33,10 +34,10 @@ export type Removed = typeof removed
 export interface Source {
   readonly key: Key
   readonly read: Effect.Effect<Schema.Json | Unavailable | Removed>
-  readonly initial: (value: Schema.Json) => string | undefined
-  readonly appeared: (value: Schema.Json) => string | undefined
-  readonly changed: (previous: Schema.Json, current: Schema.Json) => string | undefined
-  readonly removed: (previous: Schema.Json) => string | undefined
+  readonly initial: (value: Schema.Json) => ModelText.Text | undefined
+  readonly appeared: (value: Schema.Json) => ModelText.Text | undefined
+  readonly changed: (previous: Schema.Json, current: Schema.Json) => ModelText.Text | undefined
+  readonly removed: (previous: Schema.Json) => ModelText.Text | undefined
 }
 
 export declare namespace Source {
@@ -46,11 +47,11 @@ export declare namespace Source {
     readonly codec: Schema.Codec<A, Schema.Json>
     readonly read: Effect.Effect<A | Unavailable | Removed>
     readonly render: {
-      readonly initial: (current: A) => string
-      readonly changed: (previous: A, current: A) => string
-      readonly removed?: (previous: A) => string
+      readonly initial: (current: A) => ModelText.Text
+      readonly changed: (previous: A, current: A) => ModelText.Text
+      readonly removed?: (previous: A) => ModelText.Text
       /** Renders a value whose key was not there before, in an update; falls back to `initial`. */
-      readonly appeared?: (current: A) => string
+      readonly appeared?: (current: A) => ModelText.Text
     }
   }
 }
@@ -186,7 +187,7 @@ export function renderEach(value: List, values: Readonly<Record<string, Schema.J
 }
 
 /** The string `renderInitial` puts between the parts of the baseline. */
-export const SEPARATOR = "\n\n"
+export const SEPARATOR = ModelText.orbit`\n\n`
 
 export function renderUpdate(
   value: List,
@@ -246,8 +247,8 @@ export function diffByKey<A>(
   }
 }
 
-function render(parts: ReadonlyArray<string>) {
-  return parts.join(SEPARATOR)
+function render(parts: ReadonlyArray<ModelText.Text>): ModelText.Text {
+  return ModelText.join(parts, SEPARATOR)
 }
 
 // Reference-equality guards: `A` in a typed source may itself be JSON shaped
@@ -270,7 +271,7 @@ function canonical(value: Schema.Json): string {
   return JSON.stringify(value)
 }
 
-function requireText(key: Key, kind: string, text: string) {
+function requireText(key: Key, kind: string, text: ModelText.Text) {
   if (text.length === 0) throw new Error(`Instruction source ${key} rendered an empty ${kind}`)
   return text
 }

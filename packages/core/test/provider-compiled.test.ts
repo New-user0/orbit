@@ -6,13 +6,14 @@ import { pathToFileURL } from "node:url"
 // The options of the release build itself, so this test cannot drift from them.
 import { autoload } from "../../cli/script/autoload"
 import { removeTree } from "./fixture/remove-tree"
+import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 // A binary made by `bun build --compile` has no node_modules of its own, and Bun looks a name that the binary does not
 // bundle up in the folder it was started in, whatever the autoload options are. That folder can be a repository that is
 // not trusted yet, and `package` in the user's own provider config can name a package that the repository ships in its
 // node_modules. These tests compile fixture/load-package.ts, which calls Provider.loadPackage, start the binary in such
 // a folder and look for the marker that each package leaves when it runs.
-setDefaultTimeout(60_000)
+setDefaultTimeout(CORE_STALL_LIMIT)
 
 // The binary is a copy of the Bun runtime, so everything lives in a folder that is removed at the end.
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "orbit-provider-compiled-"))

@@ -5,8 +5,9 @@ import { Global } from "@orbit/util/global"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { normalizePath } from "../src/util/path"
+import { TUI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(TUI_STALL_LIMIT)
 
 // What a model, a tool or a stored prompt can put into a message body: a set-title sequence and a right-to-left override.
 const hostile = "a\u001b]0;pwn\u0007b\u202ec"
@@ -462,6 +463,39 @@ test.each(rows)("draws ordinary text of $sink unchanged", async (row) => {
   expect(frame).not.toContain("\\x1b")
   expect(frame).not.toContain("\\x07")
   expect(frame).not.toContain("\\u{202e}")
+})
+
+// FU-M3-112 (a): a Write draws the diagnostics its result carries under the file, keyed by the path it was given, as
+// an Edit does (the Edit row above is the control). Mutation: drop `<Diagnostics>` from `Write`.
+test("write diagnostics are drawn under the file", async () => {
+  const diagnostics = (message: string) => ({
+    [normalizePath("w.ts", process.platform)]: [
+      { severity: 1, range: { start: { line: 2, character: 4 } }, message },
+    ],
+  })
+  const write = (message: string) =>
+    tool("write", {
+      input: { path: "w.ts", content: "const w = 1" },
+      metadata: {
+        files: [
+          {
+            file: "w.ts",
+            status: "added",
+            patch: `--- w.ts\n+++ w.ts\n@@ -0,0 +1,1 @@\n+const w = 1\n`,
+            additions: 1,
+            deletions: 0,
+          },
+        ],
+        diagnostics: diagnostics(message),
+      },
+    })
+  const frame = await screen([user, write(`bad ${hostile}`)], [], undefined, hostile, "const w = 1")
+  expect(frame).toContain(`Error [3:5] bad ${written}`)
+  expect(frame).not.toContain("\u001b")
+  expect(frame).not.toContain("\u0007")
+  expect(frame).not.toContain("‮")
+  const plain = await screen([user, write(`bad ${benign}`)], [], undefined, benign, "const w = 1")
+  expect(plain).toContain(`Error [3:5] bad ${benign}`)
 })
 
 test("draws a lone carriage return in program output as a line break", async () => {

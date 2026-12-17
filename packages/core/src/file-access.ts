@@ -128,6 +128,13 @@ export interface Interface {
    */
   readonly escaped: (files: readonly string[]) => Effect.Effect<readonly Target[], FSUtil.Error | ToolFailure>
   /**
+   * Where the system opens `input` from `directory` when it follows each link before it applies a later `..`, as a POSIX
+   * system, Git Bash, `cd -P` and `set -P` do: `lnk/../x` is `x` beside where `lnk` leads, not beside `lnk`. The folder
+   * before each `..` is followed as `ProjectTrust.leads` follows it, on every platform; `resolvePath` gives the other
+   * placement, by the name, and the shell guard checks both.
+   */
+  readonly opens: (directory: string, input: string) => Effect.Effect<string>
+  /**
    * Whether a file that exists really is in a memory folder that is on: the project's own (`MemoryStore`), or the team
    * folder while team memory is on (`MemoryTeam`).
    */
@@ -165,16 +172,11 @@ export class Service extends Context.Service<Service, Interface>()("@orbit/FileA
 export const resolvePath = (directory: string, input: string, home = Global.Path.home) =>
   FSUtil.resolveFrom(directory, input, home)
 
-/**
- * A folder or file that a request, a plugin or a config names, resolved once against the folder it is relative to, so
- * that the folder a door checks and the folder it then acts in are one value (class 3). A name with a null byte, which
- * no file system takes, gives undefined. Otherwise it is `resolvePath`'s answer (an empty name is `base`, `~` and `~/`
- * are the home folder, the Git Bash, Cygwin and WSL drive forms are that drive, an absolute path is normalized and a
- * relative one is read from `base`) in Unicode's composed form. `base` is a folder the door names, such as a session's
- * or a Location's, never the server process's own.
- */
-export const resolveNamed = (base: string, input: string, home = Global.Path.home) =>
-  input.includes("\0") ? undefined : AbsolutePath.make(resolvePath(base, input, home).normalize("NFC"))
+/** `FSUtil.resolveNamed`, as an absolute path: the one resolution every door that takes a named folder or file uses. */
+export const resolveNamed = (base: string, input: string, home = Global.Path.home) => {
+  const named = FSUtil.resolveNamed(base, input, home)
+  return named === undefined ? undefined : AbsolutePath.make(named)
+}
 
 // A share or device path on Windows: `\\server\share`, `\\?\Volume{...}` or `\\.\...`. `resolvePath` already writes the
 // drive forms of a `\\?\` path as the drive.
@@ -187,9 +189,16 @@ const linksFailure = (spelled: string) =>
     message: `${spelled} passes through more than ${LinkShare.LIMIT} links, more than any system follows, so it is not opened. Use the path of the file or folder itself.`,
     code: Tool.ErrorCode.FileSpelling,
   })
-const shareFailure = (spelled: string) =>
+/** The refusal of a share or device spelling, which no tool opens; the shell guard refuses such a word with it too. */
+export const shareFailure = (spelled: string) =>
   new ToolFailure({
     message: `${spelled} is a network share or device path, which tools do not open. Use the path of the file or folder on a local drive.`,
+    code: Tool.ErrorCode.FileSpelling,
+  })
+/** The refusal of a path with a `:` after its drive, a data stream or a drive that is not a disk on Windows. */
+export const streamFailure = (spelled: string) =>
+  new ToolFailure({
+    message: `${spelled} has a ":" after its drive, which on Windows names a data stream of a file or a drive that is not a disk. Use the plain path of the file or folder.`,
     code: Tool.ErrorCode.FileSpelling,
   })
 /**
@@ -215,7 +224,9 @@ export const leadsOf = (targets: readonly Target[]) => {
 }
 /** Where a target really is once its links, and the links of every folder above it, are followed. */
 export const realPlace = (target: Pick<Target, "place" | "leads">) => target.leads ?? target.place
-const slash = (value: string) => value.replaceAll("\\", "/")
+// A resource is written with `/` between its parts. Outside Windows `\` is a character of a name, not a separator, so it
+// stays: `wd\x` beside a working directory `wd` must not read as the folder `wd/x` inside it (class 4).
+const slash = (value: string) => (process.platform === "win32" ? value.replaceAll("\\", "/") : value)
 const invocation = (context: Invocation) => ({
   sessionID: context.sessionID,
   agent: context.agent,
@@ -357,10 +368,7 @@ const layer = Layer.effect(
       // the call, and a shell reads `HKLM:` or `FileSystem::C:\x` as a drive. No tool needs either, so a `:` after the
       // drive or share is refused.
       if (process.platform === "win32" && lexical.slice(path.parse(lexical).root.length).includes(":"))
-        return yield* new ToolFailure({
-          message: `${input.path} has a ":" after its drive, which on Windows names a data stream of a file or a drive that is not a disk. Use the plain path of the file or folder.`,
-          code: Tool.ErrorCode.FileSpelling,
-        })
+        return yield* streamFailure(input.path)
       const named = folders.find((folder) => FSUtil.contains(folder, lexical))
       // A share path (`\\localhost\C$\...`) or a device path (`\\?\Volume{...}`, `\\.\...`) names a folder of the
       // project in a spelling that no rule is written for, and opening one connects to a share. No tool needs one, so it
@@ -548,6 +556,26 @@ const layer = Layer.effect(
       return targets.flat()
     })
 
+    const opens = Effect.fn("FileAccess.opens")(function* (directory: string, input: string) {
+      const parts = input.split(process.platform === "win32" ? /[\\/]/ : "/")
+      const first = parts.indexOf("..")
+      if (first === -1) return resolvePath(directory, input)
+      // The spelling before the first `..`, each part with its separator, so a root (`/`, `C:/`, `/c/`) stays a root.
+      const head = parts
+        .slice(0, first)
+        .map((part) => `${part}/`)
+        .join("")
+      const start = resolvePath(directory, head === "" ? "." : head)
+      return yield* Effect.reduce(parts.slice(first), () => start, (folder, part) => {
+        // A walk that gave up has no place to climb from: it stays unresolved, which no tool opens.
+        if (LinkShare.isUnresolved(folder) || part === "" || part === ".") return Effect.succeed(folder)
+        if (part !== "..") return Effect.succeed(path.join(folder, part))
+        return trust
+          .leads(folder)
+          .pipe(Effect.map((lead) => (LinkShare.isUnresolved(lead) ? lead : path.dirname(lead))))
+      })
+    })
+
     const inMemory = Effect.fnUntraced(function* (file: string) {
       if (!(yield* memory.enabled())) return false
       if ((yield* memory.locate(file)) !== undefined) return true
@@ -611,6 +639,7 @@ const layer = Layer.effect(
       locate,
       authorizeRead,
       escaped,
+      opens,
       inMemory,
       refuseTeamSecrets,
       link,

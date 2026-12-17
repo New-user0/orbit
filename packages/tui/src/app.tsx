@@ -168,6 +168,7 @@ const appBindingCommands = [
   "mcp.list",
   "flow.runs",
   "agent.map",
+  "permission.mode.cycle",
   "agent.cycle",
   "agent.cycle.reverse",
   "variant.cycle",
@@ -1031,6 +1032,18 @@ function App() {
         },
       },
       {
+        name: "permission.mode.cycle",
+        title: "Cycle the permission mode",
+        category: "Session",
+        run: () => {
+          if (route.data.type === "home") return local.permission.cycle()
+          if (route.data.type !== "session") return
+          const id = route.data.sessionID
+          if ([id, ...data.session.family(id)].some((session) => data.session.permission.list(session)?.length)) return
+          local.permission.cycle()
+        },
+      },
+      {
         name: "agent.cycle",
         title: "Agent cycle",
         category: "Agent",
@@ -1300,7 +1313,7 @@ function App() {
       {
         name: "location.reload",
         title: "Reload configuration",
-        slash: { name: "reload" },
+        slash: { name: "reload", aliases: ["reload-plugins"] },
         run: async () => {
           dialog.clear()
           toast.show({ variant: "info", message: "Reloading configuration…", duration: 30000 })

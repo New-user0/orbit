@@ -161,7 +161,10 @@ export const Plugin = {
               )
               return yield* Effect.gen(function* () {
                 const prepared: Prepared[] = []
-                const updates = new Map<string, string>()
+                // What each file the patch has touched so far will hold, by file id, so a later hunk applies to what the
+                // earlier ones leave: the text to be written, or undefined where an earlier hunk moved the file away or
+                // deleted it.
+                const pending = new Map<string, string | undefined>()
                 const places: string[] = []
                 // Each path's state when it was first read, before anyone is asked: absent, or the snapshot. Rechecked after approval.
                 const states = new Map<
@@ -237,24 +240,35 @@ export const Plugin = {
                     const id = yield* identify(target, hunk.path)
                     if (hunk.type === "add") {
                       yield* ledger.assertRead(context.sessionID, target.absolute, hunk.path)
-                      const existing = yield* probe(target, hunk.path, id)
-                      yield* ledger.assertFresh(context.sessionID, target.absolute, hunk.path, existing)
+                      const existing = pending.has(id)
+                        ? held(pending.get(id))
+                        : yield* probe(target, hunk.path, id).pipe(
+                            Effect.tap((existing) =>
+                              ledger.assertFresh(context.sessionID, target.absolute, hunk.path, existing),
+                            ),
+                          )
                       const content =
                         hunk.contents.endsWith("\n") || hunk.contents === "" ? hunk.contents : `${hunk.contents}\n`
+                      // Like Write, a replacing Add File keeps the BOM the file already has; a later hunk applies to this.
+                      const written = existing?.bom ? Bom.join(Bom.split(content).text, true) : content
                       prepared.push({
                         ...hunk,
                         target,
-                        // Like Write, a replacing Add File keeps the BOM the file already has.
-                        content: existing?.bom ? Bom.join(Bom.split(content).text, true) : content,
+                        content: written,
                         // A file that already exists is replaced, so its text is what the approval shows as removed.
                         before: existing?.text ?? "",
                         after: Bom.split(content).text,
                         existed: existing !== undefined,
                       })
+                      pending.set(id, written)
                       return
                     }
+                    if (pending.has(id) && pending.get(id) === undefined)
+                      return yield* new ToolFailure({
+                        message: `patch verification failed: ${hunk.path} was moved or deleted by an earlier hunk of this patch`,
+                      })
                     // Refused before any content is loaded; the snapshot then tells a touched file from an edited one.
-                    const previous = hunk.type === "update" ? updates.get(id) : undefined
+                    const previous = pending.get(id)
                     yield* ledger.assertRead(context.sessionID, target.absolute, hunk.path)
                     const snapshot =
                       previous === undefined
@@ -275,7 +289,14 @@ export const Plugin = {
                       if (!states.has(id)) states.set(id, { absolute: target.absolute, display: hunk.path, snapshot })
                     }
                     if (hunk.type === "delete") {
-                      prepared.push({ ...hunk, target, removes, before: snapshot!.text, after: "" })
+                      prepared.push({
+                        ...hunk,
+                        target,
+                        removes,
+                        before: held(previous)?.text ?? snapshot!.text,
+                        after: "",
+                      })
+                      pending.set(id, undefined)
                       return
                     }
                     const original = previous ?? Bom.join(snapshot!.text, snapshot!.bom)
@@ -295,14 +316,16 @@ export const Plugin = {
                       })
                     // The destination follows the same sequence as an Add File target: read, probe, freshness.
                     const replaced =
-                      moveTarget && hunk.movePath && moveID !== undefined
-                        ? yield* ledger.assertRead(context.sessionID, moveTarget.absolute, hunk.movePath).pipe(
-                            Effect.andThen(probe(moveTarget, hunk.movePath, moveID)),
-                            Effect.tap((existing) =>
-                              ledger.assertFresh(context.sessionID, moveTarget.absolute, hunk.movePath!, existing),
-                            ),
-                          )
-                        : undefined
+                      moveID !== undefined && pending.has(moveID)
+                        ? held(pending.get(moveID))
+                        : moveTarget && hunk.movePath && moveID !== undefined
+                          ? yield* ledger.assertRead(context.sessionID, moveTarget.absolute, hunk.movePath).pipe(
+                              Effect.andThen(probe(moveTarget, hunk.movePath, moveID)),
+                              Effect.tap((existing) =>
+                                ledger.assertFresh(context.sessionID, moveTarget.absolute, hunk.movePath!, existing),
+                              ),
+                            )
+                          : undefined
                     prepared.push({
                       ...hunk,
                       target,
@@ -313,7 +336,8 @@ export const Plugin = {
                       removes,
                       replaced: replaced?.text,
                     })
-                    if (!moveTarget) updates.set(id, Patch.joinBom(update.content, update.bom))
+                    pending.set(moveID ?? id, Patch.joinBom(update.content, update.bom))
+                    if (moveID !== undefined) pending.set(id, undefined)
                   }).pipe(
                     Effect.mapError((error) =>
                       error instanceof ToolFailure
@@ -445,8 +469,18 @@ export const Plugin = {
                 const realPlaces = new Map<string, string>(
                   targets.map((target) => [target.absolute, FileAccess.realPlace(target)]),
                 )
+                // Each file as the last hunk on it left it, in hunk order: a delete and a move's source are gone, so only a
+                // path whose last hunk wrote it is read back.
+                const last = new Map(
+                  prepared.flatMap((change) => {
+                    if (change.type === "delete") return [[change.target.absolute, false] as const]
+                    if (change.type === "update" && change.moveTarget)
+                      return [[change.target.absolute, false] as const, [change.moveTarget.absolute, true] as const]
+                    return [[change.target.absolute, true] as const]
+                  }),
+                )
                 yield* Effect.forEach(
-                  [...new Set(applied.filter((item) => item.type !== "delete").map((item) => item.target))],
+                  [...last].flatMap(([target, written]) => (written ? [target] : [])),
                   (target) =>
                     Effect.gen(function* () {
                       const written = yield* FileMutation.readSnapshot(environment.files, target).pipe(
@@ -463,10 +497,14 @@ export const Plugin = {
                     }),
                   { discard: true },
                 )
-                const files = prepared.flatMap((change) => {
+                // What was read back is what the last hunk writing each path left, so only that hunk's entry shows it; an
+                // earlier hunk on the path shows the text it wrote itself. A path whose last hunk deletes it was not read
+                // back, so every entry for it shows its own text.
+                const lastWrite = new Map(prepared.map((change, index) => [writtenPath(change), index] as const))
+                const files = prepared.flatMap((change, index) => {
                   if (change.type === "delete") return [patchFile(change)]
-                  const target = change.type === "update" && change.moveTarget ? change.moveTarget : change.target
-                  const after = formatted.get(target.absolute)
+                  const target = writtenPath(change)
+                  const after = lastWrite.get(target) === index ? formatted.get(target) : undefined
                   return [patchFile(change, after), ...replacedFile(change, after)]
                 })
                 return { applied, files }
@@ -501,6 +539,11 @@ export const Plugin = {
     yield* ctx.session.hook("compaction", hook)
     yield* ctx.session.hook("generate", hook)
   }),
+}
+
+// The text and BOM of what an earlier hunk left, as a snapshot gives them for a file on disk.
+function held(content: string | undefined) {
+  return content === undefined ? undefined : Bom.split(content)
 }
 
 /**
@@ -548,6 +591,11 @@ function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info
     file: moved?.resource ?? changedName(change),
     ...(moved ? { from: changedName(change) } : {}),
   }
+}
+
+// The path a hunk writes, or a delete removes: a move's destination, or its own file.
+function writtenPath(change: Prepared) {
+  return change.type === "update" && change.moveTarget ? change.moveTarget.absolute : change.target.absolute
 }
 
 type Changed = { readonly target: FileAccess.Target; readonly removes?: string }

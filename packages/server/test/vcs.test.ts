@@ -7,8 +7,9 @@ import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
 import { ServerFetch } from "../src/fetch"
+import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
-setDefaultTimeout(30_000)
+setDefaultTimeout(SERVER_STALL_LIMIT)
 
 it.live(
   "serves lazy review bases, committed diffs, and unavailable-base errors",
@@ -39,7 +40,7 @@ it.live(
           return body
         },
         catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("10 seconds"))
+      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout(SERVER_STALL_LIMIT - 10_000))
       expect(base).toMatchObject({
         data: { name: "main", ref: "refs/heads/main", source: "reflog" },
       })
@@ -76,7 +77,7 @@ it.live(
         message: "No review base available",
       })
     }),
-  20_000,
+  SERVER_STALL_LIMIT,
 )
 
 it.live("maps a failing base provider to HTTP 503 instead of null metadata", () =>

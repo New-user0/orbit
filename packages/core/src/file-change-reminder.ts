@@ -12,6 +12,7 @@ import { FileLedger } from "./file-ledger.js"
 import type { Permission } from "./permission.js"
 import type { ProjectTrust } from "./project-trust.js"
 import type { SessionMessage } from "./session/message.js"
+import { ModelText } from "./session/model-text.js"
 import { postedInRun } from "./session/reminder-text.js"
 import type { Durable, Entry, Input } from "./session/reminders.js"
 import { ToolNames } from "./tool/names.js"
@@ -70,11 +71,7 @@ const CONCURRENCY = 8
 /** How long the comparisons of one step may take together: the reference's limit for one comparison. */
 const DIFF_TIMEOUT_MS = 5_000
 
-const TEXT =
-  "Since you last worked with the file named below, something outside this conversation has edited it: the person, perhaps, or a formatter or another tool. " +
-  "Its changed lines follow, with the line numbers the Read tool would give them. " +
-  "Treat the edit as deliberate: build on it from here on, and leave it in place unless the person asks you to revert it. " +
-  "The edit is no news to the person, so you must not report it to them."
+const TEXT = ModelText.orbit`Since you last worked with the file named below, something outside this conversation has edited it: the person, perhaps, or a formatter or another tool. Its changed lines follow, with the line numbers the Read tool would give them. Treat the edit as deliberate: build on it from here on, and leave it in place unless the person asks you to revert it. The edit is no news to the person, so you must not report it to them.`
 
 export interface Services {
   readonly ledger: FileLedger.Interface
@@ -254,7 +251,9 @@ const changed = Effect.fnUntraced(function* (
   // Nothing here changes the ledger: each change goes in the entry's commit, which runs only once the rows are posted
   // (class 7). A collection cut short by its deadline or an interruption leaves every watch and every stale refusal.
   if (time === undefined)
-    return [settled({ kind: KIND, text: "", commit: services.ledger.settle(sessionID, file.path, file.seen) })]
+    return [
+      settled({ kind: KIND, text: ModelText.orbit``, commit: services.ledger.settle(sessionID, file.path, file.seen) }),
+    ]
   if (time <= file.seen.mtimeMs) return []
   const read = yield* services.reader.read(target.absolute, target.resource).pipe(Effect.orElseSucceed(() => undefined))
   // Only a whole text file is compared. Anything else, a read that failed included, keeps the entry as it was, so it is
@@ -264,7 +263,8 @@ const changed = Effect.fnUntraced(function* (
   const old = shown(file.seen.text)
   const now = shown(read.content.content)
   // A notebook, or a file that shows the same, is not reported but counts as seen, as in the reference.
-  if (Notebook.isNotebook(target.absolute) || old === now) return [settled({ kind: KIND, text: "", commit })]
+  if (Notebook.isNotebook(target.absolute) || old === now)
+    return [settled({ kind: KIND, text: ModelText.orbit``, commit })]
   return [
     {
       size: old.length + now.length,
