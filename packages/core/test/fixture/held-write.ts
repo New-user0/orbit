@@ -24,16 +24,21 @@ export function halfWrittenFileSystem(halfway: Effect.Effect<void>) {
 }
 
 // Worst of 25 runs each alongside the core suite on Windows: core 29.83 ms, CLI 13.46 ms. Double and round up to 5 s.
-const DEADLINE_MS = 5_000
+export const DEADLINE_MS = 5_000
 
 export function heldWrite() {
   const started = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   return {
-    pause() {
-      started.resolve()
-      return release.promise
+    started: started.promise,
+    release: release.resolve,
+    async write(target: string, text: string, options: { mode?: number }) {
+      const half = Math.floor(text.length / 2)
+      await fs.writeFile(target, text.slice(0, half), options)
+      await pause()
+      await fs.appendFile(target, text.slice(half))
     },
+    pause,
     read(target: string) {
       const timer = setTimeout(
         () => started.reject(new Error(`Write never reached halfway for ${target}`)),
@@ -46,5 +51,10 @@ export function heldWrite() {
           release.resolve()
         })
     },
+  }
+
+  function pause() {
+    started.resolve()
+    return release.promise
   }
 }

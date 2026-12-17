@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
+import { Effect, Fiber } from "effect"
 import { writePluginConfig } from "../src/commands/handlers/plugin/add"
 import { removePluginConfig } from "../src/commands/handlers/plugin/remove"
-import { resolveConfigPath, writeMcpConfig } from "../src/commands/handlers/mcp/add"
+import { addMcpServer, resolveConfigPath, writeMcpConfig } from "../src/commands/handlers/mcp/add"
 import { plainPath } from "@orbit/util/plain"
 import { runOrb } from "./fixture/orb"
 import { startable } from "./fixture/source-run"
-import { heldWrite } from "../../core/test/fixture/held-write"
+import { DEADLINE_MS, heldWrite } from "../../core/test/fixture/held-write"
 import { canLinkFile } from "../../core/test/fixture/symlink"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
@@ -49,17 +50,34 @@ test("MCP add keeps the old config whole during the write", async () => {
   const original = path.join(tmp.path, "original.json")
   await fs.link(file, original)
   const held = heldWrite()
-  const writing = writeMcpConfig(file, "demo", server, tmp.path, async (target, text, options) => {
-    const half = Math.floor(text.length / 2)
-    await fs.writeFile(target, text.slice(0, half), options)
-    await held.pause()
-    await fs.appendFile(target, text.slice(half))
-  })
+  const writing = writeMcpConfig(file, "demo", server, tmp.path, held.write)
   const during = await Promise.all([held.read(file), writing])
   expect(during[0]).toBe(old)
   expect(await Bun.file(file).json()).toEqual({ shell: "bash", mcp: { servers: { demo: server } } })
   expect(await fs.readFile(original, "utf8")).toBe(old)
   if (process.platform !== "win32") expect((await fs.stat(file)).mode & 0o777).toBe(0o644)
+})
+
+test("MCP add finishes the write before interruption completes", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "orbit.json")
+  await fs.writeFile(file, '{"shell":"bash"}\n')
+  const held = heldWrite()
+  const files = await Effect.runPromise(
+    Effect.gen(function* () {
+      const writing = yield* addMcpServer(tmp.path, "project", "demo", server, held.write).pipe(Effect.forkChild)
+      yield* Effect.promise(() => held.started)
+      const interrupted = yield* Fiber.interrupt(writing).pipe(
+        Effect.andThen(Effect.promise(() => fs.readdir(tmp.path))),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* Effect.sleep(50)
+      held.release()
+      return yield* Fiber.join(interrupted)
+    }).pipe(Effect.ensuring(Effect.sync(held.release)), Effect.timeout(DEADLINE_MS)),
+  )
+  expect(files).toEqual(["orbit.json"])
+  expect(await Bun.file(file).json()).toEqual({ shell: "bash", mcp: { servers: { demo: server } } })
 })
 
 test("MCP add removes the temporary file when writing fails", async () => {
@@ -82,7 +100,7 @@ const directoryLink = process.platform === "win32" ? "junction" : "dir"
 for (const name of ["orbit.json", "orbit.jsonc"]) {
   for (const link of ["file", "nested file", "directory"]) {
     const check = test.skipIf(link !== "directory" && !canLinkFile)
-    check("MCP add refuses an outside " + link + " link for " + name, async () => {
+    check("MCP add refuses a " + link + " link outside the working folder for " + name, async () => {
       await using tmp = await tmpdir()
       const project = path.join(tmp.path, "project\u202e")
       const outside = path.join(tmp.path, "outside\u202e")
@@ -97,7 +115,7 @@ for (const name of ["orbit.json", "orbit.jsonc"]) {
       const file = await resolveConfigPath(project, "project")
       expect(file).toBe(path.join(folder, name))
       await expect(writeMcpConfig(file, "demo", server, project)).rejects.toThrow(
-        plainPath(file) + " because it leads outside the project to " + plainPath(target),
+        plainPath(file) + " because it leads outside the working folder to " + plainPath(target),
       )
       expect(await fs.readFile(target, "utf8")).toBe(old)
       expect(await fs.readdir(project)).toEqual([link === "file" ? name : ".orbit"])
@@ -137,7 +155,7 @@ test.skipIf(!canLinkFile)("MCP add replaces a dangling link without creating its
   expect(await Bun.file(missing).exists()).toBe(false)
 })
 
-test("MCP add creates orbit.json at the project root even with a linked .orbit directory", async () => {
+test("MCP add creates orbit.json in the working folder even with a linked .orbit directory", async () => {
   await using tmp = await tmpdir()
   const project = path.join(tmp.path, "project")
   const outside = path.join(tmp.path, "outside")
@@ -149,12 +167,16 @@ test("MCP add creates orbit.json at the project root even with a linked .orbit d
   expect(await writeMcpConfig(file, "demo", server, project)).toBe(file)
   expect(await Bun.file(file).json()).toEqual({ mcp: { servers: { demo: server } } })
   expect(await fs.readdir(outside)).toEqual([])
-  if (process.platform !== "win32") expect((await fs.stat(file)).mode & 0o777).toBe(0o666 & ~process.umask())
+  if (process.platform !== "win32") {
+    const control = path.join(project, "default-mode")
+    await fs.writeFile(control, "")
+    expect((await fs.stat(file)).mode & 0o777).toBe((await fs.stat(control)).mode & 0o777)
+  }
 })
 
 // A part of a candidate that is a file (`.orbit` as a file) makes that candidate missing, as it did before the share
 // and containment checks, not an error.
-test("MCP add writes orbit.json at the project root when .orbit is a file", async () => {
+test("MCP add writes orbit.json in the working folder when .orbit is a file", async () => {
   await using tmp = await tmpdir()
   await fs.writeFile(path.join(tmp.path, ".orbit"), "not a folder")
   const file = await resolveConfigPath(tmp.path, "project")

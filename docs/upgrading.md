@@ -1170,7 +1170,8 @@ Hard links to a config file or to `MEMORY.md` keep the old contents. A config sy
 keeps working. When the selected config is a dangling symlink, Orbit replaces the link with a regular file
 and leaves its missing target alone. The memory header upgrade follows symlinks within the memory folder.
 
-At project scope, `orb mcp add` refuses a config that leads to an existing file outside the project folder,
+If you press Ctrl-C during an `orb mcp add` write, the command waits for the write or cleanup to finish before exiting.
+At project scope, `orb mcp add` refuses a config that leads to an existing file outside the working folder,
 including through a linked `.orbit` directory. On Windows it also refuses shares and devices. With `--global`,
 it still follows links to existing files outside the config folder. The command prints the actual file it updated.
 

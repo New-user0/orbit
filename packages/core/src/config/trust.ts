@@ -50,8 +50,8 @@ import { LinkShare } from "@orbit/util/link-share"
 // - `escapes`: the path that a file tool is given (`FileAccess`), which asks about the folder a link leads to, as for any
 //   path outside the project.
 //
-// The CLI's `orb mcp add` runs without a Location. At project scope it checks for shares before probing config
-// candidates and checks containment on the real working folder and real file before reading the config.
+// The CLI's `orb mcp add` runs without a Location. At project scope it checks for shares before probing candidates
+// and refuses to read a config whose real path falls outside the working folder (`realpath(process.cwd())`).
 //
 // Project discovery also runs before a Location and its `ProjectTrust` exist.
 // `GitLayout` (`Project.resolve`, `LocationWatcher`) reads a folder's `.git`, the `commondir` and

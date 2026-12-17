@@ -45,17 +45,34 @@ export default Runtime.handler(
     if (refusal) return yield* Effect.fail(new Error(refusal))
 
     const global = yield* Global.Service
-    const project = input.global ? undefined : process.cwd()
-    const target = yield* Effect.tryPromise({
-      try: async () => {
-        const file = await resolveConfigPath(project ?? global.config, input.global ? "global" : "project")
-        return writeMcpConfig(file, input.name, server, project)
-      },
-      catch: (error) => new Error(plain(error instanceof Error ? error.message : String(error))),
-    })
+    const target = yield* addMcpServer(
+      input.global ? global.config : process.cwd(),
+      input.global ? "global" : "project",
+      input.name,
+      server,
+    )
     process.stdout.write(`MCP server "${input.name}" added to ${plainPath(target)}` + EOL)
   }),
 )
+
+type ConfigWriter = (file: string, text: string, options: { mode?: number }) => Promise<void>
+
+export function addMcpServer(
+  directory: string,
+  scope: "global" | "project",
+  name: string,
+  server: unknown,
+  write?: ConfigWriter,
+) {
+  // Ctrl-C must wait for the rename or cleanup before the CLI exits.
+  return Effect.tryPromise({
+    try: async () => {
+      const file = await resolveConfigPath(directory, scope)
+      return writeMcpConfig(file, name, server, scope === "project" ? directory : undefined, write)
+    },
+    catch: (error) => new Error(plain(error instanceof Error ? error.message : String(error))),
+  }).pipe(Effect.uninterruptible)
+}
 
 export async function resolveConfigPath(directory: string, scope: "global" | "project" = "global") {
   const candidates = [
@@ -89,17 +106,17 @@ export async function writeMcpConfig(
   name: string,
   server: unknown,
   project: string | undefined,
-  write: (file: string, text: string, options: { mode?: number }) => Promise<void> = writeFile,
+  write: ConfigWriter = writeFile,
 ) {
   if (project !== undefined) requireLocalPath(configPath)
   const real = await realpath(configPath).catch(missing)
   const folder = project === undefined ? undefined : await realpath(project)
   if (folder !== undefined && real !== undefined && !FSUtil.contains(folder, real))
     throw new Error(
-      `Refusing project config ${plainPath(configPath)} because it leads outside the project to ${plainPath(real)}`,
+      `Refusing project config ${plainPath(configPath)} because it leads outside the working folder to ${plainPath(real)}`,
     )
 
-  // Discovery creates only orbit.json at the project root. Rename replaces a dangling link itself.
+  // At project scope discovery creates only orbit.json in the working folder. Rename replaces a dangling link itself.
   const target = real ?? (folder === undefined ? configPath : path.join(folder, "orbit.json"))
   const source = real === undefined ? "{}" : await readFile(real, "utf8")
   const mode = real !== undefined ? (await stat(real)).mode & 0o777 : project === undefined ? 0o600 : undefined
