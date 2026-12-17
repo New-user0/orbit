@@ -1,3 +1,4 @@
+import path from "node:path"
 import { Environment } from "./environment.js"
 
 // How Windows finds a program that Orbit starts by a bare name such as `hg`, `git`, `node` or `cmd`.
@@ -24,6 +25,11 @@ export function install() {
 export function environment(env: Readonly<Record<string, string | undefined>> | undefined) {
   if (process.platform !== "win32") return env
   return Environment.assign({ ...(env ?? process.env) }, { NoDefaultCurrentDirectoryInExePath: "1" })
+}
+
+export function systemFolder(env: NodeJS.ProcessEnv = process.env) {
+  const root = env.SystemRoot?.replaceAll("/", "\\") ?? ""
+  return path.win32.join(/^[A-Za-z]:\\/.test(root) ? root : "C:\\Windows", "System32")
 }
 
 export * as ProgramLookup from "./program-lookup.js"

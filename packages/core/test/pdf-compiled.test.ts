@@ -4,6 +4,7 @@ import { isBuiltin } from "node:module"
 import os from "node:os"
 import path from "node:path"
 import { autoload } from "../../cli/script/autoload"
+import { lookupsInDependencies } from "../../cli/script/runtime-requires"
 import { makePdf, pageWidth, widths } from "./lib/pdf"
 import { removeTree } from "./fixture/remove-tree"
 import { runProgram } from "./fixture/run-program"
@@ -97,7 +98,7 @@ test("the compiled binary starts the PDF child as itself, with no argument", asy
 })
 
 test("the bundle leaves nothing for the runtime to resolve", async () => {
-  const built = await Bun.build({ entrypoints: [entry], target: "bun", minify: false })
+  const built = await Bun.build({ entrypoints: [entry], target: "bun", minify: false, metafile: true })
   expect(built.success).toBe(true)
   const text = (await Promise.all(built.outputs.map((output) => output.text()))).join("\n")
 
@@ -110,7 +111,19 @@ test("the bundle leaves nothing for the runtime to resolve", async () => {
   expect(required.filter((name) => !/^["'][^"']+["']$/.test(name) || !isBuiltin(name.slice(1, -1)))).toEqual([])
   expect(text).not.toContain("new Function")
   expect(text).not.toContain("eval(")
-  expect(text).not.toContain("dlopen")
+  // CrossSpawnSpawner holds a process handle only on Windows. Its one held dlopen call opens kernel32.dll by
+  // absolute path in System32, so the folder the binary starts in supplies nothing.
+  const inputs = Object.keys(built.metafile!.inputs).map((input) => path.resolve(input).replaceAll("\\", "/"))
+  const held = lookupsInDependencies.filter((item) => /\bdlopen\s*\(/.test(item.lookup))
+  const kernel32 = held.find(
+    (item) => item.input === "packages/util/src/runtime/process-handle.bun.ts" && item.lookup.startsWith("dlopen("),
+  )
+  if (!kernel32) throw new Error("Missing held kernel32 lookup for the Windows process handle")
+  expect(held.filter((item) => inputs.some((file) => file.endsWith(`/${item.input}`)))).toEqual([kernel32])
+  const flat = text.replace(/\s+/g, " ")
+  const calls = [...flat.matchAll(/\bdlopen\s*\(/g)].map((match) => flat.slice(match.index, match.index + 120))
+  expect(calls).toEqual([kernel32.lookup])
+  expect(calls[0]).not.toMatch(/dlopen\(\s*["'`]/)
   expect(text).not.toContain("createRequire")
   expect(text).not.toContain("import.meta.resolve")
   expect(text).not.toMatch(/new Worker\(/)

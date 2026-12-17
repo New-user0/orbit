@@ -3120,10 +3120,9 @@ describe("Config global config re-entry", () => {
                 Effect.map((roots) => roots.filter((item) => item.scope === "project").map((item) => item.path)),
               )
             expect(yield* projectRoots(names.configured)).toEqual([])
-            // The control: with the global config folder elsewhere, the same folder is the project's root and is listed.
-            expect(yield* projectRoots(path.join(root, "config"))).toEqual([
-              AbsolutePath.make(path.join(project, CompatNames.agents)),
-            ])
+            // The control: with the global config folder elsewhere, the same folder is the project's root and is listed,
+            // under its long name however the walk spelled it (`FSUtil.Service.resolve`, permissions-3a test 13).
+            expect(yield* projectRoots(path.join(root, "config"))).toEqual([AbsolutePath.make(folder)])
           }),
         )
 
@@ -3243,8 +3242,9 @@ describe("Config global config re-entry", () => {
               Effect.provide(loaderLayer({ root, global: path.join(root, "config"), directory: project, project })),
             ),
           )
+          // Listed under its long name however the walk spelled it (`FSUtil.Service.resolve`, permissions-3a test 13).
           expect(roots.filter((item) => item.scope === "project").map((item) => item.path)).toEqual([
-            AbsolutePath.make(path.join(project, CompatNames.agents)),
+            AbsolutePath.make(path.join(root, "workfolder", "project", CompatNames.agents)),
           ])
         }),
       )

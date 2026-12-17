@@ -6,12 +6,12 @@ import path from "node:path"
 import { PowerShellParse } from "../../src/shell/powershell-parse"
 import { which } from "@orbit/util/which"
 import { pathCases } from "./path-cases"
-import { arrayAndNetwork, arrayAndNetworkOk, chain, notReadOnly, platform, readOnly, safety, toolNotReadOnly, toolPlatform, toolReadOnly } from "./powershell-cases"
+import { arrayAndNetwork, arrayAndNetworkOk, chain, escapedNames, notReadOnly, platform, readOnly, safety, toolNotReadOnly, toolPlatform, toolReadOnly } from "./powershell-cases"
 
 const seven = process.argv[2] === "linux7"
 const host = seven ? undefined : (which("pwsh") ?? which("powershell"))
 if (!seven && !host) throw new Error("no pwsh or powershell on PATH")
-const texts = seven ? [...new Set([...chain, ...toolPlatform, ...pathCases])] : [...new Set([...readOnly, ...notReadOnly, ...platform, ...arrayAndNetwork, ...arrayAndNetworkOk, ...safety, ...toolReadOnly, ...toolNotReadOnly, ...toolPlatform, ...pathCases])]
+const texts = seven ? [...new Set([...chain, ...escapedNames, ...toolPlatform, ...pathCases])] : [...new Set([...readOnly, ...notReadOnly, ...platform, ...arrayAndNetwork, ...arrayAndNetworkOk, ...safety, ...toolReadOnly, ...toolNotReadOnly, ...toolPlatform, ...pathCases])]
 // One host answers every text, one request per line of its stdin, as PowerShellParse asks it.
 const flags = ["-NoProfile", "-NonInteractive", "-NoLogo", "-EncodedCommand", Buffer.from(PowerShellParse.SCRIPT, "utf16le").toString("base64")]
 const child = Bun.spawn(seven ? ["docker", "run", "--rm", "-i", "orbit-linux-test-pwsh", "pwsh", ...flags] : [host!, ...flags], {
