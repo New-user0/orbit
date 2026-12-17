@@ -1199,9 +1199,10 @@ only in the project folder or in a relative `PATH` entry.
 
 ### A provider package path on Windows must name its drive
 
-On Windows a `providers.<id>.package` path that starts with a single `\` or `/`, such as `\pkg\provider.js`, used to load
-from the root of whatever drive the server was working on. It now fails to load, with an error that names the path.
-A path with a drive letter and a `file://` URL load as before. Other systems are unchanged.
+On Windows a `providers.<id>.package` path that starts with a single `\` or `/`, such as `/pkg/provider.js` or the
+same path written with backslashes, used to load from the root of whatever drive the server was working on. It now
+fails to load, with an error that names the path. A path with a drive letter and a `file://` URL load as before. Other
+systems are unchanged.
 
 **Affects:** Windows users whose config names a provider package by a path with no drive letter.
 
