@@ -196,6 +196,7 @@ const listing = {
     "model.cycle_favorite_reverse",
     "agent.list",
     "agent.map",
+    "permission.mode.cycle",
     "agent.cycle",
     "agent.cycle.reverse",
     "variant.cycle",
@@ -356,6 +357,7 @@ const listing = {
   ],
   "which-key": [],
   mini: [
+    "permission.mode.cycle",
     "app.clear",
     "command.palette.show",
     "variant.cycle",

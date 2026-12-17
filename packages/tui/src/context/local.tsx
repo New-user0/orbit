@@ -24,6 +24,7 @@ import { useRoute } from "./route"
 import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
+import { useLog } from "./log"
 import { parse } from "../util/model"
 import { plain } from "@orbit/util/plain"
 
@@ -534,6 +535,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       })
 
       const filePath = path.join(paths.state, "session.json")
+      const log = useLog({ component: "local" })
       const state = {
         pending: false,
       }
@@ -544,9 +546,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           return
         }
         state.pending = false
-        void writeJsonAtomic(filePath, {
+        // A pin list that cannot be written costs only the pins, with one log line, never an unhandled rejection.
+        writeJsonAtomic(filePath, {
           pinned: sessionStore.pinned,
-        })
+        }).catch((error) => log.warn("failed to save the pinned sessions", { error }))
       }
 
       readJson<unknown>(filePath)

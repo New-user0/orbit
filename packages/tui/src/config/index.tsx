@@ -219,9 +219,7 @@ export const Info = Schema.Struct({
       new_location: Schema.optional(Schema.Literals(["launch", "inherit"])).annotate({
         description: "Start new sessions in the TUI launch directory or inherit the active session location",
       }),
-      permissions: Schema.optional(Schema.Literals(["prompt", "autoaccept"])).annotate({
-        description: "Prompt for permission requests or accept them automatically",
-      }),
+      permissions: Schema.optional(Schema.Unknown),
       recap: Schema.optional(
         Schema.Struct({
           after_minutes: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))).annotate({
@@ -323,9 +321,8 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "recap" | "tps"> & {
+  session: Omit<NonNullable<Info["session"]>, "new_location" | "recap" | "tps"> & {
     new_location: "launch" | "inherit"
-    permissions: "prompt" | "autoaccept"
     recap: { after_minutes: number }
     terminal: boolean
     tps: boolean
@@ -395,7 +392,6 @@ export function resolve(
     session: {
       ...input.session,
       new_location: input.session?.new_location ?? "launch",
-      permissions: input.session?.permissions ?? "prompt",
       recap: { after_minutes: input.session?.recap?.after_minutes ?? 5 },
       // Persistent terminal panes need the orbit-pty daemon, which does not ship Windows binaries.
       terminal: process.platform !== "win32",

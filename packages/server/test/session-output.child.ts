@@ -9,7 +9,7 @@ import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { SERVER_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
-import { anyOfChain, backtracking, checkServer, handIns, type Message, seam } from "./fixture/output-check"
+import { anyOfChain, backtracking, backtrackingAnswer, checkServer, handIns, type Message, seam } from "./fixture/output-check"
 
 // A row's own limit stays under the parent's deadline, so a wait that only holds a fiber fails here with this report.
 const LIMIT = SERVER_STALL_LIMIT - 20_000
@@ -48,7 +48,7 @@ it.live(
       expect(seam).toBeDefined()
       for (const row of [
         { name: "R5", schema: anyOfChain(40), answers: [{}, {}], attempts: 2 },
-        { name: "R6", schema: backtracking, answers: [{ text: `${"a".repeat(40)}!` }], attempts: 1 },
+        { name: "R6", schema: backtracking, answers: [backtrackingAnswer], attempts: 1 },
       ]) {
         const root = (yield* tmpdirScoped("orbit-session-output-")).path
         const marker = `OUTPUT-CHECK-${row.name}`

@@ -205,6 +205,7 @@ export function Session(props: {
   createEffect(() => {
     const current = prompt()
     if (sent || !current || !synced() || !trust.typing() || !local.model.ready || !local.model.catalogReady) return
+    if (local.permission.modeState.promptBlocked() === route.sessionID) return
     if (!local.agent.current() || !local.model.current()) return
     if (!args.prompt || route.prompt?.text !== args.prompt || current.current.text !== args.prompt) return
     sent = true
@@ -226,7 +227,6 @@ export function Session(props: {
       (sessionID) => data.session.permission.list(sessionID) ?? [],
     )
   })
-  const promptedPermissions = createMemo(() => (local.permission.mode === "autoaccept" ? [] : permissions()))
   const forms = createMemo(() => {
     const global = data.session.form.list("global", location()) ?? []
     if (session()?.parentID) return global
@@ -252,7 +252,7 @@ export function Session(props: {
   createEffect(() => {
     if (props.promptMuted && composer.open) setComposer("open", false)
   })
-  const disabled = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
+  const disabled = createMemo(() => permissions().length > 0 || forms().length > 0)
 
   const lastAssistant = createMemo(() => {
     return messages().findLast((x) => x.type === "assistant")
@@ -286,24 +286,6 @@ export function Session(props: {
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
   const toast = useToast()
   const client = useClient()
-  const autoApproved = new Set<string>()
-  createEffect(() => {
-    if (local.permission.mode !== "autoaccept") return
-    permissions().forEach((request) => {
-      if (autoApproved.has(request.id)) return
-      autoApproved.add(request.id)
-      void data.session.permission
-        .reply({
-          sessionID: request.sessionID,
-          decision: "once",
-          requestID: request.id,
-        })
-        .catch((error) => {
-          autoApproved.delete(request.id)
-          toast.error(error)
-        })
-    })
-  })
   const editor = useEditorContext()
   const [rowsSynced, setRowsSynced] = createSignal(false)
   const rows = createSessionRows(
@@ -359,6 +341,7 @@ export function Session(props: {
     if (client.connection.status() !== "connected") return
     setSynced(false)
     const sessionID = route.sessionID
+    const creating = data.session.creating(sessionID)
     void (async () => {
       await Promise.all([
         data.session.sync(sessionID, { children: true }),
@@ -367,6 +350,8 @@ export function Session(props: {
       ])
       const info = data.session.get(sessionID)
       if (!info) {
+        // A failed optimistic create restores the draft and reports the server's refusal itself.
+        if (creating) return
         toast.show({
           message: `Session not found: ${sessionID}`,
           variant: "error",
@@ -1491,7 +1476,7 @@ export function Session(props: {
   const terminalHeight = createMemo(() => dimensions().height)
 
   const composing = () => composer.open || (!!session()?.parentID && forms().length === 0)
-  const approving = createMemo(() => !composing() && promptedPermissions().length > 0)
+  const approving = createMemo(() => !composing() && permissions().length > 0)
   // An approval gets the route's two blank rows, the one of the jump to the latest and the one at the bottom, where it
   // would not have all of its own with them (class 8).
   const spareRows = () => !approving() || routeRows() >= DIALOG_ROWS + 2
@@ -1642,10 +1627,10 @@ export function Session(props: {
               </box>
               <Switch>
                 <Match when={composing()}>{null}</Match>
-                <Match when={promptedPermissions().length > 0}>
-                  <Show when={promptedPermissions()[0]?.id} keyed>
+                <Match when={permissions().length > 0}>
+                  <Show when={permissions()[0]?.id} keyed>
                     {(_) => {
-                      const request = promptedPermissions()[0]
+                      const request = permissions()[0]
                       return request ? <PermissionPrompt request={request} rows={approvalRows()} /> : null
                     }}
                   </Show>
@@ -2781,9 +2766,7 @@ export function genericToolSummary(tool: string, input: Record<string, unknown>)
 function useToolPermission(part: () => SessionMessageAssistantTool | undefined) {
   const ctx = use()
   const data = useData()
-  const local = useLocal()
   return createMemo(() => {
-    if (local.permission.mode === "autoaccept") return false
     const request = data.session.permission.list(ctx.sessionID)?.[0]
     return request?.source?.type === "tool" && request.source.id === part()?.id
   })

@@ -17,6 +17,7 @@ export type FooterStatuslineGroup = {
     | "subagents"
     | "background"
     | "agent"
+    | "permissionMode"
     | "model"
     | "context"
     | "cost"
@@ -33,6 +34,7 @@ export function footerStatuslinePolicy(input: {
   work: Array<FooterAction & { id: "queued" | "subagents" | "background" }>
   model?: { name: string; variant?: string }
   agent?: string
+  permissionMode?: string
   context?: { compact: string; full: string }
   cost?: string
   provider?: string
@@ -59,6 +61,7 @@ export function footerStatuslinePolicy(input: {
     return group("model", text + (input.model!.variant ? ` [${plain(input.model!.variant)}]` : ""), "text")
   }
   const selected = new Map<FooterStatuslineGroup["id"], FooterStatuslineGroup>()
+  if (input.permissionMode) selected.set("permissionMode", group("permissionMode", input.permissionMode, "text"))
   if (input.spinner) selected.set("spinner", group("spinner", input.spinner, "text"))
   if (input.status?.text) selected.set("status", group("status", input.status.text, "status"))
   if (input.escape) selected.set("escape", action("escape", input.escape))
@@ -72,6 +75,7 @@ export function footerStatuslinePolicy(input: {
       "subagents",
       "background",
       "agent",
+      "permissionMode",
       "model",
       "context",
       "provider",

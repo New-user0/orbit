@@ -320,8 +320,8 @@ describe("every door that sets a mode refuses an unavailable one", () => {
   //   reason this build does not know, runs the node in default with the managed notice, and any 400 fails the node; a
   //   root server outside a sandbox stops the run before its first node with the line naming ORBIT_SANDBOXED=1, and
   //   `orb eval --format json` prints it as a typed JSON error (T4).
-  test.todo("the TUI mode ring (clients-ux-20)")
-  test.todo("the Mini mode ring (clients-ux-33)")
+  // The TUI ring runs in packages/tui/test/context/permission-mode.test.tsx (T1–T5) and permission-mode-live.test.tsx
+  // (T16). Mini uses the same ring in packages/tui/test/mini/runtime.lifecycle.test.ts (T12).
   test.todo("VS Code (clients-ux-21)")
   test.todo("an agent's permission_mode for a subagent (permissions-7)")
   test.todo("orb mcp serve (clients-ux-51)")
