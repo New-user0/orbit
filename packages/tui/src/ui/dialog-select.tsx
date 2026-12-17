@@ -8,7 +8,7 @@ import { useRenderer, useTerminalDimensions } from "@opentui/solid"
 import * as fuzzysort from "fuzzysort"
 import { isDeepEqual } from "remeda"
 import { useDialog, type DialogContext } from "./dialog"
-import { plain } from "@orbit/flow/plain"
+import { plain, progress } from "@orbit/flow/plain"
 import { Locale } from "../util/locale"
 import { getScrollAcceleration } from "../util/scroll"
 import { useConfig } from "../config"
@@ -907,7 +907,7 @@ function Option(props: {
                   : (props.footerColor ?? theme.text.muted)
             }
           >
-            {typeof props.footer === "string" ? plain(props.footer) : props.footer}
+            {typeof props.footer === "string" ? progress(props.footer) : props.footer}
           </text>
         </box>
       </Show>
