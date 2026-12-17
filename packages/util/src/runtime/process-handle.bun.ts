@@ -9,7 +9,8 @@ const openKernel32 = () =>
 const libraries: { kernel32?: ReturnType<typeof openKernel32> } = {}
 const SYNCHRONIZE = 0x00100000
 
-export function openProcessHandle(pid: number) {
+// A closer for a handle that holds the process ID; `undefined` when it cannot be opened. Node's file answers `null`.
+export function openProcessHandle(pid: number): (() => void) | null | undefined {
   if (process.platform !== "win32") return
   try {
     const kernel32 = (libraries.kernel32 ??= openKernel32()).symbols

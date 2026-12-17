@@ -84,3 +84,78 @@ process.exit(0)
   },
   TUI_STALL_LIMIT,
 )
+
+// On Windows the exit hook stops a command in flight with taskkill. The process ends as soon as the hook returns, and
+// with it the handle that keeps the command's process ID its own, so on that path taskkill runs to its end inside the
+// hook. The host's own exit listener, added after the status line's, lists the host's child processes (a Toolhelp
+// snapshot): no taskkill.exe is left among them only if it ran inside the hook. It then waits for the command's
+// grandchild, through a handle it opened while the grandchild ran, to finish ending (TerminateProcess returns first).
+test.skipIf(process.platform !== "win32")(
+  "a status line command in flight is stopped before the host's exit returns",
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-exit-sync-"))
+    try {
+      const pidFile = path.join(dir, "pid.txt")
+      const result = path.join(dir, "result.txt")
+      const hold = path.join(dir, "hold.ts")
+      await Bun.write(hold, "await Bun.write(process.argv[2], String(process.pid))\nsetInterval(() => {}, 1_000)\n")
+      const host = path.join(dir, "host.ts")
+      const source = path.join(import.meta.dir, "../../src/util/status-line").replaceAll("\\", "/")
+      const util = path.join(import.meta.dir, "../../../util/src/program-lookup").replaceAll("\\", "/")
+      await Bun.write(
+        host,
+        `import { dlopen } from "bun:ffi"
+import { writeFileSync } from "node:fs"
+import { createRoot } from "solid-js"
+import { ProgramLookup } from ${JSON.stringify(util)}
+import { createStatusLine } from ${JSON.stringify(source)}
+const kernel32 = dlopen(ProgramLookup.systemFolder() + "\\\\kernel32.dll", {
+  OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
+  WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
+  CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "ptr" },
+  Process32FirstW: { args: ["ptr", "ptr"], returns: "i32" },
+  Process32NextW: { args: ["ptr", "ptr"], returns: "i32" },
+  CloseHandle: { args: ["ptr"], returns: "i32" },
+})
+// PROCESSENTRY32W on 64-bit Windows: dwSize at 0, th32ProcessID at 8, th32ParentProcessID at 32, szExeFile at 44.
+const children = (name: string) => {
+  const snapshot = kernel32.symbols.CreateToolhelp32Snapshot(0x2, 0)
+  const entry = new Uint8Array(568)
+  const view = new DataView(entry.buffer)
+  view.setUint32(0, entry.length, true)
+  const found: number[] = []
+  for (let more = kernel32.symbols.Process32FirstW(snapshot, entry); more; more = kernel32.symbols.Process32NextW(snapshot, entry)) {
+    const exe = new TextDecoder("utf-16le").decode(entry.subarray(44, 44 + 520)).split("\\0")[0].toLowerCase()
+    if (view.getUint32(32, true) === process.pid && exe === name) found.push(view.getUint32(8, true))
+  }
+  kernel32.symbols.CloseHandle(snapshot)
+  return found
+}
+createRoot(() =>
+  createStatusLine({
+    command: () => ${JSON.stringify(`"${process.execPath}" "${hold}" "${pidFile}"`)},
+    interval: () => 60_000,
+    payload: () => ({}),
+  }),
+)
+const deadline = Date.now() + ${TUI_STALL_LIMIT - 20_000}
+const pid = async () => Number((await Bun.file(${JSON.stringify(pidFile)}).text().catch(() => "")).trim())
+while ((await pid()) === 0 && Date.now() < deadline) await Bun.sleep(50)
+const grandchild = kernel32.symbols.OpenProcess(0x00100000, 0, await pid())
+process.on("exit", () => {
+  const taskkill = children("taskkill.exe").length
+  writeFileSync(${JSON.stringify(result)}, JSON.stringify({ taskkill, grandchild: kernel32.symbols.WaitForSingleObject(grandchild, 5_000) }))
+})
+process.exit(0)
+`,
+      )
+      const child = Bun.spawn([process.execPath, host], { cwd: path.join(import.meta.dir, "../.."), stdout: "ignore" })
+      await child.exited
+      // grandchild 0 is WAIT_OBJECT_0: it ended; 258 (WAIT_TIMEOUT) would mean it still ran.
+      expect(JSON.parse(await Bun.file(result).text())).toEqual({ taskkill: 0, grandchild: 0 })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  },
+  TUI_STALL_LIMIT,
+)
