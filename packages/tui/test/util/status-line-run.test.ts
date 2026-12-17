@@ -88,17 +88,19 @@ process.exit(0)
   TUI_STALL_LIMIT,
 )
 
-// On Windows the exit hook stops a command in flight with taskkill. The process ends as soon as the hook returns, and
-// with it the handle that keeps the command's process ID its own, so on that path taskkill runs to its end inside the
-// hook. The host's own exit listener, added after the status line's, lists the host's child processes (a Toolhelp
-// snapshot). A finished taskkill.exe can still be listed while its handle is open. The host then waits for the command's
-// grandchild, through a handle it opened while the grandchild ran, to finish ending (TerminateProcess returns first).
-test.skipIf(process.platform !== "win32").each(["in flight", "being stopped by cleanup"])(
-  "a status line command %s is stopped before the host's exit returns",
-  async (state) => {
+// The host's later exit listener measures only the exit hook, before waiting for grandchildren to finish ending
+// (TerminateProcess returns first). A Toolhelp snapshot can still list a finished taskkill.exe while its handle is
+// open, so count only processes whose handles are not signaled.
+test.skipIf(process.platform !== "win32").each([
+  { name: "a status line command in flight is stopped", count: 1, dispose: 0 },
+  { name: "a status line command being stopped by cleanup is stopped", count: 1, dispose: 1 },
+  { name: "three status line commands share one exit bound with two stops in flight", count: 3, dispose: 2 },
+])(
+  "$name before the host's exit returns",
+  async (row) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-exit-sync-"))
     try {
-      const pidFile = path.join(dir, "pid.txt")
+      const files = Array.from({ length: row.count }, (_, i) => path.join(dir, `pid-${i}.txt`))
       const result = path.join(dir, "result.txt")
       const hold = path.join(dir, "hold.ts")
       await Bun.write(
@@ -121,6 +123,7 @@ import { writeFileSync } from "node:fs"
 import { createRoot } from ${JSON.stringify(solid)}
 import { ProgramLookup } from ${JSON.stringify(util)}
 import { createStatusLine } from ${JSON.stringify(source)}
+ProgramLookup.install()
 const kernel32 = dlopen(ProgramLookup.systemFolder() + "\\\\kernel32.dll", {
   OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
   WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
@@ -149,30 +152,44 @@ const runningChildren = (name: string) => {
   kernel32.symbols.CloseHandle(snapshot)
   return count
 }
-const stop = createRoot((dispose) => {
+const files = ${JSON.stringify(files)}
+const before = process.listenerCount("exit")
+const stops = files.map((file) => createRoot((dispose) => {
   createStatusLine({
-    command: () => ${JSON.stringify(`"${process.execPath}" "${hold}" "${pidFile}"`)},
+    command: () => ${JSON.stringify(`"${process.execPath}" "${hold}"`)} + ' "' + file + '"',
     interval: () => 60_000,
     payload: () => ({}),
   })
   return dispose
-})
-const deadline = Date.now() + ${TUI_STALL_LIMIT - 20_000}
-const pid = async () => Number((await Bun.file(${JSON.stringify(pidFile)}).text().catch(() => "")).trim())
-while ((await pid()) === 0 && Date.now() < deadline) await Bun.sleep(50)
-const grandchild = kernel32.symbols.OpenProcess(0x00100000, 0, await pid())
-${state === "being stopped by cleanup" ? "stop()" : ""}
+}))
+const deadline = Date.now() + ${TUI_STALL_LIMIT - 25_000}
+const grandchildren = await Promise.all(files.map(async (file) => {
+  const pid = async () => Number(await Bun.file(file).text().catch(() => ""))
+  while ((await pid()) === 0 && Date.now() < deadline) await Bun.sleep(50)
+  const handle = kernel32.symbols.OpenProcess(0x00100000, 0, await pid())
+  if (!handle) throw new Error("Could not open grandchild for " + file)
+  return handle
+}))
+stops.slice(0, ${row.dispose}).forEach((stop) => stop())
+const hooks = process.listenerCount("exit") - before
 process.on("exit", () => {
+  const elapsed = performance.now() - start
   const taskkill = runningChildren("taskkill.exe")
-  writeFileSync(${JSON.stringify(result)}, JSON.stringify({ taskkill, grandchild: kernel32.symbols.WaitForSingleObject(grandchild, 5_000) }))
+  const waits = grandchildren.map((handle) => kernel32.symbols.WaitForSingleObject(handle, 5_000))
+  writeFileSync(${JSON.stringify(result)}, JSON.stringify({ hooks, elapsed, taskkill, waits }))
 })
+const start = performance.now()
 process.exit(0)
 `,
       )
       const child = Bun.spawn([process.execPath, host], { cwd: path.join(import.meta.dir, "../.."), stdout: "ignore" })
-      await child.exited
-      // grandchild 0 is WAIT_OBJECT_0: it ended; 258 (WAIT_TIMEOUT) would mean it still ran.
-      expect(JSON.parse(await Bun.file(result).text())).toEqual({ taskkill: 0, grandchild: 0 })
+      expect(await child.exited).toBe(0)
+      const exit = await Bun.file(result).json()
+      expect(exit.hooks).toBe(1)
+      expect(exit.elapsed).toBeLessThan(5_000)
+      expect(exit.taskkill).toBe(0)
+      // WAIT_OBJECT_0 means the grandchild ended. WAIT_TIMEOUT (258) means it was still running.
+      expect(exit.waits).toEqual(files.map(() => 0))
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

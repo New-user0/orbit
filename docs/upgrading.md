@@ -2775,8 +2775,9 @@ machine a command line with several steps (`a & b`) can still start its next ste
 On Windows, stopping a status line command or a process Orbit starts through its spawner (including shell commands,
 tools and language servers) now does nothing if the process has already ended. Otherwise Orbit holds a handle to the
 process until `taskkill` exits so Windows cannot give its ID to another process while `taskkill` is starting. If Orbit
-cannot open that handle, it stops only the process it started. When the terminal UI quits or exits with a status line
-command running or still being stopped, the UI waits up to 5 seconds for `taskkill` to finish before the process exits.
+cannot open that handle, it stops only the process it started. When the terminal UI quits or exits with status line
+commands running or still being stopped, Orbit ends them all with one `taskkill` and waits for it at most 5 seconds
+in total before the process exits.
 Under Node, Orbit checks that the process has not ended and then runs `taskkill` at once without holding a handle.
 The status line already made this check, and the spawner now does too. `taskkill` ends the tree it finds when it runs.
 A process the command starts while `taskkill` takes its snapshot, or one whose parent has already ended, can be left

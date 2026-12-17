@@ -1,4 +1,4 @@
-import { dlopen } from "bun:ffi"
+import { dlopen, type Pointer } from "bun:ffi"
 import { expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
@@ -65,48 +65,73 @@ test.skipIf(process.platform !== "win32")(
 )
 
 test.skipIf(process.platform !== "win32")(
-  "finishSync ends the pending taskkill and stops the command before exit",
+  "finishSync ends the pending taskkill and stops the command and its grandchild before exit",
   async () => {
     const kernel32 = dlopen(path.join(ProgramLookup.systemFolder(), "kernel32.dll"), {
       OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
       WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
       CloseHandle: { args: ["ptr"], returns: "i32" },
     })
-    const child = spawn(path.join(ProgramLookup.systemFolder(), "cmd.exe"), ["/d", "/c", "ping -n 30 127.0.0.1 >nul"], {
-      stdio: "ignore",
-      windowsHide: true,
-      env: ProgramLookup.environment(undefined),
-    })
-    const exited = once(child, "exit", { signal: AbortSignal.timeout(5_000) })
-    const stop = ProcessTree.stopWindows(child)
+    const handles: (Pointer | bigint)[] = []
+    const open = (pid: number) => {
+      const SYNCHRONIZE = 0x00100000
+      const handle = kernel32.symbols.OpenProcess(SYNCHRONIZE, 0, pid)
+      if (!handle) throw new Error(`Could not open process ${pid}`)
+      handles.push(handle)
+      return handle
+    }
+    const dir = await mkdtemp(path.join(os.tmpdir(), "process-tree-exit-"))
+    const hold = path.join(dir, "hold.ts")
+    const file = path.join(dir, "pid.txt")
+    await Bun.write(
+      hold,
+      `import { existsSync } from "node:fs"
+await Bun.write(process.argv[2], String(process.pid))
+while (existsSync(process.argv[2])) await Bun.sleep(250)
+`,
+    )
+    const child = spawn(
+      path.join(ProgramLookup.systemFolder(), "cmd.exe"),
+      ["/d", "/s", "/c", `""${process.execPath}" "${hold}" "${file}""`],
+      { stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true, env: ProgramLookup.environment(undefined) },
+    )
+    let stop: ReturnType<typeof ProcessTree.stopWindows> | undefined
     try {
       if (child.pid === undefined) throw new Error("Could not start cmd.exe")
+      const deadline = Date.now() + UTIL_STALL_LIMIT - 15_000
+      const pid = async () => Number(await Bun.file(file).text().catch(() => ""))
+      while ((await pid()) === 0 && child.exitCode === null && Date.now() < deadline) await Bun.sleep(50)
+      const grandchild = open(await pid())
+      stop = ProcessTree.stopWindows(child)
       const taskkill = ProcessTree.pendingTaskkill(child.pid)
       if (!taskkill?.pid) throw new Error("No asynchronous taskkill started")
-      const SYNCHRONIZE = 0x00100000
-      const handle = kernel32.symbols.OpenProcess(SYNCHRONIZE, 0, taskkill.pid)
-      if (!handle) throw new Error("Could not open taskkill.exe")
+      const handle = open(taskkill.pid)
       // taskkill /T reports a failure when a process of its snapshot ends before it can end it, which a pending
       // taskkill cut short can cause; the exit hook ignores that, so the row pins what follows instead.
       try {
-        ProcessTree.finishSync(child.pid)
+        ProcessTree.finishSync([child.pid])
       } catch {}
       const wait = kernel32.symbols.WaitForSingleObject(handle, 0)
-      kernel32.symbols.CloseHandle(handle)
       expect({ killed: taskkill.killed, wait }).toEqual({ killed: true, wait: 0 })
-      await exited
+      expect(kernel32.symbols.WaitForSingleObject(grandchild, 5_000)).toBe(0)
+      if (child.exitCode === null) await once(child, "exit", { signal: AbortSignal.timeout(5_000) })
     } finally {
+      handles.forEach((handle) => kernel32.symbols.CloseHandle(handle))
       kernel32.close()
       if (child.exitCode === null) child.kill()
+      await rm(dir, { recursive: true, force: true })
       await stop
     }
   },
   UTIL_STALL_LIMIT,
 )
 
-test.skipIf(process.platform !== "win32")(
-  "a synchronous tree stop fails within its timeout and scheduling margin",
-  async () => {
+test.skipIf(process.platform !== "win32").each([
+  { name: "explicit", timeout: 1_000 },
+  { name: "default", timeout: undefined },
+])(
+  "a synchronous tree stop fails within its $name timeout and scheduling margin",
+  async (row) => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1_000)"], {
       stdio: "ignore",
       windowsHide: true,
@@ -114,10 +139,13 @@ test.skipIf(process.platform !== "win32")(
     })
     const exited = once(child, "exit")
     try {
-      const timeout = 1_000
+      expect(ProcessTree.EXIT_TIMEOUT_MS).toBe(5_000)
+      const timeout = row.timeout ?? ProcessTree.EXIT_TIMEOUT_MS
+      const ping = path.join(ProgramLookup.systemFolder(), "ping.exe")
+      const args = ["-n", "30", "127.0.0.1"]
       const start = performance.now()
       const result = await ProcessTree.stopWindows(child, () =>
-        ProcessTree.runSync(path.join(ProgramLookup.systemFolder(), "ping.exe"), ["-n", "30", "127.0.0.1"], timeout),
+        row.timeout === undefined ? ProcessTree.runSync(ping, args) : ProcessTree.runSync(ping, args, row.timeout),
       )
       const elapsed = performance.now() - start
       expect(result.status).toBe("failed")

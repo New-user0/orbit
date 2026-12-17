@@ -4,6 +4,7 @@ import { ProcessTree } from "@orbit/util/process-tree"
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { ansiSpans, ansiText, type AnsiSpan } from "./ansi-spans"
 
+const windows = process.platform === "win32"
 const DEBOUNCE_MS = 300
 // The default time limit of a hook command, which the status line command stands in for.
 const RUN_LIMIT_MS = 10 * 60 * 1_000
@@ -75,15 +76,14 @@ export function createStatusLine(input: {
   }
   void refresh(false)
   const timer = setInterval(() => void refresh(false), Math.max(1_000, input.interval() ?? 5_000))
-  // A command still running when the terminal UI goes away is stopped with what it started: its group is detached, so
-  // nothing else would end it (class 10). The exit hook covers a quit that ends the process before cleanup runs.
+  // On POSIX the detached group would survive a quit that ends the process before cleanup runs.
   const exit = () => state.current?.abort("exit")
-  process.on("exit", exit)
+  if (!windows) process.on("exit", exit)
   onCleanup(() => {
     state.disposed = true
     clearInterval(timer)
     clearTimeout(state.timer)
-    process.off("exit", exit)
+    if (!windows) process.off("exit", exit)
     stop()
   })
   const lines = createMemo(() => {
@@ -114,21 +114,23 @@ export function createStatusLine(input: {
 
 type Child = { readonly pid: number; readonly exitCode: number | null; kill(): void }
 
-// Cleanup can dispose the status line immediately before process.exit. Keep one exit hook while Windows stops
-// are pending so taskkill can run synchronously while stopWindows still holds each command's process handle.
-const stopping = new Set<Child>()
+const commands = new Set<Child>()
 
+// Run one taskkill synchronously. The process ends as soon as the exit hook returns, closing the handles
+// that keep Windows from reusing the commands' process IDs.
 function finishStops() {
-  stopping.forEach((child) => {
-    if (child.exitCode !== null) return
-    try {
-      ProcessTree.finishSync(child.pid)
-    } catch {}
+  const running: number[] = []
+  const exited: number[] = []
+  commands.forEach((child) => {
+    const pids = child.exitCode === null ? running : exited
+    pids.push(child.pid)
   })
+  try {
+    ProcessTree.finishSync(running, exited)
+  } catch {}
 }
 
 async function spawn(command: string, stdin: string, cwd: string | undefined, signal: AbortSignal) {
-  const windows = process.platform === "win32"
   const child = Bun.spawn(
     // By full path on Windows: a bare "cmd" is looked up in the working folder, which may be an untrusted repository.
     // The command goes to cmd.exe as one quoted string, passed verbatim: the usual argument escaping writes a double
@@ -148,28 +150,31 @@ async function spawn(command: string, stdin: string, cwd: string | undefined, si
       detached: !windows,
     },
   )
+  if (windows) {
+    if (commands.size === 0) process.on("exit", finishStops)
+    commands.add(child)
+  }
   // A newer run, or the terminal UI going away, stops the command together with what it started.
+  const stop: { settled?: Promise<void> } = {}
   signal.addEventListener(
     "abort",
     () => {
-      // On exit the process ends as soon as the hook returns, and with it the handle that keeps the process ID the
-      // command's. Run taskkill synchronously before returning from the hook.
-      const launch = signal.reason === "exit" ? ProcessTree.taskkillSync : undefined
-      const stopped = killTree(child, launch).catch(() => undefined)
-      if (!windows || launch) return
-      if (stopping.size === 0) process.on("exit", finishStops)
-      stopping.add(child)
-      void stopped.then(() => {
-        stopping.delete(child)
-        if (stopping.size === 0) process.off("exit", finishStops)
-      })
+      stop.settled = killTree(child).catch(() => undefined)
     },
     { once: true },
   )
   // The run ends once the output is closed and the shell has exited. A command can close its stdout and keep running,
   // and a grandchild can hold stdout open after the shell is gone: such a run lasts until something replaces it.
-  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
-  return code === 0 ? output : undefined
+  try {
+    const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
+    return code === 0 ? output : undefined
+  } finally {
+    if (windows) {
+      await stop.settled
+      commands.delete(child)
+      if (commands.size === 0) process.off("exit", finishStops)
+    }
+  }
 }
 
 export async function killTree(child: Child, launch?: ProcessTree.Launch) {
