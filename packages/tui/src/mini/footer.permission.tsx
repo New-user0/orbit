@@ -29,6 +29,7 @@ import {
   permissionWarnings,
   type PermissionOption,
 } from "./permission.shared"
+import { askedIn } from "../util/permission-mode"
 import { stringWidth } from "../util/string-width"
 import { toolFiletype } from "./tool"
 import { transparent, type RunBlockTheme, type RunFooterTheme } from "./theme"
@@ -427,6 +428,9 @@ export function RunPermissionBody(props: {
               scroll = item
             }}
           >
+            <Show when={askedIn(props.request.mode)}>
+              {(line) => <text fg={props.theme.muted} flexShrink={0}>{line()}</text>}
+            </Show>
             <Switch>
               <Match when={stage() === "permission"}>
                 <box width="100%" flexDirection="column" flexShrink={0} gap={compact() ? 0 : 1}>

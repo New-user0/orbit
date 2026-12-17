@@ -107,6 +107,7 @@ type RunFooterOptions = {
   onModelSelect?: (model: NonNullable<RunInput["model"]>) => CycleResult | void | Promise<CycleResult | void>
   onVariantSelect?: (variant: string | undefined) => CycleResult | void | Promise<CycleResult | void>
   onInterrupt?: () => void
+  onCycleMode?: () => void
   onBackground?: () => void
   onQueuedPromptAction?: (action: QueuedPromptAction, inboxID: string) => Promise<void>
   onEditorOpen: (input: { value: string }) => Promise<string | undefined>
@@ -366,6 +367,7 @@ export class RunFooter implements FooterApi {
               onFormCancel: footer.handleFormCancel,
               onCycle: footer.handleCycle,
               onInterrupt: footer.handleInterrupt,
+              onCycleMode: options.onCycleMode,
               onBackground: options.onBackground,
               onQueuedPromptAction: options.onQueuedPromptAction,
               onEditorOpen: (input) => {
@@ -444,6 +446,7 @@ export class RunFooter implements FooterApi {
   }
 
   public event(next: FooterEvent): void {
+    if (next.type === "notice") return this.setNotice(next.message)
     if (next.type === "history") {
       this.setHistory(next.history)
       return
@@ -559,6 +562,7 @@ export class RunFooter implements FooterApi {
     const state = {
       phase: next.phase ?? prev.phase,
       status: typeof next.status === "string" ? next.status : prev.status,
+      permissionMode: next.permissionMode ?? prev.permissionMode,
       notice: typeof next.notice === "string" ? next.notice : prev.notice,
       model: typeof next.model === "string" ? next.model : prev.model,
       usage: "usage" in next ? next.usage : prev.usage,
