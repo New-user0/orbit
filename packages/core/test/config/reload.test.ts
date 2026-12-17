@@ -884,15 +884,17 @@ function liveConfig(
   ])
 }
 
-function config(name: string, skills: string) {
+// The reference names the row's folder, drive included, as a `path` entry: a rooted path with no drive is left out on
+// Windows, and a string that starts with a drive letter is not read as a local path.
+function config(name: string, folder: string) {
   return new Document({
     type: "document",
     path: AbsolutePath.make(document),
     info: decode({
       agents: { [name]: { description: `${title(name)} agent`, mode: "subagent" } },
       commands: { [name]: { template: `${title(name)} command`, description: `${title(name)} command` } },
-      skills: [path.join(skills, `${name}-source`)],
-      references: { [name]: `/references/${name}` },
+      skills: [path.join(folder, `${name}-source`)],
+      references: { [name]: { path: path.join(folder, "references", name) } },
       providers: { [name]: { models: { chat: { name: `${title(name)} model` } } } },
     }),
   })
