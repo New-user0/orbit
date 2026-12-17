@@ -3120,6 +3120,25 @@ test("model picker measures the footer of a hostile provider name written out be
   } finally {
     app.cleanup()
   }
+
+  // The width is columns, not characters: a provider name of double-width characters is as many characters as half the
+  // limit and past the limit in columns, so its row has no footer. Mutation: measure `text.length` (footer.menu.tsx).
+  const doubleWidth = "\u5bbd".repeat(Math.floor(limit / 2) + 2)
+  const wide = await searchedPicker(
+    [
+      { id: "wide", name: doubleWidth, models: { m1: model({ id: "m1", name: "Same Model Wide" }) } },
+      { id: "acme", name: "q".repeat(limit), models: { m2: model({ id: "m2", name: "Same Model" }) } },
+    ],
+    "q".repeat(limit),
+  )
+  try {
+    const row = wide.frame.split("\n").find((line) => line.includes("Same Model Wide"))
+    expect(row).toBeDefined()
+    expect(row).not.toContain("\u5bbd")
+    expect(wide.frame).toContain("q".repeat(limit))
+  } finally {
+    wide.app.cleanup()
+  }
 })
 
 test("status line draws a hostile model and provider name written out and counts its width", async () => {

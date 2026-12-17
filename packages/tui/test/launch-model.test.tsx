@@ -9,7 +9,7 @@ const location = {
 
 // Both models have variants, so a model lost to the default one shows in the footer and in the request.
 async function launch(
-  args: { model?: string; sessionID?: string; continue?: boolean },
+  args: { model?: string; sessionID?: string; continue?: boolean; prompt?: string; fork?: boolean },
   options: { agentModel?: string; stored?: string } = {},
 ) {
   const sent: { path: string; body: unknown }[] = []
@@ -52,6 +52,11 @@ async function launch(
         })
       if (request.method === "GET" && url.pathname === "/api/session") return json({ data: [stored], cursor: {} })
       if (url.pathname === "/api/session/ses_resumed") return json({ data: stored })
+      if (url.pathname === "/api/session/ses_forked") return json({ data: { ...stored, id: "ses_forked", title: "Forked" } })
+      if (request.method === "POST" && url.pathname === "/api/session/ses_resumed/fork") {
+        sent.push({ path: url.pathname, body: await request.json().catch(() => undefined) })
+        return json({ data: { ...stored, id: "ses_forked", title: "Forked" } })
+      }
       if (request.method === "POST" && url.pathname === "/api/session") {
         const record: { id?: string } = await request.json()
         sent.push({ path: url.pathname, body: record })
@@ -123,4 +128,23 @@ test.each([
   expect(bodies).toContain(`"id":"${row.id}"`)
   expect(bodies).not.toContain(`"id":"${row.id === "first" ? "second" : "first"}"`)
   expect(bodies.includes('"variant":"high"')).toBe(row.args.model?.endsWith("#high") === true)
+})
+
+// A launch's prompt (`orb -s <id> "text"`, `-c`, and each with `--fork`) goes to the session the launch opens: the route
+// carries it as `initialPrompt`, the session's input is seeded with it and the launch sends it. The fork rows send it to
+// the forked session, not the one forked. Mutation: navigate with the old key `prompt` at app.tsx's four launch routes
+// and the row of that route never sends.
+test.each([
+  { name: "-s", args: { sessionID: "ses_resumed" }, session: "ses_resumed" },
+  { name: "-c", args: { continue: true }, session: "ses_resumed" },
+  { name: "-c --fork", args: { continue: true, fork: true }, session: "ses_forked" },
+  { name: "-s --fork", args: { sessionID: "ses_resumed", fork: true }, session: "ses_forked" },
+])("a launch prompt with $name goes to the session the launch opens", async (row) => {
+  const run = await launch({ ...row.args, prompt: "fix the build" })
+  await using setup = run.setup
+  await setup.ready
+  await setup.waitFor(() => run.sent.some((item) => item.path === `/api/session/${row.session}/prompt`))
+  const sent = run.sent.find((item) => item.path === `/api/session/${row.session}/prompt`)
+  expect(JSON.stringify(sent?.body)).toContain("fix the build")
+  expect(run.sent.some((item) => item.path.endsWith("/fork"))).toBe(row.args.fork === true)
 })
