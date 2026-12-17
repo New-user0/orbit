@@ -1,6 +1,7 @@
 import type { OrbitClient } from "@orbit/client"
 import { createHash } from "node:crypto"
 import path from "node:path"
+import { ProgramLookup } from "@orbit/util/program-lookup"
 import { attempt, type Attempt } from "./agent.js"
 import { Git } from "./git.js"
 import { plain } from "./plain.js"
@@ -956,13 +957,23 @@ async function reviewPrompt(task: string, criteria: string | undefined, work: Ag
 
 /** Run a command through the platform shell; output is the last 4000 characters of stdout and stderr together. */
 async function shell(command: string, directory: string, timeout = 600_000) {
-  const child = Bun.spawn(process.platform === "win32" ? ["cmd", "/d", "/s", "/c", command] : ["sh", "-c", command], {
-    cwd: directory,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout,
-  })
+  // The shell starts by its path (class 10): a bare `cmd` is looked for in `directory`, which can be a clone that is not
+  // trusted, before PATH, and a bare `sh` on PATH as it is, whose relative entries resolve against `directory`.
+  const child = Bun.spawn(
+    process.platform === "win32"
+      ? [path.join(ProgramLookup.systemFolder(), "cmd.exe"), "/d", "/s", "/c", command]
+      : ["/bin/sh", "-c", command],
+    {
+      cwd: directory,
+      // cmd.exe looks for the head of the command in `directory` before PATH unless it has the variable itself, and a
+      // Bun.spawn without `env` hands it the environment this process started with, not what `install()` set later.
+      env: ProgramLookup.environment(undefined),
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout,
+    },
+  )
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),

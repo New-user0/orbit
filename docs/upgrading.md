@@ -1185,15 +1185,20 @@ Orbit finishes replacing the file or cleaning up before it stops. The next skill
 
 ### A program started by name is found on PATH only
 
-A program that Orbit starts by its name alone, such as `hg`, `az`, the pager of `orb session list`, or the first word
-of a formatter, language server, MCP server or integration command in your config, is now found on `PATH` only. A file
-of the same name in the working folder is never used, even on Windows, where the folder used to win over `PATH` when it
-held a `.cmd` or an extensionless file with a `#!` line. A program that is on no `PATH` now fails to start as missing.
-A relative `PATH` entry, or an empty one, is skipped. Off Windows the status line command runs in `/bin/sh` by its path
-rather than the first `sh` on `PATH`.
+A program that Orbit's process spawner starts by its name alone, such as `hg`, `az`, the pager of `orb session list`, or
+the first word of a formatter, language server, MCP server or integration command in your config, is now found on
+`PATH` only. A file of the same name in the working folder is never used, even on Windows, where the folder used to win
+over `PATH` when it held a `.cmd` or an extensionless file with a `#!` line. A program that is on no `PATH` now fails to
+start as missing. A relative `PATH` entry, or an empty one, is skipped.
 
-**Affects:** people whose formatter, language server, MCP server or integration command names a program that lives
-only in the project folder or in a relative `PATH` entry.
+The shells that run a status line command and a flow `check` command are started by their paths: off Windows `/bin/sh`
+rather than the first `sh` on `PATH`, and on Windows the `cmd.exe` of the system folder. On Windows that `cmd.exe` no
+longer runs a program of the run's folder that a `check` command names without a path: write `.\build.cmd` rather than
+`build.cmd`. The `orb` launcher that npm installs finds `ldd` (Linux) and `sysctl` (x64 macOS) on the absolute entries of
+`PATH` only.
+
+**Affects:** people whose formatter, language server, MCP server, integration or flow `check` command names a program
+that lives only in the project folder or in a relative `PATH` entry.
 
 **What to do:** Write the program's full path in the command, or put its folder on `PATH` as an absolute path.
 

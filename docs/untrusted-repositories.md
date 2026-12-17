@@ -4150,6 +4150,13 @@ of a formatter, a language server, an MCP server and an integration that a confi
 `.exe` files and `@echo off` batch files, which a `#!` line never reaches. The spawner now finds every bare name with
 `which` on the child's `PATH` before cross-spawn sees it, and a name found on no `PATH` fails as missing. The status line
 off Windows starts `/bin/sh` by its path, since a bare `sh` was looked up on a `PATH` that may hold a relative entry.
+The review of that unit found three more starts by a bare name outside the spawner. The shell of a flow `check` was a
+bare `sh`, or a bare `cmd` on Windows, that Bun started in the run's folder, which in a folder that is not trusted is the
+clone, and that `cmd.exe` had no variable of its own, so it looked for the head of the command in the folder too. And
+the npm launcher `orb.cjs` asked a bare `ldd` (Linux) or `sysctl` (x64 macOS) which build to start, in the folder `orb`
+was typed in, before any trust decision. The flow runner now starts `/bin/sh`, or the `cmd.exe` of the system folder
+with the variable, by its path, and the launcher finds `ldd` and `sysctl` on the absolute entries of `PATH` only and
+starts the one it found by its path.
 
 **Ask early:** when the single binary was first compiled (M0), and when `orb trust --standalone` and `serve --stdio`
 first started the server inside the repository, audit what the process resolves from its start folder before any trust
@@ -4353,6 +4360,11 @@ kind in turn.
   - Not in this rule: what a program prints (the stderr that an error's message carries) is its output, not its
     arguments, and an error shown to the person who ran the command (a custom command's span, the shell tool's "Unable
     to execute command") still names the command.
+- Off Windows a bare name is looked up on `PATH` as it is, relative and empty entries included, by Bun's spawn and by
+  Node's alike, and such an entry resolves against the working folder. Outside the spawner, start a shell by its path
+  (`/bin/sh` for the terminal UI's status line and a flow `check`, the `cmd.exe` of `ProgramLookup.systemFolder()` on
+  Windows) and find any other program with `which`. The npm launcher `orb.cjs` ships alone, so it has its own `onPath`,
+  which reads the absolute entries of `PATH` only, for the `ldd` and `sysctl` it asks.
 - Never hand a bare name to `exec`, `execSync`, a `shell` option or `cmd /c` outside the spawner: each one starts a
   `cmd.exe`, and only the spawner makes sure that the program gets the variable whatever environment it is handed. Give
   a system tool its full path. Stopping a process on Windows runs the `taskkill.exe` of `%SystemRoot%\System32` with
@@ -4436,9 +4448,17 @@ kind in turn.
   "a program started by a bare name" in `packages/core/test/effect/cross-spawn-spawner.test.ts`, with a by-path control for
   each kind. The formatter and language server rows also run with `exe: false`, so the `.bat` and `.cmd` decoys stand
   alone and the path through `cmd.exe` is the one tested.
+- For a start outside the spawner, plant the program on a relative `PATH` entry in the folder off Windows, and a decoy
+  in the folder on Windows, and drive the real start in a process of its own, because a spawn reads the `PATH` and the
+  variable that its process started with: the status line (`packages/tui/test/util/status-line-run.test.ts`, "the status
+  line starts /bin/sh"), a flow `check` run by `run` (`packages/flow/test/runner-check-shell.test.ts`: `/bin/sh` off
+  Windows, the system folder's `cmd.exe` on Windows, and a command whose head only the folder holds, with and without an
+  `.exe` decoy) and the npm launcher under Node (`packages/cli/test/launcher-program-path.test.ts`: `ldd` on Linux,
+  `sysctl` on x64 macOS, with a program on an absolute entry after the relative one as the control).
 - Mutation: go back to the npm package's own lookup in `which`, hand cross-spawn the bare name again, take
   `ProgramLookup.install()` out of an entry or the spawner, take the variable out of the spawner's child environment, or run `taskkill` by name through `exec` again, and
-  watch the tests fail on Windows.
+  watch the tests fail on Windows. Start the flow `check` shell by its bare name or drop its `env`, or let the
+  launcher's `onPath` take a relative entry, and watch the rows above fail on their platform.
 - The build fails if a replacement matched nothing (`packages/cli/test/compile-autoload.test.ts`,
   `packages/cli/test/compile-runtime-requires.test.ts`, `packages/core/test/provider-compiled.test.ts`).
 

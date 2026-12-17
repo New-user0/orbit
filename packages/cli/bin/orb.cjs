@@ -60,6 +60,20 @@ function quietPowerShell() {
   return env
 }
 
+// Off Windows a program started by its bare name is looked up on PATH as it is, and a relative or empty entry of PATH
+// resolves against the folder `orb` was typed in, which can be a repository that is not trusted yet (class 10). So the
+// launcher finds the programs it asks on the absolute entries of PATH only, and starts the one it found by its path.
+function onPath(name) {
+  for (const folder of (process.env.PATH || "").split(path.delimiter)) {
+    if (!path.isAbsolute(folder)) continue
+    const file = path.join(folder, name)
+    try {
+      fs.accessSync(file, fs.constants.X_OK)
+      if (fs.statSync(file).isFile()) return file
+    } catch {}
+  }
+}
+
 function supportsAvx2() {
   if (arch !== "x64") return false
   if (platform === "linux") {
@@ -71,7 +85,9 @@ function supportsAvx2() {
   }
   if (platform === "darwin") {
     try {
-      const result = childProcess.spawnSync("sysctl", ["-n", "hw.optional.avx2_0"], { encoding: "utf8", timeout: 1500 })
+      const sysctl = onPath("sysctl")
+      if (!sysctl) return false
+      const result = childProcess.spawnSync(sysctl, ["-n", "hw.optional.avx2_0"], { encoding: "utf8", timeout: 1500 })
       return result.status === 0 && (result.stdout || "").trim() === "1"
     } catch {
       return false
@@ -107,7 +123,9 @@ const names = (() => {
     const musl = (() => {
       try {
         if (fs.existsSync("/etc/alpine-release")) return true
-        const result = childProcess.spawnSync("ldd", ["--version"], { encoding: "utf8" })
+        const ldd = onPath("ldd")
+        if (!ldd) return false
+        const result = childProcess.spawnSync(ldd, ["--version"], { encoding: "utf8" })
         return ((result.stdout || "") + (result.stderr || "")).toLowerCase().includes("musl")
       } catch {
         return false
