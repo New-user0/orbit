@@ -2,8 +2,9 @@ import { expect, test } from "bun:test"
 import { createTestKeymap } from "@opentui/keymap/testing"
 import { TuiKeybind } from "../src/config/keybind"
 
-test("binds agent cycling only to shift+tab by default", () => {
-  expect(TuiKeybind.Definitions["agent.cycle"].default).toBe("shift+tab")
+test("binds shift+tab to permission mode cycling and leaves agent cycling unbound", () => {
+  expect(TuiKeybind.Definitions["permission.mode.cycle"].default).toBe("shift+tab")
+  expect(TuiKeybind.Definitions["agent.cycle"].default).toBe("none")
   expect(TuiKeybind.Definitions["agent.cycle.reverse"].default).toBe("none")
 })
 

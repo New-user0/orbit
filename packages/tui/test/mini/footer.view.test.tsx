@@ -11,7 +11,7 @@ import {
 import { createTestRendererTimed } from "../fixture/render"
 import { testRenderTimed } from "../fixture/render"
 import { createSignal } from "solid-js"
-import type { FormInfo } from "@orbit/client/promise"
+import type { FormInfo, PermissionRequest } from "@orbit/client/promise"
 import { Keymap } from "../../src/context/keymap"
 import type { ClipboardContent, ClipboardService } from "../../src/context/clipboard"
 import {
@@ -158,6 +158,7 @@ async function renderFooter(
     height?: number
     state?: Partial<FooterState>
     onCycle?: () => void
+    onCycleMode?: () => void
     onSubmit?: (prompt: RunPrompt) => boolean | Promise<boolean>
     clipboard?: Pick<ClipboardService, "read">
     history?: RunPrompt[]
@@ -209,6 +210,7 @@ async function renderFooter(
           onFormReply={(value) => input.onFormReply?.(value)}
           onFormCancel={() => {}}
           onCycle={input.onCycle ?? (() => {})}
+          onCycleMode={input.onCycleMode}
           onInterrupt={() => false}
           onQueuedPromptAction={input.onQueuedPromptAction}
           onEditorOpen={async () => undefined}
@@ -2841,6 +2843,118 @@ test("direct footer draws a hostile command name and description in the slash me
     expect(frame).toContain("fine")
     expect(frame).toContain("zzcmd")
     expect(frame.replaceAll("\n", "")).not.toMatch(/\p{C}/u)
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("the status menu names the permission mode after the agent", async () => {
+  const statuses: string[] = []
+  const app = await renderFooter({
+    state: { permissionMode: "accept edits on", model: "Model" },
+    onStatus: (status) => statuses.push(status),
+    width: 120,
+  })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Build · accept edits on")
+    app.mockInput.pressKey("p", { ctrl: true })
+    await app.renderOnce()
+    await app.mockInput.typeText("status")
+    app.mockInput.pressEnter()
+    expect(statuses).toEqual(["idle · agent Build · accept edits on · Model"])
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("Mini names the mode on the request while asking for permission", async () => {
+  const app = await renderFooter({
+    height: 16,
+    view: {
+      type: "permission",
+      request: { id: "per_plan", sessionID: "ses_root", action: "read", resources: ["src/index.ts"], mode: "plan" },
+    },
+  })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("asked in plan mode")
+    expect(app.captureCharFrame()).toContain("Allow once")
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("Mini uses a neutral label for a future mode on a permission request", async () => {
+  const app = await renderFooter({
+    height: 16,
+    view: {
+      type: "permission",
+      request: {
+        id: "per_future",
+        sessionID: "ses_root",
+        action: "read",
+        resources: ["src/index.ts"],
+        mode: "future-mode" as PermissionRequest["mode"],
+      },
+    },
+  })
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("asked in another permission mode")
+    expect(frame).not.toContain("future-mode")
+    expect(frame).toContain("Allow once")
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("Mini keeps Shift+Tab out of the ring during a permission question", async () => {
+  let presses = 0
+  const app = await renderFooter({
+    height: 16,
+    view: {
+      type: "permission",
+      request: { id: "per_wait", sessionID: "ses_root", action: "read", resources: ["src/index.ts"] },
+    },
+    onCycleMode: () => presses++,
+  })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Allow once")
+    app.mockInput.pressTab({ shift: true })
+    await app.renderOnce()
+    expect(presses).toBe(0)
+    app.setView({ type: "prompt" })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Build")
+    app.mockInput.pressTab({ shift: true })
+    await app.renderOnce()
+    expect(presses).toBe(1)
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("the Mini permission mode example rebinds the real footer", async () => {
+  const mini = KeybindingsFile.template().split('"mini": {\n')[1]?.split("\n    }")[0] ?? ""
+  const edited = mini.replace('// "permission.mode.cycle": "shift+tab"', '"permission.mode.cycle": "f6"')
+  const keybindings = KeybindingsFile.decode(`{ "contexts": { "mini": {\n${edited}\n} } }`)
+  let presses = 0
+  const app = await renderFooter({
+    tuiConfig: createTuiResolvedConfig({}, { keybindings }),
+    onCycleMode: () => presses++,
+  })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Build")
+    app.mockInput.pressTab({ shift: true })
+    await app.renderOnce()
+    expect(presses).toBe(0)
+    app.mockInput.pressKey("F6")
+    await app.renderOnce()
+    expect(presses).toBe(1)
   } finally {
     app.cleanup()
   }

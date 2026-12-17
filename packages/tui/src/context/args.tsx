@@ -1,3 +1,4 @@
+import type { LaunchMode } from "../util/permission-mode"
 import { mergeProps } from "solid-js"
 import { createSimpleContext } from "./helper"
 
@@ -11,7 +12,7 @@ export interface Args {
   fork?: boolean
   /** Open the session list with this text typed into its search (`--resume`); an empty value shows the whole list. */
   resume?: string
-  auto?: boolean
+  mode?: LaunchMode
 }
 
 export const { use: useArgs, provider: ArgsProvider } = createSimpleContext({
@@ -19,7 +20,13 @@ export const { use: useArgs, provider: ArgsProvider } = createSimpleContext({
   init: (props: Args) => {
     // The first new session created from home takes this ID; later ones mint their own.
     let pending = props.newSessionID
+    let homePrompt = props.sessionID || props.continue ? undefined : props.prompt
     return mergeProps(props, {
+      takeHomePrompt() {
+        const prompt = homePrompt
+        homePrompt = undefined
+        return prompt
+      },
       takeNewSessionID() {
         const id = pending
         pending = undefined
