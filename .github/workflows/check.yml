@@ -143,10 +143,11 @@ jobs:
             echo "::endgroup::"
             exit 1
           }
-      # The packages as a host installs them: each one built and packed, then the SDK imported under Bun and Node, and a
-      # $ref and a pattern structured-output hand-in checked in a Worker under each. The workerd rows of the script are
-      # left out: the packed core still reaches Bun.Glob, Bun.stringWidth and Bun.isStandaloneExecutable there
-      # (FU-M6-020 in docs/follow-ups.md, for the M6 final sweep).
+      # Build and pack each package, then install the packages in a consumer at the versions in bun.lock.
+      # Generate the consumer's lockfile from bun.lock, run npm ci and check every installed package against bun.lock.
+      # Import the SDK under Bun and Node. In each runtime, check a $ref and a pattern structured-output hand-in
+      # in a Worker. Skip the workerd rows because the packed core still reaches Bun.Glob, Bun.stringWidth and
+      # Bun.isStandaloneExecutable there (FU-M6-020 in docs/follow-ups.md, for the M6 final sweep).
       - name: Verify the packed SDK
         if: ${{ matrix.package == 'sdk' }}
         working-directory: packages/sdk
