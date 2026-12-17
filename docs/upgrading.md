@@ -3347,6 +3347,40 @@ your notification and sound pack settings.
 
 **What to do:** Correct the setting named in the warning to use it again.
 
+### A start in bypass mode shows a warning first, and `--prompt` waits for the session's folder to be trusted
+
+The terminal UI now warns once per start before a start in bypass permissions mode: when a flag asks for bypass or
+makes it available (`--dangerously-skip-permissions`, `--yolo`, `--auto`, `--permission-mode bypass` or
+`--allow-dangerously-skip-permissions`), or when the first session opened with `-s` or `--continue` is in bypass or may
+enter it. Nothing the launch asks for is sent until you answer: no session is created, no mode is selected and no
+`--prompt` is sent. When the folder in view is not trusted, its trust question comes first, then the warning, then
+the prompt. "No, exit" ends `orb` with status 1 and closing the warning with Escape ends it with status 0. "Yes, I
+accept" writes `session.bypass_accepted: true` to your own `cli.json` and the launch goes on; later starts do not ask
+again. Only `true` counts as accepted: any other value is ignored on its own, and the rest of `session` still applies
+(`packages/tui/test/component/dialog-bypass.test.tsx`; `packages/cli/test/config.test.ts`, "one bad value drops only
+its own setting: session.bypass_accepted").
+
+Mini cannot show the warning. Without the key it does not start where the warning would show and prints one line
+asking you to accept the warning once in `orb`, with status 1. A Mini launch whose flags ask for bypass is refused
+before anything is selected (`packages/tui/test/component/dialog-bypass.test.tsx`, the Mini rows).
+
+A `--prompt` given with `-s`, `--continue` or `--fork` used to be sent as soon as the session opened, even when the
+session works in a folder that is not trusted and is not the folder `orb` started in, while its trust question was
+still opening. It now waits in the input until that folder is trusted. "Not now" leaves it there unsent
+(`packages/tui/test/cli/tui/startup-prompt-trust.test.tsx`).
+
+`orb mini -s`, `--continue` and `--fork` used to check only the folder Mini started in. Mini now also checks the folder
+the session works in, before the terminal is handed over. When that folder is not trusted it exits with status 1 and
+names that folder, with `orb trust <folder>` to trust it (or how to type it, when the name is not safe to print as a
+command). When both are trusted, Mini's own file walks stop at the folder the server decided trust for in the session's
+folder (`packages/tui/test/mini/frontend.trust.test.ts`).
+
+**Affects:** People who start `orb` or `orb mini` in bypass mode, or with `--prompt` into a session in another folder.
+
+**What to do:** Answer the warning once in `orb`, or add `"session": { "bypass_accepted": true }` to your own
+`cli.json` on a machine where bypass mode is expected, such as a container. Trust the session's folder with
+`orb trust <folder>` before starting Mini there.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

@@ -1593,9 +1593,14 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/cli/test/flow.test.ts` ("config does not widen").
 - Every command that starts work: `requireTrust` and `trustRefusal`, which refuse any folder that is not trusted,
   whatever it holds. `orb acp` refuses `session/new`, `session/load` and `session/resume` in an untrusted folder, and
-  `orb mini` refuses before it takes the terminal (`trustRefusal` in `packages/tui/src/mini/trust.shared.ts`). Proof:
-  `packages/cli/test/trust.test.ts`, `packages/cli/test/trust-first.test.ts`,
-  `packages/cli/test/acp/trust-first.subprocess.test.ts`, `packages/tui/test/mini/trust-first.shared.test.ts`.
+  `orb mini` refuses before it takes the terminal (`trustRefusal` in `packages/tui/src/mini/trust.shared.ts`), first for
+  the folder it starts in and then, once its session is resolved, for the folder that session works in (`-s`,
+  `--continue`, `--fork`), whose refusal names that folder with `untrustedMessage` and whose root then bounds Mini's
+  walks (class 3). The terminal UI sends a `--prompt` only once the folder of the session in view is trusted, whichever
+  folder that is (class 3, class 12). Proof: `packages/cli/test/trust.test.ts`, `packages/cli/test/trust-first.test.ts`,
+  `packages/cli/test/acp/trust-first.subprocess.test.ts`, `packages/tui/test/mini/trust-first.shared.test.ts`,
+  `packages/tui/test/mini/frontend.trust.test.ts` (the session-folder rows and their root control) and
+  `packages/tui/test/cli/tui/startup-prompt-trust.test.tsx`.
 - Every server route that starts work, reads the folder's instruction files or runs something in a folder
   (`session.create`, `import` (where it lands), `prompt`, `command`, `skill`, `synthetic`, `shell`, `compact`, `fork`,
   the destination of `move`, `generate`, `recap` (the away summary, which reads the session's history into a call on
@@ -1903,8 +1908,9 @@ export`) go through `json`, and so do `orb debug agents` and `orb auth list --fo
   (`PromptSuggestionProvider` in `src/context/prompt-suggestion.tsx`, classes 1, 3 and 12), and only with
   `prompt.suggestions` on in the person's own `cli.json` (class 8).
   Mini asks for its own session, never for a subagent's (`createRuntimeLifecycle`), and checks no folder itself: `orb
-mini` checked the folder it starts in, and a session it names in another folder (`orb mini -s`) is checked only by the
-  server, whose `UntrustedFolderError` refuses the ask before any model call, so the stricter answer wins (class 3). The
+mini` does not start unless both the folder it starts in and the folder of the session it opens are trusted, and a
+  subagent's session in another folder is checked only by the server, whose `UntrustedFolderError` refuses the ask
+  before any model call, so the stricter answer wins (class 3). The
   server stays the authority for both clients, and a refusal, a failure or an answer of another shape draws nothing and
   writes one log line (`createPromptSuggestions` in `src/prompt-suggestion.ts`, class 7). Both clients ask only after a
   busy period in which the model finished a step of that session, so a `/compact` or a redo's wake spends no call
