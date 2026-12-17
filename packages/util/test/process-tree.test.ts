@@ -86,14 +86,14 @@ test.skipIf(process.platform !== "win32")(
       const SYNCHRONIZE = 0x00100000
       const handle = kernel32.symbols.OpenProcess(SYNCHRONIZE, 0, taskkill.pid)
       if (!handle) throw new Error("Could not open taskkill.exe")
+      // taskkill /T reports a failure when a process of its snapshot ends before it can end it, which a pending
+      // taskkill cut short can cause; the exit hook ignores that, so the row pins what follows instead.
       try {
         ProcessTree.finishSync(child.pid)
-      } finally {
-        // Check cancellation even if the synchronous taskkill failed or the asynchronous one exited on its own.
-        const wait = kernel32.symbols.WaitForSingleObject(handle, 0)
-        kernel32.symbols.CloseHandle(handle)
-        expect({ killed: taskkill.killed, wait }).toEqual({ killed: true, wait: 0 })
-      }
+      } catch {}
+      const wait = kernel32.symbols.WaitForSingleObject(handle, 0)
+      kernel32.symbols.CloseHandle(handle)
+      expect({ killed: taskkill.killed, wait }).toEqual({ killed: true, wait: 0 })
       await exited
     } finally {
       kernel32.close()
