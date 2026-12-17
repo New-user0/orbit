@@ -83,7 +83,7 @@ const marking = (marker: string) => [
   `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "started")`,
 ]
 
-// Handle rejections from the start. When a child must reach a marker first, the clock starts at the abort.
+// Handle rejections from the start. When a child must reach a marker first, the clock starts just before the abort.
 // Other waits start their clock at the call and get LATE beyond any bound of their own.
 // In 30 runs each on Windows alongside the core suite, abort to answer took at most 21 ms (W4) and 1.8 ms (W13).
 // Twice the worst rounds up to 5 s, within the existing 10 s.
@@ -109,6 +109,7 @@ function waitForGate(gate?: string) {
 }
 
 // W4a and W13a hold the marker past LATE. Starting settle at launch makes both answer "still waiting".
+/** Waits, up to 10 s under the stall limit, for `file` to appear: the moment a child has reached the point a row aborts at. */
 async function appears(file: string, gate?: string) {
   const deadline = Date.now() + START_LIMIT
   if (gate) {
@@ -380,8 +381,12 @@ async function abortInitialize(root: string, gate?: string) {
   const marker = path.join(root, "asked")
   const abort = new AbortController()
   const started = answer(startAcp({ root, signal: abort.signal, command: markingMute(marker, gate) }))
-  await appears(marker, gate).finally(() => abort.abort(new Error(abortReason)))
-  return within(started)
+  let outcome!: Promise<string>
+  await appears(marker, gate).finally(() => {
+    outcome = within(started)
+    abort.abort(new Error(abortReason))
+  })
+  return outcome
 }
 
 async function abortRunningOrb(root: string, gate?: string) {
@@ -400,14 +405,18 @@ async function abortRunningOrb(root: string, gate?: string) {
   await Bun.write(config, `preload = [${JSON.stringify(preload)}]\n`)
   const abort = new AbortController()
   const ran = answer(runOrb(["--version"], { home: root, bun: [`--config=${config}`], signal: abort.signal }))
-  await appears(pidFile, gate).finally(() => abort.abort(new Error(abortReason)))
-  const outcome = await within(ran)
+  let outcome!: Promise<string>
+  await appears(pidFile, gate).finally(() => {
+    outcome = within(ran)
+    abort.abort(new Error(abortReason))
+  })
+  const result = await outcome
   const pid = Number(await Bun.file(pidFile).text())
   const deadline = Date.now() + LATE
   while (running(pid) && Date.now() < deadline) await Bun.sleep(50)
   const child = running(pid) ? "running" : "stopped"
   if (child === "running") process.kill(pid, "SIGKILL")
-  return `${outcome}; child ${child}`
+  return `${result}; child ${child}`
 }
 
 describe("a subprocess row of additional directories", () => {
