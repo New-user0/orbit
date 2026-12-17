@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
 import { isolatedEnv } from "../../cli/test/fixture/environment"
+import { outgoing, place } from "../src/context"
 import { Controller, limits, type Update } from "../src/controller"
 import { createNoticeTracker } from "../src/notify"
 import type { Item, ModeView } from "../src/protocol"
@@ -350,41 +351,55 @@ test("the context does not start a step by itself: no step begins before the pro
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
-test("a context that the server is too slow to admit is dropped after the time limit, and the prompt still goes", async () => {
+// clients-ux-21 P3-T4, matrix row 24, FU-M4-083 (class 14): the stalled-route row. Trust reads have a wait of their own,
+// `wait.trust`, beside `wait.read`, so a trust read that is slow under load does not refuse the send before the row
+// reaches the route it stalls. Forced: every trust read is held 1 s while `wait.read` is 300 ms, and the stalled route is
+// the prompt's, which only ends when the chat gives up on it. On the base the trust reads take `wait.read`, time out, and
+// the message is refused as "the server's trust could not be reached" before any prompt goes out. Mutation: read trust
+// with `wait.read` again.
+test("a trust read slower than the read wait still reaches the stalled route, through wait.trust", async () => {
   const real = connect()
-  const first = steps.length
-  // A synthetic route that only ends when the caller gives up.
+  const reached = Promise.withResolvers<void>()
   const client: typeof real = {
     ...real,
+    location: {
+      ...real.location,
+      trust: {
+        ...real.location.trust,
+        get: async (...args: Parameters<typeof real.location.trust.get>) => {
+          await held(1_000, args[1]?.signal)
+          return real.location.trust.get(...args)
+        },
+      },
+    } as typeof real.location,
     session: {
       ...real.session,
-      synthetic: (_input: unknown, options?: { signal?: AbortSignal }) =>
-        new Promise<never>((_, reject) =>
-          options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
-        ),
+      prompt: (_input: unknown, options?: { signal?: AbortSignal }) => {
+        reached.resolve()
+        return new Promise<never>((_, reject) =>
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true }),
+        )
+      },
     } as typeof real.session,
   }
-  const items = new Map<string, Item>()
   const logs: string[] = []
-  const busy: boolean[] = []
+  // Built apart from the call, so the base, whose limits have no `trust`, still takes it.
+  const wait = { ...limits, read: 300, grant: 10_000, trust: 10_000 }
   const controller = new Controller(
     client,
     workspace,
     (update) => {
-      if (update.type === "busy") return void busy.push(update.busy)
-      if (update.type === "log") return void logs.push(update.text)
-      if (update.type === "item") items.set(update.item.id, update.item)
+      if (update.type === "log") logs.push(update.text)
     },
     neverAsked,
-    { read: 300, grant: 10_000 },
+    wait,
   )
-  await Bun.sleep(500)
 
-  await controller.send("Slow context", editor)
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+  void controller.send("Held trust")
+  const arrived = await Promise.race([reached.promise.then(() => true), Bun.sleep(20_000).then(() => false)])
 
-  expect(logs.filter((line) => line.includes("Editor context was not sent"))).toHaveLength(1)
-  expect([...items.values()].find((item) => item.type === "user")).toMatchObject({ text: "Slow context" })
+  expect(logs.filter((line) => line.includes("could not read workspace trust"))).toEqual([])
+  expect(arrived).toBe(true)
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
@@ -453,6 +468,242 @@ test.each([
   VSCODE_STALL_LIMIT,
 )
 
+// clients-ux-21 part 3 (§2.3, §2a.2; FU-M4-35, -079, -080, -081). The editor's whole context, the open file with its
+// selection and the problems VS Code reports in it, goes with the prompt in one request, in its `editor` field, so the
+// server's read rules decide all of it and a failed or retried prompt leaves nothing behind. The rows send as the chat's
+// `send` case does (`extension.ts`): the editor's state through `outgoing`, with both chips on, and what it returns to
+// the controller. That one step changes with the case; extension-review.test.ts pins that the case hands `outgoing`'s
+// result to the controller.
+function fromEditor(controller: Controller, text: string, file: string, marker: string) {
+  const sent = outgoing(
+    { file: true, problems: true },
+    {
+      file: {
+        file: place(workspace, file),
+        path: file,
+        language: "plaintext",
+        selection: { startLine: 1, endLine: 1, text: `${marker}-SELECTION` },
+      },
+      problems: {
+        file: place(workspace, file),
+        diagnostics: [{ line: 1, column: 1, severity: "error", message: `${marker}-PROBLEM` }],
+      },
+    },
+  )
+  return controller.send(text, sent.context, sent.shown, sent.editor)
+}
+
+// A client on the server above that writes down every synthetic admission the chat asks for.
+function recording() {
+  const real = connect()
+  const synthetic: unknown[] = []
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      synthetic: (...args: Parameters<typeof real.session.synthetic>) => {
+        synthetic.push(args[0])
+        return real.session.synthetic(...args)
+      },
+    },
+  }
+  return { client, synthetic }
+}
+
+// P3-T1, matrix rows 20 and 21 (FU-M4-35, class 8): a file the person's read rules deny, and a path that names a share
+// or a device, are dropped by the server with everything that goes with them: the selection, the file's name and its
+// problems. No hidden synthetic message carries any of it past the read rules. That the share or device spelling is
+// refused before any disk access is sweep-m6-a-tools' row (ownership row 56, core's session-prompt-editor.test.ts); here
+// the VS Code door reaches it. Control: a file nothing denies sends its selection and its problems to the model, in the
+// same request and with no synthetic message either. On the base the problems go as a synthetic message the read rules
+// never see. Mutation: send the problems as a synthetic message again (rows 20 and 21 see the marker and the call).
+// The fourth column is the name that must not reach the model with a dropped field; /dev/zero's is a common word.
+test.each([
+  ["a file a Read rule denies (row 20)", path.join(workspace, "secret", "secret.env"), "DENIED", "secret.env"],
+  [
+    "a share or device spelling (row 21)",
+    process.platform === "win32" ? "\\\\host\\share\\device.env" : "/dev/zero",
+    "DEVICE",
+    process.platform === "win32" ? "device.env" : "DEVICE-PROBLEM",
+  ],
+  ["a file nothing denies (control)", path.join(workspace, "src", "allowed.ts"), "ALLOWED", undefined],
+])(
+  "editor context goes in the prompt's field and the read rules apply: %s",
+  async (_, file, marker, hidden) => {
+    const recorded = recording()
+    const first = steps.length
+    const { controller, busy } = await chat(recorded.client)
+
+    await fromEditor(controller, `What is wrong? ${marker}`, file, marker)
+    await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+
+    expect(recorded.synthetic).toEqual([])
+    const sent = JSON.stringify(steps[first])
+    expect(sent).toContain(`What is wrong? ${marker}`)
+    if (hidden === undefined) {
+      expect(sent).toContain(`${marker}-SELECTION`)
+      expect(sent).toContain(`${marker}-PROBLEM`)
+    }
+    if (hidden !== undefined) {
+      expect(sent).not.toContain(`${marker}-SELECTION`)
+      expect(sent).not.toContain(`${marker}-PROBLEM`)
+      expect(sent).not.toContain(hidden)
+    }
+    const sessionID = (await controller.sessions())[0]?.id ?? ""
+    const history = (await recorded.client.message.list({ sessionID, limit: 50, order: "asc" })).data
+    expect(history.map((message) => message.type)).not.toContain("synthetic")
+    controller.dispose()
+  },
+  VSCODE_STALL_LIMIT,
+)
+
+// P3-T3, matrix row 23 (FU-M4-079, class 7): a prompt the server answers with an error admits nothing, so its context is
+// not left waiting for the next message, which may be about another file. The stand-in turns the first prompt into one
+// the server refuses (an editor field with an empty path fails decoding, 400); the person then sends again and the
+// server accepts it. One user message holds the context, the model reads it once, and one log line says the first was
+// not sent. On the base the first message's context was admitted on its own, with resume off, before the prompt failed,
+// and goes to the model with the second's. Mutation: admit the context apart from the prompt again.
+test("a failed prompt leaves no context behind", async () => {
+  const recorded = recording()
+  const real = recorded.client
+  const prompts: unknown[] = []
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      prompt: (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0])
+        if (prompts.length === 1) return real.session.prompt({ ...args[0], editor: { path: "" } }, args[1])
+        return real.session.prompt(...args)
+      },
+    },
+  }
+  const first = steps.length
+  const { controller, busy, logs } = await chat(client)
+
+  await fromEditor(controller, "First try FAILED-ONE", path.join(workspace, "src", "one.ts"), "FAILED-ONE")
+  await fromEditor(controller, "Second try SENT-TWO", path.join(workspace, "src", "two.ts"), "SENT-TWO")
+  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+
+  expect(prompts).toHaveLength(2)
+  expect(recorded.synthetic).toEqual([])
+  const sent = JSON.stringify(steps[first])
+  expect(sent).not.toContain("FAILED-ONE")
+  expect(sent.split("SENT-TWO-PROBLEM")).toHaveLength(2)
+  const sessionID = (await controller.sessions())[0]?.id ?? ""
+  const history = (await real.message.list({ sessionID, limit: 50, order: "asc" })).data
+  expect(history.map((message) => message.type)).not.toContain("synthetic")
+  const users = history.filter((message) => message.type === "user")
+  expect(users.map((message) => message.text)).toEqual(["Second try SENT-TWO"])
+  expect(users[0]).toMatchObject({ editor: { path: path.join(workspace, "src", "two.ts") } })
+  expect(logs.filter((line) => line.includes("not sent"))).toHaveLength(1)
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P3-T3, matrix row 23 (FU-M4-080, classes 7 and 14), forced: the server admits the first prompt but its answer never
+// reaches the chat, which gives up on it at its time limit and sends the prompt again with the same client-chosen ID.
+// The server keeps the first admission (V2 Session Core), so one user message stands, with the ID both requests carried,
+// and the chat never says the message was not sent, because the server answered no error. The stand-in releases the
+// held answer only once the first admission is done, so the retry is always the duplicate. On the base the prompt
+// carries no ID and has no time limit, so it waits for the held answer for ever. Mutation: a new ID on the retry (two
+// user messages).
+test("a prompt whose answer is late is sent again with the same ID and admitted once", async () => {
+  const real = connect()
+  const prompts: Array<Parameters<typeof real.session.prompt>[0]> = []
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      prompt: (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0])
+        if (prompts.length > 1) return real.session.prompt(...args)
+        const admitted = real.session.prompt(args[0])
+        const signal = args[1]?.signal
+        return new Promise<never>((_, reject) =>
+          signal?.addEventListener(
+            "abort",
+            () => void admitted.then(() => reject(signal.reason), () => reject(signal.reason)),
+            { once: true },
+          ),
+        )
+      },
+    },
+  }
+  const items = new Map<string, Item>()
+  const logs: string[] = []
+  // Every limit of the chat is short, so the held answer is given up on soon, except the trust reads'.
+  const wait = {
+    ...limits,
+    ...Object.fromEntries(Object.keys(limits).map((key) => [key, 1_000])),
+    read: 5_000,
+    trust: 10_000,
+  }
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "log") return void logs.push(update.text)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+    wait,
+  )
+
+  void fromEditor(controller, "Late answer LATE-ONE", path.join(workspace, "src", "late.ts"), "LATE-ONE")
+  await until(() => (prompts.length > 0 ? true : undefined))
+  const id = prompts[0]?.id
+  expect(id).toBeString()
+  await until(() =>
+    prompts.length > 1 && [...items.values()].some((item) => item.type === "user" && item.messageID === id)
+      ? true
+      : undefined,
+  )
+
+  expect(prompts.map((prompt) => prompt.id)).toEqual([id, id])
+  const sessionID = (await controller.sessions())[0]?.id ?? ""
+  const history = (await real.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const users = history.filter((message) => message.type === "user")
+  expect(users.map((message) => [message.id, message.text])).toEqual([[String(id), "Late answer LATE-ONE"]])
+  expect(logs.filter((line) => line.includes("not sent"))).toEqual([])
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// P3-T5, matrix row 25 (FU-M4-081, parity): reopening a session draws the muted line about the editor context under each
+// user message whose stored `editor` field holds it, from that field, as it was drawn when the message was sent. Control:
+// a message sent with no editor context gets no line. On the base `open()` draws no line at all. Mutation: drop the
+// line in `open()`.
+test("reopening draws the context line", async () => {
+  const client = connect()
+  const first = steps.length
+  const { controller, items, busy } = await chat(client)
+  await fromEditor(controller, "With context REOPEN", path.join(workspace, "src", "reopen.ts"), "REOPEN")
+  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+  const live = [...items.values()].find((item) => item.type === "user")
+  expect(live).toMatchObject({ context: "1 line selected in src/reopen.ts · 1 problem in src/reopen.ts" })
+  const second = steps.length
+  await controller.send("Without context")
+  await until(() => (busy.at(-1) === false && steps.length > second ? true : undefined))
+  const sessionID = (await controller.sessions())[0]?.id ?? ""
+
+  const replayed = new Map<string, Item>()
+  const other = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "item") replayed.set(update.item.id, update.item)
+    },
+    neverAsked,
+  )
+  await other.open(sessionID)
+  const users = [...replayed.values()].flatMap((item) => (item.type === "user" ? [[item.text, item.context]] : []))
+  expect(users).toEqual([
+    ["With context REOPEN", live?.type === "user" ? live.context : "missing"],
+    ["Without context", undefined],
+  ])
+  other.dispose()
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
 // Review of m5-quality fix loop 1: reopening a session draws a slash command's prompt as the command that was run, as
 // the terminal UI does; its expansion is the model's. A plain prompt is drawn as its text (the control).
 test("reopening a session shows a slash command's prompt as its command and a plain prompt as its text", async () => {
@@ -487,6 +738,21 @@ test("reopening a session shows a slash command's prompt as its command and a pl
   other.dispose()
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
+
+// Waits `ms`, or rejects with the signal's reason once it aborts first, as a request held on the way does.
+function held(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer)
+        reject(signal.reason)
+      },
+      { once: true },
+    )
+  })
+}
 
 // The server of this file trusts every folder (ORBIT_TRUST_PROJECT in `isolatedEnv`), so nothing may ask about trust.
 function neverAsked(): never {
