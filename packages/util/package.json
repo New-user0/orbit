@@ -24,6 +24,12 @@
       "workerd": "./src/global-roots.workerd.ts",
       "default": "./src/global-roots.ts"
     },
+    "#process-handle": {
+      "workerd": "./src/runtime/process-handle.workerd.ts",
+      "bun": "./src/runtime/process-handle.bun.ts",
+      "node": "./src/runtime/process-handle.node.ts",
+      "default": "./src/runtime/process-handle.bun.ts"
+    },
     "#runtime-import": {
       "workerd": "./src/runtime/import.workerd.ts",
       "bun": "./src/runtime/import.bun.ts",

@@ -59,21 +59,62 @@ describe("PowerShell practical syntax", () => {
     expect(result.commands.map((command) => command.resource)).toEqual([...resources])
   })
 
-  test.each(["\n", "\r", "\r\n"])(
-    "distinguishes standalone continuations from escapes inside tokens: %j",
-    (newline) => {
-      expect(ShellScan.scanPowerShell(`git \`${newline}\tstatus`)).toMatchObject({
-        kind: "scanned",
-        commands: [{ words: ["git", "status"], rawWords: ["git", "status"] }],
-      })
-      expect(ShellScan.scanPowerShell(`Write-Output left\`${newline}right`)).toMatchObject({
-        kind: "scanned",
-        commands: [
-          { words: ["Write-Output", `left${newline}right`], rawWords: ["Write-Output", `left\`${newline}right`] },
-        ],
-      })
-    },
-  )
+  test.each(["\n", "\r"])("distinguishes standalone continuations from escapes inside tokens: %j", (newline) => {
+    expect(ShellScan.scanPowerShell(`git \`${newline}\tstatus`)).toMatchObject({
+      kind: "scanned",
+      commands: [{ words: ["git", "status"], rawWords: ["git", "status"] }],
+    })
+    expect(ShellScan.scanPowerShell(`Write-Output left\`${newline}right`)).toMatchObject({
+      kind: "scanned",
+      commands: [
+        { words: ["Write-Output", `left${newline}right`], rawWords: ["Write-Output", `left\`${newline}right`] },
+      ],
+    })
+  })
+
+  // permissions-3a-p2, the coordinator's decision of 16 Dec after review round 11: the scanner reads escapes with the one
+  // reader `ShellWords` uses, as pwsh 7.4 and Windows PowerShell 5.1 read them. Before a word starts a backtick and a CR
+  // and LF continue the line; inside a word the backtick escapes the CR alone and the LF ends the statement, so the next
+  // line is a command (both hosts ran it); an escape that decodes to a blank starts a word (`` `t ``, `` `u{20} ``).
+  // A `#` after such a blank is inside the word, so the command after it runs (`` `t#x; git status ``: pwsh printed the
+  // word and ran the next command; the scanner on 9613baf8 read a comment and lost `git status`). Mutations: the CR and
+  // LF taken together inside a word (the third row is one command); a decoded blank dropped as a continuation (the rows
+  // after it lose it, and both `#` rows lose `git status`); the CR and LF of a continuation not taken together (the
+  // second row is two commands).
+  test.each([
+    ["git `\r\n\tstatus", [["git", "status"]]],
+    ["git `\r\nstatus", [["git", "status"]]],
+    ["Write-Output left`\r\nright", [["Write-Output", "left\r"], ["right"]]],
+    ["Write-Output `tb", [["Write-Output", "\tb"]]],
+    ["Write-Output `u{20}b", [["Write-Output", " b"]]],
+    [
+      "Write-Output `t#x; git status",
+      [
+        ["Write-Output", "\t#x"],
+        ["git", "status"],
+      ],
+    ],
+    [
+      "Write-Output $(Write-Output `t#x); git status",
+      [
+        ["Write-Output", "$(Write-Output `t#x)"],
+        ["Write-Output", "\t#x"],
+        ["git", "status"],
+      ],
+    ],
+    // An escaped blank before a word starts is no word, so a `#` after it starts a comment, inside `$(...)` too (pwsh ran
+    // the inner command with no arguments and then `git status`). Mutation: the block's scan without the boundary (its
+    // `)` closes early, and the input is opaque).
+    [
+      "Write-Output $(Write-Output ` #)\n); git status",
+      [["Write-Output", "$(Write-Output ` #)\n)"], ["Write-Output"], ["git", "status"]],
+    ],
+  ] as const)("reads a backtick before a line break or a blank as pwsh does: %j", (source, words) => {
+    const result = ShellScan.scanPowerShell(source)
+    expect(result.kind === "scanned" ? result.commands.map((command) => command.words) : result).toEqual(
+      words.map((command) => [...command]),
+    )
+  })
 
   test("decodes literal backtick escapes without evaluating expressions", () => {
     const source = '& "Wr`ite-Output" "tab`tnewline`n`u{1f642}" left`;right'

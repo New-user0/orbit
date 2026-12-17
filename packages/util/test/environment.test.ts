@@ -26,3 +26,18 @@ describe("ProgramLookup.environment", () => {
     expect(env).toEqual({ KEEP: "1", NoDefaultCurrentDirectoryInExePath: "1" })
   })
 })
+
+test.each([
+  ["C:\\Windows", "C:\\Windows\\System32"],
+  ["D:/Windows", "D:\\Windows\\System32"],
+  ["e:\\System", "e:\\System\\System32"],
+  ["\\\\server\\share", "C:\\Windows\\System32"],
+  ["\\\\?\\D:\\Windows", "C:\\Windows\\System32"],
+  ["\\\\.\\D:\\Windows", "C:\\Windows\\System32"],
+  ["D:Windows", "C:\\Windows\\System32"],
+  ["Windows", "C:\\Windows\\System32"],
+  ["", "C:\\Windows\\System32"],
+  [undefined, "C:\\Windows\\System32"],
+])("ProgramLookup.systemFolder with SystemRoot %p returns %s", (SystemRoot, expected) => {
+  expect(ProgramLookup.systemFolder({ SystemRoot })).toBe(expected)
+})
