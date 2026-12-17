@@ -2775,13 +2775,14 @@ machine a command line with several steps (`a & b`) can still start its next ste
 On Windows, stopping a status line command or a process Orbit starts through its spawner (including shell commands,
 tools and language servers) now does nothing if the process has already ended. Otherwise Orbit holds a handle to the
 process until `taskkill` exits so Windows cannot give its ID to another process while `taskkill` is starting. If Orbit
-cannot open that handle, it stops only the process it started. When the terminal UI exits with a status line command
-still running, `taskkill` runs to its end before the process exits, so the handle is held until then. Under Node,
-which has no FFI, Orbit cannot hold the handle: it still checks that the process has not ended and then runs
-`taskkill` at once, as before. `taskkill` ends the tree it finds when it runs: a process the command starts while
-`taskkill` takes its snapshot, or one whose parent has already ended, can be left running. For this stop, Orbit uses `kernel32.dll` and
-`taskkill.exe` from the `System32` folder under `SystemRoot`. If `SystemRoot` is missing or does not start with a
-drive letter, a colon and a slash or backslash, Orbit uses `C:\Windows\System32`. The terminal (pty) uses the same
+cannot open that handle, it stops only the process it started. When the terminal UI quits or exits with a status line
+command running or still being stopped, the UI waits up to 5 seconds for `taskkill` to finish before the process exits.
+Under Node, Orbit checks that the process has not ended and then runs `taskkill` at once without holding a handle.
+The status line already made this check, and the spawner now does too. `taskkill` ends the tree it finds when it runs.
+A process the command starts while `taskkill` takes its snapshot, or one whose parent has already ended, can be left
+running. For this stop, Orbit uses `kernel32.dll` and `taskkill.exe` from the `System32` folder under `SystemRoot`.
+If `SystemRoot` is missing or does not start with a drive letter, a colon and a slash or backslash, Orbit uses
+`C:\Windows\System32`. The terminal (pty) uses the same
 `kernel32.dll` from that folder to enable Ctrl+C handling in the Windows console.
 
 **Affects:** people with a `status_line` command, in particular one that can take longer than 2 s, and anyone stopping

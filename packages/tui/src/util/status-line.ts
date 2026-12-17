@@ -114,6 +114,19 @@ export function createStatusLine(input: {
 
 type Child = { readonly pid: number; readonly exitCode: number | null; kill(): void }
 
+// Cleanup can dispose the status line immediately before process.exit. Keep one exit hook while Windows stops
+// are pending so taskkill can run synchronously while stopWindows still holds each command's process handle.
+const stopping = new Set<Child>()
+
+function finishStops() {
+  stopping.forEach((child) => {
+    if (child.exitCode !== null) return
+    try {
+      ProcessTree.finishSync(child.pid)
+    } catch {}
+  })
+}
+
 async function spawn(command: string, stdin: string, cwd: string | undefined, signal: AbortSignal) {
   const windows = process.platform === "win32"
   const child = Bun.spawn(
@@ -140,9 +153,16 @@ async function spawn(command: string, stdin: string, cwd: string | undefined, si
     "abort",
     () => {
       // On exit the process ends as soon as the hook returns, and with it the handle that keeps the process ID the
-      // command's: there taskkill runs to its end before the hook returns.
+      // command's. Run taskkill synchronously before returning from the hook.
       const launch = signal.reason === "exit" ? ProcessTree.taskkillSync : undefined
-      void killTree(child, launch).catch(() => undefined)
+      const stopped = killTree(child, launch).catch(() => undefined)
+      if (!windows || launch) return
+      if (stopping.size === 0) process.on("exit", finishStops)
+      stopping.add(child)
+      void stopped.then(() => {
+        stopping.delete(child)
+        if (stopping.size === 0) process.off("exit", finishStops)
+      })
     },
     { once: true },
   )

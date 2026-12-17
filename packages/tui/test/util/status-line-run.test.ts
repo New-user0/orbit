@@ -58,9 +58,12 @@ test.skipIf(process.platform === "win32").each(["cleanup", "process.exit", "cont
       const marker = path.join(dir, "late.txt")
       const host = path.join(dir, "host.ts")
       const source = path.join(import.meta.dir, "../../src/util/status-line").replaceAll("\\", "/")
+      // The host lives outside the package, where "solid-js" would resolve to another copy (Bun installs it on the fly):
+      // its root would not own the status line, and disposing it would run none of the line's cleanup.
+      const solid = Bun.resolveSync("solid-js", path.join(import.meta.dir, "../../src/util")).replaceAll("\\", "/")
       await Bun.write(
         host,
-        `import { createRoot } from "solid-js"
+        `import { createRoot } from ${JSON.stringify(solid)}
 import { createStatusLine } from ${JSON.stringify(source)}
 const stop = createRoot((dispose) => {
   createStatusLine({ command: () => "sleep 1.5; echo late > '${marker}'", interval: () => 60_000, payload: () => ({}) })
@@ -88,25 +91,34 @@ process.exit(0)
 // On Windows the exit hook stops a command in flight with taskkill. The process ends as soon as the hook returns, and
 // with it the handle that keeps the command's process ID its own, so on that path taskkill runs to its end inside the
 // hook. The host's own exit listener, added after the status line's, lists the host's child processes (a Toolhelp
-// snapshot): no taskkill.exe is left among them only if it ran inside the hook. It then waits for the command's
+// snapshot). A finished taskkill.exe can still be listed while its handle is open. The host then waits for the command's
 // grandchild, through a handle it opened while the grandchild ran, to finish ending (TerminateProcess returns first).
-test.skipIf(process.platform !== "win32")(
-  "a status line command in flight is stopped before the host's exit returns",
-  async () => {
+test.skipIf(process.platform !== "win32").each(["in flight", "being stopped by cleanup"])(
+  "a status line command %s is stopped before the host's exit returns",
+  async (state) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-exit-sync-"))
     try {
       const pidFile = path.join(dir, "pid.txt")
       const result = path.join(dir, "result.txt")
       const hold = path.join(dir, "hold.ts")
-      await Bun.write(hold, "await Bun.write(process.argv[2], String(process.pid))\nsetInterval(() => {}, 1_000)\n")
+      await Bun.write(
+        hold,
+        `import { existsSync } from "node:fs"
+await Bun.write(process.argv[2], String(process.pid))
+while (existsSync(process.argv[2])) await Bun.sleep(250)
+`,
+      )
       const host = path.join(dir, "host.ts")
       const source = path.join(import.meta.dir, "../../src/util/status-line").replaceAll("\\", "/")
+      // The host lives outside the package, where "solid-js" would resolve to another copy (Bun installs it on the fly):
+      // its root would not own the status line, and disposing it would run none of the line's cleanup.
+      const solid = Bun.resolveSync("solid-js", path.join(import.meta.dir, "../../src/util")).replaceAll("\\", "/")
       const util = path.join(import.meta.dir, "../../../util/src/program-lookup").replaceAll("\\", "/")
       await Bun.write(
         host,
         `import { dlopen } from "bun:ffi"
 import { writeFileSync } from "node:fs"
-import { createRoot } from "solid-js"
+import { createRoot } from ${JSON.stringify(solid)}
 import { ProgramLookup } from ${JSON.stringify(util)}
 import { createStatusLine } from ${JSON.stringify(source)}
 const kernel32 = dlopen(ProgramLookup.systemFolder() + "\\\\kernel32.dll", {
@@ -118,32 +130,40 @@ const kernel32 = dlopen(ProgramLookup.systemFolder() + "\\\\kernel32.dll", {
   CloseHandle: { args: ["ptr"], returns: "i32" },
 })
 // PROCESSENTRY32W on 64-bit Windows: dwSize at 0, th32ProcessID at 8, th32ParentProcessID at 32, szExeFile at 44.
-const children = (name: string) => {
+const runningChildren = (name: string) => {
   const snapshot = kernel32.symbols.CreateToolhelp32Snapshot(0x2, 0)
   const entry = new Uint8Array(568)
   const view = new DataView(entry.buffer)
   view.setUint32(0, entry.length, true)
-  const found: number[] = []
+  const SYNCHRONIZE = 0x00100000
+  const WAIT_TIMEOUT = 258
+  let count = 0
   for (let more = kernel32.symbols.Process32FirstW(snapshot, entry); more; more = kernel32.symbols.Process32NextW(snapshot, entry)) {
     const exe = new TextDecoder("utf-16le").decode(entry.subarray(44, 44 + 520)).split("\\0")[0].toLowerCase()
-    if (view.getUint32(32, true) === process.pid && exe === name) found.push(view.getUint32(8, true))
+    if (view.getUint32(32, true) !== process.pid || exe !== name) continue
+    const handle = kernel32.symbols.OpenProcess(SYNCHRONIZE, 0, view.getUint32(8, true))
+    if (!handle) continue
+    if (kernel32.symbols.WaitForSingleObject(handle, 0) === WAIT_TIMEOUT) count++
+    kernel32.symbols.CloseHandle(handle)
   }
   kernel32.symbols.CloseHandle(snapshot)
-  return found
+  return count
 }
-createRoot(() =>
+const stop = createRoot((dispose) => {
   createStatusLine({
     command: () => ${JSON.stringify(`"${process.execPath}" "${hold}" "${pidFile}"`)},
     interval: () => 60_000,
     payload: () => ({}),
-  }),
-)
+  })
+  return dispose
+})
 const deadline = Date.now() + ${TUI_STALL_LIMIT - 20_000}
 const pid = async () => Number((await Bun.file(${JSON.stringify(pidFile)}).text().catch(() => "")).trim())
 while ((await pid()) === 0 && Date.now() < deadline) await Bun.sleep(50)
 const grandchild = kernel32.symbols.OpenProcess(0x00100000, 0, await pid())
+${state === "being stopped by cleanup" ? "stop()" : ""}
 process.on("exit", () => {
-  const taskkill = children("taskkill.exe").length
+  const taskkill = runningChildren("taskkill.exe")
   writeFileSync(${JSON.stringify(result)}, JSON.stringify({ taskkill, grandchild: kernel32.symbols.WaitForSingleObject(grandchild, 5_000) }))
 })
 process.exit(0)

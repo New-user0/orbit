@@ -65,6 +65,73 @@ test.skipIf(process.platform !== "win32")(
 )
 
 test.skipIf(process.platform !== "win32")(
+  "finishSync ends the pending taskkill and stops the command before exit",
+  async () => {
+    const kernel32 = dlopen(path.join(ProgramLookup.systemFolder(), "kernel32.dll"), {
+      OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
+      WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
+      CloseHandle: { args: ["ptr"], returns: "i32" },
+    })
+    const child = spawn(path.join(ProgramLookup.systemFolder(), "cmd.exe"), ["/d", "/c", "ping -n 30 127.0.0.1 >nul"], {
+      stdio: "ignore",
+      windowsHide: true,
+      env: ProgramLookup.environment(undefined),
+    })
+    const exited = once(child, "exit", { signal: AbortSignal.timeout(5_000) })
+    const stop = ProcessTree.stopWindows(child)
+    try {
+      if (child.pid === undefined) throw new Error("Could not start cmd.exe")
+      const taskkill = ProcessTree.pendingTaskkill(child.pid)
+      if (!taskkill?.pid) throw new Error("No asynchronous taskkill started")
+      const SYNCHRONIZE = 0x00100000
+      const handle = kernel32.symbols.OpenProcess(SYNCHRONIZE, 0, taskkill.pid)
+      if (!handle) throw new Error("Could not open taskkill.exe")
+      try {
+        ProcessTree.finishSync(child.pid)
+      } finally {
+        // Check cancellation even if the synchronous taskkill failed or the asynchronous one exited on its own.
+        const wait = kernel32.symbols.WaitForSingleObject(handle, 0)
+        kernel32.symbols.CloseHandle(handle)
+        expect({ killed: taskkill.killed, wait }).toEqual({ killed: true, wait: 0 })
+      }
+      await exited
+    } finally {
+      kernel32.close()
+      if (child.exitCode === null) child.kill()
+      await stop
+    }
+  },
+  UTIL_STALL_LIMIT,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "a synchronous tree stop fails within its timeout and scheduling margin",
+  async () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1_000)"], {
+      stdio: "ignore",
+      windowsHide: true,
+      env: ProgramLookup.environment(undefined),
+    })
+    const exited = once(child, "exit")
+    try {
+      const timeout = 1_000
+      const start = performance.now()
+      const result = await ProcessTree.stopWindows(child, () =>
+        ProcessTree.runSync(path.join(ProgramLookup.systemFolder(), "ping.exe"), ["-n", "30", "127.0.0.1"], timeout),
+      )
+      const elapsed = performance.now() - start
+      expect(result.status).toBe("failed")
+      expect(elapsed).toBeGreaterThanOrEqual(timeout)
+      expect(elapsed).toBeLessThan(timeout + 4_000)
+    } finally {
+      child.kill()
+      await exited
+    }
+  },
+  UTIL_STALL_LIMIT,
+)
+
+test.skipIf(process.platform !== "win32")(
   "releases the process handle after both successful and failed launches",
   async () => {
     const kernel32 = dlopen(path.join(ProgramLookup.systemFolder(), "kernel32.dll"), {
@@ -119,8 +186,11 @@ test.skipIf(process.platform !== "win32")(
       await Bun.write(
         hold,
         [
-          'const server = require("node:net").createServer().listen(0, "127.0.0.1", () =>',
-          '  require("node:fs").writeFileSync(process.argv[2], String(server.address().port)))',
+          'const fs = require("node:fs")',
+          'const server = require("node:net").createServer().listen(0, "127.0.0.1", () => {',
+          '  fs.writeFileSync(process.argv[2], String(server.address().port))',
+          '  setInterval(() => { if (!fs.existsSync(process.argv[2])) process.exit(0) }, 250)',
+          '})',
         ].join("\n"),
       )
       const entry = path.join(dir, "entry.ts")
@@ -148,7 +218,8 @@ test.skipIf(process.platform !== "win32")(
           "while ((await port()) === 0 && Date.now() < deadline) await sleep(50)",
           "const listening = await port()",
           "const result = await ProcessTree.stopWindows(child)",
-          "while ((await up(listening)) && Date.now() < deadline) await sleep(50)",
+          'if (result.status === "failed") console.error(result.error)',
+          'while (result.status === "stopped" && (await up(listening)) && Date.now() < deadline) await sleep(50)',
           "console.log(JSON.stringify({ status: result.status, listening: listening > 0, ended: !(await up(listening)) }))",
           "process.exit(0)",
         ].join("\n"),
