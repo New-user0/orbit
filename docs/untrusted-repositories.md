@@ -1060,7 +1060,10 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   the folder quoted for a shell, or the words to type when no quoting is safe), because a bare `orb trust` trusts the
   shell's own folder (classes 3 and 9). In the TUI `/memory`, choosing the warning asks the server which folder it would
   trust for that `directory` (`GET /api/location/trust`), names the server's answer through `plain`, and on yes posts
-  that same folder (`POST /api/location/trust`); the warning's own text is never what is granted. The grant publishes
+  that same folder (`POST /api/location/trust`); the warning's own text is never what is granted. Neither route opens a
+  Location at a folder that has none open: it decides that folder from its files (`ProjectTrust.decidedBy`) and records
+  only the grant, so answering no or yes writes no project row, publishes no `project.*` or `worktree.*` event and starts
+  no process there (rows 19 and 20 of `packages/cli/test/trust-question.test.tsx`). The grant publishes
   `Trust.Event.Updated`, the instruction plugin refreshes, and the next request carries the import with no restart; a
   grant that lands while a refresh runs is seen by the refresh after it. Proof: the I5 rows of
   `packages/server/test/session-instructions.test.ts` (through the Location trust route), the held-import rows of
@@ -4595,21 +4598,21 @@ already guarded elsewhere.
 - Core `Session` holds the gate for sessions itself, so a caller that no route stands in front of (the embedded SDK
   host's `sessions`, a plugin's session doors, the model's Agent and Workflow tools, any later in-core caller) meets the
   refusal the routes give. `SessionTrust.requireFor` (a session's own folder, asked in its Location) and
-  `SessionTrust.requireAt` (a folder where no session works yet, by its project's canonical root) in
-  `packages/core/src/session/trust.ts` run first in each operation of `packages/core/test/session-trust.test.ts` "every
-  core session operation that starts work, reads the folder or asks a model refuses an untrusted folder" ("create, no
-  parent", "create, with a parent", "import", "fork", "prompt", "command", "skill", "synthetic", "shell", "generate",
-  "instructions", "context usage", "assist label", "assist suggestion", "recap", "compact" and "resume"), which fail
-  with `WorkspaceTrust.UntrustedError` once the folder's trust ends, while `get` and `messages`, the history reads,
-  still answer. The embedded SDK host's `sessions` meet the same refusal (`packages/sdk/test/host-session-trust.test.ts`
-  "an SDK host's core session operations refuse a folder whose trust ended, and its history still reads"), and so do a
-  plugin's session doors (`packages/core/test/plugin/host-session-trust.test.ts` "a plugin's session doors meet the core
-  gate once a session's folder is no longer trusted"). Through the real runner, a subagent and a workflow agent started
-  after a revoke end as a typed tool error (`packages/core/test/session-runner.test.ts` "a subagent started after a
-  revoke gets a typed tool error" and "a workflow agent started after a revoke gets a typed tool error").
-  `Session.notice`, which records the outcome of work that already ran (a shell command, a subagent), asks nothing, so
-  that outcome is kept: in "a background command's notice is kept when the folder's trust ends" the notice waits in the
-  inbox and no model is asked.
+  `SessionTrust.requireAt` (a folder where no session works yet, by its project's canonical root read from its files, so
+  a refusal leaves no project row) in `packages/core/src/session/trust.ts` run first in each operation of
+  `packages/core/test/session-trust.test.ts` "every core session operation that starts work, reads the folder or asks a
+  model refuses an untrusted folder" ("create, no parent", "create, with a parent", "import", "fork", "prompt",
+  "command", "skill", "synthetic", "shell", "generate", "instructions", "context usage", "assist label", "assist
+  suggestion", "recap", "compact" and "resume"), which fail with `WorkspaceTrust.UntrustedError` once the folder's trust
+  ends, while `get` and `messages`, the history reads, still answer. The embedded SDK host's `sessions` meet the same
+  refusal (`packages/sdk/test/host-session-trust.test.ts` "an SDK host's core session operations refuse a folder whose
+  trust ended, and its history still reads"), and so do a plugin's session doors
+  (`packages/core/test/plugin/host-session-trust.test.ts` "a plugin's session doors meet the core gate once a session's
+  folder is no longer trusted"). Through the real runner, a subagent and a workflow agent started after a revoke end as
+  a typed tool error (`packages/core/test/session-runner.test.ts` "a subagent started after a revoke gets a typed tool
+  error" and "a workflow agent started after a revoke gets a typed tool error"). `Session.notice`, which records the
+  outcome of work that already ran (a shell command, a subagent), asks nothing, so that outcome is kept: in "a
+  background command's notice is kept when the folder's trust ends" the notice waits in the inbox and no model is asked.
 - Each session route of the held-read table below checks the folder itself before core is reached and maps core's
   refusal to `UntrustedFolderError`, so that refusal reaches it only when the folder's trust ends between the two
   checks. `packages/server/test/trust-first.test.ts` "every session route that checks the folder or maps core's refusal
@@ -4643,6 +4646,30 @@ already guarded elsewhere.
   `orb trust [folder] [--revoke] [--list]` refuses home and filesystem roots.
 - The routes are `GET` and `POST /api/location/trust` and `GET /api/trust` (`client.location.trust.get`, `update` and
   `list`, in `packages/protocol` and `packages/server`).
+- A trust question has no side effects (coordinator decision of 18 Dec). Asking about a folder, or granting it, never
+  opens a Location there, writes a project row (which the Open dialog lists), publishes a `project.*` or `worktree.*`
+  event or starts a process: a folder is resolved only when a client opens it. Every decider of a question about a
+  folder goes through `ProjectTrust.decidedBy` (the project's canonical folder read from the files, `Project.canonical`,
+  else the folder itself as `Project.resolve` names it before trust), which takes no `Project.Service`:
+  `ProjectTrust.folder`, `SessionTrust.requireAt` (and the server's `requireTrustedAt`), and the two Location trust
+  routes, which carry no Location middleware. `ProjectTrust.outward` reads `Project.canonical` the same way. A grant or
+  revoke through `POST /api/location/trust` or `POST /api/trust/revoke` records only the grant, then brings the
+  Locations the server has started up to it before the answer (`settle` in `packages/server/src/handlers/location.ts`):
+  one whose own decision moved reads its config again and refreshes its plugins, and every one reads its instruction
+  files again, so the next request carries an import the grant opened. A Location that is still starting is not waited
+  for (`LocationServiceMap.started`): it reads the store as it starts, and its start can be waiting on a read the caller
+  holds. Proof: `packages/cli/test/trust-question.test.tsx`, one row per entry point (core `outward`, import discovery,
+  `folder`, `requireAt`; `GET` and `POST /api/location/trust`, `GET /api/trust`, `POST /api/trust/revoke`; the session,
+  import, shell, terminal, persistent terminal, file write and MCP routes given the folder; the TUI `/memory` question
+  answered no and yes; `orb trust <folder>` and `orb trust --list`; a linked worktree, named by its main checkout), each
+  asserting the Open list unchanged, no working-tree row or event naming the folder, no process started in it, and the
+  right answer; the I5 rows of `packages/server/test/session-instructions.test.ts` (the next prompt after the route's
+  grant carries the import), "the models listed right after a grant are those of the folder that was granted" and its
+  revoke rows in `packages/server/test/trust-grant-models.test.ts`, and "every session route answers the core gate's
+  refusal as the folder's 403: revoke while the gate's read is held" in `packages/server/test/trust-first.test.ts`.
+  Mutations: the question or the grant answered through a Location again, `folder`, `requireTrustedAt` or `decidedBy`
+  through `Project.resolve` or the folder's own name, `settle` without the instruction rescan or without the config
+  reload, or `started` listing a Location that is still starting, each fail their rows.
 - Find the doors by searching for `loadWorkflow`, `loadSuite`, `import(`, `Bun.spawn` and `createRequire`, and put each
   one in the inventory.
 - Ask which process runs the code: the server, the CLI, the terminal UI or an extension host. The gate belongs in that

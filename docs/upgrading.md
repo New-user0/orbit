@@ -7586,9 +7586,10 @@ sent from the next message on, with no restart. The warning's text names `orb tr
 shell, for a client that has no such question; before, it said to run a bare `orb trust` in it. When the importing file
 is in a linked worktree, the warning names the worktree's main checkout, which is the folder that trusting either of them
 trusts; before, it named the worktree, and trusting it did not send the import. Deciding which folder holds such an
-import reads only that folder's files: it no longer adds the folder to the projects the Open dialog lists or starts git
-there. An importing file whose folder holds a `.git` that git would stop at, and that names no repository Orbit can
-read, keeps its import out even after you trust that folder.
+import reads only that folder's files, and so do the question and the grant: whether you answer no or yes, the folder
+is not added to the projects the Open dialog lists and no git or other program starts there (see "Asking about or
+trusting a folder no longer lists it as a project" below). An importing file whose folder holds a `.git` that git would
+stop at, and that names no repository Orbit can read, keeps its import out even after you trust that folder.
 
 A refused import is now decided before its target is looked at, and is named as the instruction file wrote it, not by
 where a link in it leads. An import that a project not yet trusted may not reach is no longer checked for being there,
@@ -7606,6 +7607,24 @@ instruction status's `target`.
 
 **What to do:** Nothing. To send such an import, trust the folder the warning names, from `/memory` or with the command
 it gives.
+
+### Asking about or trusting a folder no longer lists it as a project
+
+Before, asking the server whether a folder is trusted (`GET /api/location/trust`), or trusting it
+(`POST /api/location/trust`), opened that folder on the server even when nothing had it open: the folder was added to
+the projects the Open dialog lists, at the top, and once trusted git started there. The same happened when a session,
+an imported session, a shell command, a terminal, a file write or an MCP server was given a folder that was then
+refused. Now a folder is decided from its files alone: its project's main folder (for a linked worktree, the main
+checkout), or the folder itself. Only the grant is recorded. The folder is listed, its plugins and MCP servers start,
+and git runs there once you open it. A folder that is open reads its config again before the answer, as before, and
+every open folder reads its instruction files again, so the next message carries an import the grant opened. This
+covers the `/memory` question about an import's folder, `orb trust <folder>`, `orb trust --list`, and every client's
+trust question.
+
+**Affects:** people who ask about or trust folders they have not opened, through `/memory`, `orb trust` or a client of
+the API. The answers are the same; what changes is that the folder no longer appears in the Open dialog afterwards.
+
+**What to do:** Nothing.
 
 ## Shell sandbox
 
