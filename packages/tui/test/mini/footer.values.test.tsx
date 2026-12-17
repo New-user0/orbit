@@ -17,6 +17,10 @@ import type {
   RunPrompt,
 } from "../../src/mini/types"
 import { guardRendererText } from "../../src/util/renderer"
+import { createSession, sessionHistory, type SessionMessages } from "../../src/mini/session.shared"
+import { DateTime } from "effect"
+import { SessionMessage } from "@orbit/core/session/message"
+import { SessionTransfer } from "@orbit/core/session/transfer"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
 // What Mini's prompt holds is what Enter sends (class 9, sweep-m6-a-tui-frames round 6). Text the person wrote is put back
@@ -326,3 +330,35 @@ test("Mini's reject field puts the person's own reason back as they wrote it", a
     app.renderer.destroy()
   }
 })
+
+// sweep-m6-a-tui-frames, re-plan round 9 (class 9): a resumed session's prompts seed Mini's history
+// (`sessionHistory(createSession(...))`, as runtime.boot.ts does), and the up arrow puts one back with `putOwn`. An imported
+// prompt was written out when the import stored it (SessionTransfer.escapeImported, which builds each imported row here),
+// and a child session's prompt (`origin: "agent"`) is written out by `projectedPromptInput`, so the field holds and sends
+// the written-out text; the person's own prompt comes back byte for byte (the control). Mutation: drop `bodyText` at the
+// import (transfer.ts) or in `projectedPromptInput` (prompt/codec.ts) and that source's row fails.
+const time = { created: DateTime.makeUnsafe(1) }
+const here = {} as Parameters<typeof SessionTransfer.escapeImported>[1]
+const imported = (text: string, command?: { name: string; arguments: string }) =>
+  SessionTransfer.escapeImported({ id: SessionMessage.ID.create(), type: "user", text, command, time }, here)
+
+test.each([
+  ["an imported prompt", imported(hostile), written],
+  ["an imported slash command", imported("EXPANDED", { name: "review", arguments: hostile }), `/review ${written}`],
+  ["a subagent's prompt", { type: "user", text: hostile, metadata: { origin: "agent" } }, written],
+  ["the person's own prompt (control)", { type: "user", text: own }, own],
+])(
+  "Mini's up arrow on a resumed session puts %s back as it should hold it, and sends that",
+  async (_, stored, holds) => {
+    const messages = [{ id: "msg_stored", ...stored, time: { created: 1 } }] as unknown as SessionMessages
+    using mini = await footer({ history: sessionHistory(createSession(messages)) })
+    mini.app.mockInput.pressKey("ARROW_UP")
+    await mini.app.waitFor(() => /pwn|zero/.test(mini.held() ?? ""))
+    expect(mini.held()).toBe(holds)
+    const frame = await mini.app.waitForFrame((frame) => frame.includes(holds === own ? "world" : "pwn"))
+    if (holds === own) expect(frame).not.toContain("\\u{")
+    else expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    const sent = await mini.send()
+    expect(sent.text).toBe(holds)
+  },
+)

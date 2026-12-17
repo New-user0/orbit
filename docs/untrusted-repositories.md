@@ -656,7 +656,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   would make Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the
   session is imported into, with that folder's project and subpath, on both sides, and the session's own place is the
   caller's folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
-  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. Proof:
+  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. A
+  prompt's text, its slash command's name and arguments and a shell row's command go back into the person's input
+  (`/rewind`, `/undo`, `/fork`, Mini's history), where Orbit puts them as the person's own, byte for byte, so the import
+  also stores them through `bodyText` (`@orbit/util/plain`), the set the terminal UI draws a body with (class 9). A
+  prompt whose text that escape moves keeps its file, agent and skill attachments without their mention places, which
+  count the cells of the prompt as it was typed; `core/test/session-transfer.test.ts` pins this (the row "a prompt, a
+  slash command and a shell command holding control and format characters", beside a plain control). Proof:
   `core/test/session-transfer.test.ts` "an import takes no rules, mode or model, and only a known agent", with the
   controls "an import keeps an agent the person has" and "an import keeps an agent the person's config defines", "an
   import drops a hidden agent", "an import drops the agent when its Location's services cannot start", "an import starts
@@ -3905,7 +3911,12 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   byte for byte when Orbit puts it back: prompt history (up, down and ctrl+r), the stash, a tab's draft, a send the
   server refused, the external editor's result, an undone queued prompt, a message taken back by `/undo`, a form answer
   reopened, the prompt dialog's editor, and Mini's history, refused send, editor, undone queued prompt, form answer and
-  reject reason. Text from a source the person did not
+  reject reason. A stored prompt that the person did not type here is written out before it is put back: an imported
+  session's prompts, slash commands and `!` commands are stored written out by the import (`SessionTransfer`), and a
+  child session's prompt (`origin: "agent"`, which a subagent's parent model, a workflow or a command's subtask wrote,
+  and which `/rewind`, `/undo` and `/fork` reach once the child is forked into a session of its own) is written out by
+  `projectedPromptInput` (`packages/tui/src/prompt/codec.ts`), the one function through which the full-screen UI and
+  Mini turn a stored prompt into input. Text from a source the person did not
   write is written out before it is inserted: a file, folder, agent, skill or command name from the `@` and `/` lists
   and `/cd` (`plain`; a file part keeps its real path, so what is sent names the file), a skill picked from `/skills` or
   rewound, another client's `tui.prompt.append` text, an MCP error put in a draft by "investigate", an integration
@@ -3926,10 +3937,17 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   `<input>` and `<textarea>` and what each is drawn with, each with its source (the person's, foreign, Orbit's own, or
   the forwarder it hands its value to), and fails for a row whose source disagrees with the function it calls. A
   caller that is not listed fails, and so does one whose source disagrees with the function it calls; the spelling
-  rows pin each way of writing a call. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
+  rows pin each way of writing a call. The symbol census has two stated limits, and both ways of reaching a value are
+  allowed only inside `util/put.ts`: a synthetic key event (`handleKeyPress`, whose `KeyEvent` parameter the census does
+  not read as text) and an aliased or destructured write to an input's `value` (`({ v: input.value } = x)`,
+  `[input.value] = x`, `for (input.value of xs)`). It cannot resolve a key computed through a variable, `Reflect.get` by
+  a string or a structural type written by hand either. No site in `packages/tui/src` uses any of these. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
   unchanged through `run` with the guard on, mention offsets included; each foreign insert holds and sends the
   written-out text beside a plain control), `packages/tui/test/mini/footer.values.test.tsx` (the same for Mini),
-  `packages/tui/test/rewind-command.test.tsx` (a skill rewound), `packages/tui/test/cli/tui/dialog-integration.test.tsx`
+  `packages/tui/test/rewind-command.test.tsx` (a skill rewound), `packages/tui/test/prompt/stored-prompts.test.tsx`
+  (an imported prompt, slash command and `!` command, and a child session's prompt, put back by `/rewind`, `/undo` and
+  `/fork` written out and sent as held, beside the person's own prompt kept byte for byte), the resumed-session history
+  rows of `packages/tui/test/mini/footer.values.test.tsx`, `packages/tui/test/cli/tui/dialog-integration.test.tsx`
   (a default and a label), `packages/tui/test/cli/tui/form.test.tsx` (a default, a custom default, an answer reopened),
   `packages/tui/test/cli/tui/dialog-prompt.values.test.tsx` (the prompt dialog's editor), the "plugin's prompt value"
   and "plugin's route to Home" rows of `packages/tui/test/body-sinks.test.tsx`, and the value rows of `packages/tui/test/util/renderer-guard.test.tsx`.
@@ -5693,6 +5711,10 @@ a default or demonstrated path, and anything else goes on a follow-up list with 
       check without being escaped (9).
 - [ ] JSON is printed with `json()` and not `JSON.stringify`, numeric columns from a store are read with `Number()`, and
       stored text is escaped at write time (9).
+- [ ] Every change to an input's or a text area's value in the terminal UI and Mini goes through `putOwn` or
+      `putForeign` (`packages/tui/src/util/put.ts`), and `putOwn` is used only for text the person typed here or Orbit
+      wrote. A synthetic key event (`handleKeyPress`) and an aliased or destructured write to `value`, which the symbol
+      census in `value-sources.test.ts` cannot see, appear only inside `util/put.ts` (9).
 - [ ] A refusal shows the file's text with its control characters written out (2, 9).
 
 **It changes the build** (dependencies, dynamic imports, compile options, bundler plugins)

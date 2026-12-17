@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { body, json, jsonLine, plain, progress } from "./plain.js"
+import { body, bodyText, json, jsonLine, plain, progress } from "./plain.js"
 
 // A set-title sequence, one that erases the line, a right-to-left override and a line break: what a file that is not
 // trusted yet can put into a name or a message.
@@ -120,4 +120,13 @@ test("body keeps line breaks and tabs, writes out what plain does, and leaves em
   // A zero-width space draws into a cell of its own where text does not wrap, which costs the next character.
   expect(body("a\u200bb")).toBe("a\\u{200b}b")
   expect(body("👨‍👩 ✔️ 世界")).toBe("👨‍👩 ✔️ 世界")
+})
+
+// sweep-m6-a-tui-frames, re-plan round 9: core stores an imported prompt through `bodyText` and the terminal UI draws a
+// body through it, so both write out the same set. Mutation: drop the second replace and the separators stay raw.
+test("bodyText writes out what body does, and the separators, word joiner and zero-width no-break space", () => {
+  expect(bodyText("a\tb\nc")).toBe("a\tb\nc")
+  expect(bodyText(evil)).toBe(body(evil))
+  expect(bodyText("a\u2028b\u2029c\u2060d\ufeffe")).toBe("a\\u{2028}b\\u{2029}c\\u{2060}d\\u{feff}e")
+  expect(bodyText("👨‍👩 ✔️ 世界")).toBe("👨‍👩 ✔️ 世界")
 })

@@ -49,6 +49,15 @@ export const body = (text: string) =>
     .replace(BIDI_CONTROLS, escapedCharacter)
 
 /**
+ * A message body as a terminal draws it, and as a stored prompt goes back into an input: what `body` writes out, and
+ * also the line and paragraph separators, which the renderer draws as a space, and the word joiner and zero-width
+ * no-break space, which it draws into a cell of their own, so the character after them is lost. The terminal UI draws
+ * every body through it, and `SessionTransfer` stores an imported prompt and shell command through it, so the text
+ * that `/rewind`, `/undo`, `/fork` or Mini's history put back in the input is the text the transcript drew.
+ */
+export const bodyText = (text: string) => body(text).replace(/[\u2028\u2029\u2060\ufeff]/g, escapedCharacter)
+
+/**
  * `value` as the JSON that a command prints for programs, indented by two spaces. `JSON.stringify` escapes only U+0000 to
  * U+001F, so a string that a file or a run store holds could still carry DEL, a C1 control (U+009B and U+009D start the
  * escape sequences that ESC [ and ESC ] do, on a terminal that takes 8-bit controls) or a format character such as a

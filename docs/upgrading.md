@@ -2071,6 +2071,14 @@ the `@` and `/` lists or `/cd`, a skill put back by a rewind, text another clien
 by "investigate", an integration's default or account label, a plugin's prompt value and a form field's default. A
 mention of a file whose name holds such a character goes in written out; the file it names is still the one sent.
 
+A session brought in with `orb session import` (or the import route) now stores its prompts, its slash commands and
+its `!` commands with these characters written out, as it already stored its title and away summary. So `/rewind`,
+`/undo`, `/fork` and Mini's history put the written-out text back in the prompt, and the model reads it that way too.
+When writing a prompt out moves its text, its file, agent and skill mentions keep their attachments but lose their
+highlight. A prompt that a subagent's or a command's child session was given, which a model or a command file wrote,
+also goes back in the prompt written out, for example after you fork that child session. Your own prompts are still
+put back exactly as you typed them.
+
 A plugin's `ui.router.navigate` no longer passes on a prompt the plugin adds to a Home or session route. The plugin
 API never had such a field; a route that carried one put the plugin's text in the prompt as it was. The prompt now stays
 as it was.
@@ -2095,7 +2103,8 @@ desktop notification text. The markdown export does not write them out yet (Know
 [untrusted-repositories.md](untrusted-repositories.md)), and `orb run` is unchanged.
 
 **Affects:** anyone who reads tool output or model text in the terminal UI or Mini that holds raw control characters.
-`orb run` and the stored messages are unchanged.
+`orb run` and the stored messages are unchanged, apart from an imported session's prompts and `!` commands, which are
+stored written out.
 
 **What to do:** nothing.
 

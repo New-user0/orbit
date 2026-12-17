@@ -1382,3 +1382,82 @@ describe("SessionTransfer.import: the title", () => {
       }),
     )
 })
+
+describe("SessionTransfer.import: text that goes back into the person's input", () => {
+  // sweep-m6-a-tui-frames, re-plan round 9 (class 9). `/rewind`, `/undo`, `/fork` and Mini's history put a stored
+  // prompt, its slash command and a shell row's command back in the input as the person's own, byte for byte. An
+  // imported file chose that text, so the import stores it written out with `bodyText`, the set the terminal UI draws a
+  // body with. A mention's place counts the cells of the prompt as typed, so a prompt the escape moved keeps its
+  // attachment without a place; a plain prompt keeps both. The TUI rows that put the stored text back are in
+  // `packages/tui/test/prompt/stored-prompts.test.tsx` and `packages/tui/test/mini/footer.values.test.tsx`. Mutation:
+  // store the prompt's text, the command or the shell command without `bodyText` (transfer.ts escapeImported) and the
+  // hostile row fails.
+  const created = { created: DateTime.makeUnsafe(2) }
+  const mention = "@src/a.ts"
+  const rows = [
+    {
+      name: "a prompt, a slash command and a shell command holding control and format characters",
+      text: "Add\x1b]0;pwn\x07 the\u202e par\x9bser\u200b\u2060\u2028.",
+      stored: "Add\\x1b]0;pwn\\x07 the\\u{202e} par\\x9bser\\u{200b}\\u{2060}\\u{2028}.",
+    },
+    { name: "a plain prompt, slash command and shell command (control)", text: "Add the parser.", stored: "Add the parser." },
+  ]
+  for (const { name, text, stored } of rows)
+    it.live(`an import stores ${name} written out`, () =>
+      Effect.gen(function* () {
+        const setup = yield* project()
+        yield* Effect.gen(function* () {
+          const transfer = yield* SessionTransfer.Service
+          const sessions = yield* Session.Service
+          const file = {
+            data: "",
+            mime: "text/plain",
+            source: { type: "uri" as const, uri: "file:///src/a.ts" },
+            name: "src/a.ts",
+            mention: { start: text.length + 1, end: text.length + 1 + mention.length, text: mention },
+          }
+          const [prompt, command, shell] = [
+            SessionMessage.ID.create(),
+            SessionMessage.ID.create(),
+            SessionMessage.ID.create(),
+          ]
+          const imported = yield* transfer.import({
+            data: yield* sessionFile(setup.location, {}, [
+              { id: prompt, type: "user", text: `${text} ${mention}`, files: [file], time: created },
+              {
+                id: command,
+                type: "user",
+                text: "EXPANDED",
+                command: { name: `review${text}`, arguments: text },
+                time: created,
+              },
+              {
+                id: shell,
+                type: "shell",
+                shellID: Shell.ID.create(),
+                command: `echo ${text}`,
+                status: "exited",
+                exit: 0,
+                time: created,
+              },
+            ]),
+            location: setup.location,
+          })
+          const messages = yield* sessions.messages({ sessionID: imported.id, order: "asc" })
+          const row = (id: SessionMessage.ID) => messages.find((item) => item.id === id)
+          const user = row(prompt)
+          expect(user?.type === "user" ? [user.text, user.files?.map((item) => item.mention)] : undefined).toEqual([
+            `${stored} ${mention}`,
+            [text === stored ? file.mention : undefined],
+          ])
+          const slash = row(command)
+          expect(slash?.type === "user" ? slash.command : undefined).toEqual({
+            name: `review${stored}`,
+            arguments: stored,
+          })
+          const ran = row(shell)
+          expect(ran?.type === "shell" ? ran.command : undefined).toBe(`echo ${stored}`)
+        }).pipe(Effect.provide(setup.stack))
+      }),
+    )
+})

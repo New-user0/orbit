@@ -201,6 +201,7 @@
     "test/prompt/persistence.test.ts": 89,
     "test/prompt/prompt-values.test.tsx": 13075,
     "test/prompt/stash-provider.test.tsx": 343,
+    "test/prompt/stored-prompts.test.tsx": 6000,
     "test/prompt/traits.test.ts": 55,
     "test/prompt/vim-adapter.test.tsx": 357,
     "test/prompt/vim-app.test.tsx": 79677,

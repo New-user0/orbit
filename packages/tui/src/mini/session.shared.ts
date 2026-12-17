@@ -22,7 +22,7 @@ export type RunSession = {
 }
 
 export function messagePrompt(
-  message: Pick<SessionMessageUser, "text" | "files" | "agents" | "skills" | "command">,
+  message: Pick<SessionMessageUser, "text" | "files" | "agents" | "skills" | "command" | "metadata">,
 ): RunPrompt {
   const input = projectedPromptInput(message)
   return {

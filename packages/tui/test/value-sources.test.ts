@@ -9,7 +9,10 @@ import ts from "typescript"
 // caller chooses which:
 //
 // - own: the person wrote it (typed, pasted, history, the stash, a draft, a failed send, their editor, a queued prompt, a
-//   message they sent) or Orbit did (a label, an empty field). `putOwn` puts it back byte for byte.
+//   message they sent) or Orbit did (a label, an empty field). `putOwn` puts it back byte for byte. A stored prompt that
+//   is not the person's is written out before it gets here: an imported session's prompt, slash command and `!` command
+//   when the import stores them (SessionTransfer, round 9), and a child session's prompt (`origin: "agent"`), which a
+//   model or a command's subtask wrote, in `projectedPromptInput`.
 // - foreign: a folder, a server, a plugin, a model or another client chose it. `putForeign` writes it out with `bodyText`
 //   first, so the field never holds a control or format character the person did not put there.
 // - orbit: Orbit's own text (a constant, an empty field, a label it makes), no value at all, or a mention that puts
@@ -93,10 +96,10 @@ const sites: [string, string, Source, string][] = [
   ["routes/home.tsx", "untrack(() => composer.replacePrompt(prompt))", "via initialPrompt", "a route's prompt"],
   ["routes/session/index.tsx", "r.replacePrompt(route.initialPrompt)", "via initialPrompt", "a route's prompt"],
   ["routes/session/index.tsx", "target.replacePrompt(appendPrompt(target.current, { ...projectedPromptInput(queued.payload), pasted: [] }))", "own", "the person's queued prompt, undone; prompt-values.test.tsx"],
-  ["routes/session/index.tsx", "prompt()?.replacePrompt({ text: message.command, pasted: [] })", "own", "a shell command the person ran, rewound"],
+  ["routes/session/index.tsx", "prompt()?.replacePrompt({ text: message.command, pasted: [] })", "own", "a shell command the person ran, rewound; an imported one was stored written out (SessionTransfer); prompt/stored-prompts.test.tsx"],
   ["routes/session/index.tsx", "prompt()?.replacePrompt({ text: `/${plain(message.name)} `, pasted: [] })", "foreign", "a skill's name, rewound: plain; rewind-command.test.tsx"],
-  ["routes/session/index.tsx", "prompt()?.replacePrompt({ ...projectedPromptInput(message), pasted: [] })", "own", "a prompt the person sent, rewound"],
-  ["routes/session/index.tsx", "target?.replacePrompt({", "own", "a prompt the person sent, taken back by /undo; prompt-values.test.tsx"],
+  ["routes/session/index.tsx", "prompt()?.replacePrompt({ ...projectedPromptInput(message), pasted: [] })", "own", "a prompt the person sent, rewound; an imported one was stored written out (SessionTransfer) and a child session's is written out by projectedPromptInput; prompt/stored-prompts.test.tsx"],
+  ["routes/session/index.tsx", "target?.replacePrompt({", "own", "a prompt the person sent, taken back by /undo; prompt-values.test.tsx; an imported one was stored written out (SessionTransfer) and a child session's is written out by projectedPromptInput; prompt/stored-prompts.test.tsx"],
   // A route's prompt: where one is made, and where it is read.
   ["context/route.tsx", "initialPrompt?: PromptInfo", "orbit", "HomeRoute's type"],
   ["context/route.tsx", "initialPrompt?: PromptInfo", "orbit", "SessionRoute's type"],
@@ -104,7 +107,7 @@ const sites: [string, string, Source, string][] = [
   ["app.tsx", "route.navigate({ type: \"session\", sessionID: match, initialPrompt: startupPrompt })", "own", "--prompt"],
   ["app.tsx", ".then((result) => route.navigate({ type: \"session\", sessionID: result.id, initialPrompt: startupPrompt }))", "own", "--prompt"],
   ["app.tsx", ".then((result) => route.navigate({ type: \"session\", sessionID: result.id, initialPrompt: startupPrompt }))", "own", "--prompt"],
-  ["routes/session/dialog-fork.tsx", "initialPrompt: prompt", "own", "a prompt the person sent, forked"],
+  ["routes/session/dialog-fork.tsx", "initialPrompt: prompt", "own", "a prompt the person sent, forked; an imported one was stored written out (SessionTransfer) and a child session's is written out by projectedPromptInput; prompt/stored-prompts.test.tsx"],
   ["component/dialog-error-details.tsx", "initialPrompt: {", "foreign", "a server's error, investigated: bodyText; prompt-values.test.tsx"],
   ["plugin/api.tsx", "host.route.navigate({ ...destination, initialPrompt: undefined })", "orbit", "a plugin's route carries no prompt; body-sinks.test.tsx"],
   ["routes/home.tsx", "if (r && !route.initialPrompt && !startup) {", "orbit", "reads whether there is one"],
@@ -152,7 +155,7 @@ const sites: [string, string, Source, string][] = [
   ["mini/footer.prompt.tsx", "copy.source.text.value = text", "own", "a mention's text, read from the prompt"],
   ["mini/footer.prompt.tsx", "restore(draft)", "own", "the person's draft"],
   ["mini/footer.prompt.tsx", "restore(draft)", "own", "the person's draft"],
-  ["mini/footer.prompt.tsx", "restore(value, next.cursor)", "own", "history; mini/footer.values.test.tsx"],
+  ["mini/footer.prompt.tsx", "restore(value, next.cursor)", "own", "history, and a resumed session's prompts, of which an imported one was stored written out (SessionTransfer) and a child session's is written out by projectedPromptInput; mini/footer.values.test.tsx"],
   ["mini/footer.prompt.tsx", "restore({", "own", "the person's editor; mini/footer.values.test.tsx"],
   ["mini/footer.prompt.tsx", "restore(current)", "own", "the person's draft, after the editor failed"],
   ["mini/footer.prompt.tsx", "restore(next)", "own", "a refused send put back; mini/footer.values.test.tsx"],
@@ -398,6 +401,17 @@ test.each([
 // every property access, element access and destructuring to the declaration it means, and the test fails for any that
 // resolves to a member of OpenTUI's editable types that takes text in, outside util/put.ts, which holds the only calls.
 // The members are read from the types' own declarations, so one that a later OpenTUI adds fails until it is classified.
+//
+// What the census cannot see (round 9, stated rather than chased; the coordinator's decision of 18 Dec). Two ways of
+// reaching a value pass it by, and both are allowed only inside util/put.ts, as every other change to a value is:
+//
+// - a synthetic key event: `handleKeyPress(key)` inserts `key.sequence`, but its parameter is a `KeyEvent`, so
+//   `takesText` does not class it as taking text and it is in neither list below;
+// - an aliased or destructured write to `value`: `({ v: input.value } = x)`, `[input.value] = x` or
+//   `for (input.value of xs)`, which `written` does not read as a write.
+//
+// Nor can it resolve a key computed through a variable, `Reflect.get` by a string or a structural type written by hand.
+// No site in src does any of these; a real one found later is a finding, a probe that adds one is not.
 const editables = ["EditBuffer", "EditBufferRenderable", "TextareaRenderable", "InputRenderable"]
 
 // Members that put text in, or take a range out of what the field holds. Every use is in util/put.ts.
