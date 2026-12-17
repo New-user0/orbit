@@ -4960,7 +4960,8 @@ describe("InstructionDiscovery tells the next request of a change to a file it h
 
 // sweep-m6-a-instructions I4 (FU-M4-117, class 4, rows 11 and 12): an import is decided before its target is looked at.
 // At the Location start of a project that is not trusted, the project file imports, from outside the project: a link to a
-// file, a link to a missing file, a file through a link to a folder, and a file spelled by its own path. Each is refused
+// file, a link to a missing file, a file through a link to a folder, a file spelled by its own path, and a link to a link
+// outside that leads back into the project (refused with the rest: the stricter answer). Each is refused
 // without anything of its target being asked of the file system (no stat, real path, link read, `isFile` or read), and is
 // named by the way the file spelled it; a link spelling is only read as a link. A file inside the project, reached plainly
 // and through a link inside, is read (row 12, the controls). Mutations: asking `allow` after `isFile(real)` probes every
@@ -4980,8 +4981,11 @@ describe("sweep-m6-a-instructions: a refused import is decided before its target
           { name: "a link to a missing file", spelling: path.join(where.repo, "dangling.md"), target: path.join(elsewhere, "missing.md"), link: "file" },
           { name: "a link to a folder", spelling: path.join(where.repo, "folder", "secret.md"), target: path.join(elsewhere, "folder", "secret.md"), link: "folder" },
           { name: "its own path", spelling: path.join(elsewhere, "plain.md"), target: path.join(elsewhere, "plain.md"), link: "none" },
+          { name: "a link out and back in", spelling: path.join(where.repo, "back.md"), target: path.join(elsewhere, "hop.md"), link: "file" },
         ] as const
-        for (const row of rows) if (row.name !== "a link to a missing file") yield* write(row.target, `${row.name} SECRET MARKER`)
+        for (const row of rows.slice(0, 4))
+          if (row.name !== "a link to a missing file") yield* write(row.target, `${row.name} SECRET MARKER`)
+        yield* write(path.join(where.repo, "back-target.md"), "BACK SECRET MARKER")
         yield* write(inside, "INSIDE MARKER")
         yield* write(path.join(where.repo, "inside-target.md"), "LINKED INSIDE MARKER")
         yield* Effect.promise(async () => {
@@ -4990,6 +4994,8 @@ describe("sweep-m6-a-instructions: a refused import is decided before its target
           // A link to a folder is a junction on Windows, which needs no privilege.
           await fs.symlink(path.dirname(rows[2].target), path.dirname(rows[2].spelling), process.platform === "win32" ? "junction" : "dir")
           await fs.symlink(path.join(where.repo, "inside-target.md"), linkedInside)
+          await fs.symlink(path.join(where.repo, "back-target.md"), rows[4].target)
+          await fs.symlink(rows[4].target, rows[4].spelling)
         })
         yield* write(
           where.rootFile,
