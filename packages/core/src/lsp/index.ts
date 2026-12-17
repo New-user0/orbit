@@ -201,11 +201,16 @@ const layer = Layer.effect(
       return server ? yield* start(server) : undefined
     })
 
+    // Files that were refused, so that one the drain asks about at every step is reported once (class 7).
+    const skipped = new Set<string>()
+
     // A server reads the configuration near the file it is told about, and several of them run it, so a file outside the
     // project needs its own folder to be trusted too. A refused file is skipped. An allowed one gives its real long
     // path, the key that what a server publishes for it is filed under, whichever spelling it was asked by.
     const allowed = Effect.fnUntraced(function* (file: string) {
       if (yield* trust.trustedAt(file)) return FSUtil.normalizePath(yield* fs.resolve(file))
+      if (skipped.has(file)) return undefined
+      skipped.add(file)
       yield* Effect.logWarning("language server skipped a file whose folder is not trusted", { file })
       return undefined
     })
@@ -317,6 +322,8 @@ const layer = Layer.effect(
                 .find((published) => published !== undefined)
               return items === undefined ? [] : [[file, items] as const]
             }),
+            // Each file waits on the file system for its own decision, so the files of one step are asked together.
+            { concurrency: "unbounded" },
           )
           return Object.fromEntries(found.flat())
         },
