@@ -87,7 +87,7 @@ type Answer = TrustAnswer | ((trust: TrustView) => TrustAnswer | Promise<TrustAn
 
 // The real servers of this file answer slowly when the machine is busy, so their chats wait longer than a person would.
 setDefaultTimeout(VSCODE_STALL_LIMIT)
-const patient = { read: 20_000, grant: 20_000 }
+const patient = { ...limits, read: 20_000, trust: 20_000, grant: 20_000 }
 
 // A chat in `directory`: what it told the window, and every question it asked the person, answered as `answer` says.
 function chat(client: ReturnType<typeof Orbit.make>, directory: string, answer: Answer = "later", wait = patient) {
@@ -409,7 +409,7 @@ const project = path.join(root, "stub-project")
 const held = [{ path: path.join(project, "orbit.json"), kinds: ["hooks"] }]
 const answer = (extra: Record<string, unknown> = {}) =>
   Response.json({ directory: project, trusted: false, persistent: true, withheld: held, ...extra })
-const quick = { read: 300, grant: 300 }
+const quick = { ...limits, read: 300, trust: 300, grant: 300 }
 
 test("sends nothing, and says so, while the server has not answered the trust read in time", async () => {
   const server = stub({ get: () => new Promise<Response>(() => {}) })
@@ -418,7 +418,7 @@ test("sends nothing, and says so, while the server has not answered the trust re
     const { controller, updates, questions } = chat(server.client, project, "later", limits)
 
     // The first read, and the one the message waits for, each have the time that a person would wait: two seconds.
-    await controller.send("hello", "<system-reminder>editor</system-reminder>").catch(() => undefined)
+    await controller.send("hello", { path: path.join(project, "editor.ts") }).catch(() => undefined)
     const waited = performance.now() - started
 
     expect(limits.read).toBe(2_000)
@@ -427,8 +427,8 @@ test("sends nothing, and says so, while the server has not answered the trust re
     // Silence may be an old server that is slow to say it has no such route, so no session was created and the person
     // was told; no question was asked, because the server is the one that decides.
     expect(server.seen).not.toContain("POST /api/session")
-    // The editor context is admitted only by a send that was not refused, so none of it went out either.
-    expect(server.seen.filter((line) => line.includes("synthetic"))).toEqual([])
+    // The editor context goes only in a prompt that is sent, so none of it went out either.
+    expect(server.seen.filter((line) => line.includes("synthetic") || line.includes("prompt"))).toEqual([])
     expect(notes(updates).map((item) => item.text)).toEqual([expect.stringContaining("trust could not be reached")])
     expect(questions).toEqual([])
     expect(trusts(updates)).toEqual([])
