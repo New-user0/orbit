@@ -53,6 +53,11 @@ function chat(baseUrl = "http://127.0.0.1:9") {
 }
 
 const failure = { error: { type: "unknown", message: "The provider response ended unexpectedly." } }
+// What the server answers a prompt with: the admitted inbox item in full, as the chat draws its context line from its
+// `editor` field.
+const admitted = {
+  data: { id: "msg_new", sessionID: "ses_new", time: { created: 0 }, type: "user", payload: { text: "" }, delivery: "steer" },
+}
 
 test("a step failure that a later step recovers from shows no error", () => {
   const { controller, send, notes } = chat()
@@ -1137,7 +1142,7 @@ test.each([
             data: { mode: state.mode, allow_bypass: false, available: ["default", "accept-edits", "plan", "dont-ask"] },
           })
         }
-        if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+        if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
         if (url.pathname === "/api/config/effective") return startsIn("default")
         return new Response("not found", { status: 404 })
       },
@@ -1284,7 +1289,7 @@ test.each([
         return Response.json({ data: { id: "ses_new", title: "" } })
       if (url.pathname === "/api/session/ses_new/permission-mode")
         return Response.json({ data: { mode: "default", allow_bypass: false, available: ["default", "plan"], notice } })
-      if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+      if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
       return new Response("not found", { status: 404 })
     },
   })
@@ -1689,7 +1694,7 @@ test.each([
           })
         if (url.pathname === "/api/session/ses_new/prompt") {
           prompts.push(((await request.json()) as { text: string }).text)
-          return Response.json({ data: { id: "msg_new" } })
+          return Response.json(admitted)
         }
         if (url.pathname === "/api/config/effective")
           return startsIn(kind.startsWith("current") ? "default" : undefined)
@@ -1816,7 +1821,7 @@ test.each([
           data: { mode: state.mode, allow_bypass: true, available: ["default", "accept-edits", "plan", "bypass"] },
         })
       }
-      if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+      if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
       return new Response("not found", { status: 404 })
     },
   })
@@ -1918,7 +1923,7 @@ test.each([
       }
       if (url.pathname === "/api/session/ses_new/prompt") {
         prompts.push(((await request.json()) as { text: string }).text)
-        return Response.json({ data: { id: "msg_new" } })
+        return Response.json(admitted)
       }
       return new Response("not found", { status: 404 })
     },
@@ -2166,7 +2171,7 @@ test.each([
       }
       if (url.pathname === "/api/session/ses_new/prompt") {
         prompts.push(((await request.json()) as { text: string }).text)
-        return Response.json({ data: { id: "msg_new" } })
+        return Response.json(admitted)
       }
       return new Response("not found", { status: 404 })
     },
@@ -2403,7 +2408,7 @@ test.each([
       }
       if (url.pathname === "/api/session/ses_new/permission-mode")
         return Response.json({ data: { mode: "default", allow_bypass: false, available: ring } })
-      if (url.pathname === "/api/session/ses_new/prompt") return Response.json({ data: { id: "msg_new" } })
+      if (url.pathname === "/api/session/ses_new/prompt") return Response.json(admitted)
       return new Response("not found", { status: 404 })
     },
   })
@@ -3030,7 +3035,7 @@ test.each([
 async function reconnecting(
   answer: () => Response | Promise<Response>,
   session = true,
-  prompt: () => Response | Promise<Response> = () => Response.json({ data: { id: "msg_new" } }),
+  prompt: () => Response | Promise<Response> = () => Response.json(admitted),
 ) {
   // The first stream says it connected only once the session is open, so a read made at a first connect would be seen.
   const ready = Promise.withResolvers<void>()
@@ -3783,7 +3788,7 @@ async function asking(options: {
       if (url.pathname === "/api/form") return lists.forms()
       if (request.method === "POST") {
         posts.push(url.pathname)
-        if (url.pathname.endsWith("/prompt")) return Response.json({ data: { id: "msg_new" } })
+        if (url.pathname.endsWith("/prompt")) return Response.json(admitted)
         return new Response(null, { status: 204 })
       }
       const id = url.pathname.split("/")[3]
