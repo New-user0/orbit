@@ -3839,26 +3839,38 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   it, with a trusted control row. `bodyText` also writes out U+2028, U+2029, U+2060 and U+FEFF, which the renderer
   draws as a space or into an empty cell that hides the next character.
 - Behind those escapes, the renderer's guard (`guardRendererText` in `packages/tui/src/util/renderer.ts`) writes out
-  what `bodyText` does wherever text enters OpenTUI: `TextBuffer.setStyledText` (every `<text>` and `<span>`, and the
-  code, Markdown and table renderables, chunk by chunk, a CR LF split across two chunks kept as one line break),
-  `TextBuffer.setText` and `append`, `OptimizedBuffer.drawText`, the placeholder of an input
-  (`EditorView.setPlaceholderStyledText`) and the value that code puts into an input or a text area
-  (`EditBuffer.setText`, `setTextOwned`, `replaceText` and `replaceTextOwned`: an initial value, an integration or
-  form default, a stored prompt put back, a queued prompt put back by undo). The TUI's `run` installs it on its
-  renderer, whichever way it got one, before anything is drawn, and Mini's `createRuntimeLifecycle` right after it
-  creates its renderer; it holds until the last renderer that installed it is destroyed, since the primitives are the
-  process's. It does not reach what a person types or pastes (`insertText`), which is what they send. The guard is the
-  guarantee for a sink that forgot its escape, not a reason to drop one: a test that pins a sink's own escape draws with
-  `textGuard: false` (the default of `createAppFixture` and of `body-sinks.test.tsx`'s `screen`), so dropping that escape
-  still fails its row. Proof: `packages/tui/test/util/renderer-guard.test.tsx` (each primitive at the exact width it
-  draws, the values put into an input or a text area, the CR LF rows, the guard ending with the last renderer), the
-  integration form's default (`packages/tui/test/cli/tui/dialog-prompt.values.test.tsx`), the Mini form default and
-  reject field (`packages/tui/test/mini/footer.values.test.tsx`), the "undoing a queued prompt" rows of
-  `packages/tui/test/body-sinks.test.tsx` (the prompt's text area, through `run`), the "renderer's guard" rows of
-  `packages/tui/test/body-sinks.test.tsx` (the prompt's variant, the variant picker, a subagent row's model name, drawn
-  through `run`, and the same variant drawn as given without the guard) and of
-  `packages/tui/test/mini/runtime.lifecycle.test.ts` (Mini's turn summary and 'Show status' notice, drawn through
-  `createRuntimeLifecycle`).
+  what `bodyText` does wherever drawn text enters OpenTUI: `TextBuffer.setStyledText` (every `<text>` and `<span>`, and
+  the code, Markdown and table renderables, chunk by chunk, a CR LF split across two chunks kept as one line break),
+  `TextBuffer.setText` and `append`, `OptimizedBuffer.drawText` and the placeholder of an input
+  (`EditorView.setPlaceholderStyledText`). The TUI's `run` installs it on its renderer, whichever way it got one, before
+  anything is drawn, and Mini's `createRuntimeLifecycle` right after it creates its renderer; it holds until the last
+  renderer that installed it is destroyed, since the primitives are the process's. The guard is the guarantee for a sink
+  that forgot its escape, not a reason to drop one: a test that pins a sink's own escape draws with `textGuard: false`
+  (the default of `createAppFixture` and of `body-sinks.test.tsx`'s `screen`), so dropping that escape still fails its
+  row. Proof: `packages/tui/test/util/renderer-guard.test.tsx` (each primitive at the exact width it draws, the CR LF
+  rows, the guard ending with the last renderer), the "renderer's guard" rows of `packages/tui/test/body-sinks.test.tsx`
+  (the prompt's variant, the variant picker, a subagent row's model name, drawn through `run`, and the same variant drawn
+  as given without the guard) and of `packages/tui/test/mini/runtime.lifecycle.test.ts` (Mini's turn summary and 'Show
+  status' notice, drawn through `createRuntimeLifecycle`).
+- The value of an input or a text area is what Enter sends, so the guard does not touch it (no `EditBuffer` primitive is
+  wrapped) and the value is written out, when it needs to be, where code puts it in. What the person wrote is kept
+  byte for byte when Orbit puts it back: prompt history (up, down and ctrl+r), the stash, a tab's draft, a send the
+  server refused, the external editor's result, an undone queued prompt, a form answer reopened, the prompt dialog's
+  editor, and Mini's history, refused send, editor, form answer and reject reason. Text from a source the person did not
+  write is written out before it is inserted: a file, folder, agent, skill or command name from the `@` and `/` lists
+  and `/cd` (`plain`; a file part keeps its real path, so what is sent names the file), a skill picked from `/skills` or
+  rewound, another client's `tui.prompt.append` text, an MCP error put in a draft by "investigate", an integration
+  field's default and an account label, a plugin's prompt value, and a form field's default (`formInitialValues`,
+  `bodyText`, for both the full-screen form and Mini's). A mention of a file whose name holds such characters is
+  inserted written out. `packages/tui/test/value-sources.test.ts` lists every call in `packages/tui/src` that puts a value
+  in an input or a text area with its source (the person's, foreign or Orbit's own), so a new one fails until it is
+  classified. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
+  unchanged through `run` with the guard on, mention offsets included; each foreign insert holds and sends the
+  written-out text beside a plain control), `packages/tui/test/mini/footer.values.test.tsx` (the same for Mini),
+  `packages/tui/test/rewind-command.test.tsx` (a skill rewound), `packages/tui/test/cli/tui/dialog-integration.test.tsx`
+  (a default and a label), `packages/tui/test/cli/tui/form.test.tsx` (a default, a custom default, an answer reopened),
+  `packages/tui/test/cli/tui/dialog-prompt.values.test.tsx` (the prompt dialog's editor), the "plugin's prompt value"
+  row of `packages/tui/test/body-sinks.test.tsx`, and the value rows of `packages/tui/test/util/renderer-guard.test.tsx`.
 - The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
   text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
   a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. A streamed

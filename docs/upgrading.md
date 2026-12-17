@@ -2036,10 +2036,18 @@ form when it is stored.
 Provider, model and variant names are written out the same way wherever the terminal UI and Mini draw them: the
 prompt's model line, the Home welcome line, the model picker (its rows, sections and footers), the variant picker,
 Mini's menu, status line, 'Show status' notice and turn summary, and the model name on a subagent row. The terminal UI
-and Mini now also write these characters out of any other text they draw, and of the value that Orbit puts into an input
-or a text area (the default of an integration or form field, a prompt put back from history, a revert or an undone
-queued prompt), so a place that shows text Orbit did not write still shows `\x1b` rather than passing the escape to the
-terminal. What you type or paste is not changed. In the terminal UI and Mini, the line and
+and Mini now also write these characters out of any other text they draw, so a place that shows text Orbit did not
+write still shows `\x1b` rather than passing the escape to the terminal.
+
+What you type or paste into the prompt, a form or a dialog is never changed, and neither is your own text when Orbit
+puts it back: prompt history, the stash, a tab's draft, a send that failed, your editor's result, an undone queued
+prompt and a form answer you return to are sent exactly as you wrote them. Text that Orbit puts into the prompt or a
+text box from somewhere else is written out before it goes in: a file, folder, agent, skill or command name picked from
+the `@` and `/` lists or `/cd`, a skill put back by a rewind, text another client appends, an error put in a new prompt
+by "investigate", an integration's default or account label, a plugin's prompt value and a form field's default. A
+mention of a file whose name holds such a character goes in written out; the file it names is still the one sent.
+
+In the terminal UI and Mini, the line and
 paragraph separators (U+2028 and U+2029), the word joiner (U+2060) and the zero-width no-break space (U+FEFF) are
 written out as well: the screen drew the first two as a space and the other two as an empty cell that hid the next
 character.
