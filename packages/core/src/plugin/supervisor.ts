@@ -5,6 +5,7 @@ import { Cause, Deferred, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import path from "path"
 import { realpath } from "node:fs/promises"
 import { ConfigPluginSource } from "../config/plugin/source.js"
+import { ConfigVariable } from "../config/variable.js"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Bus } from "../bus.js"
 import { Npm } from "@orbit/util/npm"
@@ -18,6 +19,7 @@ import { Watcher } from "../filesystem/watcher.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { FSUtil } from "@orbit/util/fs-util"
 import { PluginRestriction } from "@orbit/plugin/restriction"
+import { plain } from "@orbit/util/plain"
 
 /** What the organization restricts, read when a generation is resolved. */
 interface Managed {
@@ -73,6 +75,20 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       operation.target.startsWith("orbit.")
     if (selectsPlugins) {
       matched.forEach((plugin) => enabled.add(plugin.id))
+      continue
+    }
+
+    // A rooted path with no drive is read against the working folder's drive, so it names another plugin wherever the
+    // process starts (class 4). It is reported and never resolved, checked or imported.
+    if (ConfigVariable.driveless(operation.target)) {
+      failures.set(operation.target, {
+        source: pluginSource(operation.target),
+        state: {
+          status: "failed",
+          error: `Plugin path ${plain(operation.target)} names no drive; write it with the drive letter`,
+        },
+        features: { server: true },
+      })
       continue
     }
 
