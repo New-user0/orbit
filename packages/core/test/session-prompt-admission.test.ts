@@ -511,4 +511,39 @@ describe("Session.prompt admission", () => {
       expect(yield* admitted(next)).toBeUndefined()
     }),
   )
+
+  // The kept ends are keyed by Session and item ID (the decision of 17 Dec): a refusal kept for one Session is not the
+  // answer to the same ID sent to another, which prepares and admits its own item. Mutation (test gate 3): look the end
+  // up in any Session (the other Session gets the first one's refusal).
+  it.effect("a refusal kept for one Session does not answer the same ID in another Session", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const id = SessionMessage.ID.create()
+      expect(
+        yield* session
+          .prompt({
+            sessionID,
+            id,
+            text: "refused here",
+            turn: { output: { schema: { type: "object", frobnicate: true } } },
+            resume: false,
+          })
+          .pipe(Effect.flip),
+      ).toMatchObject({ _tag: "Session.OutputSchemaError" })
+
+      expect((yield* session.prompt({ sessionID: otherID, id, text: "admitted there", resume: false })).id).toBe(id)
+      expect((yield* users(otherID)).map((row) => row.id)).toEqual([id])
+      expect((yield* users(sessionID)).filter((row) => row.id === id)).toEqual([])
+    }),
+  )
+
+  // docs/upgrading.md and the PR say the server keeps an end five minutes, the newest 1,000 per Session; the rows above
+  // read the limits by name, so this row pins their values. Mutation (test gate 3): any other value.
+  it.effect("the server keeps an end five minutes, the newest 1,000 per Session", () =>
+    Effect.sync(() => {
+      expect(Session.promptOutcomeMillis).toBe(5 * 60_000)
+      expect(Session.promptOutcomesPerSession).toBe(1_000)
+    }),
+  )
 })
