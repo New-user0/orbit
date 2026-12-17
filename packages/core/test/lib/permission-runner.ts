@@ -19,6 +19,7 @@ import { ProjectTrust } from "@orbit/core/project-trust"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Session } from "@orbit/core/session"
 import { Tool } from "@orbit/core/tool"
+import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import type { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -194,6 +195,8 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
     policy: Context.get(context, ManagedPolicy.Service),
     /** The server's database, for a test that reads the rows a question left behind. */
     database: Context.get(context, Database.Service),
+    /** The server's trust store, for a test that grants a folder without opening a Location there. */
+    workspaceTrust: Context.get(context, WorkspaceTrust.Service),
     /** The server's managed settings files, as it last read them, and the snapshot after each reload. */
     managedSettings: managedService,
     /** The test watcher, which tells the server a file changed when `watch` is set. */

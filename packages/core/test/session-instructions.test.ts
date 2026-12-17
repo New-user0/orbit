@@ -3344,9 +3344,13 @@ describe("sweep-m6-a-instructions: an outside owner's grant through the Location
 // `Project.resolve` again writes the rows (every row) and starts git in the trusted holder (the git rows).
 describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing behind", () => {
   const live = testEffect(Layer.empty)
-  const started: string[] = []
+  const started: { readonly cwd: string; readonly command: string }[] = []
   const record = (command: Parameters<AppProcess.Interface["spawn"]>[0]) => {
-    if (command._tag === "StandardCommand") started.push(path.resolve(command.options.cwd ?? "."))
+    if (command._tag === "StandardCommand")
+      started.push({
+        cwd: path.resolve(command.options.cwd ?? "."),
+        command: [command.command, ...command.args].join(" "),
+      })
   }
   const recording = Layer.effect(
     AppProcess.Service,
@@ -3476,10 +3480,10 @@ describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing
               resolved: events.filter(
                 (item) => item.type.startsWith("worktree.resolved") && mine(String(item.data.directory)),
               ).length,
-              started: started.filter(mine).length,
+              started: started.filter((item) => mine(item.cwd)).map((item) => item.command),
             }
           })
-          const none = { projects: 0, trees: 0, resolved: 0, started: 0 }
+          const none = { projects: 0, trees: 0, resolved: 0, started: [] }
 
           yield* s.inLocation(ProjectTrust.Service.use((trust) => trust.grant({ persist: true, via: "test" })))
           yield* s.push(done("first"))
@@ -3489,10 +3493,12 @@ describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing
           expect(yield* warnings).toEqual([key(owner)])
           const asked = yield* left
 
-          // The grant through the route opens a Location at the holder, which resolves its project as opening a folder
-          // does: only what the instruction passes ask after it counts.
-          yield* s.trustFolder(holder)
+          // The owner is granted in the store, as the route's grant of the holder's folder trusts it, but without a Location
+          // at the holder: opening one resolves its project and reads its repository as opening a folder does, and only
+          // what the instruction passes of this session ask after the grant counts here. The route's grant of a linked
+          // worktree is "a grant of a linked worktree that holds an import opens it".
           started.length = 0
+          yield* s.workspaceTrust.grant(owner, { persist: true, via: "test" })
           yield* until(listed(row.imported))
           yield* s.inLocation(InstructionDiscovery.Service.use((discovery) => discovery.rescan()))
           yield* s.push(done("second"))
@@ -3500,7 +3506,7 @@ describe("sweep-m6-a-instructions: asking about an outside holder leaves nothing
           expect(requestText((yield* s.requests).at(-1))).toContain("HELD IMPORT MARKER")
           expect(yield* warnings).toEqual([])
           // Both at once, so a failure shows the rows and the processes alike.
-          expect({ held: asked, trusted: (yield* left).started }).toEqual({ held: none, trusted: 0 })
+          expect({ held: asked, trusted: (yield* left).started }).toEqual({ held: none, trusted: [] })
         }),
       CORE_STALL_LIMIT,
     )
