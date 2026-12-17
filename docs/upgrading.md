@@ -2033,6 +2033,15 @@ A zero-width space (U+200B) in a message body is written out too, as `\u{200b}`.
 output and recaps in the terminal UI, `orb run` and CLI output, and the VS Code view, and a recap keeps the written-out
 form when it is stored.
 
+Provider, model and variant names are written out the same way wherever the terminal UI and Mini draw them: the
+prompt's model line, the Home welcome line, the model picker (its rows, sections and footers), the variant picker,
+Mini's menu, status line, 'Show status' notice and turn summary, and the model name on a subagent row. The terminal UI
+and Mini now also write these characters out of any other text they draw, so a place that shows text Orbit did not
+write still shows `\x1b` rather than passing the escape to the terminal. In the terminal UI and Mini, the line and
+paragraph separators (U+2028 and U+2029), the word joiner (U+2060) and the zero-width no-break space (U+FEFF) are
+written out as well: the screen drew the first two as a space and the other two as an empty cell that hid the next
+character.
+
 A carriage return is handled by where it is drawn. In program output (shell, `execute` and the output of other tools)
 a lone carriage return, which progress meters use to redraw a line, is drawn as a line break, as Mini already did, and
 the color sequences of shell output are removed rather than written out. In a command line, an approval prompt or any
@@ -2042,11 +2051,10 @@ The background shell views follow the same rule: the command in the shell tab of
 output in the output dialog, show `\x1b` and `\x07` where a program wrote them. So do toasts, the error text of the
 details dialog, the queued-prompt dialog and Mini's queued-prompt picker.
 
-A few places also write controls out but have no frame test of their own yet: the tool list of the token-usage view, the
-details dialog of `execute`, the timeline and fork lists, the `/btw` answer, the Mini subagent picker and the
-composer's terminal and subagent rows. Three places do not write them out yet: the desktop notification text, the
-markdown export, and the prompt history and stash lists. Known gaps in
-[untrusted-repositories.md](untrusted-repositories.md) names all of them, and `orb run` is unchanged.
+The tool list of the token-usage view, the details dialog of `execute`, the timeline and fork lists, the `/btw`
+answer, the Mini subagent picker and the composer's terminal and subagent rows write controls out too, and so does the
+desktop notification text. The markdown export does not write them out yet (Known gaps in
+[untrusted-repositories.md](untrusted-repositories.md)), and `orb run` is unchanged.
 
 **Affects:** anyone who reads tool output or model text in the terminal UI or Mini that holds raw control characters.
 `orb run` and the stored messages are unchanged.

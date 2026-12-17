@@ -3827,7 +3827,25 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   Each value is written out once, at the place that draws it. Shell output goes through `stripAnsi` first, so whole
   sequences are removed, and `outputText` writes out what it leaves, such as a lone ESC, BEL and backspace. A new place
   that draws such text calls `bodyText` or `outputText`, and a new row goes into the test of the component that draws
-  it, with a trusted control row.
+  it, with a trusted control row. `bodyText` also writes out U+2028, U+2029, U+2060 and U+FEFF, which the renderer
+  draws as a space or into an empty cell that hides the next character.
+- Behind those escapes, the renderer's guard (`guardRendererText` in `packages/tui/src/util/renderer.ts`) writes out
+  what `bodyText` does wherever text enters OpenTUI: `TextBuffer.setStyledText` (every `<text>` and `<span>`, and the
+  code, Markdown and table renderables, chunk by chunk, a CR LF split across two chunks kept as one line break),
+  `TextBuffer.setText` and `append`, `OptimizedBuffer.drawText` and the placeholder of an input
+  (`EditorView.setPlaceholderStyledText`). The TUI's `run` installs it on its renderer, whichever way it got one, before
+  anything is drawn, and Mini's `createRuntimeLifecycle` right after it creates its renderer; it holds until the last
+  renderer that installed it is destroyed, since the primitives are the process's. It does not reach the value of an
+  input or a text area, which is what the person sends: Orbit's own prefills escape at the call site
+  (`dialog-session-rename.tsx`), and an integration field's default does not yet (FU-M6-024). The guard is the
+  guarantee for a sink that forgot its escape, not a reason to drop one: a test that pins a sink's own escape draws with
+  `textGuard: false` (the default of `createAppFixture` and of `body-sinks.test.tsx`'s `screen`), so dropping that escape
+  still fails its row. Proof: `packages/tui/test/util/renderer-guard.test.tsx` (each primitive at the exact width it
+  draws, the CR LF row, the guard ending with the last renderer), the "renderer's guard" rows of
+  `packages/tui/test/body-sinks.test.tsx` (the prompt's variant, the variant picker, a subagent row's model name, drawn
+  through `run`, and the same variant drawn as given without the guard) and of
+  `packages/tui/test/mini/runtime.lifecycle.test.ts` (Mini's turn summary and 'Show status' notice, drawn through
+  `createRuntimeLifecycle`).
 - The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
   text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
   a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. A streamed
@@ -4801,12 +4819,16 @@ The program-wide register of every follow-up, these gaps included, with each one
 - **Text that the person did not write: what is still open.** The terminal UI and Mini write control characters out of
   message bodies with `bodyText` or `outputText` (task `clients-ux-60`), and every sink of model, stored and provider text
   now has a drawn frame row (task `sweep-m6-a-tui-frames`, listed in How to test). Open, with no sanitizer: the markdown
-  export of a session; the prompt history search and the stash list, which draw text that the person typed or pasted.
+  export of a session. The prompt history search and the stash list, which draw text that the person typed or pasted,
+  have no escape of their own and rely on the renderer's guard, with no row of their own.
   The provider and model names, which `ConfigTrust` withholds from an untrusted folder (`providers`), pass `plain` in the
   Mini menu, the Mini status line, the full-screen picker's category header and flattened footer, `DialogModel`'s title
-  and description, and `local.model.parsed()`, which the prompt's model line and the Home welcome line draw (drawn rows:
-  `test/cli/tui/dialog-select.hostile.test.tsx` and the prompt row of `test/body-sinks.test.tsx`; the Home line shares
-  `parsed()` and has no frame row of its own). A plugin's toast message passes `bodyText` in `ui/toast.tsx` (the
+  and description (its Favorites and Recent sections too), and `local.model.parsed()`, which the prompt's model line and
+  the Home welcome line draw (drawn rows: `test/cli/tui/dialog-select.hostile.test.tsx` and the prompt row of
+  `test/body-sinks.test.tsx`; the Home line shares `parsed()` and has no frame row of its own). Five sinks draw a model or
+  variant name with no escape of their own and rely on the renderer's guard (class 9, How to comply): Mini's turn
+  summary and 'Show status' notice, the prompt's variant, `DialogVariant`'s titles and a subagent row's model name, each
+  with a drawn row through `run` or `createRuntimeLifecycle`. A plugin's toast message passes `bodyText` in `ui/toast.tsx` (the
   "plugin's toast message" row of `test/body-sinks.test.tsx`). The window title passes
   `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText` when
   `clients-ux-27` lands.
