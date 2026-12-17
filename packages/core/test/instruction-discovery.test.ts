@@ -33,6 +33,7 @@ import { scriptedMarkdown } from "./fixture/front-matter"
 import { tempGlobalLayer } from "./fixture/global"
 import { location } from "./fixture/location"
 import { lateNative } from "./fixture/native-watcher"
+import { repository } from "./fixture/git"
 import { canLinkFile } from "./fixture/symlink"
 import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { readInitial, readUpdate, state } from "./lib/instructions"
@@ -2866,14 +2867,15 @@ describe("ConfigInstructionPlugin.Plugin lets a trusted holder import from outsi
     }),
   )
 
-  it.live("holds a file by the nearest folder with a repository marker above it, not by the folder it sits in", () =>
+  // The holder is the folder a Location there is decided by (`ProjectTrust.folder`): the repository's canonical folder.
+  it.live("holds a file by the repository it is in, not by the folder it sits in", () =>
     Effect.gen(function* () {
       const { where } = yield* layout
       const team = path.join(where.home, "team")
       const docs = path.join(team, "docs")
       const rules = path.join(docs, "rules.md")
       const key = path.join(where.home, "key.txt")
-      yield* Effect.promise(() => fs.mkdir(path.join(team, ".git"), { recursive: true }))
+      yield* repository(team)
       yield* write(rules, "RULES MARKER\n@~/key.txt")
       yield* write(key, "KEY MARKER")
       yield* write(where.rootFile, "@~/team/docs/rules.md")
@@ -5048,91 +5050,16 @@ describe("sweep-m6-a-instructions: a refused import is decided before its target
   )
 })
 
-// sweep-m6-a-instructions I7 and I8. The layout of the trusted holder's rows above: the project imports `~/team/rules.md`,
-// a file of a repository of its own, which imports a file beside it.
-describe("sweep-m6-a-instructions: an outside owner's import opens with the owner's grant, and the managed file is bounded", () => {
-  const teamLayout = Effect.gen(function* () {
-    const where = yield* folders
-    const team = path.join(where.home, "team")
-    const rules = path.join(team, "rules.md")
-    const style = path.join(team, "style.md")
-    yield* Effect.promise(() => fs.mkdir(path.join(team, ".git"), { recursive: true }))
-    yield* write(rules, "RULES MARKER\n@./style.md")
-    yield* write(style, "STYLE MARKER")
-    yield* write(where.rootFile, "ROOT MARKER\n@~/team/rules.md")
-    yield* write(where.packageFile, "PACKAGE MARKER")
-    return { where, team, rules, style }
-  })
+// sweep-m6-a-instructions I8. I7, whose grant goes through the Location trust route, is in session-instructions.test.ts.
+describe("sweep-m6-a-instructions: the managed file's imports are bounded as a project file's are", () => {
   const grantProject = (persist = false) =>
     Effect.gen(function* () {
       const trust = yield* ProjectTrust.Service
       return yield* trust.grant({ persist, via: "test" })
     })
-  const grantFolder = (folder: string) =>
-    Effect.gen(function* () {
-      const trust = yield* WorkspaceTrust.Service
-      return yield* trust.grant(folder, { persist: true, via: "test" })
-    })
   // Built with a memo map of its own: inside a prompted row, `Layer.build` would share the runner's services by identity,
   // and the trust decisions would be the runner's Location's, not this layout's.
   const own = <A, E, R>(layer: Layer.Layer<A, E, R>) => Layer.build(Layer.fresh(layer))
-  const listed = (discovery: InstructionDiscovery.Interface, file: string) =>
-    discovery.list().pipe(Effect.map((files) => Array.isArray(files) && files.some((item) => item.path === file)))
-
-  // I7 (FU-M4-118, class 7, row 5), forced: a pass of the instruction files is held at a latch after it decided the team
-  // folder's import (the walk reads the repository's file, and so decides the import, before the package's file, where the
-  // latch is). The team folder is granted while the pass is held, then the latch is released. The pass in flight finishes
-  // with the import closed; the refresh the grant asked for runs after it, so the next prompt carries the import. A grant
-  // before the plugin's first pass is seen by that pass (the second half). Mutation: dropping the refresh on
-  // `Trust.Event.Updated` leaves the import out of the next prompt.
-  prompted(
-    "a grant of the import's owner that lands while a pass is held is not lost, and one before the first pass is seen by it",
-    function* (s) {
-      const { where, team, style } = yield* teamLayout
-      const latch = { armed: false, reached: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() }
-      const held = Layer.effect(
-        FSUtil.Service,
-        FSUtil.Service.pipe(
-          Effect.map((real) =>
-            FSUtil.Service.of({
-              ...real,
-              readFileStringSafe: (target) =>
-                latch.armed && path.resolve(target) === path.resolve(where.packageFile)
-                  ? Effect.sync(() => void (latch.armed = false)).pipe(
-                      Effect.andThen(Deferred.succeed(latch.reached, undefined)),
-                      Effect.andThen(Deferred.await(latch.release)),
-                      Effect.andThen(real.readFileStringSafe(target)),
-                    )
-                  : real.readFileStringSafe(target),
-            }),
-          ),
-        ),
-      ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
-      const context = yield* own(layerFor(where, { trusted: false, filesystemLayer: held }))
-      yield* grantProject().pipe(Effect.provideContext(context))
-      const discovery = yield* start().pipe(Effect.provideContext(context))
-      expect(yield* listed(discovery, style)).toBe(false)
-      expect((yield* ask(s, discovery, "first")).join("\n").includes("STYLE MARKER")).toBe(false)
-
-      latch.armed = true
-      const pass = yield* discovery.rescan().pipe(Effect.forkScoped)
-      yield* Deferred.await(latch.reached).pipe(Effect.timeout("10 seconds"))
-      yield* grantFolder(team).pipe(Effect.provideContext(context))
-      yield* Deferred.succeed(latch.release, undefined)
-      yield* Fiber.join(pass)
-      expect(yield* eventually(listed(discovery, style), (found) => found)).toBe(true)
-      expect((yield* ask(s, discovery, "second")).join("\n").includes("STYLE MARKER")).toBe(true)
-
-      // A grant before the first pass.
-      const fresh = yield* teamLayout
-      const early = yield* own(layerFor(fresh.where, { trusted: false }))
-      yield* grantProject().pipe(Effect.provideContext(early))
-      yield* grantFolder(fresh.team).pipe(Effect.provideContext(early))
-      const first = yield* start().pipe(Effect.provideContext(early))
-      expect(yield* listed(first, fresh.style)).toBe(true)
-    },
-    CORE_STALL_LIMIT,
-  )
 
   // I8 (FU-M4-130, class 3, rows 9 and 10): the managed file's import from outside the project is held by the project's
   // whole rule, as a project file's is: the project trusted and bounded (trusted for good, or the session at its root). A

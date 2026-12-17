@@ -146,6 +146,15 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
   }).pipe(Effect.provide(Layer.succeedContext(context)))
   const sessionID = created.id
   const inLocation = Context.get(context, Instance.Service).provide(created)
+  // The Location at `folder`, as a request that names the folder is served from it (`LocationServiceMap`).
+  const inFolder =
+    (folder: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provide(
+          Context.get(context, LocationServiceMap.Service).get(Location.Ref.make({ directory: AbsolutePath.make(folder) })),
+        ),
+      )
   const permission = yield* inLocation(Permission.Service.use(Effect.succeed))
   if (managedSettings === undefined) return yield* Effect.die(new Error("the server did not read its managed settings"))
   const managedService = managedSettings
@@ -177,11 +186,9 @@ export const runner = Effect.fn("runner")(function* (setup: Setup = {}) {
      * `orb trust <folder>` do: through that Location's own `ProjectTrust`, which publishes the decision to every Location.
      */
     trustFolder: (folder: string, persist = true) =>
-      ProjectTrust.Service.use((trust) => trust.grant({ persist, via: "test" })).pipe(
-        Effect.provide(
-          Context.get(context, LocationServiceMap.Service).get(Location.Ref.make({ directory: AbsolutePath.make(folder) })),
-        ),
-      ),
+      inFolder(folder)(ProjectTrust.Service.use((trust) => trust.grant({ persist, via: "test" }))),
+    /** Runs an effect in the Location at `folder`, as a request that names the folder is served (`LocationServiceMap`). */
+    inFolder,
     /** The server's managed layer, which `Permission` reads the managed rules from. */
     policy: Context.get(context, ManagedPolicy.Service),
     /** The server's managed settings files, as it last read them, and the snapshot after each reload. */

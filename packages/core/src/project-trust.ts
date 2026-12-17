@@ -110,9 +110,10 @@ export interface Interface {
    * only after `importable` refused, with the importing file's real path. A file in the project's folders is held by the
    * project, whose decision is the canonical root's: it opens when that is trusted now and either can be trusted for good
    * or is the folder the session started in, so a session below the home directory stays bounded even when the home
-   * project is trusted for the session. A file outside them is held by the folder that owns it, found as `trustedAt`
-   * finds an owner, which must be trusted now and able to be trusted for good as well as the project opening: a chain does
-   * not inherit, and the stricter answer wins. Files that the model's reads load never ask this.
+   * project is trusted for the session. A file outside them is held by the folder a Location there is decided by, its
+   * project's canonical folder (`folder`), which is what a grant of the holder's folder trusts: a linked worktree is held
+   * by its main checkout. That folder must be trusted now and able to be trusted for good as well as the project opening:
+   * a chain does not inherit, and the stricter answer wins. Files that the model's reads load never ask this.
    */
   readonly outward: (importer: string) => Effect.Effect<{ readonly open: boolean; readonly directory?: string }>
   /**
@@ -384,7 +385,9 @@ const layer = Layer.effect(
         const reachable = yield* bounded()
         if (real.some((folder) => FSUtil.contains(folder, importer)))
           return reachable ? { open: project.trusted, directory: root } : { open: false }
-        const owner = (yield* Project.root(fs, AbsolutePath.make(path.dirname(importer)))) ?? path.dirname(importer)
+        // The folder a grant of the holder's folder trusts, as the Location trust route and `orb trust` decide it (`folder`):
+        // its project's canonical folder, so a linked worktree is held by its main checkout (class 3).
+        const owner = (yield* projects.resolve(AbsolutePath.make(path.dirname(importer)))).canonical
         const holder = yield* trust.status(owner)
         // A home directory or a filesystem root never stands for the files below it, as for config above the project.
         if (!holder.persistent) return { open: false }

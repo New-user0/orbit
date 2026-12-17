@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { DateTime, Deferred, Effect, Layer, Logger, Schedule } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Logger, Schedule } from "effect"
 import { CompatNames } from "@orbit/compat/names"
 import { Agent } from "@orbit/core/agent"
 import { FileLedger } from "@orbit/core/file-ledger"
@@ -38,6 +38,7 @@ import { SessionStore } from "@orbit/core/session/store"
 import { Session } from "@orbit/core/session"
 import { LocationServiceMap } from "@orbit/core/location-service-map"
 import { createSession } from "./fixture/untrusted-session"
+import { git, repository } from "./fixture/git"
 import { toLLMMessages } from "@orbit/core/session/runner/to-llm-message"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { Tool } from "@orbit/core/tool"
@@ -3143,6 +3144,155 @@ describe("sweep-m6-a-instructions: instruction files above a trusted project fol
         yield* s.prompt("second")
         expect(requestText((yield* s.requests).at(-1))).toContain("OUTER IMPORT MARKER")
         expect(yield* warnings).toEqual([])
+      }),
+    CORE_STALL_LIMIT,
+  )
+})
+
+// sweep-m6-a-instructions I7 and the owner of a linked worktree (FU-M4-118, classes 3 and 7, rows 4 and 5). The project
+// file imports `~/team/rules.md`, a file of a folder outside the project, which imports a file beside it. The trusted
+// project lets its own file's import out, and the team file's import waits for the team folder (rule A). The project is
+// trusted and the team folder is granted as the Location trust route (`POST /api/location/trust`) and `orb trust <folder>`
+// grant it: through the `ProjectTrust` of a Location at that folder, served by the server's `LocationServiceMap`.
+describe("sweep-m6-a-instructions: an outside owner's grant through the Location route opens its import", () => {
+  const live = testEffect(Layer.empty)
+  const team = (root: string) => path.join(root, "home", "team")
+  const files = {
+    "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n",
+    "repo/packages/core/AGENTS.md": "PACKAGE FILE MARKER\n",
+    "repo/packages/other/AGENTS.md": "OTHER FILE MARKER\n",
+    "home/team/rules.md": "TEAM RULES MARKER\n@./style.md\n",
+    "home/team/style.md": "TEAM STYLE MARKER\n",
+  }
+  const untrusted = WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false }))
+  const grantProject = Effect.gen(function* () {
+    const trust = yield* ProjectTrust.Service
+    yield* trust.grant({ persist: true, via: "test" })
+  })
+  const listed = (file: string) =>
+    Effect.gen(function* () {
+      const discovery = yield* InstructionDiscovery.Service
+      const files = yield* discovery.list()
+      return Array.isArray(files) && files.some((item) => path.basename(item.path) === file)
+    })
+  const until = <E, R>(check: Effect.Effect<boolean, E, R>) =>
+    check.pipe(
+      Effect.repeat({ until: (found) => found, schedule: Schedule.spaced("20 millis") }),
+      Effect.timeout("20 seconds"),
+    )
+
+  // I7 (row 5), forced: a pass of the instruction files is held at a latch after it decided the team folder's import (the
+  // walk reads the repository's file, and so decides the import, before the package's file, where the latch is). The
+  // team folder is granted through the route while the pass is held, then the latch is released. The pass in flight
+  // finishes with the import closed; the refresh the grant asked for runs after it, so the next prompt carries the import.
+  // A Location whose first pass starts after the grant sees the import in that pass (the second half). Mutation: dropping
+  // the instruction plugin's refresh on `Trust.Event.Updated` leaves the import out of the next prompt.
+  live.live(
+    "a grant of the import's owner that lands while a pass is held is not lost, and one before a first pass is seen by it",
+    () =>
+      Effect.gen(function* () {
+        const latch = { armed: false, file: "", reached: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() }
+        const held = Layer.effect(
+          FSUtil.Service,
+          FSUtil.Service.pipe(
+            Effect.map((real) =>
+              FSUtil.Service.of({
+                ...real,
+                readFileStringSafe: (target) =>
+                  latch.armed && path.resolve(target).toLowerCase() === latch.file.toLowerCase()
+                    ? Effect.sync(() => void (latch.armed = false)).pipe(
+                        Effect.andThen(Deferred.succeed(latch.reached, undefined)),
+                        Effect.andThen(Deferred.await(latch.release)),
+                        Effect.andThen(real.readFileStringSafe(target)),
+                      )
+                    : real.readFileStringSafe(target),
+              }),
+            ),
+          ),
+        ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+        const s = yield* runner({
+          home: "home",
+          directory: "repo/packages/core",
+          files,
+          replace: [untrusted, FSUtil.node.replace(held)],
+        })
+        latch.file = path.resolve(s.root, "repo", "packages", "core", "AGENTS.md")
+        yield* s.inLocation(grantProject)
+        yield* s.inLocation(until(listed("AGENTS.md")))
+        yield* s.push(done("first"))
+        yield* s.prompt("first")
+        const first = requestText((yield* s.requests).at(-1))
+        expect({ rules: first.includes("TEAM RULES MARKER"), style: first.includes("TEAM STYLE MARKER") }).toEqual({
+          rules: true,
+          style: false,
+        })
+
+        latch.armed = true
+        const pass = yield* s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return yield* discovery.rescan().pipe(Effect.forkScoped)
+          }),
+        )
+        yield* Deferred.await(latch.reached).pipe(Effect.timeout("10 seconds"))
+        yield* s.trustFolder(team(s.root))
+        yield* Deferred.succeed(latch.release, undefined)
+        yield* Fiber.join(pass)
+        yield* s.inLocation(until(listed("style.md")))
+        yield* s.push(done("second"))
+        yield* s.prompt("second")
+        const second = requestText((yield* s.requests).at(-1))
+        expect({ rules: second.includes("TEAM RULES MARKER"), style: second.includes("TEAM STYLE MARKER") }).toEqual({
+          rules: true,
+          style: true,
+        })
+
+        // A Location whose instruction plugin first runs after both grants.
+        expect(yield* s.inFolder(path.join(s.root, "repo", "packages", "other"))(until(listed("style.md")))).toBe(true)
+      }),
+    CORE_STALL_LIMIT,
+  )
+
+  // Row 4 for a linked worktree (class 3): `~/team` is a linked worktree of `~/team-main`, and the import of its file waits
+  // for it. A grant of either folder through the route trusts the main checkout, the canonical folder a Location there is
+  // decided by, and so the held import's warning names the main checkout and the grant of the worktree opens it.
+  // Mutation: deciding the holder by the nearest folder that holds `.git` (the worktree's own folder) names the worktree
+  // and keeps the import held after the grant.
+  live.live(
+    "a grant of a linked worktree that holds an import opens it, and its warning names the main checkout",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* runner({
+          home: "home",
+          files: { "repo/AGENTS.md": "ROOT FILE MARKER\n@~/team/rules.md\n" },
+          replace: [untrusted],
+        })
+        const main = path.join(s.root, "home", "team-main")
+        yield* repository(main)
+        yield* Effect.promise(async () => {
+          await git(main, "worktree", "add", "--detach", team(s.root))
+          await fs.writeFile(path.join(team(s.root), "rules.md"), "TEAM RULES MARKER\n@./style.md\n")
+          await fs.writeFile(path.join(team(s.root), "style.md"), "TEAM STYLE MARKER\n")
+        })
+        yield* s.inLocation(grantProject)
+        const warnings = s.inLocation(
+          Effect.gen(function* () {
+            const discovery = yield* InstructionDiscovery.Service
+            return (yield* discovery.warnings()).flatMap((item) =>
+              item.kind === "import" ? [String(item.directory).toLowerCase()] : [],
+            )
+          }),
+        )
+        yield* until(warnings.pipe(Effect.map((found) => found.length > 0)))
+        const named = yield* warnings
+
+        yield* s.trustFolder(team(s.root))
+        yield* s.inLocation(until(listed("style.md")))
+        yield* s.push(done("after"))
+        yield* s.prompt("after")
+        expect(requestText((yield* s.requests).at(-1))).toContain("TEAM STYLE MARKER")
+        expect(yield* warnings).toEqual([])
+        expect(named).toEqual([(yield* Effect.promise(() => fs.realpath(main))).toLowerCase()])
       }),
     CORE_STALL_LIMIT,
   )
