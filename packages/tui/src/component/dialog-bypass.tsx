@@ -11,8 +11,8 @@ import { useToast } from "../ui/toast"
 const DialogBypassKey = Symbol("DialogBypass")
 
 /**
- * The warning before a start in bypass permissions mode. "No, exit" comes first and is where the focus starts, so an
- * Enter that was not meant for the warning never accepts it.
+ * The warning before a start in bypass permissions mode. "No, exit" comes first, so the focus starts there and an Enter
+ * that was not meant for the warning never accepts it.
  */
 export function DialogBypass(props: { onAccept: () => Promise<void>; onDecline: () => void }) {
   const dialog = useDialog()
@@ -31,7 +31,6 @@ export function DialogBypass(props: { onAccept: () => Promise<void>; onDecline: 
       title="Bypass permissions mode"
       renderFilter={false}
       locked={pending()}
-      focusTarget="decline"
       header={
         <box flexDirection="column" gap={1}>
           <text fg={theme.text.feedback.warning.base} wrapMode="word">

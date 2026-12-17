@@ -1201,10 +1201,18 @@ test("control: orb mini without mode flags settles nothing and selects nothing",
 // the latest, and a launch that creates a session (no flag, or `-s` naming a session that is not there) gives none. It
 // also says whether the flags ask for a mode, which a session it creates starts in. Mutations: give the fork in place of
 // its parent, or fork before the frontend asks (the fork row's parent or `changes` differs); give `--continue` no session
-// (its row finds none); say the flags ask for a mode whatever they are (the no-flag rows say so).
+// (its row finds none); say the flags ask for a mode whatever they are (the no-flag rows say so). Added by the test gate:
+// the folder handed on is the session's own, which for a session in a subfolder is not the one `orb mini` runs in
+// (class 3). Mutation: hand on the folder `orb mini` runs in (the subfolder row names it).
 test("orb mini gives the frontend the session it names before anything changes it", async () => {
   await using t = await launch()
   const sessionID = await finished(t)
+  await Bun.write(path.join(t.server.repo, "sub", ".keep"), "")
+  const elsewhere = await createSession(t.server, { location: { directory: path.join(t.server.repo, "sub") } })
+  const folderOf = async (id: string) =>
+    (await t.server.request("GET", `/api/session/${id}`)).body.data?.location?.directory as string
+  const folders = { [sessionID]: await folderOf(sessionID), [elsewhere]: await folderOf(elsewhere) }
+  expect(folders[elsewhere]).not.toBe(process.cwd())
   changes.count = () =>
     t.seen.filter((request) => request.method === "POST" && /\/(fork|permission-mode)$/.test(request.path)).length
   const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
@@ -1231,6 +1239,13 @@ test("orb mini gives the frontend the session it names before anything changes i
       requests: false,
       opens: "fork",
     },
+    {
+      name: "-s naming a session in a subfolder",
+      input: { session: elsewhere },
+      existing: { sessionID: elsewhere, fork: false },
+      requests: false,
+      opens: "named",
+    },
     { name: "a new session", input: {}, existing: undefined, requests: false, opens: "created" },
     {
       name: "-s naming no session",
@@ -1251,11 +1266,16 @@ test("orb mini gives the frontend the session it names before anything changes i
       name: row.name,
       exitCode: result.exitCode,
       existing: seen?.existing && { sessionID: seen.existing.sessionID, fork: seen.existing.fork },
-      directory: seen?.existing?.directory === undefined ? undefined : typeof seen.existing.directory,
+      directory: seen?.existing?.directory,
       changed: (seen?.changes ?? 0) - before,
       requests: seen?.requests,
       // The session the target then opens: the one found, its fork, or one it created.
-      opens: opened[first]?.sessionID === sessionID ? "named" : opened[first]?.resume ? "fork" : "created",
+      opens:
+        opened[first]?.sessionID === (row.existing?.sessionID ?? sessionID)
+          ? "named"
+          : opened[first]?.resume
+            ? "fork"
+            : "created",
     })
   }
   // `--continue` finds the session the target opens, whichever is the latest of the folder `orb mini` runs in.
@@ -1268,7 +1288,7 @@ test("orb mini gives the frontend the session it names before anything changes i
       name: row.name,
       exitCode: 0,
       existing: row.existing,
-      directory: row.existing ? "string" : undefined,
+      directory: row.existing && folders[row.existing.sessionID],
       changed: 0,
       requests: row.requests,
       opens: row.opens,

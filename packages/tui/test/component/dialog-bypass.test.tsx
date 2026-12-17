@@ -63,6 +63,13 @@ type Launch = {
   down?: { effective?: boolean; mode?: boolean; older?: boolean; hang?: boolean }
   /** The write of cli.json fails. */
   failWrite?: boolean
+  /** Holds the first read of the session `ses_root` until the row releases it. */
+  holdRoot?: boolean
+  /**
+   * Where the server's settings turn bypass off, its first selection is refused as a request for bypass is, unless this
+   * is set: a launch whose bypass was dropped on home asks only for its other mode, which the server takes.
+   */
+  takesOtherModes?: boolean
 }
 
 // The session a fork of `ses_root` makes: it starts in default, as every fork does (`PermissionMode.starting`).
@@ -90,11 +97,14 @@ async function start(launch: Launch) {
   const held = launch.holdSet ? server.holdNextSet() : undefined
   const read = launch.holdGet ? server.holdNextGet() : undefined
   // Where the server's settings turn bypass off, a request for it is refused as the server refuses it.
-  if (launch.permits === false)
+  if (launch.permits === false && launch.takesOtherModes !== true)
     server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" })
   const prompts: string[] = []
   const creates: Array<Record<string, unknown>> = []
   const forks: string[] = []
+  // Each read of the session `ses_root` itself, as the launch reads the session it forks.
+  const rootReads: string[] = []
+  const root = launch.holdRoot ? Promise.withResolvers<void>() : undefined
   const missing = Promise.withResolvers<void>()
   const routes = sessionRoutes({ server, prompts, creates })
   const config = {
@@ -158,6 +168,10 @@ async function start(launch: Launch) {
           { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Session not found: ses_missing" },
           { status: 404 },
         )
+      if (url.pathname === "/api/session/ses_root" && request.method === "GET") {
+        rootReads.push(url.pathname)
+        if (rootReads.length === 1) await root?.promise
+      }
       return routes(url, request)
     },
   })
@@ -184,6 +198,8 @@ async function start(launch: Launch) {
     prompts,
     creates,
     forks,
+    rootReads,
+    root,
     written,
     setup,
     until,
@@ -325,7 +341,8 @@ for (const row of spellings)
 // Fix round 1 (coordinator, 17 Dec): after Yes, a launch whose warning came from the configured mode or that forks goes
 // on: the create asks for no mode, so the server starts it in the configured bypass, and the fork is made once, after the
 // answer, and takes the launch's request and the prompt. Mutations: fork before the warning (the No rows above see a
-// fork); warn only for flags (the configured rows above send their prompt).
+// fork); warn only for flags (the configured rows above send their prompt); read the forked session again each time the
+// warning's state moves (the fork rows read it twice).
 for (const row of [
   {
     name: "a home start whose configured mode is bypass",
@@ -334,6 +351,7 @@ for (const row of [
     forks: [],
     prompts: [expect.stringMatching(/^ses_/)],
     selections: [],
+    reads: 0,
   },
   {
     name: "a bypass launch that forks the session -s names",
@@ -342,6 +360,7 @@ for (const row of [
     forks: ["/api/session/ses_root/fork"],
     prompts: ["ses_fork"],
     selections: [{ mode: "bypass", allow_bypass: true }],
+    reads: 1,
   },
   {
     name: "a bypass launch that forks the session --continue finds",
@@ -350,6 +369,7 @@ for (const row of [
     forks: ["/api/session/ses_root/fork"],
     prompts: ["ses_fork"],
     selections: [{ mode: "bypass", allow_bypass: true }],
+    reads: 1,
   },
 ])
   test(`after Yes the launch goes on once: ${row.name}`, async () => {
@@ -366,7 +386,16 @@ for (const row of [
       creates: run.creates,
       forks: run.forks,
       selections: run.server.sets(),
-    }).toEqual({ prompts: row.prompts, creates: row.creates, forks: row.forks, selections: row.selections })
+      // The session a fork waits on is read once to show home in its folder, though the warning's state moves on
+      // meanwhile (the server's answer about bypass, then Yes).
+      reads: run.rootReads.length,
+    }).toEqual({
+      prompts: row.prompts,
+      creates: row.creates,
+      forks: row.forks,
+      selections: row.selections,
+      reads: row.reads,
+    })
   }, TUI_STALL_LIMIT)
 
 // Fix round 1 (coordinator, 17 Dec): `--resume`'s list warns for the session picked in it, and a list closed without a
@@ -638,10 +667,19 @@ for (const row of [
 // session (both rows wait, with nothing shown); let only a session in view settle it (the fork row waits).
 // Fix round 1: a session that is not found decides nothing, not even as a failed read, so home decides from the configured
 // mode. Mutation: take the read of a session that is not there as a failed read (the row shows "could not read").
+// Added by the test gate: leave the launch waiting for its session when a fork made at once fails (the fork row without
+// bypass never warns).
 for (const row of [
   { name: "a session that is not found", args: { sessionID: "ses_missing", mode: bypassLaunch } },
   { name: "a fork that fails", args: { sessionID: "ses_missing", fork: true, mode: bypassLaunch } },
   { name: "a session that is not found, with a configured bypass", args: { sessionID: "ses_missing" }, configured: "bypass" },
+  {
+    // Added by the test gate: a launch without bypass forks at once, and a fork that fails leaves it on home, which then
+    // decides from the configured mode.
+    name: "a fork without bypass that fails, with a configured bypass",
+    args: { sessionID: "ses_missing", fork: true },
+    configured: "bypass",
+  },
 ])
   test(`a bypass launch whose session never opens warns on home: ${row.name}`, async () => {
     await using run = await start({ args: row.args, configured: row.configured })
@@ -656,6 +694,87 @@ for (const row of [
       prompts: [],
       creates: [],
       selections: [],
+    })
+  }, TUI_STALL_LIMIT)
+
+// Added by the test gate: a fork starts in default (`PermissionMode.starting`), so a launch that does not ask for bypass
+// forks at once, without reading the session it forks, and the fork decides: it shows no warning, though the folder's
+// configured mode is bypass. Mutation: hold every fork for the warning, not only a bypass launch's (the launch shows home
+// in the parent's folder, which warns from its configured mode, and nothing is forked).
+test("a fork without bypass is made at once and decides, whatever the folder's configured mode", async () => {
+  await using run = await start({ args: { sessionID: "ses_root", fork: true, prompt: "hi" }, configured: "bypass" })
+
+  await run.until(() => run.prompts.length > 0 || run.frames.at(-1)!.includes(accept), "the prompt in the fork")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  expect({ forks: run.forks, prompts: run.prompts, reads: run.rootReads }).toEqual({
+    forks: ["/api/session/ses_root/fork"],
+    prompts: ["ses_fork"],
+    reads: [],
+  })
+}, TUI_STALL_LIMIT)
+
+// Added by the test gate, forced timing: a bypass launch that forks reads the session it forks to show home in its
+// folder, and where the server turns bypass off the warning settles without a question, so the fork is made while that
+// read is still out. The read is held until the fork's prompt has gone, and its answer then leaves the fork in view.
+// Mutation: let the late answer show home anyway (the frame after it is home's, and the fork leaves the view).
+test("a fork made while the read of its parent is out stays in view when that read answers", async () => {
+  await using run = await start({
+    args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassThenPlan },
+    permits: false,
+    takesOtherModes: true,
+    holdRoot: true,
+  })
+
+  await run.until(() => run.prompts.length > 0, "the prompt in the fork")
+  expect({ forks: run.forks, prompts: run.prompts, reads: run.rootReads.length }).toEqual({
+    forks: ["/api/session/ses_root/fork"],
+    prompts: ["ses_fork"],
+    reads: 1,
+  })
+  const before = await run.until(() => true, "the fork in view")
+  expect(before).not.toContain("Welcome")
+  run.root!.resolve()
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await run.setup.flush()
+  const after = await run.until(() => true, "the frame after the late read")
+  expect(after).not.toContain("Welcome")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+  expect({ prompts: run.prompts, selections: run.server.sets() }).toEqual({
+    prompts: ["ses_fork"],
+    selections: [{ mode: "plan", allow_bypass: true }],
+  })
+}, TUI_STALL_LIMIT)
+
+// Added by the test gate (class 7): the "could not read the permission mode" question ends the terminal UI as the
+// warning does: "Exit" with status 1 and a close with status 0, and nothing the launch asked for is sent either way.
+// Mutations: make every answer a retry (the Exit row stays open); exit 0 for "Exit"; exit for a close that a retry
+// made (the Retry rows above end); end with 1 for a close.
+for (const row of [
+  { name: "Exit", answer: "exit" as const, status: 1 },
+  { name: "a close", answer: "close" as const, status: 0 },
+])
+  test(`the could-not-read question ends the start with its status: ${row.name}`, async () => {
+    await using run = await start({ args: { sessionID: "ses_root", prompt: "hi" }, down: { mode: true } })
+
+    await run.until((frame) => frame.includes("could not read the permission mode"), "the failed read", 25_000)
+    // A status other than the one the answer leaves, so that the status below is the terminal UI's own.
+    process.exitCode = row.status === 0 ? 1 : 0
+    if (row.answer === "exit") {
+      run.setup.mockInput.pressArrow("down")
+      run.setup.mockInput.pressEnter()
+    }
+    if (row.answer === "close") run.setup.mockInput.pressEscape()
+    await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+    await run.setup.ended
+    expect(process.exitCode).toBe(row.status)
+    expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets(), written: run.written }).toEqual({
+      prompts: [],
+      creates: [],
+      selections: [],
+      written: [],
     })
   }, TUI_STALL_LIMIT)
 
