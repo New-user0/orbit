@@ -398,7 +398,7 @@ const withTools = <A, E, R>(
         Formatter.node.replace(Layer.mock(Formatter.Service, { file: () => Effect.succeed(false) })),
         Permission.node.replace(permissionLayer({ assert: (input) => Effect.sync(() => void assertions.push(input)) })),
         // The language server is not the subject: the LSP tool asks its question through the real file access.
-        Lsp.node.replace(Layer.mock(Lsp.Service, { diagnostics: () => Effect.succeed({}) })),
+        Lsp.node.replace(Layer.mock(Lsp.Service, { diagnose: () => Effect.succeed({ items: undefined }) })),
         ...(trusted ? [] : untrustedProjectNodes),
       ]),
     ),

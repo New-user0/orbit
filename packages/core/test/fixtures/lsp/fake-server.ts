@@ -1,7 +1,8 @@
 // A minimal language server for tests: it reports an error on every line that contains "ERROR".
 // After a save it also reports what a deeper on-save check would find, and says what the save carried.
 // `--plain-save` makes it advertise saves without text.
-import { appendFileSync, writeFileSync } from "fs"
+import { appendFileSync, realpathSync, writeFileSync } from "fs"
+import { fileURLToPath, pathToFileURL } from "url"
 import { createMessageConnection, ResponseError, StreamMessageReader, StreamMessageWriter } from "vscode-jsonrpc/node"
 
 const connection = createMessageConnection(
@@ -49,15 +50,27 @@ const spelled = (uri: string) =>
         .replace(/^file:\/\/\/([A-Za-z]):/, (_, drive: string) => `file:///${drive.toLowerCase()}%3A`)
         .replaceAll("-", "%2D")
     : uri
+// `--real-uri` publishes under the file's real long path, as servers that resolve links, subst drives and 8.3 names do,
+// whatever spelling the client opened it by.
+const real = (uri: string) => {
+  if (!process.argv.includes("--real-uri")) return uri
+  try {
+    return pathToFileURL(realpathSync.native(fileURLToPath(uri))).href
+  } catch {
+    return uri
+  }
+}
 const publish = (uri: string, diagnostics: ReturnType<typeof found>) =>
   connection.sendNotification("textDocument/publishDiagnostics", {
-    uri: spelled(uri),
+    uri: spelled(real(uri)),
     // `--malformed` adds one entry that has no range to every publication.
     diagnostics: process.argv.includes("--malformed") ? [...diagnostics, { severity: 1, message: "no range" }] : diagnostics,
   })
 const remember = (uri: string, text: string) => {
   texts.set(uri, text)
   lateReady.delete(uri)
+  // A text with EXIT in it is published and then the server exits, so a test decides the moment by the text it sends.
+  if (text.includes("EXIT")) return publish(uri, found(text, uri)).then(() => process.exit(0))
   if (text.includes("LATE"))
     setTimeout(
       () => {
@@ -170,8 +183,17 @@ const query = <P = Here>(method: string, handler: (params: P) => unknown) =>
 const here = (params: Here) =>
   lineAt(params.textDocument.uri, params.position.line)
 
+// A hover on a line with QUIT is never answered: the server exits while the request waits. On a line with CRASH the
+// process is killed instead, as a crash ends it. On a line with HANG it is never answered and the server stays up; the
+// marker file says the request arrived, so a test can stop the caller while it waits.
 query("textDocument/hover", (params) =>
-  here(params).includes("list")
+  here(params).includes("QUIT")
+    ? process.exit(0)
+    : here(params).includes("CRASH")
+    ? process.kill(process.pid, "SIGKILL")
+    : here(params).includes("HANG")
+    ? (marker && appendFileSync(marker, "hover waits\n"), new Promise(() => undefined))
+    : here(params).includes("list")
     ? { contents: ["first part", { language: "ts", value: "second part" }], range: range(2, 4) }
     : { contents: { kind: "markdown", value: "a fake symbol" } },
 )
@@ -183,8 +205,20 @@ query("textDocument/definition", (params) =>
       ]
     : { uri: at("src/one.fake"), range: range(4, 2) },
 )
+// A line with "many" gets 120 references, one per file, numbered in the order they come and in name order alike:
+// `src/p000.ign` to `src/p119.fake`, where 000, 001, 002, 105 and 110 end in `.ign` and 060 is `src/p060/x.fake`, which
+// a test can make a nested repository.
+const many = () =>
+  Array.from({ length: 120 }, (_, index) => {
+    const number = String(index).padStart(3, "0")
+    const name =
+      index === 60 ? `src/p${number}/x.fake` : [0, 1, 2, 105, 110].includes(index) ? `src/p${number}.ign` : `src/p${number}.fake`
+    return { uri: at(name), range: range(0) }
+  })
 query("textDocument/references", (params) =>
-  here(params).includes("single")
+  here(params).includes("many")
+    ? many()
+    : here(params).includes("single")
     ? [{ uri: at("src/b.fake"), range: range(2, 4) }]
     : here(params).includes("outside")
       ? [

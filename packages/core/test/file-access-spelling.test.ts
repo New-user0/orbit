@@ -4,7 +4,6 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { runProgram } from "./fixture/run-program"
 import { Effect, Layer } from "effect"
 import { FileAccess } from "@orbit/core/file-access"
 import { Location } from "@orbit/core/location"
@@ -16,6 +15,7 @@ import { LayerNode } from "@orbit/util/effect/layer-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { location } from "./fixture/location"
 import { shortPath } from "./fixture/short-name"
+import { substDrive } from "./fixture/subst-drive"
 import { untrustedProjectNodes } from "./fixture/project-trust"
 import { recordedFileSystem, sharesTouched } from "./fixture/recorded-fs"
 import { junctionSpellings, junctionTemporary } from "./fixture/legacy-junction"
@@ -460,22 +460,7 @@ describe("FileAccess for another spelling of the project's folder", () => {
     () =>
       Effect.gen(function* () {
         const { project, outside } = yield* layout()
-        const free = yield* Effect.promise(async () => {
-          for (const letter of "QRSTUVWXYZ") {
-            if (
-              await fs.stat(`${letter}:\\`).then(
-                () => false,
-                () => true,
-              )
-            )
-              return letter
-          }
-          return undefined
-        })
-        if (free === undefined) return yield* Effect.die("no free drive letter for subst")
-        const drive = `${free}:`
-        expect((yield* Effect.promise(() => runProgram(["subst", drive, project]))).exitCode).toBe(0)
-        yield* Effect.addFinalizer(() => Effect.promise(() => runProgram(["subst", drive, "/D"])))
+        const drive = yield* substDrive(project)
         yield* Effect.gen(function* () {
           const access = yield* FileAccess.Service
           const key = yield* access.resolve({ path: `${drive}\\secret\\key.txt` })
