@@ -3888,22 +3888,28 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
 - The value of an input or a text area is what Enter sends, so the guard does not touch it (no `EditBuffer` primitive is
   wrapped) and the value is written out, when it needs to be, where code puts it in. What the person wrote is kept
   byte for byte when Orbit puts it back: prompt history (up, down and ctrl+r), the stash, a tab's draft, a send the
-  server refused, the external editor's result, an undone queued prompt, a form answer reopened, the prompt dialog's
-  editor, and Mini's history, refused send, editor, form answer and reject reason. Text from a source the person did not
+  server refused, the external editor's result, an undone queued prompt, a message taken back by `/undo`, a form answer
+  reopened, the prompt dialog's editor, and Mini's history, refused send, editor, undone queued prompt, form answer and
+  reject reason. Text from a source the person did not
   write is written out before it is inserted: a file, folder, agent, skill or command name from the `@` and `/` lists
   and `/cd` (`plain`; a file part keeps its real path, so what is sent names the file), a skill picked from `/skills` or
   rewound, another client's `tui.prompt.append` text, an MCP error put in a draft by "investigate", an integration
   field's default and an account label, a plugin's prompt value, and a form field's default (`formInitialValues`,
   `bodyText`, for both the full-screen form and Mini's). A mention of a file whose name holds such characters is
-  inserted written out. `packages/tui/test/value-sources.test.ts` lists every call in `packages/tui/src` that puts a value
-  in an input or a text area with its source (the person's, foreign or Orbit's own), so a new one fails until it is
-  classified. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
+  inserted written out. A route's prompt is Orbit's alone: a plugin's route reaches the router without one, since the
+  plugin API has no prompt field. `packages/tui/test/value-sources.test.ts` reads every file in `packages/tui/src` with
+  TypeScript's parser and lists every mention of a name that puts a value in an input or a text area (OpenTUI's
+  `insertText`, `setText` and `initialValue`, and Orbit's functions, fields and components that hand a value on to them),
+  every assignment to `value`, every `<input>` and `<textarea>` and what each is drawn with, each with its source (the
+  person's, foreign, Orbit's own, or the forwarder it hands its value to). It reads names, not call spellings, so an
+  optional call, a bracket, a destructure, an alias or a function handed on is found as well, and its spelling rows pin
+  each of those; a new mention fails until it is classified. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
   unchanged through `run` with the guard on, mention offsets included; each foreign insert holds and sends the
   written-out text beside a plain control), `packages/tui/test/mini/footer.values.test.tsx` (the same for Mini),
   `packages/tui/test/rewind-command.test.tsx` (a skill rewound), `packages/tui/test/cli/tui/dialog-integration.test.tsx`
   (a default and a label), `packages/tui/test/cli/tui/form.test.tsx` (a default, a custom default, an answer reopened),
   `packages/tui/test/cli/tui/dialog-prompt.values.test.tsx` (the prompt dialog's editor), the "plugin's prompt value"
-  row of `packages/tui/test/body-sinks.test.tsx`, and the value rows of `packages/tui/test/util/renderer-guard.test.tsx`.
+  and "plugin's route to Home" rows of `packages/tui/test/body-sinks.test.tsx`, and the value rows of `packages/tui/test/util/renderer-guard.test.tsx`.
 - The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
   text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
   a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. A streamed

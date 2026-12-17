@@ -2041,11 +2041,15 @@ write still shows `\x1b` rather than passing the escape to the terminal.
 
 What you type or paste into the prompt, a form or a dialog is never changed, and neither is your own text when Orbit
 puts it back: prompt history, the stash, a tab's draft, a send that failed, your editor's result, an undone queued
-prompt and a form answer you return to are sent exactly as you wrote them. Text that Orbit puts into the prompt or a
+prompt, a message taken back by `/undo` and a form answer you return to are sent exactly as you wrote them. Text that Orbit puts into the prompt or a
 text box from somewhere else is written out before it goes in: a file, folder, agent, skill or command name picked from
 the `@` and `/` lists or `/cd`, a skill put back by a rewind, text another client appends, an error put in a new prompt
 by "investigate", an integration's default or account label, a plugin's prompt value and a form field's default. A
 mention of a file whose name holds such a character goes in written out; the file it names is still the one sent.
+
+A plugin's `ui.router.navigate` no longer passes on a prompt the plugin adds to a Home or session route. The plugin
+API never had such a field; a route that carried one put the plugin's text in the prompt as it was. The prompt now stays
+as it was.
 
 In the terminal UI and Mini, the line and
 paragraph separators (U+2028 and U+2029), the word joiner (U+2060) and the zero-width no-break space (U+FEFF) are
