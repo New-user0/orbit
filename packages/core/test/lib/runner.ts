@@ -104,6 +104,7 @@ import { overloaded } from "./provider-failure"
 import { tempGlobalLayer } from "../fixture/global"
 import { SessionContext } from "@orbit/core/session/context"
 import { SessionHistory } from "@orbit/core/session/history"
+import { ModelText } from "@orbit/core/session/model-text"
 import { SessionScratchpad } from "@orbit/core/session/scratchpad"
 import { noVcsSnapshot } from "./vcs-snapshot"
 import { SessionTitle } from "@orbit/core/session/title"
@@ -433,26 +434,29 @@ const makeLayer = (persist: boolean, production?: LspDiagnostics.Interface) =>
         toolResults: InstructionBuiltIns.toolResultsSource,
         load: () =>
           Effect.sync(() =>
-            Instructions.combine([state.extraSources, Instructions.make({
-              key: systemContextKey,
-              codec: Schema.toCodecJson(Schema.String),
-              read: state.systemLoadHook.pipe(
-                Effect.andThen(
-                  Effect.sync(() =>
-                    state.systemUnavailable
-                      ? Instructions.unavailable
-                      : state.systemRemoved
-                        ? Instructions.removed
-                        : state.systemBaseline,
+            Instructions.combine([
+              state.extraSources,
+              Instructions.make({
+                key: systemContextKey,
+                codec: Schema.toCodecJson(Schema.String),
+                read: state.systemLoadHook.pipe(
+                  Effect.andThen(
+                    Effect.sync(() =>
+                      state.systemUnavailable
+                        ? Instructions.unavailable
+                        : state.systemRemoved
+                          ? Instructions.removed
+                          : state.systemBaseline,
+                    ),
                   ),
                 ),
-              ),
-              render: {
-                initial: String,
-                changed: (_previous, current) => current,
-                removed: () => "System context source removed: test/context",
-              },
-            })]),
+                render: {
+                  initial: (value) => ModelText.block("instruction", String(value)),
+                  changed: (_previous, current) => ModelText.block("instruction", current),
+                  removed: () => ModelText.orbit`System context source removed: test/context`,
+                },
+              }),
+            ]),
           ),
       })
       const instructionContext = Layer.mock(InstructionDiscovery.Service, {
@@ -472,9 +476,9 @@ const makeLayer = (persist: boolean, production?: LspDiagnostics.Interface) =>
                   codec: Schema.toCodecJson(Schema.String),
                   read: Effect.succeed(baseline),
                   render: {
-                    initial: String,
-                    changed: (_previous, current) => current,
-                    removed: () => "Skill guidance removed",
+                    initial: (value) => ModelText.block("instruction", String(value)),
+                    changed: (_previous, current) => ModelText.block("instruction", current),
+                    removed: () => ModelText.orbit`Skill guidance removed`,
                   },
                 }),
           )

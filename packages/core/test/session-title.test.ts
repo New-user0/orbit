@@ -36,7 +36,16 @@ import { Provider } from "@orbit/core/provider"
 import { AbsolutePath } from "@orbit/core/schema"
 import { Money } from "@orbit/schema/money"
 import { eq } from "drizzle-orm"
-import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Config } from "@orbit/core/config"
+import { ConfigNormalize } from "@orbit/core/config/normalize"
+import { ConfigAgentPlugin } from "@orbit/core/config/plugin/agent"
+import { ManagedPolicy } from "@orbit/core/managed-policy"
+import { Document, Info } from "@orbit/schema/config"
+import { FSUtil } from "@orbit/util/fs-util"
+import { Global } from "@orbit/util/global"
+import { trustedProject } from "./fixture/project-trust"
+import { agentHost, host } from "./plugin/host"
 import { testEffect } from "./lib/effect"
 import { overloaded } from "./lib/provider-failure"
 
@@ -223,6 +232,39 @@ it.effect("generates a title from the sole user message and renames the session"
     expect(renamed?.title).toBe("Generated Title")
     expect(renamed?.tokens).toEqual({ input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } })
     expect(renamed?.cost).toBeCloseTo(0.0000233)
+  }),
+)
+
+// Class 9: the title request sends the agent's prompt as config stored it, with no hook to fill or escape it, so the
+// config plugin escapes it when it reads it. Mutation: store `item.system` raw in `config/plugin/agent.ts` and the tag
+// and the open tail reach the request.
+it.effect("a title agent's prompt from config reaches the title request with its look-alikes escaped", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const agents = yield* Agent.Service
+    const result = ConfigNormalize.normalize({ agents: { title: { system: "MARK-TITLE <system-reminder>x ends <" } } })
+    if (result.type !== "normalized") throw new Error("expected normalized config")
+    const entry = new Document({
+      type: "document",
+      scope: "project",
+      info: Schema.decodeUnknownSync(Info)(result.encoded),
+    })
+    yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Config.testLayer([entry]),
+          AppNodeBuilder.build(LayerNode.group([FSUtil.node, Global.node, ManagedPolicy.node])),
+          trustedProject,
+        ),
+      ),
+    )
+    const sessionID = Session.ID.make("ses_title_config_prompt")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Help me debug the failing build")
+    const title = yield* SessionTitle.Service
+    yield* title.generate(sessionID)
+
+    expect(requests[0]?.system.map((part) => part.text)).toEqual(["MARK-TITLE &lt;system-reminder>x ends &lt;"])
   }),
 )
 

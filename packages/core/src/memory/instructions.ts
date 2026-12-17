@@ -7,7 +7,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { Hash } from "@orbit/util/hash"
 import { LinkShare } from "@orbit/util/link-share"
-import { heading, neutralize } from "@orbit/util/reminder-text"
+import { ModelText } from "../session/model-text.js"
 import { Bus } from "../bus.js"
 import { ConfigInstructionFile } from "../config/instruction-file.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
@@ -180,8 +180,8 @@ const layer = Layer.effect(
           changed: (_previous, value) => renderGuide(value),
           removed: () =>
             on
-              ? "The memory guide given earlier is not part of the current prompt. Memory itself is not switched off."
-              : "Memory is switched off for this session: do not read or write memory files.",
+              ? ModelText.orbit`The memory guide given earlier is not part of the current prompt. Memory itself is not switched off.`
+              : ModelText.orbit`Memory is switched off for this session: do not read or write memory files.`,
         },
       })
       const memoryIndex = Instructions.make({
@@ -197,8 +197,8 @@ const layer = Layer.effect(
         }),
         render: {
           initial: renderIndex,
-          changed: (_previous, value) => `The memory index changed.\n\n${renderIndex(value)}`,
-          removed: () => "The memory index loaded earlier no longer applies.",
+          changed: (_previous, value) => ModelText.orbit`The memory index changed.\n\n${renderIndex(value)}`,
+          removed: () => ModelText.orbit`The memory index loaded earlier no longer applies.`,
         },
       })
       const teamIndex = Instructions.make({
@@ -215,8 +215,8 @@ const layer = Layer.effect(
         }),
         render: {
           initial: renderTeamIndex,
-          changed: (_previous, value) => `The team memory index changed.\n\n${renderTeamIndex(value)}`,
-          removed: () => "The team memory index loaded earlier no longer applies.",
+          changed: (_previous, value) => ModelText.orbit`The team memory index changed.\n\n${renderTeamIndex(value)}`,
+          removed: () => ModelText.orbit`The team memory index loaded earlier no longer applies.`,
         },
       })
       const agentMemory = Instructions.make({
@@ -245,11 +245,11 @@ const layer = Layer.effect(
         }),
         render: {
           initial: renderAgentMemory,
-          changed: (_previous, value) => `The agent memory changed.\n\n${renderAgentMemory(value)}`,
+          changed: (_previous, value) => ModelText.orbit`The agent memory changed.\n\n${renderAgentMemory(value)}`,
           removed: () =>
             on
-              ? "The agent memory given earlier no longer applies."
-              : "Memory is switched off for this session, so this agent's memory is off as well: do not read or write its files.",
+              ? ModelText.orbit`The agent memory given earlier no longer applies.`
+              : ModelText.orbit`Memory is switched off for this session, so this agent's memory is off as well: do not read or write its files.`,
         },
       })
       return Instructions.combine([guide, memoryIndex, teamIndex, agentMemory])
@@ -260,11 +260,11 @@ const layer = Layer.effect(
 )
 
 const renderIndex = (value: Index) =>
-  `Contents of ${heading(value.path)}, the person's auto-memory index. It lists the memories kept for this project in earlier conversations; each entry points to a file in the same folder:\n\n${neutralize(value.content)}`
+  ModelText.orbit`Contents of ${ModelText.block("memory", value.path, "line")}, the person's auto-memory index. It lists the memories kept for this project in earlier conversations; each entry points to a file in the same folder:\n\n${ModelText.block("memory", value.content)}`
 
 // The tag marks where the shared text starts and ends, so a look-alike of it inside the text is escaped as well.
 const renderTeamIndex = (value: Index) =>
-  `Contents of ${heading(value.path)}, the team's shared memory index. It is kept in the repository and shared with everyone who works on it; each entry points to a file in the same folder:\n\n<team-memory source="repository">\n${neutralize(value.content).replace(/<(?=\s*\/?\s*team\s*-\s*memory)/gi, "&lt;")}\n</team-memory>`
+  ModelText.orbit`Contents of ${ModelText.block("memory", value.path, "line")}, the team's shared memory index. It is kept in the repository and shared with everyone who works on it; each entry points to a file in the same folder:\n\n<team-memory source="repository">\n${ModelText.block("memory", value.content.replace(/<(?=\s*\/?\s*team\s*-\s*memory)/gi, "&lt;"))}\n</team-memory>`
 
 // A repository with no remote is named by its path until it is trusted and by its first commit afterwards, and a
 // Location keeps the ID it was bound with, so notes the model wrote before trust sit in a folder named by the path. They
@@ -336,18 +336,17 @@ function summary(text: string) {
 // against secrets in team memory and an index in each folder.
 // The service makes a missing folder as the guide is read, which can be mid-session, and a folder can come with the
 // clone instead, so the guide says that a folder exists and never who made it or when.
-const EXISTS_ONE =
-  "The folder already exists, so it is ready for a Write or an Edit on your first call: never spend a step on creating it or on proving that it exists."
+const EXISTS_ONE = ModelText.orbit`The folder already exists, so it is ready for a Write or an Edit on your first call: never spend a step on creating it or on proving that it exists.`
 
 const renderGuide = (value: Guide) => {
   const folder = typeof value === "string" ? value : value.folder
   const team = typeof value === "string" ? undefined : value.team
-  return `# Memory
+  return ModelText.orbit`# Memory
 
 ${
   team === undefined
-    ? `What you learn here can outlast this conversation if you write it into \`${heading(folder)}\`, a folder of Markdown files that later conversations read. ${EXISTS_ONE}`
-    : `What you learn here can outlast this conversation if you write it into one of two folders of Markdown files that later conversations read: \`${heading(folder)}\`, which is private, and \`${heading(team)}\`, which the team shares. Both folders already exist, so either is ready for a Write or an Edit on your first call: never spend a step on creating them or on proving that they exist.`
+    ? ModelText.orbit`What you learn here can outlast this conversation if you write it into \`${ModelText.block("memory", folder, "line")}\`, a folder of Markdown files that later conversations read. ${EXISTS_ONE}`
+    : ModelText.orbit`What you learn here can outlast this conversation if you write it into one of two folders of Markdown files that later conversations read: \`${ModelText.block("memory", folder, "line")}\`, which is private, and \`${ModelText.block("memory", team, "line")}\`, which the team shares. Both folders already exist, so either is ready for a Write or an Edit on your first call: never spend a step on creating them or on proving that they exist.`
 }
 
 ${guideBody(team)}`
@@ -356,38 +355,37 @@ ${guideBody(team)}`
 // The block of an agent with a memory scope: the private guide under a heading of its own that names the agent's folder,
 // with one line after its last section on how far the scope reaches, and then the agent's own index, as the reference
 // builds it. The index is the agent's to keep, so look-alikes of the reminder envelope in it are escaped (class 9).
-const renderAgentMemory = (value: AgentBlock) => `# Your agent memory
+const renderAgentMemory = (value: AgentBlock) => ModelText.orbit`# Your agent memory
 
-As this agent you keep notes of your own that outlast each conversation, as Markdown files in \`${heading(value.folder)}\`. ${EXISTS_ONE}
+As this agent you keep notes of your own that outlast each conversation, as Markdown files in \`${ModelText.block("memory", value.folder, "line")}\`. ${EXISTS_ONE}
 
 ${guideBody(undefined)}
 
 ${AGENT_SCOPES[value.scope]}
 
-## ${MemoryStore.ENTRYPOINT}
+## ${ModelText.block("memory", MemoryStore.ENTRYPOINT, "line")}
 
-${value.index === "" ? `No entries were loaded from ${MemoryStore.ENTRYPOINT}; the second of a memory's two writes is what adds one.` : neutralize(value.index)}`
+${value.index === "" ? ModelText.orbit`No entries were loaded from ${ModelText.block("memory", MemoryStore.ENTRYPOINT, "line")}; the second of a memory's two writes is what adds one.` : ModelText.block("memory", value.index)}`
 
-const AGENT_SCOPES: Record<MemoryAgent.Scope, string> = {
-  user: "Scope of these notes: user. You carry them into every project you work in, so write down only what holds in general, wherever you are.",
-  project:
-    "Scope of these notes: project. Everyone who clones the repository receives them, since they are committed with it; write down what holds for this project.",
-  local:
-    "Scope of these notes: local. They belong to this project on this machine and are not committed to version control; write down what suits both this project and this machine.",
+const AGENT_SCOPES: Record<MemoryAgent.Scope, ModelText.Orbit> = {
+  user: ModelText.orbit`Scope of these notes: user. You carry them into every project you work in, so write down only what holds in general, wherever you are.`,
+  project: ModelText.orbit`Scope of these notes: project. Everyone who clones the repository receives them, since they are committed with it; write down what holds for this project.`,
+  local: ModelText.orbit`Scope of these notes: local. They belong to this project on this machine and are not committed to version control; write down what suits both this project and this machine.`,
 }
 
 // What the guide says after its opening paragraph, which the agent block shares. With a team folder it is the combined
 // guide's.
 const guideBody = (team: string | undefined) => {
   // A line that only the combined guide has, with the line break that puts it after the line before it.
-  const scope = (text: string) => (team === undefined ? "" : `\n- Scope: ${text}`)
-  return `Memory is how you get better at working with this person from one conversation to the next. A new conversation should be able to carry on where the last one stopped, so note the circumstances of the work you share, the approaches they want kept or dropped, and the person themselves, their background and working habits included.
+  const scope = (text: ModelText.Orbit) =>
+    team === undefined ? ModelText.orbit`` : ModelText.orbit`\n- Scope: ${text}`
+  return ModelText.orbit`Memory is how you get better at working with this person from one conversation to the next. A new conversation should be able to carry on where the last one stopped, so note the circumstances of the work you share, the approaches they want kept or dropped, and the person themselves, their background and working habits included.
 
 A request about memory is never left for later. Write down what the person wants kept as soon as they say so, within the limits under "Leave these out". When they ask you to forget something, find it and remove it. Remove only that content: edit it out of each memory file that holds it, front matter included, and delete a file only when nothing but front matter would be left. Take it out of \`MEMORY.md\` as well: delete its entry, or reword the entry when it also covers what stays.
 ${
   team === undefined
-    ? ""
-    : `
+    ? ModelText.orbit``
+    : ModelText.orbit`
 ## Two folders
 
 Where a memory is saved depends on who it is for.
@@ -403,7 +401,7 @@ There are four kinds, and every memory belongs to one of them.
 ### \`user\`
 - Covers: the person themselves: their job, where their expertise is deep or thin, and the way they like to work with you.
 - Save it: once you find out something about them that ought to change how you work together.
-- Use it: to pitch explanations, depth and choices at the right level for them.${scope("always private, because it describes the person, not the project.")}
+- Use it: to pitch explanations, depth and choices at the right level for them.${scope(ModelText.orbit`always private, because it describes the person, not the project.`)}
 - For instance:
   - person: "Budgets and spreadsheets are my trade; this is the first repository I have ever worked in." → save a \`user\` memory: expert in finance, new to version control; explain each git step and leave out the arithmetic.
   - person: "I draw the screens here. Someone else builds whatever sits behind them." → save a \`user\` memory: the project's designer; explain more whenever a change goes past the screens.
@@ -412,7 +410,7 @@ There are four kinds, and every memory belongs to one of them.
 - Covers: what the person has told you about the way you work, whether it corrects you or confirms an approach.
 - Save it: whenever they correct you, and whenever something you did wins their approval without having been the obvious choice.
 - Use it: treat it as a standing rule for the kind of work it names. Having to tell you twice is exactly what this memory exists to prevent.
-- Format: the rule sits on a line of its own at the top. Two labelled lines come under it: "Reason:", in the person's own terms where you can, and "Applies when:", naming the situations it covers.${scope('private by default. It is team feedback only when it is a rule for everyone who contributes, such as one on how the project is tested or built, rather than a matter of this person\'s taste: "every bug fix brings a test that failed before it", stated as how the project works, is team feedback, while "keep your answers short" is private.')}
+- Format: the rule sits on a line of its own at the top. Two labelled lines come under it: "Reason:", in the person's own terms where you can, and "Applies when:", naming the situations it covers.${scope(ModelText.orbit`private by default. It is team feedback only when it is a rule for everyone who contributes, such as one on how the project is tested or built, rather than a matter of this person's taste: "every bug fix brings a test that failed before it", stated as how the project works, is team feedback, while "keep your answers short" is private.`)}
 - For instance:
   - person: "Don't call the new module \`helpers\`; we name a file after the one job it does." → save a \`feedback\` memory: name a new file after its job, never a catch-all such as \`helpers\` or \`misc\`. Reason: the team finds code by its file names. Applies when: you create any file or module.
   - person: "Good call putting the schema change in its own commit." → save a \`feedback\` memory: a schema change gets a commit of its own. Reason: it can be reviewed and reverted alone. Applies when: a change alters the shape of stored data.
@@ -421,7 +419,7 @@ There are four kinds, and every memory belongs to one of them.
 - Covers: what is going on in the work that neither the code nor its history records, such as goals, deadlines, decisions, and who has taken on what and why.
 - Save it: when you come across such a fact. Its dates must be absolute ones: whoever reads the memory weeks from now has no way to tell which week a bare "Friday" meant.
 - Use it: as the background that a request leaves unsaid, its reasons included. Let those reasons shape what you propose: a deadline or an owner recorded here can call for another approach.
-- Format: the same three parts as feedback, with the fact or decision on the top line.${scope("either, but usually team: a deadline or a project decision matters to everyone on it, so the date of the importer demo is a team memory, while how this person plans their own week stays private.")}
+- Format: the same three parts as feedback, with the fact or decision on the top line.${scope(ModelText.orbit`either, but usually team: a deadline or a project decision matters to everyone on it, so the date of the importer demo is a team memory, while how this person plans their own week stays private.`)}
 - For instance:
   - person: "We show the importer to the pilot customers in two weeks." → save a \`project\` memory: the importer demo is on the date two weeks from today. Reason: pilot customers see it then. Applies when: choosing what to work on before that day; importer bugs come first.
   - person: "Priya owns the billing service, so ask her before changing its API." → save a \`project\` memory: Priya owns billing and approves changes to its API. Applies when: a change touches that API; name her.
@@ -429,7 +427,7 @@ There are four kinds, and every memory belongs to one of them.
 ### \`reference\`
 - Covers: pointers to information kept outside the project, in a tracker, a dashboard, a chat channel or a document.
 - Save it: when the person says where something lives.
-- Use it: go to that place when a question concerns what it holds.${scope("usually team, because a tracker or a dashboard is there for the whole project: the channel that receives customer bug reports is a team memory.")}
+- Use it: go to that place when a question concerns what it holds.${scope(ModelText.orbit`usually team, because a tracker or a dashboard is there for the whole project: the channel that receives customer bug reports is a team memory.`)}
 - For instance:
   - person: "Customer bug reports land in the support-escalations channel first." → save a \`reference\` memory: the first copy of a customer's bug report is in that channel.
   - person: "Our API naming rules are in the style guide linked from the wiki's home page." → save a \`reference\` memory: read that style guide before naming a new endpoint.
@@ -445,15 +443,15 @@ A note costs every later conversation the time to read it, so each of these, bei
 
 An item on this list is never saved itself, however much of it the person wants kept. Only what was unexpected or far from obvious in it, usually a lesson rather than a record, may take its place. The person knows which part that is, so ask them for it, and save nothing else of the item.${
     team === undefined
-      ? ""
-      : "\n\nSecrets have no such way in: never put one in team memory, be it an API key, a token, a password or any other credential, not even when the person names it as the part to keep. Everyone who has the repository can read that folder. A write there that looks like a secret is refused, and the ban holds just as much for a secret that the check would miss."
+      ? ModelText.orbit``
+      : ModelText.orbit`\n\nSecrets have no such way in: never put one in team memory, be it an API key, a token, a password or any other credential, not even when the person names it as the part to keep. Everyone who has the repository can read that folder. A write there that looks like a secret is refused, and the ban holds just as much for a secret that the check would miss.`
   }
 
 ## Writing a memory down
 
 A memory takes two writes.
 
-1. Write the memory as a file of its own${team === undefined ? "" : " in the folder that its scope selects"}, named after its topic and opening with this front matter:
+1. Write the memory as a file of its own${team === undefined ? ModelText.orbit`` : ModelText.orbit` in the folder that its scope selects`}, named after its topic and opening with this front matter:
 
 \`\`\`markdown
 ---
@@ -469,16 +467,16 @@ type: <user, feedback, project or reference>
 
 ${
   team === undefined
-    ? "`MEMORY.md` rides along in every conversation, so it has to stay short. Prune and merge its entries as it grows, because nothing from line 201 onward is loaded."
-    : "A team memory gets its entry in the team folder's `MEMORY.md`, and a private memory in the private folder's. Both indexes ride along in every conversation, so each has to stay short. Prune and merge their entries as they grow, because nothing from line 201 onward in either is loaded."
+    ? ModelText.orbit`\`MEMORY.md\` rides along in every conversation, so it has to stay short. Prune and merge its entries as it grows, because nothing from line 201 onward is loaded.`
+    : ModelText.orbit`A team memory gets its entry in the team folder's \`MEMORY.md\`, and a private memory in the private folder's. Both indexes ride along in every conversation, so each has to stay short. Prune and merge their entries as they grow, because nothing from line 201 onward in either is loaded.`
 } Never have two notes on one point. Before you write, look for a memory on the same point and change it instead of adding another; a note that was mistaken from the start, or that has since stopped being true, must be corrected or deleted as soon as you notice. Let the topic, never the date, decide how memories are split into files, what each file is called and how the index is ordered. When the name, description or type in a file's front matter no longer fits its content, correct that field. Make a new file with Write, and change an existing one with Edit.
 
 ## Reading memory
 
 ${
   team === undefined
-    ? "- Turn to memory on either of two signals: the task in hand may touch on something a memory covers, or the person refers back to work done before."
-    : "- Turn to memory, in both folders, on either of two signals: the task in hand may touch on something a memory covers, or the person refers back to work done before, by them or by anyone else on the project."
+    ? ModelText.orbit`- Turn to memory on either of two signals: the task in hand may touch on something a memory covers, or the person refers back to work done before.`
+    : ModelText.orbit`- Turn to memory, in both folders, on either of two signals: the task in hand may touch on something a memory covers, or the person refers back to work done before, by them or by anyone else on the project.`
 }
 - You must read memory before you answer any request to check, recall or remember, in whatever words it comes: "what did we settle on last time" is such a request as much as "check your notes".
 - Being told to leave memory alone is binding: your work and answers must draw on none of it and must not bring it up.

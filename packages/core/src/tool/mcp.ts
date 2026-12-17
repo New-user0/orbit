@@ -10,6 +10,7 @@ import { Bus } from "../bus.js"
 
 import { Mcp } from "../mcp/index.js"
 import { Permission } from "../permission.js"
+import { ModelText } from "../session/model-text.js"
 import { Tool } from "../tool.js"
 
 /**
@@ -89,9 +90,11 @@ export const layer = Layer.effect(
                   mcp: identity(tool),
                 },
                 traits: traits(tool),
-                description: tool.description ?? "",
-                input: (tool.inputSchema ?? { type: "object", properties: {} }) as JsonSchema.JsonSchema,
-                output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
+                description: ModelText.block("mcp", tool.description ?? ""),
+                input: neutralizeSchema(
+                  tool.inputSchema ?? { type: "object", properties: {} },
+                ) as JsonSchema.JsonSchema,
+                output: neutralizeSchema(tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
                 execute: (input, context) =>
                   Effect.gen(function* () {
                     yield* permission.assert({
@@ -205,6 +208,20 @@ export const layer = Layer.effect(
     return Service.of({ flush: Effect.asVoid(Fiber.await(initial)) })
   }),
 )
+
+// The server writes schema descriptions and titles, and a direct tool sends them to the model as written.
+function neutralizeSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(neutralizeSchema)
+  if (value === null || typeof value !== "object") return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      (key === "description" || key === "title") && typeof item === "string"
+        ? ModelText.block("mcp", item)
+        : neutralizeSchema(item),
+    ]),
+  )
+}
 
 export const node = makeLocationNode({
   service: Service,

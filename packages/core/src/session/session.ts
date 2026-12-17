@@ -24,6 +24,7 @@ import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
 import { SessionMessage } from "./message.js"
+import { ModelText } from "./model-text.js"
 import { SessionPrompt } from "./prompt.js"
 import { SessionRevert } from "./revert.js"
 import { SessionShell } from "./shell.js"
@@ -186,16 +187,17 @@ export const make = Effect.fn("Session.make")(function* () {
     // A person's command is new work, so it settles a staged revert as a prompt does;
     // otherwise its message and output land after the boundary and the next prompt drops them.
     if (session.revert) yield* SessionRevert.commit(bus, session)
+    const notice = (message: { text: ModelText.Text; description?: string; metadata: Record<string, unknown> }) =>
+      synthetic(sessionID, { ...message, resume: false })
     // The server owns completion recording even if the submitting client disconnects.
     const running = yield* Effect.gen(function* () {
       const started = yield* SessionShell.start({ session, command: input.command }).pipe(
         Effect.provideService(Instance.Service, instances),
         Effect.tapError((error) =>
-          synthetic(sessionID, {
-            text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
+          notice({
+            text: ModelText.orbit`User shell command failed to start:\n${ModelText.block("command", input.command)}\n\n${ModelText.block("tool_result", error.message)}`,
             description: input.command,
             metadata: { source: "shell", state: "error" },
-            resume: false,
           }),
         ),
         Effect.orDie,
@@ -215,10 +217,7 @@ export const make = Effect.fn("Session.make")(function* () {
         shell: terminal.info,
         output: preview,
       })
-      yield* synthetic(sessionID, {
-        ...ShellResult.userNotification(terminal),
-        resume: false,
-      }).pipe(
+      yield* notice(ShellResult.userNotification(terminal)).pipe(
         Effect.catchTag("Session.NotFoundError", () => Effect.void),
         Effect.orDie,
       )

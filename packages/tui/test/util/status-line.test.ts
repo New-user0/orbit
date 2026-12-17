@@ -340,6 +340,9 @@ test("colors are kept as spans only when status_line.colors is on", () => {
   })
 })
 
+// This row, the next and the one whose command closes its stdout hand out the next command on each read of command(),
+// and count the reads as runs. The interval reads it too, so theirs is as long as the row's limit: a stall that holds a
+// start for over a minute cannot let it read early.
 test(
   "a real command that hangs keeps the last good line and the next trigger starts a new run",
   async () => {
@@ -359,7 +362,7 @@ test(
         dispose.current = stop
         return createStatusLine({
           command: () => commands[state.index++],
-          interval: () => 60_000,
+          interval: () => TUI_STALL_LIMIT,
           payload: () => ({}),
         })
       })
@@ -399,7 +402,11 @@ test(
       const dispose = { current: () => {} }
       const status = createRoot((stop) => {
         dispose.current = stop
-        return createStatusLine({ command: () => commands[state.index++], interval: () => 60_000, payload: () => ({}) })
+        return createStatusLine({
+          command: () => commands[state.index++],
+          interval: () => TUI_STALL_LIMIT,
+          payload: () => ({}),
+        })
       })
       await until(() => status.line() !== undefined, by)
       expect(status.line()).toBe("good")
@@ -433,32 +440,52 @@ test(
   TUI_STALL_LIMIT,
 )
 
-test(
-  "a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started",
-  async () => {
+test.each([
+  { name: "", interval: 60_000, hold: 0 },
+  // A C: stall held every start for over a minute in run 49852953559, and the 60 s interval fired before the commands
+  // had started. Here the interval is 1 s and each start is held 2 s: the command changes only when the row changes it.
+  { name: " when the interval fires while the commands are still starting", interval: 1_000, hold: 2 },
+])(
+  "a command that a newer run replaces, that goes away, or that runs when the line goes away, is stopped with what it started$name",
+  async (row) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "status-line-kill-"))
     const disposers: Array<() => void> = []
     try {
       const by = deadline()
       const marker = (name: string) => path.join(dir, name + ".txt")
-      // A command writes its process ID once it has started, and then waits for the row to release it.
-      const pid = async (name: string) =>
-        Number(
-          (
-            await Bun.file(marker(name) + ".started")
-              .text()
-              .catch(() => "")
-          ).trim(),
+      // A command writes its process ID once it has started, after the row's hold (on Windows followed by the port it
+      // listens on), and then waits for the row to release it.
+      const started = async (name: string) =>
+        (
+          await Bun.file(marker(name) + ".started")
+            .text()
+            .catch(() => "")
         )
+          .trim()
+          .split(" ")
+          .map(Number)
+      // Windows gives the ID of a process that ended to a process it starts later, which can run for minutes (tui 2/2 of
+      // run 49852953559 waited on one until its release time ran out), so there a command counts as running only while
+      // the port it opened still takes a connection: the system closes it with the process.
+      const running = async (id: number[]) =>
+        alive(id[0]) &&
+        (id[1] === undefined ||
+          (await Bun.connect({ hostname: "127.0.0.1", port: id[1], socket: { data() {} } }).then(
+            (socket) => (socket.end(), true),
+            () => false,
+          )))
       const go = path.join(dir, "go")
       const late = path.join(dir, "late.ts")
       await Bun.write(
         late,
         [
-          "await Bun.write(process.argv[3] + '.started', String(process.pid))",
+          "await Bun.sleep(Number(process.argv[5]) * 1000)",
+          "const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } })",
+          "await Bun.write(process.argv[3] + '.started', process.pid + ' ' + server.port)",
           `while (!(await Bun.file(process.argv[4]).exists())) await Bun.sleep(${POLL_MS})`,
           "await Bun.sleep(Number(process.argv[2]) * 1000)",
           "await Bun.write(process.argv[3], 'late')",
+          "process.exit(0)",
         ].join("\n"),
       )
       // Once released, each command writes its marker 7 s later (8 s for the control), on Linux by the shell itself, so
@@ -467,46 +494,43 @@ test(
       // own, which a stop has to accept.
       const command = (pings: number, file: string) =>
         process.platform === "win32"
-          ? `"${process.execPath}" "${late}" ${pings - 1} "${file}" "${go}"`
-          : `echo $$ > '${file}.started'; while [ ! -e '${go}' ]; do sleep ${POLL_MS / 1000}; done; sleep ${pings - 1}; echo late > '${file}'`
-      const replaced = { index: 0 }
-      const commands = [command(8, marker("replaced")), "echo after"]
+          ? `"${process.execPath}" "${late}" ${pings - 1} "${file}" "${go}" ${row.hold}`
+          : `sleep ${row.hold}; echo $$ > '${file}.started'; while [ ! -e '${go}' ]; do sleep ${POLL_MS / 1000}; done; sleep ${pings - 1}; echo late > '${file}'`
+      const interval = () => row.interval
+      const [current, setCurrent] = createSignal<string | undefined>(command(8, marker("replaced")))
       const line = createRoot((dispose) => {
         disposers.push(dispose)
-        return createStatusLine({
-          command: () => commands[replaced.index++],
-          interval: () => 60_000,
-          payload: () => ({}),
-        })
+        return createStatusLine({ command: current, interval, payload: () => ({}) })
       })
       const closed = { dispose: () => {} }
       createRoot((dispose) => {
         closed.dispose = dispose
-        createStatusLine({ command: () => command(8, marker("closed")), interval: () => 60_000, payload: () => ({}) })
+        createStatusLine({ command: () => command(8, marker("closed")), interval, payload: () => ({}) })
       })
       // The command goes away (the folder in view is no longer trusted) and the change asks for a run.
       const [gone, setGone] = createSignal<string | undefined>(command(8, marker("gone")))
       const left = createRoot((dispose) => {
         disposers.push(dispose)
-        return createStatusLine({ command: gone, interval: () => 60_000, payload: () => ({}) })
+        return createStatusLine({ command: gone, interval, payload: () => ({}) })
       })
       // Each is stopped while it runs.
       const names = ["replaced", "closed", "gone"]
-      await until(async () => (await Promise.all(names.map(pid))).every((id) => id > 0), by)
-      const pids = await Promise.all(names.map(pid))
+      await until(async () => (await Promise.all(names.map(started))).every((id) => id[0] > 0), by)
+      const ids = await Promise.all(names.map(started))
       closed.dispose()
+      setCurrent("echo after")
       line.trigger()
       setGone(undefined)
       left.trigger()
       // The commands are released once the stops have ended their processes, or 10 s before the row's waits run out, so
       // a stop that never ends one still leaves the control the time to show it.
-      await until(() => pids.every((id) => !alive(id)), by - 10_000)
+      await until(async () => (await Promise.all(ids.map(running))).every((up) => !up), by - 10_000)
       await Bun.write(go, "")
       // The control is the same command with nothing stopping it, so it writes its marker. It starts after the release
       // and waits a second longer, so once its marker is there, each of them would have written its own.
       createRoot((dispose) => {
         disposers.push(dispose)
-        createStatusLine({ command: () => command(9, marker("control")), interval: () => 60_000, payload: () => ({}) })
+        createStatusLine({ command: () => command(9, marker("control")), interval, payload: () => ({}) })
       })
       await until(async () => line.line() === "after" && (await exists(marker("control"))), by)
       expect({
@@ -577,7 +601,11 @@ test.skipIf(process.platform === "win32")(
       const state = { index: 0 }
       const status = createRoot((stop) => {
         dispose.current = stop
-        return createStatusLine({ command: () => commands[state.index++], interval: () => 60_000, payload: () => ({}) })
+        return createStatusLine({
+          command: () => commands[state.index++],
+          interval: () => TUI_STALL_LIMIT,
+          payload: () => ({}),
+        })
       })
       await until(() => status.line() !== undefined, by)
       expect(status.line()).toBe("good")

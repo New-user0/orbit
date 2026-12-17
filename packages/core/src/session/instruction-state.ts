@@ -5,7 +5,8 @@ import { Effect, Option, Schema } from "effect"
 import type { Database } from "../database/database.js"
 import type { Bus } from "../bus.js"
 import { Instructions } from "../instructions/index.js"
-import { SessionEvent } from "./event.js"
+import { ModelEvents } from "./model-events.js"
+import { ModelText } from "./model-text.js"
 import { SessionSchema } from "./schema.js"
 import { InstructionBlobTable, InstructionStateTable } from "./sql.js"
 
@@ -44,14 +45,13 @@ export const commit = Effect.fn("InstructionState.commit")(function* (
   if (!observation.initial && Object.keys(observation.delta).length === 0) return
   // The rendered text is frozen into the durable event because re-rendering it
   // later would require the original Location-scoped instruction sources.
-  const text = observation.initial ? "" : yield* renderUpdateText(db, instructions, observation)
+  const text = observation.initial ? ModelText.orbit`` : yield* renderUpdateText(db, instructions, observation)
   yield* bus.publish(
-    SessionEvent.InstructionsUpdated,
-    {
+    ...ModelEvents.instructionsUpdated({
       sessionID: observation.sessionID,
       delta: observation.delta,
       ...(text.length > 0 ? { text } : {}),
-    },
+    }),
     {
       // Initial sync establishes the baseline; unlike later deltas it is not chronological history.
       ...(observation.initial ? { metadata: { instructions: { initial: true } } } : {}),

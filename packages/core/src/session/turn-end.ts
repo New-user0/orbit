@@ -3,6 +3,7 @@ export * as SessionTurnEnd from "./turn-end.js"
 import { Cause, Context, Effect, Layer } from "effect"
 import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { Database } from "../database/database.js"
+import { ModelText } from "./model-text.js"
 import { SessionOutput } from "./output.js"
 import { SessionSchema } from "./schema.js"
 import type { SessionTurn } from "./turn.js"
@@ -23,7 +24,7 @@ export interface Continuation {
   /** Names the check that continued, so the notice says why the turn went on. */
   readonly check: string
   /** The model-visible notice. */
-  readonly text: string
+  readonly text: ModelText.Text
   /** Short text for clients; the seam escapes it when it is stored, so a check passes it as it has it. */
   readonly description?: string
 }
@@ -61,9 +62,10 @@ export const structuredOutput = (db: Database.Interface["db"]): Check => ({
     const options = input.turn.options
     if (!options?.output) return undefined
     if ((yield* SessionOutput.progress(db, input.sessionID, options.seq)).latest === "accepted") return undefined
+    const tool = ModelText.block("session", SessionOutput.NAME, "line")
     return {
       check: STRUCTURED_OUTPUT,
-      text: `This turn is not finished: it asked for its answer to be handed in through the ${SessionOutput.NAME} tool, and no accepted answer has been handed in yet. Call ${SessionOutput.NAME} now with the complete answer.`,
+      text: ModelText.orbit`This turn is not finished: it asked for its answer to be handed in through the ${tool} tool, and no accepted answer has been handed in yet. Call ${tool} now with the complete answer.`,
       description: "Asked the model to hand in its structured answer",
     }
   }),
