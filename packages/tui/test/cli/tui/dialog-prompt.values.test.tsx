@@ -11,7 +11,9 @@ import { TestTuiContexts } from "../../fixture/tui-environment"
 
 async function mountPrompt(input: {
   root: string
-    value: string
+  value: string
+  onEditor: (value: string) => Promise<string | undefined>
+  onConfirm: (value: string) => void
 }) {
   const state = path.join(input.root, "state")
   await mkdir(state, { recursive: true })
@@ -34,7 +36,7 @@ async function mountPrompt(input: {
 
     function Prompt() {
       onCleanup(Keymap.use().mode.push("modal"))
-      return <DialogPrompt title="Integration" value={input.value} onConfirm={() => {}} />
+      return <DialogPrompt title="Agent prompt" value={input.value} onEditor={input.onEditor} onConfirm={input.onConfirm} />
     }
 
     return (
@@ -63,6 +65,7 @@ async function mountPrompt(input: {
 
   const app = await testRenderTimed(() => <Harness />, { kittyKeyboard: true, width: 70, height: 16 })
   app.renderer.start()
+  // The product guards the renderer before it draws; the text box takes its values after this.
   guardRendererText(app.renderer)
   return {
     app,
@@ -72,21 +75,30 @@ async function mountPrompt(input: {
   }
 }
 
+// sweep-m6-a-tui-frames, round 6 (class 9): the prompt dialog keeps the text it is given and the text the person's editor
+// gives back (`textarea.setText(next)`, ctrl+g) as they are, with the renderer guarded as the product has it, and sends
+// that text. A caller whose value the person did not write (an integration's default, a plugin's value, an account
+// label) writes it out before it passes it: dialog-integration.test.tsx and body-sinks.test.tsx draw those. Mutation:
+// write out the value a text area is given (the round 5 guard on `EditBuffer.setText`) and this row fails.
+const own = "shalom\u200fworld\u200bzero"
 
-// sweep-m6-a-tui-frames, round 5 (class 9): an integration field's default is put into the prompt dialog's text area
-// (`textAnswer` in dialog-integration.tsx, which draws `DialogPrompt` with `value={initial}`). It is drawn written out
-// beside a plain default, with the renderer guarded as the product does.
-const hostile = "a\u001b]0;pwn\u0007b\u202ec"
-
-test.each([
-  { value: hostile, shown: "a\\x1b]0;pwn\\x07b\\u{202e}c" },
-  { value: "plaindefault", shown: "plaindefault" },
-])("the prompt dialog draws the default $shown", async (row) => {
+test("the prompt dialog keeps the person's own text from their editor and sends it unchanged", async () => {
   await using tmp = await tmpdir()
-  const prompt = await mountPrompt({ root: tmp.path, value: row.value })
+  const confirmed: string[] = []
+  const prompt = await mountPrompt({
+    root: tmp.path,
+    value: "draft",
+    onEditor: async () => own,
+    onConfirm: (value) => confirmed.push(value),
+  })
   try {
-    const frame = await prompt.app.waitForFrame((text) => text.includes(row.shown))
-    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    await prompt.app.waitForFrame((text) => text.includes("draft"))
+    prompt.app.mockInput.pressKey("g", { ctrl: true })
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText.includes("zero") === true)
+    expect(prompt.app.renderer.currentFocusedEditor?.plainText).toBe(own)
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => confirmed.length === 1)
+    expect(confirmed).toEqual([own])
   } finally {
     await prompt.cleanup()
   }

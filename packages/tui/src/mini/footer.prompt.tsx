@@ -1103,7 +1103,7 @@ export function createPromptState(input: PromptInput): PromptState {
       const head = parseSlashHead(area.plainText)
       const local = !shell() && (next.name === "new" || isExitCommand(`/${next.name}`))
       const separator = !shell() && !local && head && /\s/.test(area.plainText[head.end] ?? "") ? "" : " "
-      const text = `/${next.name}${separator}`
+      const text = `/${plain(next.name)}${separator}`
 
       area.cursorOffset = 0
       const start = area.logicalCursor
@@ -1128,7 +1128,10 @@ export function createPromptState(input: PromptInput): PromptState {
 
     const cursor = area.cursorOffset
     const tail = displayCharAt(area.plainText, cursor)
-    const append = "@" + next.value + (tail === " " ? "" : " ")
+    // A file, folder or agent name is the folder's or a server's to choose (class 9). The prompt holds it written out, as
+    // the list draws it; the part keeps the real path in its URL, which is what is sent.
+    const shown = "@" + plain(next.value)
+    const append = shown + (tail === " " ? "" : " ")
     area.cursorOffset = at()
     const start = area.logicalCursor
     area.cursorOffset = cursor
@@ -1136,7 +1139,7 @@ export function createPromptState(input: PromptInput): PromptState {
     area.deleteRange(start.row, start.col, end.row, end.col)
     area.insertText(append)
 
-    const text = "@" + next.value
+    const text = shown
     const startOffset = at()
     const endOffset = startOffset + stringWidth(text)
     const part = structuredClone(next.part)
@@ -1195,7 +1198,7 @@ export function createPromptState(input: PromptInput): PromptState {
     area.cursorOffset = cursor
     const end = area.logicalCursor
     area.deleteRange(start.row, start.col, end.row, end.col)
-    area.insertText("@" + next.value)
+    area.insertText("@" + plain(next.value))
     syncDraft()
     refresh()
   }

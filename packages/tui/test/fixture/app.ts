@@ -29,6 +29,8 @@ export async function createAppFixture(
     log?: TuiInput["log"]
     /** The clipboard the app reads and writes; a test passes its own. */
     clipboard?: TuiInput["clipboard"]
+    /** Draw with the renderer's guard (`guardRendererText`), as the product does. */
+    guard?: true
   } = {},
 ) {
   const { run } = await import("../../src/app")
@@ -65,8 +67,9 @@ export async function createAppFixture(
       log: input.log ?? (() => {}),
       clipboard: input.clipboard,
       // The rows drawn through this fixture pin each sink's own escaping, which the renderer's guard (`guardRendererText`)
-      // would do in its place; the guard has its own rows in body-sinks.test.tsx and util/renderer-guard.test.tsx.
-      textGuard: false,
+      // would do in its place; the guard has its own rows in body-sinks.test.tsx and util/renderer-guard.test.tsx. A row
+      // about what the prompt holds draws with it, as the product does.
+      textGuard: input.guard ? undefined : false,
     }).pipe(
       Effect.provide(
         Global.layerWith({

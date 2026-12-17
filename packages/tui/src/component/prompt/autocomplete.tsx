@@ -169,7 +169,10 @@ export function Autocomplete(props: {
     const charAfterCursor = displayCharAt(props.value, currentCursorOffset)
     const needsSpace = charAfterCursor !== " "
     const prefix = "@"
-    const append = prefix + text + (needsSpace ? " " : "")
+    // A file, folder, agent or skill name is the folder's or a server's to choose (class 9). The prompt holds it written
+    // out, as the list draws it; the part keeps the real name, which is what is sent.
+    const shown = plain(text)
+    const append = prefix + shown + (needsSpace ? " " : "")
 
     input.cursorOffset = store.index
     const startCursor = input.logicalCursor
@@ -179,7 +182,7 @@ export function Autocomplete(props: {
     input.deleteRange(startCursor.row, startCursor.col, endCursor.row, endCursor.col)
     input.insertText(append)
 
-    const virtualText = prefix + text
+    const virtualText = prefix + shown
     const extmarkStart = store.index
     const extmarkEnd = extmarkStart + stringWidth(virtualText)
 
@@ -326,7 +329,7 @@ export function Autocomplete(props: {
     input.cursorOffset = cursorOffset
     const end = input.logicalCursor
     input.deleteRange(start.row, start.col, end.row, end.col)
-    input.insertText(directory)
+    input.insertText(plain(directory))
   }
 
   const [files] = createResource(
@@ -473,7 +476,7 @@ export function Autocomplete(props: {
   )
 
   function insertSlash(name: string) {
-    const newText = `/${name} `
+    const newText = `/${plain(name)} `
     const cursor = props.input().logicalCursor
     props.input().deleteRange(0, 0, cursor.row, cursor.col)
     props.input().insertText(newText)
@@ -675,7 +678,7 @@ export function Autocomplete(props: {
     const endCursor = input.logicalCursor
 
     input.deleteRange(startCursor.row, startCursor.col, endCursor.row, endCursor.col)
-    input.insertText("@" + selectedPath + "/")
+    input.insertText("@" + plain(selectedPath) + "/")
 
     setStore("selected", 0)
   }

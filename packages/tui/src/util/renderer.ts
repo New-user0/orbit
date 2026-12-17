@@ -1,4 +1,4 @@
-import { EditBuffer, EditorView, OptimizedBuffer, StyledText, TextBuffer, type CliRenderer } from "@opentui/core"
+import { EditorView, OptimizedBuffer, StyledText, TextBuffer, type CliRenderer } from "@opentui/core"
 import { body } from "@orbit/flow/plain"
 import { isFallbackTitle } from "@orbit/util/session-title-fallback"
 
@@ -20,10 +20,6 @@ const drawn = {
   setStyledText: TextBuffer.prototype.setStyledText,
   drawText: OptimizedBuffer.prototype.drawText,
   setPlaceholderStyledText: EditorView.prototype.setPlaceholderStyledText,
-  setEditText: EditBuffer.prototype.setText,
-  setEditTextOwned: EditBuffer.prototype.setTextOwned,
-  replaceEditText: EditBuffer.prototype.replaceText,
-  replaceEditTextOwned: EditBuffer.prototype.replaceTextOwned,
 }
 
 const guarded = {
@@ -43,20 +39,6 @@ const guarded = {
   setPlaceholderStyledText(this: EditorView, chunks: Parameters<EditorView["setPlaceholderStyledText"]>[0]) {
     drawn.setPlaceholderStyledText.call(this, writtenOut(chunks))
   },
-  // The text an input or a text area is given by code (an initial value, a stored prompt put back, a form default).
-  // Typing and pasting go through `insertText`, which is left alone: that is what a person sends.
-  setEditText(this: EditBuffer, text: string) {
-    drawn.setEditText.call(this, bodyText(text))
-  },
-  setEditTextOwned(this: EditBuffer, text: string) {
-    drawn.setEditTextOwned.call(this, bodyText(text))
-  },
-  replaceEditText(this: EditBuffer, text: string) {
-    drawn.replaceEditText.call(this, bodyText(text))
-  },
-  replaceEditTextOwned(this: EditBuffer, text: string) {
-    drawn.replaceEditTextOwned.call(this, bodyText(text))
-  },
 }
 
 const holders = new Set<Pick<CliRenderer, "once">>()
@@ -64,10 +46,14 @@ const holders = new Set<Pick<CliRenderer, "once">>()
 /**
  * Writes out what `bodyText` does in every text the renderer draws, from the moment it is called until `renderer` is
  * destroyed: the chunks of a `<text>` (and of code, Markdown and tables, which draw through the same text buffer), the
- * text of a code block, text drawn straight into a buffer, the placeholder of an input, and the value code puts into an input
- * or a text area (`setText`, `replaceText`, an initial value: a form default, a stored prompt put back). Every sink that
- * draws text Orbit did not write escapes it too; this is the guarantee for the one that forgot. What a person types or
- * pastes (`insertText`) is not touched, as it is what they send.
+ * text of a code block, text drawn straight into a buffer and the placeholder of an input. Every sink that draws text
+ * Orbit did not write escapes it too; this is the guarantee for the one that forgot.
+ *
+ * The value of an input or a text area is not a drawn text but what Enter sends, so the guard leaves it alone: what the
+ * person typed, pasted or wrote before (history, the stash, a draft, a failed send, their editor) is kept byte for byte.
+ * Code that puts a value there from a source the person did not write (a file or command name, a form default, a
+ * plugin's or another client's text) writes it out itself with `plain` or `bodyText` before it calls `insertText` or
+ * `setText`; `test/value-sources.test.ts` lists every such call.
  *
  * The OpenTUI text primitives are shared by every renderer of the process, so the guard holds while any renderer that
  * asked for it lives, and the primitives are as OpenTUI made them once the last one is destroyed.
@@ -87,10 +73,6 @@ function install(primitives: typeof drawn) {
   TextBuffer.prototype.setStyledText = primitives.setStyledText
   OptimizedBuffer.prototype.drawText = primitives.drawText
   EditorView.prototype.setPlaceholderStyledText = primitives.setPlaceholderStyledText
-  EditBuffer.prototype.setText = primitives.setEditText
-  EditBuffer.prototype.setTextOwned = primitives.setEditTextOwned
-  EditBuffer.prototype.replaceText = primitives.replaceEditText
-  EditBuffer.prototype.replaceTextOwned = primitives.replaceEditTextOwned
 }
 
 function writtenOut<Chunk extends { text: string }>(chunks: Chunk[]) {

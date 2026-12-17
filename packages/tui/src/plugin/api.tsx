@@ -1,4 +1,5 @@
 import { plain } from "@orbit/flow/plain"
+import { bodyText } from "../util/renderer"
 import { PluginContextProvider } from "@orbit/plugin/tui"
 import type { JSX } from "solid-js"
 import type { Context, Dialog, Page, SlotClaim, SlotMap, SlotPath, Toast } from "@orbit/plugin/tui/context"
@@ -346,7 +347,7 @@ export function createDialogApi(
               title={options.title}
               description={options.description ? () => <text>{options.description}</text> : undefined}
               placeholder={options.placeholder}
-              value={options.value}
+              value={options.value === undefined ? undefined : bodyText(options.value)}
               onConfirm={(value) => {
                 done(value)
                 api.clear()

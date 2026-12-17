@@ -47,7 +47,8 @@ export function DialogErrorDetails(props: {
       location: location.ref,
       prompt: {
         ...emptyPrompt(),
-        text: errorDetails(props).prompt,
+        // The error is a plugin's, a server's or a provider's text (class 9): the draft holds it written out.
+        text: bodyText(errorDetails(props).prompt),
       },
     })
     dialog.clear()

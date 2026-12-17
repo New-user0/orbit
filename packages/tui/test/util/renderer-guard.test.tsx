@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { EditBuffer, OptimizedBuffer, RGBA, SyntaxStyle, TextBuffer, type TextareaRenderable } from "@opentui/core"
+import { OptimizedBuffer, RGBA, SyntaxStyle, TextBuffer, type InputRenderable, type TextareaRenderable } from "@opentui/core"
 import type { JSX } from "solid-js"
 import { render } from "@opentui/solid"
 import { createTestRendererTimed } from "../fixture/render"
@@ -155,77 +155,76 @@ test("the guard writes out a CR that ends the last chunk, where no LF follows it
   }
 })
 
-// Values code puts into an input or a text area (class 9): a form default, a stored prompt put back. Each row draws one
-// hostile value beside a plain control. What a person types or pastes (`insertText`) is theirs and is kept as it is.
+// The value of an input or a text area is what Enter sends, not a drawn text, so the guard leaves it as it was given
+// (round 6 of sweep-m6-a-tui-frames): what the person typed, pasted or wrote before is put back byte for byte, and code that
+// puts text there from a source the person did not write writes it out itself (test/value-sources.test.ts lists each
+// call). Each row gives a value through one primitive, beside a plain record, and reads back exactly what it gave.
+// Mutation: guard `EditBuffer.setText` (or `setTextOwned`, `replaceText`, `replaceTextOwned`) and its rows fail.
 type Ref = (area: TextareaRenderable) => void
+const own = "shalom\u200fworld\u200bzero\u2028line"
 const values: {
   entry: string
   draw: (text: string, ref: Ref) => JSX.Element
   later?: (area: TextareaRenderable, text: string) => void
-  expected?: string
 }[] = [
   {
     entry: "a text area's initial value",
-    draw: (text, ref) => <textarea ref={ref} width={width} initialValue={`[${text}]`} />,
-  },
-  // An input is one line: it drops a carriage return before it takes the value.
-  {
-    entry: "an input's value",
-    draw: (text) => <input width={width} value={`[${text.replace("\r", "")}]`} />,
-    expected: written.replace("\\x0d", ""),
+    draw: (text, ref) => <textarea ref={ref} width={width} initialValue={text} />,
   },
   {
-    entry: "a text area's setText (a stored prompt put back)",
+    entry: "a text area's setText (a prompt put back from history)",
     draw: (_, ref) => <textarea ref={ref} width={width} />,
-    later: (area, text) => area.setText(`[${text}]`),
+    later: (area, text) => area.setText(text),
   },
   {
     entry: "a text area's replaceText",
     draw: (_, ref) => <textarea ref={ref} width={width} />,
-    later: (area, text) => area.editBuffer.replaceText(`[${text}]`),
+    later: (area, text) => area.editBuffer.replaceText(text),
   },
   {
     entry: "an edit buffer's setTextOwned",
     draw: (_, ref) => <textarea ref={ref} width={width} />,
-    later: (area, text) => area.editBuffer.setTextOwned(`[${text}]`),
+    later: (area, text) => area.editBuffer.setTextOwned(text),
   },
   {
     entry: "an edit buffer's replaceTextOwned",
     draw: (_, ref) => <textarea ref={ref} width={width} />,
-    later: (area, text) => area.editBuffer.replaceTextOwned(`[${text}]`),
+    later: (area, text) => area.editBuffer.replaceTextOwned(text),
+  },
+  {
+    entry: "a text area's insertText (typing and pasting)",
+    draw: (_, ref) => <textarea ref={ref} width={width} />,
+    later: (area, text) => area.insertText(text),
   },
 ]
 
-test.each(values)("the guard writes out $entry at the width it draws", async (value) => {
+test.each(values)("the guard leaves $entry as it was given", async (value) => {
   let area: TextareaRenderable | undefined
   const app = await guarded(() => (
     <box flexDirection="column">
-      {value.draw(hostile, (item) => (area = item))}
+      {value.draw(own, (item) => (area = item))}
       <text>[plainrecord]</text>
     </box>
   ))
   try {
     await app.waitForFrame((frame) => frame.includes("[plainrecord]"))
-    if (area) value.later?.(area, hostile)
-    const frame = await app.waitForFrame((frame) => frame.includes(`[${value.expected ?? written}]`))
-    const rows = frame.split("\n").map((row) => row.trimEnd())
-    expect(rows.join("")).not.toMatch(/\p{C}/u)
-    expect(rows).toContain(`[${value.expected ?? written}]`)
+    if (area) value.later?.(area, own)
+    await app.waitFor(() => area?.plainText.includes("zero") === true)
+    expect(area?.plainText).toBe(own)
   } finally {
     app.renderer.destroy()
   }
 })
 
-test("the guard leaves what a person types or pastes (insertText) as it is", async () => {
-  const app = await guarded(() => <text>idle</text>)
-  const buffer = EditBuffer.create("unicode")
+// An input is one line: it takes a line separator as the line break it is, so its row gives no separator.
+test("the guard leaves an input's value as it was given", async () => {
+  const line = "shalom\u200fworld\u200bzero"
+  let input: InputRenderable | undefined
+  const app = await guarded(() => <input ref={(item: InputRenderable) => (input = item)} width={width} value={line} />)
   try {
-    buffer.insertText("a\u001b]0;pwn\u0007b\u202ec")
-    expect(buffer.getText()).toBe("a\u001b]0;pwn\u0007b\u202ec")
-    buffer.setText("plain\ttext\nline")
-    expect(buffer.getText()).toBe("plain\ttext\nline")
+    await app.waitFor(() => input?.value.includes("zero") === true)
+    expect(input?.value).toBe(line)
   } finally {
-    buffer.destroy()
     app.renderer.destroy()
   }
 })

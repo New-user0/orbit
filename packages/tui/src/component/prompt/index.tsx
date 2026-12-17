@@ -49,6 +49,7 @@ import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./a
 import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
 import { Locale } from "../../util/locale"
 import { plain } from "@orbit/util/plain"
+import { bodyText } from "../../util/renderer"
 import { errorMessage } from "../../util/error"
 import { createColors, createFrames } from "../../ui/spinner"
 import { useDialog } from "../../ui/dialog"
@@ -436,7 +437,9 @@ export function Prompt(props: PromptProps) {
   event.on("tui.prompt.append", (evt, { directory }) => {
     if (directory !== (currentLocation.current?.directory ?? data.location.default().directory)) return
     if (!input || input.isDestroyed) return
-    input.insertText(evt.data.text)
+    // Another client's text (an editor extension, an SDK caller), which the person did not type here: written out
+    // before it is put in the prompt, so the prompt never holds a control or format character they did not put there.
+    input.insertText(bodyText(evt.data.text))
     setTimeout(() => {
       // setTimeout is a workaround and needs to be addressed properly
       if (!input || input.isDestroyed) return
@@ -702,7 +705,8 @@ export function Prompt(props: PromptProps) {
               location={currentLocation.ref}
               onSelect={(skill) => {
                 if (store.prompt.skills?.some((item) => item.id === skill)) return
-                const text = `@${skill}`
+                // A skill's name is the folder's to choose (class 9), so it is written out before it is put in the prompt.
+                const text = `@${plain(skill)}`
                 const start = input.cursorOffset
                 input.insertText(text + " ")
                 const extmarkId = input.extmarks.create({

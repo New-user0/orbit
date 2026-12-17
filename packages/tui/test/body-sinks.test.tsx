@@ -915,28 +915,60 @@ test("without the renderer's guard the prompt's variant is drawn as given", asyn
   expect(frame).toContain("\u001b]0;pwn")
 })
 
-// Undoing a queued prompt puts its stored text back into the prompt's text area (`Prompt.set`), which draws a value that a
-// stored record chose (class 9). The renderer's guard writes it out; a plain prompt is put back unchanged.
+// A plugin's value for its prompt dialog (`context.ui.dialog.prompt({ value })`, plugin/api.tsx) is the plugin's text, not
+// the person's, so the dialog's text box holds it written out, beside a plain value, the control; what the plugin gets back
+// is what the box held. Mutation: pass `options.value` to `DialogPrompt` as it is, and the hostile row fails. The person's
+// own text that the prompt puts back (history, the stash, a queued prompt) is kept as it was: prompt/prompt-values.test.tsx.
 test.each([
-  { text: hostile, shown: written },
-  { text: "plainqueued", shown: "plainqueued" },
-])("undoing a queued prompt draws its text $shown in the prompt", async (row) => {
+  [framed, "a\\x1b]0;pwn\\x07b\\u{202e}c\\x9bd\\u{200b}e"],
+  ["plainvalue", "plainvalue"],
+])("a plugin's prompt value %j is held written out, and given back as held", async (value, shown) => {
+  await using folder = await tmpdir()
+  const plugin = `${folder.path.replaceAll("\\", "/")}/prompts`
+  await Bun.write(
+    `${plugin}/tui.ts`,
+    [
+      "export default {",
+      '  id: "test.prompts",',
+      "  setup(context) {",
+      "    context.ui.slot({",
+      '      append: "app",',
+      "      render() {",
+      "        context.keymap.layer(() => ({",
+      "          commands: [",
+      `            { bind: "f9", title: "Plugin prompt", run: () => void context.ui.dialog.prompt({ title: "Pluginprompt", value: ${JSON.stringify(value)} }).then((text) => require("fs").writeFileSync(${JSON.stringify(`${plugin}/given.txt`)}, text ?? "none")) },`,
+      "          ],",
+      "        }))",
+      "        return null",
+      "      },",
+      "    })",
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  let held: string | undefined
   const frame = await screen(
     [user],
-    [{ id: "queued-0", type: "user", delivery: "queue", payload: { text: row.text }, time: { created: 5 } }],
+    [],
     async (app) => {
-      await click(app, "1 queued")
-      await app.waitForFrame((frame) => frame.includes("Queued prompts"))
-      app.mockInput.pressKey("u", { ctrl: true })
-      await app.waitForFrame((frame) => !frame.includes("Queued prompts") && frame.includes(row.shown), { maxPasses: 100 })
+      const deadline = Date.now() + TUI_STALL_LIMIT / 2
+      while (!app.captureCharFrame().includes("Pluginprompt") && Date.now() < deadline) {
+        app.mockInput.pressKey("F9")
+        await Bun.sleep(100)
+      }
+      const dialog = await app.waitForFrame((frame) => frame.includes("Pluginprompt"))
+      held = app.renderer.currentFocusedEditor?.plainText
+      expect(dialog.split("\n").join("")).not.toMatch(/\p{C}/u)
+      app.mockInput.pressEnter()
+      await app.waitForFrame((frame) => !frame.includes("Pluginprompt"))
+      await app.waitFor(() => Bun.file(`${plugin}/given.txt`).exists())
     },
-    row.text,
+    value,
     undefined,
-    {
-      guard: true,
-      fetch: async (url) => (url.pathname.includes("/inbox/") ? new Response(null, { status: 204 }) : undefined),
-    },
+    { guard: true, config: { plugins: [plugin] } },
   )
-  expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
-  expect(frame).toContain(row.shown)
+  expect(frame).not.toContain("Pluginprompt")
+  expect(held).toBe(shown)
+  expect(await Bun.file(`${plugin}/given.txt`).text()).toBe(shown)
 })

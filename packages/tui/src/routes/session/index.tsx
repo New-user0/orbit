@@ -41,6 +41,7 @@ import { AssistantFooter } from "./assistant-footer"
 import { Locale } from "../../util/locale"
 import { createCompactionProgress } from "./compaction-progress"
 import { bodyText, outputText } from "../../util/renderer"
+import { plain } from "@orbit/util/plain"
 import { FilePath } from "../../ui/file-path"
 import { PlanDock } from "./plan-dock"
 import { WorkflowCard } from "./workflow-card"
@@ -723,7 +724,7 @@ export function Session(props: {
     }
     // A skill goes back as the command that activates it, as a slash command's prompt does.
     if (message?.type === "skill") {
-      prompt()?.set({ text: `/${message.name} `, pasted: [] })
+      prompt()?.set({ text: `/${plain(message.name)} `, pasted: [] })
       return
     }
     if (message?.type !== "user") return
