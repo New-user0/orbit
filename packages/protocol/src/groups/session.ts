@@ -35,6 +35,7 @@ import {
   MessageNotFoundError,
   PermissionModeForbiddenError,
   PermissionModeUnavailableError,
+  PromptInterruptedError,
   RewindFilesError,
   ServiceUnavailableError,
   SessionBusyError,
@@ -512,7 +513,7 @@ export const makeSessionGroup = <
           resume: Schema.Boolean.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: SessionInbox.User }),
-        error: [ConflictError, InvalidRequestError, SessionNotFoundError, UntrustedFolderError],
+        error: [ConflictError, PromptInterruptedError, InvalidRequestError, SessionNotFoundError, UntrustedFolderError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(

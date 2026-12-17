@@ -489,6 +489,16 @@ export type SessionPromptInput = {
     | {
         readonly path: string
         readonly selection?: { readonly start: number; readonly end: number; readonly text: string } | undefined
+        readonly problems?:
+          | ReadonlyArray<{
+              readonly line: number
+              readonly column: number
+              readonly severity: "error" | "warning" | "information" | "hint"
+              readonly message: string
+              readonly code?: string | undefined
+              readonly source?: string | undefined
+            }>
+          | undefined
       }
     | undefined
   readonly metadata?: { readonly [x: string]: unknown } | undefined
@@ -510,6 +520,16 @@ export type SessionCommandInput = {
     | {
         readonly path: string
         readonly selection?: { readonly start: number; readonly end: number; readonly text: string } | undefined
+        readonly problems?:
+          | ReadonlyArray<{
+              readonly line: number
+              readonly column: number
+              readonly severity: "error" | "warning" | "information" | "hint"
+              readonly message: string
+              readonly code?: string | undefined
+              readonly source?: string | undefined
+            }>
+          | undefined
       }
     | undefined
   readonly delivery?: SessionInbox.Delivery | undefined
