@@ -63,13 +63,16 @@ type Launch = {
   down?: { effective?: boolean; mode?: boolean; older?: boolean; hang?: boolean }
   /** The write of cli.json fails. */
   failWrite?: boolean
-  /** Holds the first read of the session `ses_root` until the row releases it. */
+  /**
+   * Holds the first read of the session `ses_root` until the row releases it. `config.effective` answers only once that
+   * read has come, as with `rootFirst`.
+   */
   holdRoot?: boolean
   /**
-   * Where the server's settings turn bypass off, its first selection is refused as a request for bypass is, unless this
-   * is set: a launch whose bypass was dropped on home asks only for its other mode, which the server takes.
+   * `config.effective` answers only once the session `ses_root` has been read, so a fork launch reads the session it
+   * forks before the server says whether bypass is available.
    */
-  takesOtherModes?: boolean
+  rootFirst?: boolean
   /** The terminal's height in rows; 30 unless set. */
   height?: number
 }
@@ -98,15 +101,13 @@ async function start(launch: Launch) {
   const server = modeServer({ mode: launch.mode, bypass: launch.bypass })
   const held = launch.holdSet ? server.holdNextSet() : undefined
   const read = launch.holdGet ? server.holdNextGet() : undefined
-  // Where the server's settings turn bypass off, a request for it is refused as the server refuses it.
-  if (launch.permits === false && launch.takesOtherModes !== true)
-    server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" })
   const prompts: string[] = []
   const creates: Array<Record<string, unknown>> = []
   const forks: string[] = []
   // Each read of the session `ses_root` itself, as the launch reads the session it forks.
   const rootReads: string[] = []
   const root = launch.holdRoot ? Promise.withResolvers<void>() : undefined
+  const rootRead = Promise.withResolvers<void>()
   const missing = Promise.withResolvers<void>()
   const routes = sessionRoutes({ server, prompts, creates })
   const config = {
@@ -143,6 +144,19 @@ async function start(launch: Launch) {
         answered.push(status)
         return json(status)
       }
+      if (url.pathname === "/api/config/effective" && (launch.holdRoot || launch.rootFirst)) await rootRead.promise
+      // Where the server's settings turn bypass off, a selection of bypass is refused as the server refuses it, and any
+      // other mode is taken.
+      if (
+        launch.permits === false &&
+        request.method === "POST" &&
+        /^\/api\/session\/[^/]+\/permission-mode$/.test(url.pathname) &&
+        (await request.clone().json()).mode === "bypass"
+      )
+        return json(
+          { _tag: "PermissionModeForbiddenError", mode: "bypass", reason: "managed", message: "marker-managed" },
+          { status: 403 },
+        )
       if (url.pathname === "/api/config/effective" && launch.down?.effective)
         return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
       if (launch.permits !== undefined && url.pathname === "/api/config/effective")
@@ -175,6 +189,7 @@ async function start(launch: Launch) {
         )
       if (url.pathname === "/api/session/ses_root" && request.method === "GET") {
         rootReads.push(url.pathname)
+        rootRead.resolve()
         if (rootReads.length === 1) await root?.promise
       }
       return routes(url, request)
@@ -362,7 +377,7 @@ for (const row of [
   },
   {
     name: "a bypass launch that forks the session -s names",
-    launch: { args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassLaunch } },
+    launch: { args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassLaunch }, rootFirst: true },
     creates: [],
     forks: ["/api/session/ses_root/fork"],
     prompts: ["ses_fork"],
@@ -371,7 +386,7 @@ for (const row of [
   },
   {
     name: "a bypass launch that forks the session --continue finds",
-    launch: { args: { continue: true, fork: true, prompt: "hi", mode: bypassLaunch } },
+    launch: { args: { continue: true, fork: true, prompt: "hi", mode: bypassLaunch }, rootFirst: true },
     creates: [],
     forks: ["/api/session/ses_root/fork"],
     prompts: ["ses_fork"],
@@ -733,13 +748,13 @@ test("a fork without bypass is made at once and decides, whatever the folder's c
 
 // Added by the test gate, forced timing: a bypass launch that forks reads the session it forks to show home in its
 // folder, and where the server turns bypass off the warning settles without a question, so the fork is made while that
-// read is still out. The read is held until the fork's prompt has gone, and its answer then leaves the fork in view.
+// read is still out. The server says so only once that read has come, and the read is held until the fork's prompt has
+// gone; its answer then leaves the fork in view.
 // Mutation: let the late answer show home anyway (the frame after it is home's, and the fork leaves the view).
 test("a fork made while the read of its parent is out stays in view when that read answers", async () => {
   await using run = await start({
     args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassThenPlan },
     permits: false,
-    takesOtherModes: true,
     holdRoot: true,
   })
 
@@ -905,10 +920,8 @@ for (const row of [
     name: "into an opened session",
     args: { sessionID: "ses_root", prompt: "hi", mode: bypassThenPlan },
     creates: [],
-    sets: [
-      { mode: "bypass", allow_bypass: true },
-      { mode: "plan", allow_bypass: true },
-    ],
+    // The selection of bypass is refused before it reaches the mode server, whichever view dropped it first.
+    sets: [{ mode: "plan", allow_bypass: true }],
   },
 ])
   test(`a bypass launch where the server turns bypass off shows no warning and goes on: ${row.name}`, async () => {
