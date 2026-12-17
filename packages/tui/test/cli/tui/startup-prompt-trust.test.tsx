@@ -33,6 +33,7 @@ function status(folder: string, trusted: boolean): TrustStatus {
 function startup(input: { trusted: boolean }) {
   const server = modeServer()
   const prompts: string[] = []
+  const forks: string[] = []
   const routes = sessionRoutes({ server, prompts })
   const trust = { granted: input.trusted }
   const session = {
@@ -48,6 +49,7 @@ function startup(input: { trusted: boolean }) {
   return {
     server,
     prompts,
+    forks,
     trust,
     fetch: async (url: URL, request: Request) => {
       if (url.pathname === "/api/location/trust") {
@@ -68,6 +70,7 @@ function startup(input: { trusted: boolean }) {
       // `-s ses_root --fork`: the fork answers a while after the start folder's trust has been read, so the home screen
       // is up, with its folder trusted, before the forked session comes into view.
       if (url.pathname === `/api/session/${session.id}/fork` && request.method === "POST") {
+        forks.push(url.pathname)
         await Bun.sleep(1_000)
         return json({ data: { ...session, id: "ses_fork" } })
       }
@@ -159,6 +162,8 @@ test("a --prompt into a session whose folder is trusted is sent at once (control
 // before it shows the bypass warning, even though the folder the terminal UI started in is trusted, and the warning still
 // comes once the question is answered. Mutations: show the warning before the folder in view has been read (it opens
 // for the start folder, ahead of the question); show it from the home screen a fork passes through (the fork row).
+// Fix round 1 (coordinator, 17 Dec): the fork waits for the warning, so its row asks about the folder of the session it
+// forks, on home, then warns, and nothing is forked meanwhile. Mutation: fork before the warning (the fork row sees one).
 for (const fork of [false, true])
   test(
     `a bypass launch into a session whose folder is not trusted asks about that folder before it warns${fork ? ": --fork" : ""}`,
@@ -185,7 +190,10 @@ for (const fork of [false, true])
       run.setup.mockInput.pressEscape()
       const warned = await seen((frame) => frame.includes("Yes, I accept"), "the bypass warning after the question")
       expect(warned).not.toContain(title)
+      await run.setup.flush()
+      await Bun.sleep(300)
       expect(run.prompts).toEqual([])
+      expect(run.forks).toEqual([])
       expect(run.server.sets()).toEqual([])
     },
     TUI_STALL_LIMIT,

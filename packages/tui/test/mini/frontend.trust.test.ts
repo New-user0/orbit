@@ -37,6 +37,16 @@ function host(written: { stdout: string[]; stderr: string[] }): MiniHost {
   }
 }
 
+// The server says a session the Mini creates starts in default, so these rows, which are about trust, start without the
+// bypass warning (`dialog-bypass.test.tsx` pins it).
+function startsInDefault(sdk: ReturnType<typeof Orbit.make>) {
+  spyOn(sdk.config, "effective").mockResolvedValue({
+    compatibility: true,
+    plugins: {},
+    permissions: { mode: "default", bypass: true, always: true },
+  } as never)
+}
+
 test("an untrusted folder ends the Mini with status 1 and the refusal on stderr, before any session", async () => {
   const written = { stdout: [] as string[], stderr: [] as string[] }
   const looked: string[] = []
@@ -81,6 +91,7 @@ test("a trusted folder starts the Mini, with the folder the server decided trust
   const written = { stdout: [] as string[], stderr: [] as string[] }
   const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
   stubCatalogLists(sdk)
+  startsInDefault(sdk)
   spyOn(sdk.location.trust, "get").mockResolvedValue({
     directory: "/projects/app/packages",
     trusted: true,
@@ -163,6 +174,7 @@ test("a launch settles once the folder is trusted and before anything is drawn, 
     const written = { stdout: [] as string[], stderr: [] as string[] }
     const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
     stubCatalogLists(sdk)
+    startsInDefault(sdk)
     spyOn(sdk.location.trust, "get").mockResolvedValue({
       directory: "/projects/app",
       trusted: row.trusted,
@@ -243,11 +255,15 @@ test("a launch settles once the folder is trusted and before anything is drawn, 
 // session's folder, written out through `plain` (a clone picks its own name), with the advice of the M6 ownership row 48
 // (`orb trust <folder>`, or the words to type when no quoting makes the name safe to paste). Control: with both folders
 // trusted the Mini starts, and the folder the server decided trust for in the session's folder bounds its walks.
-// Before: only the start folder was asked about. Mutations: ask about the start folder alone (the refusal rows start, and
-// the control's root is the start folder's); name the start folder in the notice; print the folder without `plain`.
+// Fix round 1 (coordinator, 17 Dec): the session is found without being selected, forked or created, and its folder is
+// asked about before the launch's mode is settled or the session resolved, so a refusal leaves nothing changed.
+// Before: only the start folder was asked about; then (round 0) the folder was asked about after the launch settled its
+// mode on the session and the target was resolved. Mutations: ask about the start folder alone (the refusal rows start,
+// and the control's root is the start folder's); ask after `settle` or the target (the refusal rows settle or resolve);
+// name the start folder in the notice; print the folder without `plain`.
 const sessionTrustRows = [
-  { name: "-s or --continue, a folder name carrying a terminal sequence", folder: "/projects/other\x1b]0;x\x07", resume: true },
-  { name: "--fork, a plain folder name", folder: "/projects/other", resume: false },
+  { name: "-s or --continue, a folder name carrying a terminal sequence", folder: "/projects/other\x1b]0;x\x07", fork: false },
+  { name: "--fork, a plain folder name", folder: "/projects/other", fork: true },
 ]
 
 for (const row of sessionTrustRows)
@@ -267,24 +283,21 @@ for (const row of sessionTrustRows)
         ...(trusted ? { source: "saved" } : {}),
       }
     }) as never)
-    const lifecycles: string[] = []
+    const order: string[] = []
 
     const result = await runMiniFrontend(
       {
         host: host(written),
         sdk,
         directory: "/projects/app",
-        target: async () => ({
-          sessionID: "ses_elsewhere",
-          location: {
-            directory: row.folder,
-            project: { id: "pro-2", directory: row.folder, canonical: row.folder },
-          },
-          agent: "build",
-          model: undefined,
-          variant: undefined,
-          resume: row.resume,
-        }),
+        existing: async () => ({ sessionID: "ses_elsewhere", directory: row.folder, fork: row.fork }),
+        // The launch asks for a mode, which it would settle on the session.
+        requests: true,
+        settle: async () => void order.push("settle"),
+        target: async () => {
+          order.push("target")
+          throw new Error("no session is selected or forked in a folder that is not trusted")
+        },
         agent: "build",
         model: undefined,
         variant: undefined,
@@ -292,17 +305,16 @@ for (const row of sessionTrustRows)
       },
       {
         createRuntimeLifecycle: async () => {
-          lifecycles.push("lifecycle")
+          order.push("lifecycle")
           throw new Error("nothing is drawn for a session whose folder is not trusted")
         },
       },
     ).catch((error: Error) => ({ error: error.message }))
 
     expect(result).toEqual({ exitCode: 1 })
-    expect(lifecycles).toEqual([])
+    expect(order).toEqual([])
     expect(written.stdout).toEqual([])
-    expect(asked).toContain("/projects/app")
-    expect(asked).toContain(row.folder)
+    expect(asked).toEqual(["/projects/app", row.folder])
     const notice = written.stderr.join("")
     expect(notice).toEndWith("\n")
     expect(notice).toContain(`${plain(row.folder)} is not trusted`)
@@ -321,6 +333,7 @@ test("a session whose folder is trusted starts the Mini, bounded by the root the
   const written = { stdout: [] as string[], stderr: [] as string[] }
   const sdk = Orbit.make({ baseUrl: "https://orbit.test" })
   stubCatalogLists(sdk)
+  startsInDefault(sdk)
   const roots: Record<string, string> = { "/projects/app": "/projects/app", "/projects/other/web": "/projects/other" }
   spyOn(sdk.location.trust, "get").mockImplementation((async (input: { location: { directory: string } }) => ({
     directory: roots[input.location.directory] ?? input.location.directory,
@@ -397,6 +410,7 @@ test("the session's folder is asked about through the client its target was reso
   const second = Orbit.make({ baseUrl: "https://orbit.test" })
   stubCatalogLists(first)
   stubCatalogLists(second)
+  startsInDefault(first)
   const trusted = (directory: string) => ({ directory, trusted: true, persistent: true, source: "saved", withheld: [] })
   spyOn(first.location.trust, "get").mockImplementation((async (input: { location: { directory: string } }) => {
     if (input.location.directory === "/projects/app") return trusted("/projects/app")

@@ -52,6 +52,29 @@ type Launch = {
   holdWrite?: boolean
   /** Whether the server's settings let a session use bypass, as `config.effective` says; unset says neither. */
   permits?: boolean
+  /** The mode `config.effective` says a create that asks for none starts in; unset is the default fixture's, default. */
+  configured?: string
+  /** The first session's mode read answers a state that does not decode, as a newer server's could. */
+  oddRead?: boolean
+  /**
+   * While a flag is set, that read fails (503), or for `older` the mode routes answer 404 as a server older than them
+   * does, or for `hang` the first session's mode read never answers.
+   */
+  down?: { effective?: boolean; mode?: boolean; older?: boolean; hang?: boolean }
+  /** The write of cli.json fails. */
+  failWrite?: boolean
+}
+
+// The session a fork of `ses_root` makes: it starts in default, as every fork does (`PermissionMode.starting`).
+const fork = {
+  id: "ses_fork",
+  title: "Session ses_fork",
+  agent: "build",
+  projectID: "proj",
+  location: { directory: "/work" },
+  cost: 0,
+  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  time: { created: 0, updated: 0 },
 }
 
 const effective = (bypass: boolean) => ({
@@ -71,6 +94,8 @@ async function start(launch: Launch) {
     server.refuseNextSet({ status: 403, tag: "PermissionModeForbiddenError", reason: "managed", message: "marker-managed" })
   const prompts: string[] = []
   const creates: Array<Record<string, unknown>> = []
+  const forks: string[] = []
+  const missing = Promise.withResolvers<void>()
   const routes = sessionRoutes({ server, prompts, creates })
   const config = {
     animations: false,
@@ -87,6 +112,7 @@ async function start(launch: Launch) {
     config: config as never,
     update: async (change) => {
       await write?.promise
+      if (launch.failWrite) throw new Error("marker-write-failed")
       const draft = structuredClone(config) as Record<string, any>
       change(draft)
       written.push(draft)
@@ -102,9 +128,31 @@ async function start(launch: Launch) {
           : { directory: folder, trusted: false, persistent: true, withheld: [] }
         return json(status)
       }
+      if (url.pathname === "/api/config/effective" && launch.down?.effective)
+        return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
       if (launch.permits !== undefined && url.pathname === "/api/config/effective")
         return json(effective(launch.permits))
-      // A session the server does not have, as `-s` with a mistyped ID names.
+      if (launch.configured !== undefined && url.pathname === "/api/config/effective")
+        return json({ ...effective(true), permissions: { bypass: true, always: true, mode: launch.configured } })
+      if (/^\/api\/session\/[^/]+\/permission-mode$/.test(url.pathname) && request.method === "GET") {
+        if (launch.down?.mode) return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
+        if (launch.down?.older) return json({ _tag: "NotFound", message: "Not Found" }, { status: 404 })
+        if (launch.down?.hang) return new Promise<Response>(() => {})
+        if (launch.oddRead) return json({ data: { mode: "future-mode", root: "ses_root" } })
+      }
+      if (url.pathname === "/api/session/ses_root/fork" && request.method === "POST") {
+        forks.push(url.pathname)
+        // The fixture's selection does not give bypass as the server's does with `allow_bypass`, so the fork holds it as
+        // a bypass launch's selection gives it.
+        server.adopt("ses_fork", { mode: "default", allow_bypass: launch.args.mode?.allowBypass === true })
+        return json({ data: fork })
+      }
+      if (url.pathname === "/api/session/ses_fork" && request.method === "GET") return json({ data: fork })
+      // A session the server does not have, as `-s` with a mistyped ID names. Opened (not forked), its view leaves for
+      // home only once its mode read has been answered, so that answer always comes while the session is in view.
+      if (url.pathname === "/api/session/ses_missing/permission-mode") setTimeout(() => missing.resolve(), 300)
+      if (url.pathname === "/api/session/ses_missing" && request.method === "GET" && !launch.args.fork)
+        await missing.promise
       if (/^\/api\/session\/ses_missing(\/|$)/.test(url.pathname))
         return json(
           { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Session not found: ses_missing" },
@@ -135,6 +183,7 @@ async function start(launch: Launch) {
     write,
     prompts,
     creates,
+    forks,
     written,
     setup,
     until,
@@ -151,14 +200,19 @@ async function start(launch: Launch) {
 async function warned(run: Awaited<ReturnType<typeof start>>) {
   const frame = await run.until(
     (frame) =>
-      frame.includes(accept) || run.prompts.length > 0 || run.creates.length > 0 || run.server.sets().length > 0,
+      frame.includes(accept) ||
+      run.prompts.length > 0 ||
+      run.creates.length > 0 ||
+      run.forks.length > 0 ||
+      run.server.sets().length > 0,
     "the bypass warning",
   )
   await run.setup.flush()
   await Bun.sleep(300)
-  expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets() }).toEqual({
+  expect({ prompts: run.prompts, creates: run.creates, forks: run.forks, selections: run.server.sets() }).toEqual({
     prompts: [],
     creates: [],
+    forks: [],
     selections: [],
   })
   expect(frame).toContain(accept)
@@ -216,6 +270,31 @@ const spellings: Array<{ name: string; launch: Launch }> = [
     name: 'a bypass launch with session.bypass_accepted "yes"',
     launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch }, session: { bypass_accepted: "yes" } },
   },
+  {
+    // Fix round 1 (coordinator, 17 Dec): every source of bypass warns, the configured `permission_mode` among them, as
+    // `config.effective` reports the mode a create from home starts in.
+    name: "a home start whose configured mode is bypass",
+    launch: { args: { prompt: "hi" }, configured: "bypass" },
+  },
+  {
+    // Fix round 1, class 7: an answer that does not name a mode this client knows may stand for bypass.
+    name: "a home start whose configured mode the client does not know",
+    launch: { args: { prompt: "hi" }, configured: "future-mode" },
+  },
+  {
+    // Fix round 1, class 7: a first session whose mode state does not decode may be in bypass.
+    name: "a first session whose mode state does not decode",
+    launch: { args: { sessionID: "ses_root", prompt: "hi" }, oddRead: true },
+  },
+  {
+    // Fix round 1: a bypass launch that forks asks before it forks, so No leaves no fork behind.
+    name: "a bypass launch that forks the session -s names",
+    launch: { args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassLaunch } },
+  },
+  {
+    name: "a bypass launch that forks the session --continue finds",
+    launch: { args: { continue: true, fork: true, prompt: "hi", mode: bypassLaunch } },
+  },
 ]
 
 for (const row of spellings)
@@ -228,13 +307,192 @@ for (const row of spellings)
     await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
     await run.setup.ended
     expect(process.exitCode).toBe(1)
-    expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets(), written: run.written }).toEqual({
+    expect({
+      prompts: run.prompts,
+      creates: run.creates,
+      forks: run.forks,
+      selections: run.server.sets(),
+      written: run.written,
+    }).toEqual({
       prompts: [],
       creates: [],
+      forks: [],
       selections: [],
       written: [],
     })
   }, TUI_STALL_LIMIT)
+
+// Fix round 1 (coordinator, 17 Dec): after Yes, a launch whose warning came from the configured mode or that forks goes
+// on: the create asks for no mode, so the server starts it in the configured bypass, and the fork is made once, after the
+// answer, and takes the launch's request and the prompt. Mutations: fork before the warning (the No rows above see a
+// fork); warn only for flags (the configured rows above send their prompt).
+for (const row of [
+  {
+    name: "a home start whose configured mode is bypass",
+    launch: { args: { prompt: "hi" }, configured: "bypass" },
+    creates: [expect.not.objectContaining({ permission_mode: expect.anything() })],
+    forks: [],
+    prompts: [expect.stringMatching(/^ses_/)],
+    selections: [],
+  },
+  {
+    name: "a bypass launch that forks the session -s names",
+    launch: { args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassLaunch } },
+    creates: [],
+    forks: ["/api/session/ses_root/fork"],
+    prompts: ["ses_fork"],
+    selections: [{ mode: "bypass", allow_bypass: true }],
+  },
+  {
+    name: "a bypass launch that forks the session --continue finds",
+    launch: { args: { continue: true, fork: true, prompt: "hi", mode: bypassLaunch } },
+    creates: [],
+    forks: ["/api/session/ses_root/fork"],
+    prompts: ["ses_fork"],
+    selections: [{ mode: "bypass", allow_bypass: true }],
+  },
+])
+  test(`after Yes the launch goes on once: ${row.name}`, async () => {
+    await using run = await start(row.launch)
+
+    await warned(run)
+    run.setup.mockInput.pressArrow("down")
+    run.setup.mockInput.pressEnter()
+    await run.until(() => run.prompts.length > 0, "the prompt after Yes")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect({
+      prompts: run.prompts,
+      creates: run.creates,
+      forks: run.forks,
+      selections: run.server.sets(),
+    }).toEqual({ prompts: row.prompts, creates: row.creates, forks: row.forks, selections: row.selections })
+  }, TUI_STALL_LIMIT)
+
+// Fix round 1 (coordinator, 17 Dec): `--resume`'s list warns for the session picked in it, and a list closed without a
+// pick leaves the launch on home, which decides from the configured mode. Control: a picked session in default shows
+// nothing. Mutations: let `--resume` start settled (the bypass rows show nothing); let home decide while the list is
+// open (the picked row decides from home's default and shows nothing).
+for (const row of [
+  { name: "a picked session in bypass", launch: { args: { resume: "" }, mode: "bypass" as Mode, bypass: true }, pick: true, warns: true },
+  { name: "a list closed on home whose configured mode is bypass", launch: { args: { resume: "" }, configured: "bypass" }, pick: false, warns: true },
+  { name: "a picked session in default (control)", launch: { args: { resume: "" } }, pick: true, warns: false },
+])
+  test(`--resume warns for the view it lands in: ${row.name}`, async () => {
+    await using run = await start(row.launch)
+
+    await run.until((frame) => frame.includes("Sessions") && frame.includes("Session ses_root"), "the session list")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    if (row.pick) run.setup.mockInput.pressEnter()
+    else run.setup.mockInput.pressEscape()
+    if (row.warns) {
+      await warned(run)
+      run.setup.mockInput.pressEnter()
+      await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+      await run.setup.ended
+      expect(process.exitCode).toBe(1)
+      expect(run.server.sets()).toEqual([])
+      return
+    }
+    await run.until((frame) => frame.includes("Model") && !frame.includes("Sessions"), "the picked session")
+    await run.setup.flush()
+    await Bun.sleep(500)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    expect(run.setup.renderer.isDestroyed).toBe(false)
+  }, TUI_STALL_LIMIT)
+
+// Fix round 1 (coordinator, 17 Dec, class 7): a read that decides whether the warning shows and that fails or times out
+// never skips it. The start shows "could not read the permission mode" with Retry, sends nothing, and goes on only once
+// a read succeeds: a start that does not call for the warning then sends its prompt, and one that does shows it.
+// Mutation: skip the warning on a failed read (each row sends its prompt, or for the bypass launch shows no question
+// first).
+for (const row of [
+  { name: "home's read of the configured mode fails", launch: { args: { prompt: "hi" } }, down: "effective" as const, warns: false },
+  {
+    name: "the first session's read fails",
+    launch: { args: { sessionID: "ses_root", prompt: "hi" } },
+    down: "mode" as const,
+    warns: false,
+  },
+  {
+    name: "the read of whether a bypass launch can use bypass fails",
+    launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch }, bypass: true },
+    down: "effective" as const,
+    warns: true,
+  },
+  {
+    name: "a server that cannot report modes",
+    launch: { args: { sessionID: "ses_root", prompt: "hi" } },
+    down: "older" as const,
+    warns: false,
+  },
+  {
+    name: "the first session's read times out",
+    launch: { args: { sessionID: "ses_root", prompt: "hi" } },
+    down: "hang" as const,
+    warns: false,
+  },
+])
+  test(`a mode read that fails waits for a retry and sends nothing: ${row.name}`, async () => {
+    const down = { [row.down]: true }
+    await using run = await start({ ...row.launch, down })
+
+    const frame = await run.until(
+      (frame) => frame.includes("could not read the permission mode") || run.prompts.length > 0 || frame.includes(accept),
+      "the failed read",
+      25_000,
+    )
+    expect(frame).toContain("could not read the permission mode")
+    expect(frame).toContain("Retry")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets() }).toEqual({
+      prompts: [],
+      creates: [],
+      selections: [],
+    })
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    down[row.down] = false
+    // Retry is first and focused.
+    run.setup.mockInput.pressEnter()
+    if (row.warns) {
+      expect(await warned(run)).not.toContain("could not read the permission mode")
+      return
+    }
+    await run.until(() => run.prompts.length > 0, "the prompt after the retry")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.prompts).toHaveLength(1)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    expect(await run.until(() => true, "the frame after the retry")).not.toContain("could not read the permission mode")
+  }, TUI_STALL_LIMIT)
+
+// Fix round 1 (class 15): a write of cli.json that fails on Yes is shown once, the launch goes on, and with nothing
+// written the next start asks again. Mutation: end the launch when the write fails (no prompt is sent).
+test("a Yes whose write fails shows the failure once and the launch goes on", async () => {
+  {
+    await using run = await start({
+      args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch },
+      bypass: true,
+      failWrite: true,
+    })
+    await warned(run)
+    run.setup.mockInput.pressArrow("down")
+    run.setup.mockInput.pressEnter()
+    await run.until((frame) => frame.includes("marker-write-failed"), "the failed write")
+    await run.until(() => run.prompts.length > 0, "the prompt after Yes")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.prompts).toEqual(["ses_root"])
+    expect(run.written).toEqual([])
+    expect(run.frames.filter((frame) => frame.includes(accept)).length).toBeGreaterThan(0)
+    expect(run.setup.renderer.isDestroyed).toBe(false)
+  }
+  await using next = await start({ args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch }, bypass: true })
+  await warned(next)
+}, TUI_STALL_LIMIT)
 
 test("Yes writes session.bypass_accepted, the launch goes on, and the next start does not ask", async () => {
   {
@@ -378,12 +636,15 @@ for (const row of [
 // sent. Before: home waited for the session as for a fork that passes through it, so the warning never showed there and
 // the first session created from home took bypass without it. Mutations: never let home warn for a launch that names a
 // session (both rows wait, with nothing shown); let only a session in view settle it (the fork row waits).
+// Fix round 1: a session that is not found decides nothing, not even as a failed read, so home decides from the configured
+// mode. Mutation: take the read of a session that is not there as a failed read (the row shows "could not read").
 for (const row of [
   { name: "a session that is not found", args: { sessionID: "ses_missing", mode: bypassLaunch } },
   { name: "a fork that fails", args: { sessionID: "ses_missing", fork: true, mode: bypassLaunch } },
+  { name: "a session that is not found, with a configured bypass", args: { sessionID: "ses_missing" }, configured: "bypass" },
 ])
   test(`a bypass launch whose session never opens warns on home: ${row.name}`, async () => {
-    await using run = await start({ args: row.args })
+    await using run = await start({ args: row.args, configured: row.configured })
 
     const frame = await warned(run)
     expect(frame).toContain("Welcome")
@@ -499,50 +760,82 @@ function host(written: { stdout: string[]; stderr: string[] }): MiniHost {
   }
 }
 
-const miniRows = [
-  { name: "bypass, key unset", mode: "bypass" as Mode, accepted: undefined, starts: false },
-  { name: 'bypass, key "yes"', mode: "bypass" as Mode, accepted: "yes", starts: false },
-  { name: "bypass, key set", mode: "bypass" as Mode, accepted: true, starts: true },
-  { name: "default, key unset (control)", mode: "default" as Mode, accepted: undefined, starts: true },
-  // Added by the build: either half of the state calls for the warning on its own.
-  { name: "bypass mode alone, key unset", mode: "bypass" as Mode, allow: false, accepted: undefined, starts: false },
-  { name: "default mode that holds allow_bypass, key unset", mode: "default" as Mode, allow: true, accepted: undefined, starts: false },
-]
+type MiniRow = {
+  name: string
+  /** cli.json `session.bypass_accepted`. */
+  accepted?: unknown
+  /** The launch's flags ask for bypass, or for some mode (`requests`). */
+  bypass?: boolean
+  requests?: boolean
+  /** The session `-s` or `--continue` names; none creates one. */
+  existing?: { fork: boolean }
+  /** The named session's mode state. */
+  mode?: Mode
+  allow?: boolean
+  /** What `config.effective` answers, or that it fails or never answers. */
+  effective?: unknown
+  /** The named session's mode read fails, never answers, or answers a state that does not decode. */
+  read?: "fails" | "hangs" | "odd"
+  /** "starts", or the words of the one line it ends with. */
+  outcome: string
+}
 
-for (const row of miniRows)
-  test(`a Mini start that would show the bypass warning ends with one line: ${row.name}`, async () => {
-    const written = { stdout: [] as string[], stderr: [] as string[] }
-    const server = modeServer({ mode: row.mode, bypass: "allow" in row ? row.allow : row.mode === "bypass" })
-    const sdk = createApi(
-      Object.assign(
-        async (input: RequestInfo | URL, init?: RequestInit) => {
-          const request = input instanceof Request ? input : new Request(input.toString(), init)
-          const url = new URL(request.url)
-          if (url.pathname === "/api/location/trust")
-            return json({
-              directory: url.searchParams.get("location[directory]") ?? "",
-              trusted: true,
-              persistent: true,
-              source: "saved",
-              withheld: [],
-            })
-          return (await server.handle(url, request)) ?? new Response("not found", { status: 404 })
-        },
-        { preconnect: () => {} },
-      ),
-    )
-    stubCatalogLists(sdk)
-    const api = createFooterApiFixture({ events: [] }).api
-    const lifecycles: string[] = []
+const bypassLine = "accept the bypass warning once in `orb` first"
+const unreadLine = "could not read the permission mode"
+const permits = (mode: string) => ({ ...effective(true), permissions: { bypass: true, always: true, mode } })
 
-    const result = await runMiniFrontend(
-      {
-        host: host(written),
-        sdk,
-        directory: "/projects/app",
-        settle: async () => {},
-        target: async () => ({
-          sessionID: "ses_root",
+// A server that never answers: the request ends only when its signal aborts, as `fetch` ends it.
+const never = (request: Request) =>
+  new Promise<Response>((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason)))
+
+// Runs the Mini's entry for a row, logging what it settles, resolves and draws, in order.
+async function mini(row: MiniRow) {
+  const written = { stdout: [] as string[], stderr: [] as string[] }
+  const server = modeServer({ mode: row.mode ?? "default", bypass: row.allow ?? row.mode === "bypass" })
+  const sdk = createApi(
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input.toString(), init)
+        const url = new URL(request.url)
+        if (url.pathname === "/api/location/trust")
+          return json({
+            directory: url.searchParams.get("location[directory]") ?? "",
+            trusted: true,
+            persistent: true,
+            source: "saved",
+            withheld: [],
+          })
+        if (url.pathname === "/api/config/effective") {
+          if (row.effective === "fails") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
+          if (row.effective === "hangs") return never(request)
+          return json(row.effective ?? permits("default"))
+        }
+        if (url.pathname === "/api/session/ses_root/permission-mode" && request.method === "GET") {
+          if (row.read === "fails") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
+          if (row.read === "hangs") return never(request)
+          if (row.read === "odd") return json({ data: { mode: "future-mode", root: "ses_root" } })
+        }
+        return (await server.handle(url, request)) ?? new Response("not found", { status: 404 })
+      },
+      { preconnect: () => {} },
+    ),
+  )
+  stubCatalogLists(sdk)
+  const api = createFooterApiFixture({ events: [] }).api
+  const order: string[] = []
+  const result = await runMiniFrontend(
+    {
+      host: host(written),
+      sdk,
+      directory: "/projects/app",
+      bypass: row.bypass,
+      requests: row.requests,
+      existing: async () => row.existing && { sessionID: "ses_root", directory: "/projects/app", fork: row.existing.fork },
+      settle: async () => void order.push("settle"),
+      target: async () => {
+        order.push("target")
+        return {
+          sessionID: row.existing?.fork ? "ses_fork" : "ses_root",
           location: {
             directory: "/projects/app",
             project: { id: "pro-1", directory: "/projects/app", canonical: "/projects/app" },
@@ -550,163 +843,117 @@ for (const row of miniRows)
           agent: "build",
           model: undefined,
           variant: undefined,
-          resume: true,
-        }),
-        agent: "build",
-        model: undefined,
-        variant: undefined,
-        files: [],
-        tuiConfig: resolve(
-          { session: row.accepted === undefined ? {} : { bypass_accepted: row.accepted } } as never,
-          { terminalSuspend: false },
-        ),
+          resume: row.existing !== undefined,
+        }
       },
-      {
-        createRuntimeLifecycle: async () => {
-          lifecycles.push("lifecycle")
-          return {
-            footer: api,
-            onResize: () => () => {},
-            refreshTheme: () => {},
-            setTitle: () => {},
-            resetForReplay: () => Promise.resolve(),
-            close: () => Promise.resolve(),
-          }
-        },
-        streamTransport: Promise.resolve({
-          createSessionTransport: async () => {
-            api.close()
-            return {
-              runPromptTurn: async () => {},
-              admitPromptTurn: async () => {},
-              waitForIdle: async () => {},
-              interruptActiveTurn: async () => {},
-              selectSubagent: () => {},
-              replayOnResize: async () => false,
-              close: async () => {},
-            }
-          },
-          formatUnknownError: (error: unknown) => String(error),
-        }),
-      },
-    )
-
-    if (row.starts) {
-      expect({ result, stderr: written.stderr, lifecycles }).toEqual({
-        result: { exitCode: 0 },
-        stderr: [],
-        lifecycles: ["lifecycle"],
-      })
-      return
-    }
-    expect(result).toEqual({ exitCode: 1 })
-    expect(lifecycles).toEqual([])
-    expect(written.stdout).toEqual([])
-    expect(written.stderr).toHaveLength(1)
-    expect(written.stderr[0]).toContain("accept the bypass warning once in `orb` first")
-    expect(written.stderr[0]).toEndWith("\n")
-    // Nothing was selected for the session on the way out.
-    expect(server.sets()).toEqual([])
-  })
-
-// Added by the build: a Mini launch whose flags ask for bypass (`orb mini --dangerously-skip-permissions` and the allow
-// flag) is refused before its mode is settled, so nothing it asks for is sent and no session is looked up; with the key
-// set it settles and starts. Added by the gate: where the server's settings turn bypass off (`config.effective`) the
-// terminal UI shows no warning, so the Mini starts without the key too. Mutations: check the flags after `settle` (the
-// refused row settles); drop the check (the refused row starts); refuse whatever the server says (the managed row is
-// refused).
-for (const row of [
-  { name: "is refused before it settles", accepted: false, off: false, starts: false },
-  { name: "starts once the warning was accepted", accepted: true, off: false, starts: true },
-  { name: "starts where the server turns bypass off", accepted: false, off: true, starts: true },
-])
-  test(`a Mini launch that asks for bypass ${row.name}`, async () => {
-    const accepted = row.accepted
-    const written = { stdout: [] as string[], stderr: [] as string[] }
-    const server = modeServer({ mode: "default" })
-    const sdk = createApi(
-      Object.assign(
-        async (input: RequestInfo | URL, init?: RequestInit) => {
-          const request = input instanceof Request ? input : new Request(input.toString(), init)
-          const url = new URL(request.url)
-          if (url.pathname === "/api/location/trust")
-            return json({ directory: "/projects/app", trusted: true, persistent: true, source: "saved", withheld: [] })
-          if (row.off && url.pathname === "/api/config/effective") return json(effective(false))
-          return (await server.handle(url, request)) ?? new Response("not found", { status: 404 })
-        },
-        { preconnect: () => {} },
+      agent: "build",
+      model: undefined,
+      variant: undefined,
+      files: [],
+      tuiConfig: resolve(
+        { session: row.accepted === undefined ? {} : { bypass_accepted: row.accepted } } as never,
+        { terminalSuspend: false },
       ),
-    )
-    stubCatalogLists(sdk)
-    const api = createFooterApiFixture({ events: [] }).api
-    const order: string[] = []
-
-    const result = await runMiniFrontend(
-      {
-        host: host(written),
-        sdk,
-        directory: "/projects/app",
-        bypass: true,
-        settle: async () => void order.push("settle"),
-        target: async () => {
-          order.push("target")
+    },
+    {
+      createRuntimeLifecycle: async () => {
+        order.push("lifecycle")
+        return {
+          footer: api,
+          onResize: () => () => {},
+          refreshTheme: () => {},
+          setTitle: () => {},
+          resetForReplay: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        }
+      },
+      streamTransport: Promise.resolve({
+        createSessionTransport: async () => {
+          api.close()
           return {
-            sessionID: "ses_root",
-            location: {
-              directory: "/projects/app",
-              project: { id: "pro-1", directory: "/projects/app", canonical: "/projects/app" },
-            },
-            agent: "build",
-            model: undefined,
-            variant: undefined,
-            resume: true,
+            runPromptTurn: async () => {},
+            admitPromptTurn: async () => {},
+            waitForIdle: async () => {},
+            interruptActiveTurn: async () => {},
+            selectSubagent: () => {},
+            replayOnResize: async () => false,
+            close: async () => {},
           }
         },
-        agent: "build",
-        model: undefined,
-        variant: undefined,
-        files: [],
-        tuiConfig: resolve({ session: accepted ? { bypass_accepted: true } : {} } as never, { terminalSuspend: false }),
-      },
-      {
-        createRuntimeLifecycle: async () => {
-          order.push("lifecycle")
-          return {
-            footer: api,
-            onResize: () => () => {},
-            refreshTheme: () => {},
-            setTitle: () => {},
-            resetForReplay: () => Promise.resolve(),
-            close: () => Promise.resolve(),
-          }
-        },
-        streamTransport: Promise.resolve({
-          createSessionTransport: async () => {
-            api.close()
-            return {
-              runPromptTurn: async () => {},
-              admitPromptTurn: async () => {},
-              waitForIdle: async () => {},
-              interruptActiveTurn: async () => {},
-              selectSubagent: () => {},
-              replayOnResize: async () => false,
-              close: async () => {},
-            }
-          },
-          formatUnknownError: (error: unknown) => String(error),
-        }),
-      },
-    )
+        formatUnknownError: (error: unknown) => String(error),
+      }),
+    },
+  )
+  return { result, order, written, selections: server.sets() }
+}
 
-    if (row.starts) {
-      expect({ result, stderr: written.stderr, order }).toEqual({
+const miniRows: MiniRow[] = [
+  // Row 25: the session `-s` or `--continue` names.
+  { name: "a session in bypass, key unset", existing: { fork: false }, mode: "bypass", outcome: bypassLine },
+  { name: 'a session in bypass, key "yes"', existing: { fork: false }, mode: "bypass", accepted: "yes", outcome: bypassLine },
+  { name: "a session in bypass, key set", existing: { fork: false }, mode: "bypass", accepted: true, outcome: "starts" },
+  { name: "a session in default, key unset (control)", existing: { fork: false }, outcome: "starts" },
+  // Added by the build: either half of the state calls for the warning on its own.
+  { name: "a session in bypass mode alone", existing: { fork: false }, mode: "bypass", allow: false, outcome: bypassLine },
+  { name: "a session in default that holds allow_bypass", existing: { fork: false }, allow: true, outcome: bypassLine },
+  // Fix round 1 (coordinator, 17 Dec): a fork starts in default (`PermissionMode.starting`), whatever its parent is in.
+  { name: "a fork of a session in bypass", existing: { fork: true }, mode: "bypass", outcome: "starts" },
+  // Fix round 1: a session the launch creates starts in the configured mode, unless the launch asks for one.
+  { name: "a new session whose configured mode is bypass", effective: permits("bypass"), outcome: bypassLine },
+  { name: "a new session whose configured mode is bypass, key set", effective: permits("bypass"), accepted: true, outcome: "starts" },
+  {
+    name: "a new session whose configured mode is bypass and a launch that asks for plan",
+    effective: permits("bypass"),
+    requests: true,
+    outcome: "starts",
+  },
+  { name: "a new session whose configured mode is default (control)", outcome: "starts" },
+  // Fix round 1, class 7: an answer that does not say the mode may stand for bypass, and a read that fails or times out
+  // starts nothing.
+  { name: "a new session whose configured mode the client does not know", effective: permits("future-mode"), outcome: bypassLine },
+  { name: "a new session on a server that does not report permissions", effective: { compatibility: true, plugins: {} }, outcome: bypassLine },
+  { name: "a new session whose configured mode cannot be read", effective: "fails", outcome: unreadLine },
+  { name: "a new session whose configured mode is not read in time", effective: "hangs", outcome: unreadLine },
+  { name: "a session whose mode cannot be read", existing: { fork: false }, read: "fails", outcome: unreadLine },
+  { name: "a session whose mode is not read in time", existing: { fork: false }, read: "hangs", outcome: unreadLine },
+  { name: "a session whose mode state does not decode", existing: { fork: false }, read: "odd", outcome: bypassLine },
+  // Added by the build: a launch whose flags ask for bypass (`orb mini --dangerously-skip-permissions` and the allow
+  // flag). Added by the gate: where the server's settings turn bypass off (`config.effective`) the terminal UI shows no
+  // warning, so the Mini starts without the key too.
+  { name: "a bypass launch, key unset", bypass: true, requests: true, effective: effective(true), outcome: bypassLine },
+  { name: "a bypass launch, key set", bypass: true, requests: true, accepted: true, outcome: "starts" },
+  { name: "a bypass launch where the server turns bypass off", bypass: true, requests: true, effective: effective(false), outcome: "starts" },
+  { name: "a bypass launch on a server that does not report permissions", bypass: true, effective: { compatibility: true }, outcome: bypassLine },
+  { name: "a bypass launch whose server cannot say", bypass: true, effective: "fails", outcome: unreadLine },
+  { name: "a bypass launch that forks", bypass: true, requests: true, existing: { fork: true }, effective: effective(true), outcome: bypassLine },
+]
+
+// Row 25 and fix round 1 (coordinator, 17 Dec): Mini cannot ask. A Mini start that would show the bypass warning, or
+// whose mode cannot be read, ends with one line and status 1 before it settles the launch's mode, selects, forks or
+// creates a session, or hands the terminal over, unless the person accepted the warning in `orb`; a bad value of the key
+// is not acceptance. Mutations: check the session's mode after the target is resolved (every refused row resolves it);
+// let a failed read through (the unread rows start); read the configured mode for a launch that asks for a mode (the plan
+// row is refused); read the parent's mode for a fork (the fork row is refused); check the flags after `settle` (the
+// bypass rows settle).
+for (const row of miniRows)
+  test(`a Mini start that would show the bypass warning ends with one line: ${row.name}`, async () => {
+    const run = await mini(row)
+
+    if (row.outcome === "starts") {
+      expect({ result: run.result, stderr: run.written.stderr, order: run.order }).toEqual({
         result: { exitCode: 0 },
         stderr: [],
         order: ["settle", "target", "lifecycle"],
       })
       return
     }
-    expect({ result, order, requests: server.requests }).toEqual({ result: { exitCode: 1 }, order: [], requests: [] })
-    expect(written.stderr).toHaveLength(1)
-    expect(written.stderr[0]).toContain("accept the bypass warning once in `orb` first")
-  })
+    expect({ result: run.result, order: run.order, stdout: run.written.stdout, selections: run.selections }).toEqual({
+      result: { exitCode: 1 },
+      order: [],
+      stdout: [],
+      selections: [],
+    })
+    expect(run.written.stderr).toHaveLength(1)
+    expect(run.written.stderr[0]).toContain(row.outcome)
+    expect(run.written.stderr[0]).toEndWith("\n")
+  }, TUI_STALL_LIMIT)

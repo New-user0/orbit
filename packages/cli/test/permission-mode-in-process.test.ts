@@ -44,12 +44,22 @@ const settles: boolean[] = []
 // Whether each launch told the frontend that it asks for bypass, which the frontend refuses before it settles anything
 // unless the person accepted the bypass warning (`dialog-bypass.test.tsx` pins the frontend's side).
 const bypasses: boolean[] = []
+// What each launch told the frontend before it settles anything: the session `-s` or `--continue` names, found by the
+// frontend as it finds it, the forks and selections the server had seen by then, and whether the flags ask for a mode.
+const found: Array<{
+  readonly existing: { sessionID: string; directory: string; fork: boolean } | undefined
+  readonly changes: number
+  readonly requests: boolean
+}> = []
+const changes: { count?: () => number } = {}
 const realMini = await import("@orbit/tui/mini")
 mock.module("@orbit/tui/mini", () => ({
   ...realMini,
   runMiniFrontend: async (input: Parameters<typeof realMini.runMiniFrontend>[0]) => {
     settles.push(input.settle !== undefined)
     bypasses.push(input.bypass === true)
+    const existing = await input.existing?.(input.sdk)
+    found.push({ existing, changes: changes.count?.() ?? 0, requests: input.requests === true })
     await input.settle?.()
     for (const _ of [1, 2]) {
       const target = await input.target(input.sdk, AbortSignal.timeout(CLI_STALL_LIMIT - 10_000))
@@ -1183,6 +1193,89 @@ test("control: orb mini without mode flags settles nothing and selects nothing",
   )
   expect(t.seen.filter((request) => request.path.endsWith("/permission-mode"))).toEqual([])
   expect(await modeNow(t, sessionID)).toMatchObject({ mode: "default" })
+})
+
+// clients-ux-20-p2 fix round 1 (coordinator, 17 Dec): the frontend asks about the folder and the mode of the session the
+// launch works in before anything is selected, forked or created, so `orb mini` hands it that session, found as the
+// target finds it but without changing anything: `-s` names it, `--fork` marks it as the one forked, `--continue` finds
+// the latest, and a launch that creates a session (no flag, or `-s` naming a session that is not there) gives none. It
+// also says whether the flags ask for a mode, which a session it creates starts in. Mutations: give the fork in place of
+// its parent, or fork before the frontend asks (the fork row's parent or `changes` differs); give `--continue` no session
+// (its row finds none); say the flags ask for a mode whatever they are (the no-flag rows say so).
+test("orb mini gives the frontend the session it names before anything changes it", async () => {
+  await using t = await launch()
+  const sessionID = await finished(t)
+  changes.count = () =>
+    t.seen.filter((request) => request.method === "POST" && /\/(fork|permission-mode)$/.test(request.path)).length
+  const paths = { home: process.cwd(), state: process.cwd(), log: process.cwd() }
+  const plan = requested({
+    permissionMode: Option.some("accept-edits"),
+    dangerouslySkipPermissions: false,
+    yolo: false,
+    auto: false,
+    allowDangerouslySkipPermissions: false,
+  })
+  const rows = [
+    { name: "-s", input: { session: sessionID }, existing: { sessionID, fork: false }, requests: false, opens: "named" },
+    {
+      name: "-s with a mode",
+      input: { session: sessionID, mode: plan },
+      existing: { sessionID, fork: false },
+      requests: true,
+      opens: "named",
+    },
+    {
+      name: "-s --fork",
+      input: { session: sessionID, fork: true },
+      existing: { sessionID, fork: true },
+      requests: false,
+      opens: "fork",
+    },
+    { name: "a new session", input: {}, existing: undefined, requests: false, opens: "created" },
+    {
+      name: "-s naming no session",
+      input: { session: "ses_0123456789abNotThereAtAll" },
+      existing: undefined,
+      requests: false,
+      opens: "created",
+    },
+  ]
+  const outcomes = []
+  for (const row of rows) {
+    const count = found.length
+    const before = changes.count()
+    const first = opened.length
+    const result = await captured(() => runMini({ server: { endpoint: { url: t.url } }, paths, ...row.input }))
+    const seen = found[count]
+    outcomes.push({
+      name: row.name,
+      exitCode: result.exitCode,
+      existing: seen?.existing && { sessionID: seen.existing.sessionID, fork: seen.existing.fork },
+      directory: seen?.existing?.directory === undefined ? undefined : typeof seen.existing.directory,
+      changed: (seen?.changes ?? 0) - before,
+      requests: seen?.requests,
+      // The session the target then opens: the one found, its fork, or one it created.
+      opens: opened[first]?.sessionID === sessionID ? "named" : opened[first]?.resume ? "fork" : "created",
+    })
+  }
+  // `--continue` finds the session the target opens, whichever is the latest of the folder `orb mini` runs in.
+  const count = found.length
+  const first = opened.length
+  const continued = await captured(() => runMini({ server: { endpoint: { url: t.url } }, paths, continue: true }))
+  changes.count = undefined
+  expect(outcomes).toEqual(
+    rows.map((row) => ({
+      name: row.name,
+      exitCode: 0,
+      existing: row.existing,
+      directory: row.existing ? "string" : undefined,
+      changed: 0,
+      requests: row.requests,
+      opens: row.opens,
+    })),
+  )
+  expect(continued.exitCode).toBe(0)
+  expect(found[count]?.existing?.sessionID).toBe(opened[first]?.resume ? opened[first]?.sessionID : undefined)
 })
 
 // Whatever stops a Mini launch because of its mode flags is one line through `plain` and exit 1, before the frontend

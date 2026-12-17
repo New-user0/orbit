@@ -35,7 +35,8 @@ const indicated = (frame: string) =>
 /** Whether the frame shows `mode` as the server confirmed it: no indicator for default, else its label. */
 const shows = (frame: string, mode: Mode) => (mode === "default" ? !indicated(frame) : frame.includes(full(mode)))
 
-type Effective = { bypass?: boolean; mode?: Mode; bypass_reason?: unknown } | "failed"
+// "missing" answers without `permissions`, as an older server does; the fixture's own answer reports a default start.
+type Effective = { bypass?: boolean; mode?: Mode; bypass_reason?: unknown } | "failed" | "missing"
 
 async function open(input: {
   server: ModeServer
@@ -90,6 +91,8 @@ async function open(input: {
       const effective = typeof input.effective === "function" ? input.effective() : input.effective
       if (effective && url.pathname === "/api/config/effective") {
         if (effective === "failed") return json({ message: "unavailable" }, { status: 503 })
+        if (effective === "missing")
+          return json({ compatibility: true, plugins: {}, hooks: { disabled: false, managed_only: false } })
         return json({
           compatibility: true,
           plugins: {},
@@ -815,8 +818,8 @@ for (const submit of [false, true])
 
 // The last row is a server whose permissions name a mode but say nothing about bypass. Mutation: accept any permissions
 // object as an answer, and the ring starts at its mode, so the press reaches the create.
-for (const effective of [undefined, "failed", { bypass: true, mode: "future-mode" as Mode }, { mode: "plan" as Mode }] as const)
-  test(`home drops presses when permissions are ${effective === undefined ? "missing" : effective === "failed" ? "unreadable" : "bypass" in effective ? "unknown" : "silent on bypass"}`, async () => {
+for (const effective of ["missing", "failed", { bypass: true, mode: "future-mode" as Mode }, { mode: "plan" as Mode }] as const)
+  test(`home drops presses when permissions are ${effective === "missing" ? "missing" : effective === "failed" ? "unreadable" : "bypass" in effective ? "unknown" : "silent on bypass"}`, async () => {
     const server = modeServer()
     const creates: Array<Record<string, unknown>> = []
     await using app = await open({ server, creates, args: {}, effective })

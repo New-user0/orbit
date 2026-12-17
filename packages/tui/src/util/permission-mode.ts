@@ -1,6 +1,7 @@
 import {
   isPermissionModeForbiddenError,
   isPermissionModeUnavailableError,
+  isSessionNotFoundError,
   type OrbitClient,
   type PermissionModeForbiddenError,
   type PermissionModeState,
@@ -75,7 +76,9 @@ export function createModeController(input: {
     const controller = new AbortController()
     const options = () => ({ signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) })
     let state: ModeState | undefined
-    let reads = Promise.resolve(false)
+    // What the last read came to: true once a valid state is in, false when it is not, "missing" when the server has no
+    // such session, and "failed" when the read itself failed or timed out (class 7).
+    let reads: Promise<boolean | "missing" | "failed"> = Promise.resolve(false)
     let target: Permission.Mode | undefined
     let pending: Permission.Mode | undefined
 
@@ -114,10 +117,17 @@ export function createModeController(input: {
     function refresh(launch?: LaunchMode) {
       reads = reads.then(async () => {
         if (controller.signal.aborted) return false
-        const answer = await input.api().get({ sessionID }, options()).catch(() => undefined)
+        const answer = await input
+          .api()
+          .get({ sessionID }, options())
+          .catch((error: unknown) => (isSessionNotFoundError(error) ? ("missing" as const) : ("failed" as const)))
         if (controller.signal.aborted) return false
+        if (typeof answer === "string") {
+          confirm()
+          return answer
+        }
         if (!launch || (!launch.candidates.length && !launch.allowBypass)) return confirm(answer)
-        if (!answer || !valid(answer)) return confirm()
+        if (!valid(answer)) return confirm()
         return launchMode(
           launch,
           (mode, allow_bypass) => input.api().set({ sessionID: answer.root, mode: mode ?? answer.mode, allow_bypass }, options()),

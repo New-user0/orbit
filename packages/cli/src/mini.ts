@@ -4,7 +4,13 @@ import type { MiniFrontendInput } from "@orbit/tui/mini"
 import { setTimeout } from "node:timers/promises"
 import { readStdin } from "./util/io"
 import { createMiniHost, INTERACTIVE_INPUT_ERROR, usingInteractiveStdin } from "./mini-host"
-import { parseSessionTargetModel, resolveSessionTarget, type SessionTargetPreparation } from "./session-target"
+import {
+  findSession,
+  latestSessionOf,
+  parseSessionTargetModel,
+  resolveSessionTarget,
+  type SessionTargetPreparation,
+} from "./session-target"
 import { Env } from "./env"
 import type { Requested } from "./permission-flags"
 import { readMode, refuseAsRoot, selectLaunchMode } from "./permission-launch"
@@ -155,6 +161,14 @@ export async function runMini(input: MiniCommandInput) {
         settle,
         // Every flag that asks for bypass also makes it available (`requested`), so this one says whether the launch asks.
         bypass: mode?.allowBypass === true,
+        requests: (mode?.candidates.length ?? 0) > 0,
+        // Found as the target finds it, without selecting, forking or creating anything, so that its folder and its mode
+        // are asked about first.
+        existing: async (client) => {
+          if (!input.session && !input.continue) return
+          const found = await (input.session ? findSession(client, input.session) : latestSessionOf(client, directory))
+          return found && { sessionID: found.id, directory: found.location.directory, fork: input.fork === true }
+        },
         directory,
         target: resolveTarget,
         reconnect: connection.reconnect,

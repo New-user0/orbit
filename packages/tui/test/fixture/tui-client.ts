@@ -137,11 +137,19 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
       })
     if (url.pathname === "/api/session") return json({ data: [], cursor: {} })
     if (url.pathname === "/api/config") return json([])
-    if (url.pathname === "/api/config/effective") return json({ compatibility: true, plugins: {}, hooks: { disabled: false, managed_only: false } })
+    // A server whose first session starts in default, so a start that has not accepted the bypass warning shows none.
+    if (url.pathname === "/api/config/effective")
+      return json({
+        compatibility: true,
+        plugins: {},
+        hooks: { disabled: false, managed_only: false },
+        permissions: { mode: "default", bypass: true, always: true },
+      })
     if (request.method === "GET" && /^\/api\/session\/[^/]+\/permission-mode$/.test(url.pathname))
       return json({
         data: {
-          root: url.pathname.split("/")[3],
+          // A session ID the schema takes, as a real server's always is, also for a test's placeholder ID ("dummy").
+          root: url.pathname.split("/")[3]!.startsWith("ses") ? url.pathname.split("/")[3] : "ses_dummy",
           mode: "default",
           allow_bypass: false,
           available: ["default", "accept-edits", "plan", "dont-ask"],

@@ -700,7 +700,9 @@ function App() {
           prompt: startupPrompt,
         })
       }
-      if (args.resume !== undefined) dialog.replace(() => <DialogSessionList initialSearch={args.resume} />)
+      // A list closed without a pick leaves the launch on home, where it works now.
+      if (args.resume !== undefined)
+        dialog.replace(() => <DialogSessionList initialSearch={args.resume} />, () => args.opened())
     })
   })
 
@@ -723,10 +725,7 @@ function App() {
           route.navigate({ type: "session", sessionID: match, prompt: startupPrompt })
           return
         }
-        void client.api.session
-          .fork({ sessionID: match })
-          .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
-          .catch(toast.error)
+        setParent(match)
       })
       .catch(toast.error)
   })
@@ -736,13 +735,34 @@ function App() {
     if (route.data.type === "session") args.opened()
   })
 
-  // Handle --session with --fork once. A fork that fails leaves the launch on home, where it works now.
+  // Forks the session `-s` names, or the one `--continue` found, once. The fork waits for the bypass warning (§2a.4): a
+  // launch that asks for bypass shows home in the folder of the session it forks, where that folder's question and then
+  // the warning are asked, and forks only once the warning is accepted, so "No, exit" leaves no fork behind. A fork
+  // starts in default (`PermissionMode.starting`), so a launch that does not ask for bypass forks at once and the fork
+  // decides. A fork that fails leaves the launch on home, where it works now.
+  const [parent, setParent] = createSignal(args.fork ? args.sessionID : undefined)
   let forked = false
+  let held = false
   createEffect(() => {
-    if (forked || !args.sessionID || !args.fork) return
+    const id = parent()
+    if (forked || !id) return
+    const warning = local.permission.modeState.warning()
+    if (warning !== "check" && warning !== "clear") {
+      if (held) return
+      held = true
+      void client.api.session
+        .get({ sessionID: id })
+        .then((session) => session.location, () => undefined)
+        .then((location) => {
+          if (forked) return
+          route.navigate({ type: "home", location })
+          args.opened()
+        })
+      return
+    }
     forked = true
     void client.api.session
-      .fork({ sessionID: args.sessionID })
+      .fork({ sessionID: id })
       .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
       .catch((error) => {
         args.opened()

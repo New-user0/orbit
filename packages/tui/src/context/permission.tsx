@@ -26,19 +26,22 @@ export function createModeState(input: {
   const args = useArgs()
   const toast = useToast()
   const [state, change] = createSignal<ModeState>("unknown")
-  // The warning shown once per start before a start in bypass permissions mode (§2.8): "policy" until the server says
-  // whether a session can use bypass at all, "check" until the first session says whether it shows, "ask" until the
-  // person accepts it, and "clear" once it never shows in this run. A launch that asks for bypass (every flag that asks
-  // for it also makes it available, `allowBypass`) asks once the server lets a session use it; otherwise the first
-  // session the launch opens decides, and a launch that opens none (a start on home) has nothing to warn about.
-  const initial = input.accepted
-    ? "clear"
-    : args.mode?.allowBypass
-      ? "policy"
-      : args.sessionID || args.continue
-        ? "check"
-        : "clear"
-  const [warning, setWarning] = createSignal<"policy" | "check" | "ask" | "clear">(initial)
+  // The warning shown once per start before a start in bypass permissions mode (§2.8), whatever chose bypass: "policy"
+  // until the server says whether a session can use bypass at all, "check" until the first session in view says whether
+  // it shows, "ask" until the person accepts it, "failed" while the read that decides it could not be made, and "clear"
+  // once it never shows in this run. A launch that asks for bypass (every flag that asks for it also makes it available,
+  // `allowBypass`) asks once the server lets a session use it. Otherwise the first view the launch works in decides: the
+  // session it opens, by its mode state, or home, by the mode `config.effective` says a create starts in, which is the
+  // configured `permission_mode` when the launch asks for no mode. Nothing the launch asks for is sent before the warning
+  // is settled, and a read that fails or times out never settles it (class 7): it waits for a retry.
+  const initial = input.accepted ? "clear" : args.mode?.allowBypass ? "policy" : "check"
+  const [warning, setWarning] = createSignal<"policy" | "check" | "ask" | "failed" | "clear">(initial)
+  // Which read a retry makes again once the one that decides the warning failed.
+  let failed: "policy" | "check" = initial === "policy" ? "policy" : "check"
+  const fail = (read: "policy" | "check") => {
+    failed = read
+    setWarning("failed")
+  }
   const notify = (message: string) => toast.show({ message, variant: "warning" })
   const controller = createModeController({ api: () => input.client.api.session.permissionMode, change, notify })
   // The launch's request, applied once: to the first session created or opened, which takes it from here. A home keeps
@@ -83,24 +86,40 @@ export function createModeState(input: {
     if (request && (request.candidates.length || request.allowBypass)) {
       setPromptBlocked(id)
       void ready?.then((accepted) => {
-        if (accepted) setPromptBlocked(undefined)
+        if (accepted === true) setPromptBlocked(undefined)
       })
     }
   }
-  createEffect(on(input.session, (id) => {
-    if (!id) return void controller.open()
-    if (untrack(warning) === "clear") return open(id)
-    // Until the warning is settled the session is only read, so nothing the launch asks for is sent before it (§2a.4).
-    // The first session read while it is unsettled decides whether it shows, unless another came into view first.
-    void controller.open(id)?.then(() => {
+  // Until the warning is settled the session is only read, so nothing the launch asks for is sent before it (§2a.4).
+  // The first session read while it is unsettled decides whether it shows, unless another came into view first.
+  function check(id: string) {
+    void controller.open(id)?.then((read) => {
       if (id !== input.session() || untrack(warning) !== "check") return
+      // A session the server does not have decides nothing: the launch goes on home, which decides.
+      if (read === "missing") return
+      if (read === "failed") return fail("check")
       const current = state()
-      if (current !== "unknown" && (current.mode === "bypass" || current.allow_bypass)) return setWarning("ask")
+      // An answer that does not decode may stand for bypass, so it warns (class 7).
+      if (current === "unknown" || current.mode === "bypass" || current.allow_bypass) return setWarning("ask")
       // The session was read without the launch's request, which it takes now, before the startup prompt may go.
       if (launch) open(id)
       setWarning("clear")
     })
+  }
+  createEffect(on(input.session, (id) => {
+    if (!id) return void controller.open()
+    if (untrack(warning) === "clear") return open(id)
+    check(id)
   }))
+  // Home decides once it is where the launch works: the mode a create from it starts in.
+  createEffect(() => {
+    const view = home()
+    if (!view || args.opening() || warning() !== "check") return
+    const start = view.start()
+    if (start === undefined) return
+    if (start === "failed") return fail("check")
+    setWarning(start === "bypass" || start === "unknown" ? "ask" : "clear")
+  })
   // The launch goes on, its request applied to the session in view.
   function settle() {
     const id = input.session()
@@ -108,12 +127,27 @@ export function createModeState(input: {
     setWarning("clear")
   }
   // Where the server's settings or its organization's policy turn bypass off, the launch's request for it is refused with
-  // a notice, so there is nothing to warn about. An answer that says neither (a failed read, an older server) warns.
-  if (initial === "policy")
+  // a notice, so there is nothing to warn about. An answer that says neither (an older server) warns.
+  function policy() {
     void input.client.api.config
       .effective({ location: { directory: input.directory } }, { signal: AbortSignal.timeout(10_000) })
-      .catch(() => undefined)
-      .then((effective) => (homePermissions(effective)?.bypass === false ? settle() : setWarning("ask")))
+      .then(
+        (effective) => (homePermissions(effective)?.bypass === false ? settle() : setWarning("ask")),
+        () => fail("policy"),
+      )
+  }
+  if (initial === "policy") policy()
+  // Makes the read that failed again, for the view the launch works in now.
+  function retry() {
+    if (failed === "policy") {
+      setWarning("policy")
+      return policy()
+    }
+    const id = input.session()
+    if (id) check(id)
+    else home()?.refresh()
+    setWarning("check")
+  }
   function refresh() {
     if (input.home()) return home()?.refresh()
     return controller.refresh()
@@ -132,12 +166,14 @@ export function createModeState(input: {
     },
     promptBlocked,
     /**
-     * Whether the bypass warning is yet to be settled ("policy", "check"), waits for its answer ("ask") or never shows
-     * ("clear").
+     * Whether the bypass warning is yet to be settled ("policy", "check"), waits for its answer ("ask"), waits for a retry
+     * of the read that decides it ("failed") or never shows ("clear").
      */
     warning,
     /** The person accepted the bypass warning: the launch goes on, its request applied to the session in view. */
     accept: settle,
+    /** Reads again what decides the bypass warning, after that read failed. */
+    retry,
     cycle() {
       const view = home()
       if (view) return view.cycle()
@@ -176,6 +212,9 @@ function createHomeMode(input: {
   read: () => Promise<ConfigEffective>
 }) {
   const [mode, show] = createSignal<Permission.Mode | "unknown">("unknown")
+  // The mode a create from this home starts in, as the last read says: "unknown" for an answer that does not say it,
+  // "failed" for a read that failed or timed out, and unset while a read is pending.
+  const [start, setStart] = createSignal<Permission.Mode | "unknown" | "failed">()
   let launch = input.launch
   let available: Permission.Mode[] = []
   let chosen: Permission.Mode | undefined
@@ -187,13 +226,14 @@ function createHomeMode(input: {
 
   function refresh() {
     show("unknown")
-    const result = input.read().catch(() => undefined).then((effective) => {
+    setStart(undefined)
+    const result = input.read().then(homePermissions, () => "failed" as const).then((permissions) => {
       if (result !== pending) return
       pending = undefined
-      const permissions = homePermissions(effective)
-      if (!permissions) {
+      if (!permissions || permissions === "failed") {
         presses = 0
         chosen = undefined
+        setStart(permissions ?? "unknown")
         return
       }
       if (!permissions.bypass && launch?.candidates[0] === "bypass") {
@@ -209,14 +249,16 @@ function createHomeMode(input: {
         launch = rest
       }
       const allow = permissions.bypass && launch?.allowBypass
-      const start =
+      const first =
         launch?.candidates.find((candidate) => candidate !== "auto" && (candidate !== "bypass" || allow)) ??
         permissions.mode
       available = ["default", "accept-edits", "plan"]
-      if (allow || (permissions.bypass && start === "bypass")) available.push("bypass")
+      if (allow || (permissions.bypass && first === "bypass")) available.push("bypass")
       available.push("dont-ask")
       if (chosen && !available.includes(chosen)) chosen = undefined
-      show(chosen ?? (available.includes(start) ? start : "default"))
+      const begins = available.includes(first) ? first : "default"
+      setStart(begins)
+      show(chosen ?? begins)
       while (presses > 0) {
         presses--
         cycle()
@@ -239,6 +281,7 @@ function createHomeMode(input: {
   refresh()
   return {
     mode,
+    start,
     refresh,
     cycle,
     // A home that was left holds no launch any more, unless its create waits for its read: the create or the open that

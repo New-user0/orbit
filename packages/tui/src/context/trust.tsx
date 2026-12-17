@@ -33,6 +33,9 @@ export function createTrustStatus(input: {
   const directory = createMemo(input.directory)
   const [status, setStatus] = createSignal<TrustStatus>()
   const [settled, setSettled] = createSignal(false)
+  // The folder `status` and `settled` were read for. What was read for another folder says nothing about this one, even
+  // before the effect below has started this one's read.
+  const [readFor, setReadFor] = createSignal<string>()
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -41,6 +44,7 @@ export function createTrustStatus(input: {
   // decides from this value and not from `status`, which may still hold an older one.
   const refresh = async (): Promise<TrustStatus | undefined> => {
     const attempt = ++generation
+    const folder = directory()
     return await input.client.api.location.trust
       // A server that takes the request and never answers would otherwise leave the terminal UI on its loading screen,
       // as nothing starts before the first answer. Two seconds, as `orb mini` allows; timing out is a failed read.
@@ -56,12 +60,17 @@ export function createTrustStatus(input: {
             batch(() => {
               setStatus(next)
               setSettled(true)
+              setReadFor(folder)
             })
           return next
         },
         (error) => {
           input.log.warn("failed to read workspace trust", { error })
-          if (attempt === generation) setSettled(true)
+          if (attempt === generation)
+            batch(() => {
+              setSettled(true)
+              setReadFor(folder)
+            })
           return undefined
         },
       )
@@ -90,7 +99,12 @@ export function createTrustStatus(input: {
   // read answers: a read that fails or times out on a loaded machine does not put back the status from before the grant.
   // The read made right after it is newer than any read made before it, so none of those can put it back either.
   const accept = (granted: TrustStatus) => void setStatus(granted)
-  return { status, settled, refresh, accept }
+  return {
+    status: () => (readFor() === directory() ? status() : undefined),
+    settled: () => readFor() === directory() && settled(),
+    refresh,
+    accept,
+  }
 }
 
 export const { use: useTrust, provider: TrustProvider, context: TrustContext } = createSimpleContext({
@@ -227,7 +241,7 @@ export const { use: useTrust, provider: TrustProvider, context: TrustContext } =
        * for this to say trusted.
        */
       asked,
-      held:createMemo(() => asksTrust(asked())),
+      held: createMemo(() => asksTrust(asked())),
       /** Whether the prompts take typing: the folder in view was read, and is trusted unless it is another folder. */
       typing,
       pending,

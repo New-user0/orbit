@@ -54,8 +54,37 @@ export function DialogBypass(props: { onAccept: () => Promise<void>; onDecline: 
 }
 
 /**
- * Shows the bypass warning once per start, when the launch or the first session calls for it and the person has not
- * accepted it before. The question about the folder in view comes first, and nothing the launch asks for is sent until
+ * What a start shows while the read that decides whether the bypass warning shows has failed or timed out: nothing the
+ * launch asks for is sent until a read succeeds (class 7). "Retry" reads again; "Exit" ends the terminal UI with status 1,
+ * and closing it ends it with status 0, as for the warning.
+ */
+export function DialogModeUnread(props: { onRetry: () => void; onExit: () => void }) {
+  const dialog = useDialog()
+  const theme = useTheme().surface("dialog")
+
+  dialog.setCentered(true)
+
+  return (
+    <DialogSelect
+      title="Permission mode"
+      renderFilter={false}
+      header={
+        <text fg={theme.text.muted} wrapMode="word">
+          Orbit could not read the permission mode this start works in, so nothing is sent until it can.
+        </text>
+      }
+      options={[
+        { title: "Retry", value: "retry" },
+        { title: "Exit", value: "exit" },
+      ]}
+      onSelect={(option) => (option.value === "retry" ? props.onRetry() : props.onExit())}
+    />
+  )
+}
+
+/**
+ * Shows the bypass warning once per start, when the launch, the configured start mode or the first session calls for it
+ * and the person has not accepted it before, or `DialogModeUnread` while the read that decides it failed. The question about the folder in view comes first, and nothing the launch asks for is sent until
  * the warning is accepted (§2a.4). "Yes" records the acceptance in the person's own cli.json, so the next start does not
  * ask; "No, exit" ends the terminal UI with status 1, and closing the warning ends it with status 0. `ready` says that the
  * route shows the folder the launch works in: a launch that opens a session warns from that session once it is loaded,
@@ -70,17 +99,42 @@ export function useBypassWarning(ready: () => boolean) {
   const toast = useToast()
 
   createEffect(() => {
-    if (permission.modeState.warning() !== "ask" || !ready()) return
+    const warning = permission.modeState.warning()
+    if ((warning !== "ask" && warning !== "failed") || !ready()) return
     // Until the folder in view is read and its question answered, that question is the one to show.
     if (trust.asked() === undefined || trust.pending() !== undefined || dialog.stack.length > 0) return
     const answer = { given: false }
+    if (warning === "failed")
+      return untrack(() =>
+        dialog.replace(
+          () => (
+            <DialogModeUnread
+              onRetry={() => {
+                answer.given = true
+                // The read is under way before the dialog closes, so that closing it does not open it again.
+                permission.modeState.retry()
+                dialog.clear()
+              }}
+              onExit={() => {
+                answer.given = true
+                exit(new BypassDeclined(1))
+              }}
+            />
+          ),
+          () => {
+            if (!answer.given) exit(new BypassDeclined(0))
+          },
+          { key: DialogBypassKey },
+        ),
+      )
     untrack(() =>
       dialog.replace(
         () => (
           <DialogBypass
             onAccept={async () => {
               answer.given = true
-              // A write that fails leaves the launch to go on: the person accepted, and the next start asks again.
+              // A write that fails is shown and leaves the launch to go on: the person accepted, and with nothing written
+              // the next start asks again.
               await config
                 .update((draft) => {
                   draft.session = { ...draft.session, bypass_accepted: true }
