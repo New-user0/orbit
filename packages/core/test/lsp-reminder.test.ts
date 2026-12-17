@@ -25,7 +25,7 @@ import { ReminderText } from "@orbit/core/session/reminder-text"
 import type { SessionReminders } from "@orbit/core/session/reminders"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Context, Effect, Layer, Schema, type Scope } from "effect"
+import { Context, Effect, Fiber, Layer, Schema, type Scope } from "effect"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
 import { attach, forwardingCollector } from "./fixture/lsp-runner"
@@ -34,7 +34,7 @@ import { shortName } from "./fixture/short-name"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
-import { makeLayer, scenarioOn, type Scenario } from "./lib/runner"
+import { makeLayer, scenarioOn, sessionID, type Scenario } from "./lib/runner"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
@@ -752,6 +752,35 @@ describe("a language server that exits", () => {
     expect(yield* answer(s)).toContain("found HINT")
   }, 60_000)
 
+  // Rule A.6: the touch after an exit is a first touch again, so its server starts in the background and the Write's
+  // own result carries no inline block; once that server is up, the next touch is waited for and the block is there.
+  // Mutation: keep the dead client in `running`, which makes the touch wait inline for the new start.
+  drain("the touch after an exit starts its server in the background, as a first touch does", function* (s) {
+    const project = (yield* tmpdirScoped()).path
+    const exiting = path.join(project, "exit.fake")
+    const side = yield* attach({
+      collector,
+      directory: project,
+      grants: [project],
+      after: (event, held) =>
+        event.tool === "Write" && (event.input as { file_path?: string }).file_path === exiting
+          ? Effect.gen(function* () {
+              const pid = Number(yield* Effect.promise(() => Bun.file(held.pid).text()))
+              yield* settled(() => alive(pid), (up) => !up)
+              yield* settled(() => held.lsp.current([exiting]), (found) => found[exiting] === undefined)
+            })
+          : Effect.void,
+    })
+    yield* warm(side.lsp, project)
+    yield* write(s, exiting, "a HINT\nEXIT\n")
+    const first = path.join(project, "first.fake")
+    expect(yield* write(s, first, "an ERROR\n")).not.toContain("Language server errors after this change")
+    yield* settled(() => side.lsp.current([first]), (found) => (found[first]?.length ?? 0) > 0)
+    expect(yield* write(s, path.join(project, "second.fake"), "an ERROR\n")).toContain(
+      "Language server errors after this change",
+    )
+  }, 60_000)
+
   drain("control: a live server's diagnostics are drained", function* (s) {
     const project = (yield* tmpdirScoped()).path
     const side = yield* attach({ collector, directory: project, grants: [project] })
@@ -759,6 +788,58 @@ describe("a language server that exits", () => {
     const pid = Number(yield* Effect.promise(() => Bun.file(side.pid).text()))
     expect(yield* write(s, path.join(project, "live.fake"), "a HINT\n")).toContain("found HINT")
     expect(yield* alive(pid)).toBe(true)
+  }, CORE_STALL_LIMIT)
+})
+
+// FU-M4-138 (b), row 5 through the runner, forced timing: an LSP tool call waits on a hover the fake server never
+// answers. It exits (QUIT) or is killed (CRASH) on that hover, so the end always comes while the request waits, and the
+// call fails with the exit error, which the next request carries. A HANG hover leaves the server up: the session is
+// interrupted once the marker says the request arrived, and the run ends. Each row has a ten-second deadline, far below
+// the 45 s the client would otherwise wait for nothing. Mutation: a `send` that does not race the exit.
+describe("an LSP tool call whose server ends or whose session stops while it waits", () => {
+  const hover = (s: Scenario, file: string) =>
+    s.llm.push(
+      TestLLM.toolCalls(
+        LLMEvent.toolCall({
+          id: `lsp-hover-${callNumber++}`,
+          name: "LSP",
+          input: { action: "hover", path: file, line: 1, character: 1 },
+        }),
+      ),
+    )
+  for (const [name, line] of [
+    ["the server exits", "QUIT"],
+    ["the server crashes", "CRASH"],
+  ] as const)
+    drain(`${name} while the request waits: the call fails with the exit error`, function* (s) {
+      const project = (yield* tmpdirScoped()).path
+      const file = path.join(project, "ends.fake")
+      yield* Effect.promise(() => Bun.write(file, `${line}\n`))
+      yield* attach({ collector, directory: project, grants: [project], lspTool: true })
+      yield* hover(s, file)
+      yield* s.llm.push(TestLLM.text("Done", `lsp-answer-${callNumber++}`))
+      const before = s.requests.length
+      const outcome = yield* s.runPrompt("Hover it").pipe(Effect.timeoutOption("10 seconds"))
+      expect(outcome._tag).toBe("Some")
+      expect(JSON.stringify(s.requests.slice(before + 1))).toContain("Language server fake exited")
+    }, CORE_STALL_LIMIT)
+
+  drain("the session is interrupted while the request waits: the run ends", function* (s) {
+    const project = (yield* tmpdirScoped()).path
+    const file = path.join(project, "hangs.fake")
+    yield* Effect.promise(() => Bun.write(file, "HANG\n"))
+    const side = yield* attach({ collector, directory: project, grants: [project], lspTool: true })
+    yield* hover(s, file)
+    yield* s.admit("Hover it")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* settled(
+      () => Effect.promise(() => Bun.file(side.marker).text()),
+      (text) => text.includes("hover waits"),
+    )
+    expect(yield* Effect.promise(() => Bun.file(side.marker).text())).toContain("hover waits")
+    yield* s.session.interrupt(sessionID)
+    const outcome = yield* Fiber.join(run).pipe(Effect.exit, Effect.timeoutOption("10 seconds"))
+    expect(outcome._tag).toBe("Some")
   }, CORE_STALL_LIMIT)
 })
 
@@ -784,21 +865,28 @@ describe("a touched file spelled another way", () => {
     ["a subst drive", process.platform === "win32"],
     ["an 8.3 short name", hasShortNames],
   ]
+  // A server that names the file as it was sent, as one that does not resolve links does, is filed under the same real
+  // path. Mutation: file a publication under the address the server wrote, not the real path it was sent for.
+  const publications = [
+    ["under the real path", ["--real-uri"]],
+    ["under the spelling it was sent", []],
+  ] as const
   for (const [name, available] of spellings)
-    (available ? drain : skipped)(
-      `diagnostics published under the real path are drained for a file touched by ${name}`,
-      function* (s) {
-        const temporary = (yield* tmpdirScoped()).path
-        const root = yield* Effect.promise(() => fs.realpath(temporary))
-        const folder = path.join(root, LONG)
-        yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
-        const spelled = yield* spell(name, root, folder)
-        const side = yield* attach({ collector, directory: spelled, grants: [spelled, folder], flags: ["--real-uri"] })
-        yield* warm(side.lsp, spelled)
-        expect(yield* write(s, path.join(spelled, "x.fake"), "a HINT\n")).toContain("found HINT")
-      },
-      CORE_STALL_LIMIT,
-    )
+    for (const [published, flags] of publications.slice(0, name === "the real folder" ? 1 : 2))
+      (available ? drain : skipped)(
+        `diagnostics published ${published} are drained for a file touched by ${name}`,
+        function* (s) {
+          const temporary = (yield* tmpdirScoped()).path
+          const root = yield* Effect.promise(() => fs.realpath(temporary))
+          const folder = path.join(root, LONG)
+          yield* Effect.promise(() => fs.mkdir(folder, { recursive: true }))
+          const spelled = yield* spell(name, root, folder)
+          const side = yield* attach({ collector, directory: spelled, grants: [spelled, folder], flags })
+          yield* warm(side.lsp, spelled)
+          expect(yield* write(s, path.join(spelled, "x.fake"), "a HINT\n")).toContain("found HINT")
+        },
+        CORE_STALL_LIMIT,
+      )
 })
 
 // The folder by the named spelling. A subst drive is removed when the test ends.

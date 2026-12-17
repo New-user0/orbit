@@ -6,7 +6,7 @@ import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Git } from "@orbit/core/git"
 import { Location } from "@orbit/core/location"
 import { Lsp } from "@orbit/core/lsp/index"
-import { AbsolutePath } from "@orbit/core/schema"
+import { AbsolutePath, RelativePath } from "@orbit/core/schema"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { Global } from "@orbit/util/global"
 import { initRepo } from "./fixture/git"
@@ -192,6 +192,48 @@ describe("Lsp.ignored", () => {
       expect([...(yield* service.ignored(results(path.join(real, "src", "p60.fake"))))].sort()).toEqual(expected)
       expect([...(yield* service.ignored(results(path.join(real, "nested", "x.fake"))))].sort()).toEqual(expected)
     }), 20_000,
+  )
+
+  // D1: each batch has its own time limit (5 s). A check that never answers for the second batch costs that batch only,
+  // and the call still ends. Mutation: no time limit on a batch.
+  it.live("a batch that does not answer in time hides nothing only for its own paths", () =>
+    Effect.gen(function* () {
+      const { real } = yield* repository
+      const actual = Context.get(yield* Layer.build(AppNodeBuilder.build(Git.node, [])), Git.Service)
+      const stalled = Layer.succeed(
+        Git.Service,
+        Git.Service.of({
+          ...actual,
+          index: {
+            ...actual.index,
+            ignored: (input) =>
+              input.paths.includes(RelativePath.make("src/p60.fake")) ? Effect.never : actual.index.ignored(input),
+          },
+        }),
+      )
+      const service = yield* lsp(real, { git: stalled })
+      const ignoredAt = new Set([0, 1, 2, 55, 105, 110])
+      const results = Array.from({ length: 120 }, (_, index) =>
+        ignoredAt.has(index) ? path.join(real, "ignored", `i${index}.fake`) : path.join(real, "src", `p${index}.fake`),
+      )
+      const expected = [0, 1, 2, 105, 110].map((index) => path.join(real, "ignored", `i${index}.fake`)).sort()
+      expect([...(yield* service.ignored(results))].sort()).toEqual(expected)
+    }), 30_000,
+  )
+
+  // The lookup of the repository has its own time limit too, and one that never answers ignores nothing. Mutation: no
+  // time limit on the lookup.
+  it.live("a repository lookup that does not answer in time ignores nothing", () =>
+    Effect.gen(function* () {
+      const { root, real } = yield* repository
+      const actual = Context.get(yield* Layer.build(AppNodeBuilder.build(Git.node, [])), Git.Service)
+      const stalled = Layer.succeed(
+        Git.Service,
+        Git.Service.of({ ...actual, repo: { ...actual.repo, discover: () => Effect.never } }),
+      )
+      const service = yield* lsp(real, { git: stalled })
+      expect([...(yield* service.ignored(Object.values(names(real, root))))]).toEqual([])
+    }), 30_000,
   )
 
   it.live("asks nothing while the folder is untrusted", () =>

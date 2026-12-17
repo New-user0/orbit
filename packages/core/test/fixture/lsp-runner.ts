@@ -12,6 +12,7 @@ import { Location } from "@orbit/core/location"
 import { LspDiagnostics } from "@orbit/core/lsp/collector"
 import { Lsp } from "@orbit/core/lsp/index"
 import { LspPlugin } from "@orbit/core/lsp/plugin"
+import { LspTool } from "@orbit/core/tool/plugin/lsp"
 import { Permission } from "@orbit/core/permission"
 import { PluginHooks } from "@orbit/core/plugin/hooks"
 import { AbsolutePath } from "@orbit/core/schema"
@@ -71,6 +72,8 @@ export const attach = Effect.fnUntraced(function* (input: {
   readonly directory: string
   readonly flags?: ReadonlyArray<string>
   readonly grants?: ReadonlyArray<string>
+  /** Registers the LSP tool on the runner's registry too. */
+  readonly lspTool?: boolean
   readonly before?: (event: After) => Effect.Effect<void>
   readonly after?: (event: After, side: Side) => Effect.Effect<void>
 }) {
@@ -147,6 +150,11 @@ export const attach = Effect.fnUntraced(function* (input: {
     Effect.provideService(Tool.Service, registry),
     Effect.provide(context),
   )
+  if (input.lspTool)
+    yield* registerToolPlugin(LspTool.Plugin).pipe(
+      Effect.provideService(Tool.Service, registry),
+      Effect.provide(context),
+    )
   yield* registerToolPlugin(LspPlugin.Plugin, {}, (name, callback) => hooks.register("tool", name, callback)).pipe(
     Effect.provideService(Tool.Service, registry),
     Effect.provide(context),

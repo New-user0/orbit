@@ -37,23 +37,34 @@ export interface Diagnostic {
 export const severity = (diagnostic: Pick<Diagnostic, "severity">) =>
   diagnostic.severity === 2 || diagnostic.severity === 3 || diagnostic.severity === 4 ? diagnostic.severity : 1
 
-/** The key a file is filed under: its absolute path, and on Windows without letter case. */
+/**
+ * The key a file is filed under: its absolute path, and on Windows without letter case. The language-server service
+ * hands in a file's real long path, so a junction, a subst drive or an 8.3 name of it finds what was published for it.
+ */
 export const keyOf = (file: string) => (process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file))
 
 export interface Client {
   readonly id: string
-  /** The last diagnostics the server published for the file. Never syncs, sends or waits. */
-  readonly current: (file: string) => Diagnostic[] | undefined
+  /** The last diagnostics the server published for the file, by its real path. Never syncs, sends or waits. */
+  readonly current: (real: string) => Diagnostic[] | undefined
   /**
    * Sends the file's current text and waits briefly for the diagnostics the server publishes for it. With `save`, the
-   * server is then told the file was saved, which some servers wait for before running their deeper checks.
+   * server is then told the file was saved, which some servers wait for before running their deeper checks. `real` is
+   * the file's real long path: what the server publishes is filed under it, whether the server names the file as it was
+   * sent or by its real path.
    */
-  readonly diagnostics: (file: string, text: string, options?: { readonly save?: boolean }) => Promise<Diagnostic[]>
+  readonly diagnostics: (
+    file: string,
+    text: string,
+    options?: { readonly save?: boolean; readonly real?: string },
+  ) => Promise<Diagnostic[]>
   /** Sends the file's current text: `didOpen` the first time, `didChange` after that. Returns the file's URI. */
   readonly open: (file: string, text: string) => Promise<string>
   /** Sends a request with exactly these params; nothing about a document is added. */
   readonly send: (method: string, params: Record<string, unknown>) => Promise<unknown>
   readonly shutdown: () => Promise<void>
+  /** Settles once the server's process has ended, after what it published was dropped. */
+  readonly exited: Promise<void>
 }
 
 const INITIALIZE_TIMEOUT_MS = 45_000
@@ -90,20 +101,27 @@ export async function start(input: {
       )
       .pipe(Scope.provide(scope)),
   )
-  const failed = Effect.runPromise(child.exitCode).then(
-    () => Promise.reject(new Error(`Language server ${input.id} exited`)),
-    () => Promise.reject(new Error(`Language server ${input.id} exited`)),
+  // Filed by path, not by the address the server wrote: servers spell a Windows drive in lower case with an encoded colon.
+  const published = new Map<string, Diagnostic[]>()
+  const listeners = new Map<string, Set<() => void>>()
+  const versions = new Map<string, number>()
+  // The key of each file as it was sent, for the real path it was sent for, so a server that names the file as it was
+  // sent files it under the real path too.
+  const reals = new Map<string, string>()
+  const exited = Effect.runPromise(child.exitCode).then(
+    () => undefined,
+    () => undefined,
   )
+  // Once the process has ended, what it published is dropped.
+  const ended = exited.then(() => published.clear())
+  // Every request still waiting on the server fails with this the moment it ends: the connection itself never answers
+  // a request whose server went away.
+  const failed = exited.then(() => Promise.reject(new Error(`Language server ${input.id} exited`)))
   failed.catch(() => undefined)
   const connection = createMessageConnection(
     new StreamMessageReader(NodeStream.toReadableNever(child.stdout)),
     new StreamMessageWriter(toServer),
   )
-
-  // Filed by path, not by the address the server wrote: servers spell a Windows drive in lower case with an encoded colon.
-  const published = new Map<string, Diagnostic[]>()
-  const listeners = new Map<string, Set<() => void>>()
-  const versions = new Map<string, number>()
 
   connection.onNotification("textDocument/publishDiagnostics", (params: unknown) => {
     const publication = decodePublication(params)
@@ -111,7 +129,7 @@ export async function start(input: {
       console.warn(`language server ${input.id} sent a diagnostics publication that was dropped`)
       return
     }
-    const key = keyOf(publication.file)
+    const key = reals.get(keyOf(publication.file)) ?? keyOf(publication.file)
     published.set(key, publication.diagnostics)
     listeners.get(key)?.forEach((listener) => listener())
   })
@@ -174,10 +192,11 @@ export async function start(input: {
 
   return {
     id: input.id,
-    current: (file) => published.get(keyOf(file)),
+    current: (real) => published.get(keyOf(real)),
     diagnostics: async (file, text, options) => {
       const uri = pathToFileURL(file).href
-      const key = keyOf(file)
+      const key = keyOf(options?.real ?? file)
+      if (key !== keyOf(file)) reals.set(keyOf(file), key)
       const settled = new Promise<void>((resolve) => {
         const timer = { current: undefined as ReturnType<typeof setTimeout> | undefined }
         const deadline = setTimeout(done, DIAGNOSTICS_TIMEOUT_MS)
@@ -204,7 +223,7 @@ export async function start(input: {
       return published.get(key) ?? []
     },
     open: sync,
-    send: (method, params) => connection.sendRequest(method, params),
+    send: (method, params) => Promise.race([failed, connection.sendRequest(method, params)]),
     shutdown: async () => {
       await Promise.race([
         connection.sendRequest("shutdown").then(() => connection.sendNotification("exit")),
@@ -214,6 +233,7 @@ export async function start(input: {
       toServer.end()
       await Promise.race([stop(), new Promise((resolve) => setTimeout(resolve, 3_000))])
     },
+    exited: ended,
   }
 }
 

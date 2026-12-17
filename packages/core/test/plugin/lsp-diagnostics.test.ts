@@ -295,7 +295,8 @@ describe("LspPlugin", () => {
   )
 
   // A Write to a file outside the project reaches the project's server only when the folder that owns the file is
-  // trusted too. Every spelling that the tool accepts for such a path is decided on the file it names.
+  // trusted too. Every spelling that the tool accepts for such a path is decided on the file it names: the Write tool
+  // resolves it (`FileAccess.resolvePath`) into its output's target, which is the only path the producer reads.
   it.live("a Write outside the project reaches a server only when the file's own folder is trusted", () =>
     real((hooks, directory, extra) =>
       Effect.gen(function* () {
@@ -345,7 +346,15 @@ describe("LspPlugin", () => {
         yield* Effect.promise(() => Bun.write(path.join(directory, "inside.fake"), "an ERROR\n"))
         const outcomes = yield* Effect.forEach(rows, ([name, given]) =>
           Effect.gen(function* () {
-            const event = base("Write", { file_path: given, content: "x" }, { content: "Wrote it" } as Tool.Result)
+            const event = base("Write", { file_path: given, content: "x" }, {
+              content: "Wrote it",
+              output: {
+                operation: "write",
+                target: FileAccess.resolvePath(directory, given),
+                resource: given,
+                existed: true,
+              },
+            } as Tool.Result)
             yield* hooks.trigger("tool", "execute.after", event)
             return [name, JSON.stringify(event.result).includes("found ERROR")] as const
           }),

@@ -183,10 +183,16 @@ const query = <P = Here>(method: string, handler: (params: P) => unknown) =>
 const here = (params: Here) =>
   lineAt(params.textDocument.uri, params.position.line)
 
-// A hover on a line with QUIT is never answered: the server exits while the request waits.
+// A hover on a line with QUIT is never answered: the server exits while the request waits. On a line with CRASH the
+// process is killed instead, as a crash ends it. On a line with HANG it is never answered and the server stays up; the
+// marker file says the request arrived, so a test can stop the caller while it waits.
 query("textDocument/hover", (params) =>
   here(params).includes("QUIT")
     ? process.exit(0)
+    : here(params).includes("CRASH")
+    ? process.kill(process.pid, "SIGKILL")
+    : here(params).includes("HANG")
+    ? (marker && appendFileSync(marker, "hover waits\n"), new Promise(() => undefined))
     : here(params).includes("list")
     ? { contents: ["first part", { language: "ts", value: "second part" }], range: range(2, 4) }
     : { contents: { kind: "markdown", value: "a fake symbol" } },

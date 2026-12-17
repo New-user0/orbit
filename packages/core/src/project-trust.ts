@@ -8,6 +8,7 @@ import { makeLocationNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
+import { DevicePath } from "./device-path.js"
 import { LinkShare } from "@orbit/util/link-share"
 import { ConfigTrust } from "./config/trust.js"
 import { Git } from "./git.js"
@@ -365,10 +366,14 @@ const layer = Layer.effect(
       // config, so each folder on the spelling that is a link, and is not on the real path's own walk, must lead to
       // a folder inside the project or to one with a trusted owner: a link in a folder with no marker, which owns
       // itself, cannot lend it a trusted folder's `.git`.
+      // A share or a device, by its spelling or where a link leads, is refused before anything asks about it: a stat
+      // there connects to the host the repository named, or opens the device.
       trustedAt: Effect.fn("ProjectTrust.trustedAt")(function* (file) {
         if (!(yield* trust.status(root)).trusted) return false
         const spelled = path.resolve(file)
+        if (unreachable(spelled)) return false
         const leads = yield* lead(file)
+        if (unreachable(leads)) return false
         // The owner is the nearest folder above that holds `.git` or `.hg`, else the folder itself.
         const ownerTrusted = Effect.fnUntraced(function* (folder: string) {
           if ([...folders, ...real].some((item) => FSUtil.contains(item, folder))) return true
@@ -403,6 +408,9 @@ const layer = Layer.effect(
     })
   }),
 )
+
+// A share or a device, as `FileAccess` refuses them. A walk of links that never ended is spelled as a share.
+const unreachable = (file: string) => LinkShare.isShare(file) || DevicePath.blocked(file)
 
 export const node = makeLocationNode({
   service: Service,
