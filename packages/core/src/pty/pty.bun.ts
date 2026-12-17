@@ -1,3 +1,4 @@
+import { ProgramLookup } from "@orbit/util/program-lookup"
 import { dlopen } from "bun:ffi"
 import { spawn } from "bun-pty"
 import type { Opts, Proc } from "./pty.js"
@@ -5,7 +6,7 @@ import type { Opts, Proc } from "./pty.js"
 export type { Disp, Exit, Opts, Proc } from "./pty.js"
 
 if (process.platform === "win32") {
-  const library = dlopen("kernel32.dll", {
+  const library = dlopen(ProgramLookup.systemFolder() + "\\kernel32.dll", {
     SetConsoleCtrlHandler: { args: ["ptr", "i32"], returns: "i32" },
     GetLastError: { args: [], returns: "u32" },
   })

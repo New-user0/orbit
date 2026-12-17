@@ -239,7 +239,7 @@ describe.skipIf(!canLinkFile)("a chain of links that ends at a file outside the 
                   ctx,
                   cwd: yield* access.resolve({ path: project, kind: "directory" }),
                   directories: [],
-                })
+                }).pipe(Effect.exit)
               }),
             )
             return { target, guard, leads: yield* trust.leads(path.join(project, "l0")) }
@@ -261,12 +261,24 @@ describe.skipIf(!canLinkFile)("a chain of links that ends at a file outside the 
               ]).effect,
             ).toBe("deny")
           }
-          for (const found of seen.guard) {
-            expect(found.places.map((place) => place.status)).toEqual([resolved ? "external" : "unresolved"])
-            if (resolved)
-              expect(found.external.map((target) => target.externalDirectory?.directory.toLowerCase())).toEqual([
-                real.toLowerCase(),
-              ])
+          // A chain the walk cannot follow to its end refuses the command, as a share does (the coordinator's decision of
+          // 17 Dec after review round 24 of permissions-3a-p2).
+          for (const exit of seen.guard) {
+            if (!resolved) {
+              expect(exit).toMatchObject({
+                _tag: "Failure",
+                cause: expect.objectContaining({
+                  reasons: [expect.objectContaining({ error: expect.objectContaining({ code: "file.spelling", message: FileAccess.shareFailure("l0").message }) })],
+                }),
+              })
+              continue
+            }
+            expect(exit._tag).toBe("Success")
+            if (exit._tag !== "Success") continue
+            expect(exit.value.places.map((place) => place.status)).toEqual(["external"])
+            expect(exit.value.external.map((target) => target.externalDirectory?.directory.toLowerCase())).toEqual([
+              real.toLowerCase(),
+            ])
           }
           // The disk agrees: Windows writes through a chain of up to 63 links, and Linux refuses one of more than 40.
           const written = yield* Effect.promise(() =>

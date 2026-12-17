@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
+import { ShellAnalysis } from "../../src/shell/analysis"
 import { ShellPaths } from "../../src/shell/paths"
-import { CMDLETS, type Entry } from "../../src/shell/paths-table"
-import { bash, linux, powershell, pwsh, pwshLinux, windows } from "./helper"
-import { pathCases } from "./path-cases"
+import { PowerShellParse } from "../../src/shell/powershell-parse"
+import { CMDLETS, type Entry, NATIVE_READERS, READERS } from "../../src/shell/paths-table"
+import { ShellReadOnly } from "../../src/shell/readonly"
+import { bash, linux, nest, powershell, pwsh, pwshLinux, windows } from "./helper"
+import { pathCases, unreducedPaths } from "./path-cases"
 import win51 from "./cmdlets-win51.json"
 import linux7 from "./cmdlets-linux7.json"
+import recorded from "./powershell.json"
 
 // What a command does to which files, as data (src/shell/paths.ts). Each cell is `role candidates [flags] (form)`; a
 // dynamic operand has no candidates and shows its spelling. The platform is injected, so the Windows rows run on every
@@ -24,6 +28,187 @@ const files = (result: ReturnType<typeof bash>) => result.paths.files.filter((it
 const reasons = (result: ReturnType<typeof bash>) => result.paths.unvalidatable.map((item): string => item.reason)
 
 describe("bash extraction", () => {
+  test.each([
+    "command -- cat",
+    "command -p -- cat",
+    "command env cat",
+    "command nice cat",
+    "builtin command cat",
+    "command exec cat",
+    "command exec command cat",
+    "command command cat",
+    "builtin -- command cat",
+    "exec command cat",
+    "exec -a x cat",
+    "exec -c cat",
+    "exec -cl -- cat",
+    "exec -la x cat",
+    "command exec -a x cat",
+    "command exec -- cat",
+    "command exec -c -a x -- cat",
+    "builtin exec -l cat",
+    "nohup command cat",
+    "time command cat",
+    "command timeout 5 cat",
+    "command env X=1 cat",
+    "command nice -n 5 cat",
+    "command env builtin command -p -- cat",
+  ])("round 18 reader: %s plain/s.txt", (head) => {
+    const result = bash(`${head} plain/s.txt`)
+    expect(result.paths.files.map(cell)).toEqual(["read /work/plain/s.txt"])
+    expect(result.paths.files[0].guess).toBeUndefined()
+  })
+
+  test.each(["command -v cat plain/s.txt", "command -V cat", "command -V cat plain/s.txt", "command -pv cat plain/s.txt", "command -pV cat plain/s.txt"])(
+    "round 18 lookup: %s",
+    (text) => expect(bash(text).paths.files).toEqual([]),
+  )
+
+  // Only `exec` takes options: an option given to `builtin`, or one `exec` does not take, stops the command before it
+  // runs a program, so there is no reader.
+  test.each(["builtin -c cat plain/s.txt", "command exec -z cat plain/s.txt"])("round 18 invalid option: %s", (text) =>
+    expect(bash(text).paths.files).toEqual([]),
+  )
+
+  // An outer wrapper Orbit cannot read is analysis' own refusal (the guard leaves such input unplaced), so the reader
+  // search adds no guessed reads for it; only a wrapper behind `command`, `builtin` or `exec` adds them.
+  test("round 18 outer unknown wrapper: nice -x cat plain/s.txt", () => {
+    const result = bash("nice -x cat plain/s.txt")
+    expect(reasons(result)).toEqual(["wrapper"])
+    expect(result.paths.files).toEqual([])
+  })
+
+  test("round 18 unknown wrapper: command nice -x cat plain/s.txt", () => {
+    // stdbuf with no option cannot be read, so the word right after it is a guessed read too.
+    for (const [head, program] of [["command nice -x", "cat"], ["command env nice -x", "unknown"], ["command stdbuf", "cat"]]) {
+      const result = bash(`${head} ${program} plain/s.txt`)
+      expect(reasons(result)).toEqual(["wrapper"])
+      expect(result.paths.files.map(cell)).toEqual([`read /work/${program}`, "read /work/plain/s.txt"])
+      expect(result.paths.files.every((item) => item.guess)).toBe(true)
+    }
+  })
+
+  test("bash reader policy keeps operands and path flags with an unknown option", () => {
+    // A relative PATH forces the fallback even for commands whose read-only list accepts every option.
+    const ctx = linux({ env: { PATH: ".:/usr/bin" } })
+    const extra = "find uniq tr awk jq less more more.com xxd sha224sum sha384sum sha512sum b2sum cksum sum zcat bat iconv"
+    const policy = ShellReadOnly.readers().bash
+    const names = policy.filter((spec) => spec.reads).map((spec) => spec.name)
+    const cases = [
+      ...[...names, ...extra.split(" ")].map((name) => `${name} --orbit-unknown plain/s.txt`),
+      ...policy.flatMap((spec) =>
+        spec.flags.flatMap((flag) => [
+          `${spec.name} --orbit-unknown ${flag} plain/s.txt`,
+          `${spec.name} --orbit-unknown ${flag}${flag.startsWith("--") ? "=" : ""}plain/s.txt`,
+          flag.startsWith("--")
+            ? `${spec.name} --orbit-unknown ${flag.slice(0, 6)}=plain/s.txt`
+            : `${spec.name} --orbit-unknown -${flag === "-a" ? "b" : "a"}${flag[1]}plain/s.txt`,
+        ]),
+      ),
+    ]
+    expect(cases.filter((text) => !bash(text, ctx).paths.files.map(cell).includes("read /work/plain/s.txt"))).toEqual([])
+  })
+
+  test.each([
+    "/bin/cat plain/s.txt --zz",
+    "/usr/bin/cat plain/s.txt",
+    "command cat --zz plain/s.txt",
+    "command -p cat --zz plain/s.txt",
+    "exec cat --zz plain/s.txt",
+    "command exec cat --zz plain/s.txt",
+    "man -P cat -l plain/s.txt",
+    "pgrep --pidfile=plain/s.txt --bogus",
+    "pgrep -Fplain/s.txt --bogus",
+  ])("bash reader head and flags: %s", (text) => {
+    expect(bash(text).paths.files.map(cell)).toContain("read /work/plain/s.txt")
+  })
+
+  test.each(["cat.exe --zz plain/s.txt", "more.com plain/s.txt", "'C:\\bin\\CAT.CMD' plain/s.txt", "cat.bat plain/s.txt"])(
+    "Windows bash reader head: %s",
+    (text) => {
+      const reads = bash(text, windows()).paths.files.filter((item) => !item.guess).map(cell)
+      expect(reads).toContain("read C:\\work\\plain\\s.txt")
+    },
+  )
+
+  test("bash path flags keep a following word that starts with a dash", () => {
+    expect(bash("pgrep --bogus -F -file").paths.files.map(cell)).toContain("read /work/-file")
+  })
+
+  test.each([
+    "grep --bogus -rfplain/s.txt x",
+    "man -P cat -alplain/s.txt",
+    "pgrep --bogus -xFplain/s.txt",
+    "pgrep --pidf=plain/s.txt --bogus",
+    "grep --exclude-fr=plain/s.txt --bogus",
+    "file --bogus -afplain/s.txt",
+    "cat --unknown=plain/s.txt",
+  ])("bash guesses paths in clusters and long option values: %s", (text) => {
+    const result = bash(text, linux({ env: { PATH: ".:/usr/bin" } }))
+    expect(result.paths.files.filter((item) => item.guess).map(cell)).toContain("read /work/plain/s.txt")
+  })
+
+  // Every read, in order, with `?` for a guess, so a word the fallback must skip is seen: the program after `command`,
+  // the `--` that ends options, git's `diff`, a cluster or `=` with nothing after it, and the rest of a long option.
+  // A relative PATH forces the fallback. A value after `--file=` keeps its tilde, as bash leaves it. Mutations (test gate,
+  // 16 Dec): the full words after `command`; `--` dropped or read; every git word read (and a git option read as a
+  // flag of the table); a guess of an empty value; a long option read as a cluster; `--f=` left out; `-p` skipped after
+  // `exec`.
+  test.each([
+    ["command cat plain/s.txt --zz", ["plain/s.txt /work/plain/s.txt"]],
+    ["command cat plain/s.txt", ["plain/s.txt /work/plain/s.txt"]],
+    ["cat --zz -- -s.txt", ["-s.txt /work/-s.txt"]],
+    ["git diff --no-index --stat a b", ["a? /work/a", "b? /work/b"]],
+    ["grep --bogus -rf a x", ["a? /work/a", "x? /work/x"]],
+    ["grep --bogus --file=a x", ["a? /work/a", "x? /work/x"]],
+    ["grep --bogus --f=a x", ["a? /work/a", "x? /work/x"]],
+    ["grep --bogus --file=~/a x", ["~/a? /work/~/a", "x? /work/x"]],
+    ["exec -p cat a", []],
+    ["command exec -p cat a", []],
+    ["builtin -p cat a", []],
+  ])("bash reads exactly: %s", (text, expected) => {
+    const reads = bash(text, linux({ env: { PATH: ".:/usr/bin" } })).paths.files.filter((item) => item.role === "read")
+    expect(reads.map((item) => `${item.spelled}${item.guess ? "?" : ""} ${item.candidates.join("|")}`)).toEqual(expected)
+  })
+
+  // Mutations (test gate, 16 Dec): the case kept on Windows or folded on Linux; the folder cut only at `/`; an extension
+  // removed anywhere in the name.
+  test.each([
+    ["/usr/bin/cat", linux(), "cat"],
+    ["CAT", linux(), "CAT"],
+    ["C:\\bin\\CAT.CMD", windows(), "cat"],
+    ["cat.exe.txt", windows(), "cat.exe.txt"],
+    ["more.com", windows(), "more"],
+  ])("reader key of %s", (head, ctx, name) => {
+    expect(ShellPaths.readerName(head, ctx)).toBe(name)
+  })
+
+  // A declared path option whose value starts with a dash still names that file, so the bash table must list every path
+  // option of the read-only list. Mutation (test gate, 16 Dec): a long option removed from the table (`pgrep --pidfile`).
+  test("bash reader table keeps a dash-led value of every path option of the read-only list", () => {
+    const ctx = linux({ env: { PATH: ".:/usr/bin" } })
+    const missing = ShellReadOnly.readers().bash.flatMap((spec) =>
+      spec.flags
+        .map((flag) => `${spec.name} --orbit-unknown ${flag} -s.txt`)
+        .filter((text) => !bash(text, ctx).paths.files.map(cell).includes("read /work/-s.txt")),
+    )
+    expect(missing).toEqual([])
+  })
+
+  // The policy tests above compare the tables with this list, so the list must take each kind of read-only spec.
+  // Mutations (test gate, 16 Dec): `patterns` options, `filePaths`, operands read, a `search` program, a `reads` native,
+  // a `binding` cmdlet, the PowerShell path flags or the native mark left out.
+  test("the reader policy takes every kind of read-only spec", () => {
+    const policy = ShellReadOnly.readers()
+    const bashSpec = (name: string) => policy.bash.find((spec) => spec.name === name)
+    expect(bashSpec("grep")).toMatchObject({ reads: true, flags: expect.arrayContaining(["-f", "--file", "--exclude-from"]) })
+    expect(bashSpec("diff")?.flags).toEqual(expect.arrayContaining(["-X", "--exclude-from", "--from-file", "--to-file"]))
+    expect(bashSpec("cat")?.reads).toBe(true)
+    expect(policy.powershell.find((spec) => spec.name === "tree")).toMatchObject({ native: true, reads: true })
+    expect(policy.powershell.find((spec) => spec.name === "select-string")).toMatchObject({ native: false, reads: true })
+    expect(policy.powershell.find((spec) => spec.name === "findstr")).toMatchObject({ native: true, reads: true, flags: ["/g", "/d"] })
+  })
+
   const rows: Case[] = [
     ["rm -rf build dist", ["remove /work/build", "remove /work/dist"]],
     ["rm -- -x", ["remove /work/-x"]],
@@ -53,11 +238,6 @@ describe("bash extraction", () => {
     ["chown u:g f", ["write /work/f"]],
     ["chgrp g f", ["write /work/f"]],
     ["dd if=/dev/zero of=img bs=1M", ["source /dev/zero", "write /work/img"]],
-    ["sed -i s/a/b/ f g", ["write /work/f", "write /work/g"]],
-    ["sed -i.bak s/a/b/ f", ["write /work/f"]],
-    ["sed --in-place -e s/a/b/ f", ["write /work/f"]],
-    ["sed -i -f s.sed f", ["source /work/s.sed", "write /work/f"]],
-    ["sed -n p f", []],
     ["timeout 5 rm x", ["remove /work/x"]],
     ["nice -n 5 mv a b", ["remove /work/a", "write /work/b"]],
     ["env A=1 rm x", ["remove /work/x"]],
@@ -114,9 +294,7 @@ describe("bash output files of read-class commands", () => {
   const rows: Case[] = [
     ["sort -o out f", ["write /work/out", "read /work/f"]],
     ["sort -oout f", ["write /work/out", "read /work/f"]],
-    ["sort --output=out f", ["write /work/out", "read /work/f"]],
     ["sort --output out f", ["write /work/out", "read /work/f"]],
-    ["sort --out=out f", ["write /work/out", "read /work/f"]],
     ["sort --o out f", ["write /work/out", "read /work/f"]],
     ["sort -ro out f", ["write /work/out", "read /work/f"]],
     ["sort -k 2 -o out f", ["write /work/out", "read /work/f"]],
@@ -140,38 +318,62 @@ describe("bash output files of read-class commands", () => {
     ["tree -ao out d", ["write /work/out", "read /work/d"]],
     ["tree -oout", ["write /work/out"]],
     ["tree --output out", ["write /work/out"]],
-    ["tree --output=out", ["write /work/out"]],
     ["tree -L 2 d", ["read /work/d"]],
     // A git output file is not recorded as a write (a follow-up), and an assignment-shaped `~` word is read literally.
     ["git -C ~ diff --output=o f1 f2", []],
     ["git diff --output=o", []],
     ["cat x=~/s", ["read /work/x=~/s"]],
     ["git diff --stat", []],
-    ["sed -n 'w out' f", ["write /work/out"]],
-    ["sed -n 's/a/b/w out' f", ["write /work/out"]],
-    ["sed -n -e 's/a/b/gw out' f", ["write /work/out"]],
-    ["sed --expression='/x/w out' f", ["write /work/out"]],
-    ["sed -ne 'w out' f", ["write /work/out"]],
-    ["sed -n 'p;w out' f", ["write /work/out"]],
-    ["sed -n '1,3{w out\n}' f", ["write /work/out"]],
-    ["sed -n 'W out' f", ["write /work/out"]],
-    ["sed 'r in' f", ["source /work/in"]],
-    ["sed -n 'w /dev/stdout' f", []],
-    ["sed -n 's/w out/x/p' f", []],
-    ["sed -n 'y/w/x/' f", []],
-    ["sed -n '/w out/p' f", []],
+    ["sed -i s/a/b/ f", ["read /work/f", "write /work/f"]],
+    ["sed -i s/a/b/ f g", ["read /work/f", "write /work/f", "read /work/g", "write /work/g"]],
+    ["sed -i.bak s/a/b/ f", ["read /work/f", "write /work/f"]],
+    ["sed --in-place -e s/a/b/ f", ["read /work/f", "write /work/f"]],
+    ["sed -i -f s.sed f", ["source /work/s.sed", "read /work/f", "write /work/f"]],
+    ["sed -n 'w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n 's/a/b/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n -e 's/a/b/gw out' f", ["write /work/out", "read /work/f"]],
+    ["sed --expression='/x/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -ne 'w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n 'p;w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '1,3{w out\n}' f", ["write /work/out", "read /work/f"]],
+    ["sed -n 'W out' f", ["write /work/out", "read /work/f"]],
+    ["sed 'r in' f", ["source /work/in", "read /work/f"]],
+    ["sed -n 'w /dev/stdout' f", ["read /work/f"]],
+    ["sed -n 's/w out/x/p' f", ["read /work/f"]],
+    ["sed -n 'y/w/x/' f", ["read /work/f"]],
+    ["sed -n '/w out/p' f", ["read /work/f"]],
     // GNU sed reads `[/]` as a bracket expression that holds the delimiter.
-    ["sed -n '/[/]/w ../out' f", ["write /out"]],
-    ["sed -n 's/[/]/x/w out' f", ["write /work/out"]],
-    ["sed -n '/[[:alpha:]/]/w out' f", ["write /work/out"]],
-    ["sed -n '/[]/]/w out' f", ["write /work/out"]],
-    ["sed -n '/[a]/p' f", []],
-    ["sed 'a w out' f", []],
+    ["sed -n '/[/]/w ../out' f", ["write /out", "read /work/f"]],
+    ["sed -n 's/[/]/x/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '/[[:alpha:]/]/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '/[]/]/w out' f", ["write /work/out", "read /work/f"]],
+    ["sed -n '/[a]/p' f", ["read /work/f"]],
+    ["sed 'a w out' f", ["read /work/f"]],
   ]
   const cells = (result: ReturnType<typeof bash>) => result.paths.files.map(cell)
+  test.each([
+    ["sed -n p f", ["read /work/f"]],
+    ["sed -n p f g", ["read /work/f", "read /work/g"]],
+  ] satisfies Case[])("%s reads its file operands exactly once without guessing", (text, expected) => {
+    const result = bash(text)
+    expect(cells(result)).toEqual(expected)
+    expect(result.paths.files.some((item) => item.guess)).toBe(false)
+    expect(reasons(result)).toEqual([])
+  })
   test.each(rows)("%s", (text, expected) => {
     const result = bash(text)
     expect(cells(result)).toEqual(expected)
+    expect(reasons(result)).toEqual([])
+  })
+
+  test.each([
+    ["sort --output=out f", ["read /work/f"]],
+    ["sort --out=out f", ["read /work/f"]],
+    ["tree --output=out", []],
+  ] as const)("long output flags keep the write and add a guessed read: %s", (text, operands) => {
+    const result = bash(text)
+    expect(cells(result)).toEqual(["write /work/out", "read /work/out", ...operands])
+    expect(result.paths.files[1].guess).toBe(true)
     expect(reasons(result)).toEqual([])
   })
 
@@ -183,7 +385,8 @@ describe("bash output files of read-class commands", () => {
     for (const text of ["rg --pre ./x pat f", "rg --pre=./x pat f", "rg --hostname-bin ./x pat"]) {
       const result = bash(text)
       expect(reasons(result)).toEqual(["option"])
-      expect(cells(result).some((item) => item.includes("/x"))).toBe(false)
+      const program = result.paths.files.filter((item) => cell(item).includes("/x"))
+      expect(program.map((item) => [cell(item), item.guess])).toEqual(text.includes("=") ? [["read /work/x", true]] : [])
     }
     expect(reasons(bash("rg pat f"))).toEqual([])
   })
@@ -239,7 +442,7 @@ describe("forms and flags", () => {
     ["rm '\\\\srv\\share\\x'", windows(), ["remove \\\\srv\\share\\x [share]"]],
     ["rm '//srv/share/x'", windows(), ["remove //srv/share/x [share]"]],
     ["rm '\\\\10.255.255.1\\s'", windows(), ["remove \\\\10.255.255.1\\s [share]"]],
-    ["rm '\\\\?\\C:\\x'", windows(), ["remove \\\\?\\C:\\x [device,share]"]],
+    ["rm '\\\\?\\C:\\x'", windows(), ["remove C:\\x"]],
     ["rm 'f.txt:s'", windows(), ["remove C:\\work\\f.txt:s [stream]"]],
     ["rm 'f::$DATA'", windows(), ["remove f::$DATA [expansion,stream,drive-relative] (dynamic)"]],
     ["rm 'PROGRA~1/x'", windows(), ["remove C:\\work\\PROGRA~1\\x [short-name]"]],
@@ -266,10 +469,104 @@ describe("forms and flags", () => {
   })
 
   test("a share or a device has no candidate place, so the guard never touches the disk for it", () => {
-    for (const text of ["rm '\\\\srv\\share\\x'", "rm '//srv/share/x'", "rm '\\\\?\\C:\\x'", "rm '\\\\.\\pipe\\x'"]) {
+    for (const text of ["rm '\\\\srv\\share\\x'", "rm '//srv/share/x'", "rm '\\\\?\\UNC\\srv\\s\\x'", "rm '\\\\.\\pipe\\x'"]) {
       const item = bash(text, windows()).paths.files[0]
       expect(item.candidates).toEqual([])
       expect(item.flags.some((flag) => flag === "share" || flag === "device")).toBe(true)
+    }
+  })
+
+  // permissions-3a (S31 to S36): a `\\?\` or `\\.\` prefix before a drive path names the path on the local disk, so a
+  // deny written for the path meets the word. Mutation: keep the device flag for it; these rows fail.
+  test("a device prefix before a drive path is placed as the path", () => {
+    for (const text of ["rm '\\\\?\\C:\\x'", "rm '\\\\.\\C:\\x'", "rm '//?/C:/x'"]) {
+      const item = bash(text, windows()).paths.files[0]
+      expect([text, item.candidates, item.flags]).toEqual([text, ["C:\\x"], []])
+    }
+  })
+
+  // permissions-3a (classes 4 and 6): a bare `\\.\C:` or `\\?\C:`, with no path after the drive's colon, is the raw
+  // volume, a device, not the drive-relative folder `C:`. Mutation: let the drive prefix end at the colon
+  // (`(?:[\\/]|$)`); these rows are placed as the drive and lose the device flag.
+  test("a device prefix before a bare drive is the volume device", () => {
+    for (const text of ["cat '\\\\.\\C:'", "cat '\\\\?\\C:'", "cat '//./C:'", "cat '//?/C:'"]) {
+      const item = bash(text, windows()).paths.files[0]
+      expect([text, item.candidates, item.flags.includes("device")]).toEqual([text, [], true])
+    }
+  })
+
+  // permissions-3a (coordinator decision of 11 Dec, after review round 3; classes 3 and 4): every word is placed both
+  // ways, on every platform and in every shell. The candidates apply `..` to the name; each spelling of the word from a
+  // folder the shell may be in that climbs with `..` is kept as written (`climbs`), for the guard to place where the
+  // system opens it. A folder change keeps both views whatever its options say (`cd -P`, `set -P`, `cd -L`), and a
+  // `cd` the read-only check refuses still reports its target. The analysis is pure, so the Windows rows run everywhere.
+  // Mutations: drop the climbs on Windows or in PowerShell (the win32 and PowerShell rows lose them); keep only the
+  // working folder's spelling (`state.trails` not extended by a change: the rows after a `cd` lose `lnk/`); do not record
+  // a refused `cd`'s target (the `cd -P` rows lose their first entry); apply `..` in `expandHome` or fd's join (the `~/`
+  // and fd rows lose their climb).
+  test("every word that climbs keeps its spelling from each folder the shell may be in", () => {
+    type Row = [string, ReturnType<typeof linux>, (string | string[])[][]]
+    const placed = (result: ReturnType<typeof bash>) =>
+      result.paths.files.map((item) => [item.spelled, item.candidates, (item.climbs ?? []).map((climb) => climb.path)])
+    const rows: Row[] = [
+      ["cat lnk/../x", linux(), [["lnk/../x", ["/work/x"], ["lnk/../x"]]]],
+      ["cat lnk/../x", windows(), [["lnk/../x", ["C:\\work\\x"], ["lnk/../x"]]]],
+      ["cat lnk/x", linux(), [["lnk/x", ["/work/lnk/x"], []]]],
+      ["cat lnk/x", windows(), [["lnk/x", ["C:\\work\\lnk\\x"], []]]],
+      ["cat ~/a/../x", linux(), [["/home/u/a/../x", ["/home/u/x"], ["/home/u/a/../x"]]]],
+      ["cat ~/a/../x", windows(), [["C:\\Users\\u\\a/../x", ["C:\\Users\\u\\x"], ["C:\\Users\\u\\a/../x"]]]],
+      ...[linux(), windows()].flatMap((ctx): Row[] => {
+        const work = ctx.cwd
+        const at = (name: string) => ctx.path.join(work, name)
+        return [
+          ["cd -P lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["set -P; cd lnk/..; cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["cd lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["pushd lnk/.. && cat x", ctx, [["lnk/..", [work], ["lnk/.."]], ["x", [at("x")], ["lnk/../x"]]]],
+          ["cd lnk && cat ../x", ctx, [["lnk", [at("lnk")], []], ["../x", [ctx.path.join(ctx.path.dirname(work), "x"), at("x")], ["../x", "lnk/../x"]]]],
+          ["cd -P lnk/.. && echo x > notes", ctx, [["lnk/..", [work], ["lnk/.."]], ["notes", [at("notes")], ["lnk/../notes"]]]],
+          // An absolute word stands alone after a change.
+          ["cd lnk/.. && cat /abs/x", ctx, [["lnk/..", [work], ["lnk/.."]], ["/abs/x", [ctx.path.resolve(work, "/abs/x")], []]]],
+        ]
+      }),
+      ["fd --base-directory lnk x ../leak", linux(), [["lnk", ["/work/lnk"], []], ["lnk/../leak", ["/work/leak"], ["lnk/../leak"]]]],
+      ["fd --base-directory lnk x ../leak", windows(), [["lnk", ["C:\\work\\lnk"], []], ["lnk\\../leak", ["C:\\work\\leak"], ["lnk\\../leak"]]]],
+      // A base spelled with a trailing separator is joined with one, so a base at the root stays the root and is not read
+      // as a share (`/\..`). Mutation: keep the base's trailing separator in `joined` (the root row becomes a share).
+      ["fd --base-directory lnk/ x ../leak", linux(), [["lnk/", ["/work/lnk"], []], ["lnk/../leak", ["/work/leak"], ["lnk/../leak"]]]],
+      ["fd --base-directory lnk/ x ../leak", windows(), [["lnk/", ["C:\\work\\lnk"], []], ["lnk\\../leak", ["C:\\work\\leak"], ["lnk\\../leak"]]]],
+      ["fd --base-directory / x ../leak", windows(), [["/", ["C:\\"], []], ["\\../leak", ["C:\\leak"], ["\\../leak"]]]],
+      // A share word is judged by its spelling alone, so it has no climb for the guard to place on the disk (class 6).
+      // Mutation: give a closed word its trails.
+      ["grep x '\\\\host\\share\\..\\y'", windows(), [["x", ["C:\\work\\x"], []], ["\\\\host\\share\\..\\y", [], []]]],
+    ]
+    for (const [text, ctx, expected] of rows) expect([text, ctx.platform, placed(bash(text, ctx))]).toEqual([text, ctx.platform, expected])
+    // PowerShell, on Windows and on Linux, the same.
+    expect(placed(powershell("Remove-Item a\\..\\..\\x", pwsh()))).toEqual([["a\\..\\..\\x", ["C:\\x"], ["a\\..\\..\\x"]]])
+    expect(placed(powershell("Remove-Item a\\..\\..\\x", pwshLinux()))).toEqual([["a/../../x", ["/x"], ["a/../../x"]]])
+    // findstr joins each /D: folder onto a relative file and keeps its `..`. Mutation: join them with `path.join` (the
+    // joined word loses its climb).
+    expect(placed(powershell("findstr /D:lnk foo ..\\leak", pwsh()))).toEqual([
+      ["lnk", ["C:\\work\\lnk"], []],
+      ["..\\leak", ["C:\\leak"], ["..\\leak"]],
+      ["lnk\\..\\leak", ["C:\\work\\leak"], ["lnk\\..\\leak"]],
+    ])
+  })
+
+  // Each folder change can double the folders the shell may be in (it keeps the old one, as the change may fail), by name
+  // and as spelled. Unbounded, the work doubles with each change (16 changes took 20 s on Windows). Past 64 folders a
+  // later relative word cannot be placed, and is asked about; six changes still fit. Mutation: drop the bound in `move`
+  // (the seventh and twelfth changes' word is literal). Twelve changes stay quick unbounded, so the mutation cannot hang
+  // the test runner.
+  test("the folders the shell may be in are bounded", () => {
+    const last = (changes: number, target: (index: number) => string) => {
+      const item = bash(`${Array.from({ length: changes }, (_, index) => `cd ${target(index)}`).join("; ")}; cat x`).paths.files.at(-1)
+      return [item?.form, item?.flags.includes("directory") ?? false]
+    }
+    for (const target of [(index: number) => `d${index}`, (index: number) => `d${index}/..`]) {
+      expect(last(6, target)).toEqual(["literal", false])
+      expect(last(7, target)).toEqual(["dynamic", true])
+      expect(last(12, target)).toEqual(["dynamic", true])
     }
   })
 
@@ -491,6 +788,175 @@ describe("fileEdit in bash", () => {
 })
 
 describe("PowerShell extraction", () => {
+  test("round 18 unreduced Get-Content expressions", () => {
+    for (const ctx of [pwsh(), pwshLinux()])
+      for (const text of unreducedPaths) expect(powershell(text, ctx).paths.unreduced, text).toBe(true)
+    expect(powershell(unreducedPaths[0], pwsh()).paths.files.map(cell)).toEqual(["read C:\\work\\other.txt"])
+  })
+
+  test("round 18 unreduced cmdlet, alias and native reads", () => {
+    for (const ctx of [pwsh(), pwshLinux()])
+      for (const text of [
+        "Get-Content -Unknown $x",
+        "Get-Content -Unknown:$x",
+        "Get-Content ($x.ToString())",
+        "Get-Content ('a' | Write-Output)",
+        "Get-Content { 'a' }",
+        'Get-Content "$home\\x"',
+        "cat $x",
+        "type $x",
+        "gc $x",
+        "grep a,$x",
+        "grep -f:$x a",
+      ]) expect(powershell(text, ctx).paths.unreduced, text).toBe(true)
+  })
+
+  test("round 18 unreduced write paths, leaves and siblings", () => {
+    for (const text of [
+      "Remove-Item $x",
+      "Remove-Item -Path:$x",
+      "Remove-Item -Path:a,$x",
+      "Remove-Item -Unknown:$x",
+      "Remove-Item -Unknown $x",
+      "Remove-Item -Bogus:a,$x",
+      "New-Item -Path d -Name:$x",
+      "Rename-Item a $x",
+    ]) expect(powershell(text, pwsh()).paths.unreduced, text).toBe(true)
+    expect(files(powershell("Remove-Item -Path:a,$x", pwsh()))).toEqual(["remove C:\\work\\a"])
+    // The literal elements colon-bound to a parameter the cmdlet does not have are still reported, so a deny can meet them.
+    expect(files(powershell("Remove-Item -Bogus:a,$x", pwsh()))).toEqual(["write C:\\work\\a"])
+  })
+
+  // PowerShell lists every element of an array literal. A parse that lists none names no literal, so the argument is
+  // unreduced rather than an empty list of paths.
+  test("round 18 an array without its element list is unreduced", () => {
+    const text = "Remove-Item a,b"
+    const output = JSON.parse((recorded as Record<string, { output: string }>)[text].output)
+    delete output.commands[0].arguments[0].elements
+    expect(ShellAnalysis.analyze(text, pwsh(), PowerShellParse.interpret(0, JSON.stringify(output))).paths.unreduced).toBe(true)
+  })
+
+  test("round 18 literal paths stay reduced", () => {
+    for (const [text, paths] of [
+      ["Get-Content -Path ('plain/s.txt') -Force", ["plain/s.txt"]],
+      ["Get-Content other.txt, ('x.txt')", ["other.txt", "x.txt"]],
+      ["Get-Content @('other.txt','a') -Force", ["other.txt", "a"]],
+      ["Get-Content -Path:@('other.txt','a') -Force", ["other.txt", "a"]],
+      ["Get-Content (,'a') -Force", ["a"]],
+      ["Remove-Item a,b", ["a", "b"]],
+      ["grep -fa", ["-fa", "a"]],
+    ] as const) {
+      const result = powershell(text, pwsh()).paths
+      expect(result.unreduced, text).toBe(false)
+      expect(result.files.map((item) => item.spelled), text).toEqual([...paths])
+    }
+  })
+
+  test("round 18 non-path expressions stay out of scope", () => {
+    for (const text of ["Where-Object { $_.Length }", "Set-Content f -Value $x", "Remove-Item -Path a -Force -Recurse:$false"])
+      expect(powershell(text, pwsh()).paths.unreduced, text).toBe(false)
+    // A value parameter names no path, but a value Orbit cannot read still leaves the command unvalidatable.
+    expect(reasons(powershell("Set-Content f -Value $x", pwsh()))).toEqual(["dynamic"])
+  })
+
+  test("PowerShell reader policy covers reading cmdlets and natives", () => {
+    const missing = ShellReadOnly.readers().powershell.filter((spec) => {
+      if (!spec.reads && !spec.flags.length) return false
+      const paths = spec.native
+        ? NATIVE_READERS[spec.name]?.map((flag) => flag.toLowerCase().replace(/:$/, ""))
+        : READERS[spec.name]?.paths.flatMap((path) => path.toLowerCase().split("|"))
+      return !paths || spec.flags.some((flag) => !paths.includes(flag))
+    })
+    expect(missing).toEqual([])
+  })
+
+  test.each([
+    "cat a", "type a", "gc a", "cat a -Force", "type a -Force", "gc a -First 5", "/usr/bin/cat a",
+    "head a", "grep TOKEN a", "more a", "less a", "file --bogus a", "tree /Z a",
+  ])("Linux pwsh reader: %s", (text) => {
+    expect(powershell(text, pwshLinux()).paths.files.map(cell)).toContain("read /work/a")
+  })
+
+  test.each([
+    "cat a -Force", "type a -Force", "findstr /OFF TOKEN a", "findstr.exe TOKEN a", "findstr /G:a x",
+    "more.com a", "cat.exe a", "tree /Z a", "file --bogus a",
+  ])("Windows PowerShell reader: %s", (text) => {
+    for (const ctx of [pwsh(), windows({ shell: "powershell.exe" })])
+      expect(powershell(text, ctx).paths.files.map(cell)).toContain("read C:\\work\\a")
+  })
+
+  const candidates: [string, string[], string[]][] = [
+    ["cat.exe -Path:a", ["a"], []],
+    ["type.exe -Path:a", ["a"], []],
+    ["gc.exe -Path:a", ["a"], []],
+    ["Get-Content other.txt, ('a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content other.txt, @('a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content -Path:other.txt,('a') -Force", ["other.txt", "a"], []],
+    ["Get-Content ('other.txt','a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content @('other.txt','a') -Force", [], ["other.txt", "a"]],
+    ["Get-Content -Path:('other.txt','a') -Force", ["other.txt", "a"], []],
+    ["Get-Content -Path:@('other.txt','a') -Force", ["other.txt", "a"], []],
+    ["Get-Content ('a,b', \"c`)\")", [], ["a,b", "c)"]],
+    ["Get-Content ('a',$x) -Force", [], []],
+    ["Get-Content (,'a') -Force", [], ["a"]],
+    ["Get-Content @(,'a') -Force", [], ["a"]],
+    ["Get-Content -Path:(,'a') -Force", ["a"], []],
+    ["Select-String -Pattern '\\\\d+' -Path ~/a -Exclude x", ["C:\\Users\\u\\a"], ["\\\\d+", "x"]],
+    ["Get-Content -PSPath:a,$x,b -Stream ':$DATA'", ["a", "b"], [":$DATA"]],
+    ["Get-Content -Force -LiteralPath a,b -Unknown:c,d -Encoding $x", ["a", "b"], ["c", "d"]],
+    ["Import-Csv -Path:a -Other:b", ["a"], ["b"]],
+    ["Get-AuthenticodeSignature -FilePath a", ["a"], []],
+    ["Get-WinEvent -Path a -Bogus b", ["a"], ["b"]],
+    ["Test-Json -LiteralPath a", ["a"], []],
+    ["Get-ChildItem -Bogus", ["."], []],
+    // A path given by name or by position replaces the folder a listing reads by default.
+    ["Get-ChildItem -Bogus a", [], ["a"]],
+    ["Get-ChildItem -Path:a -Bogus", ["a"], []],
+    // Only the word after a named path parameter is certain; the one after it is a guess again.
+    ["Get-Content -Bogus -Path a b", ["a"], ["b"]],
+  ]
+  test.each(candidates)("PowerShell fallback keeps named paths distinct from guesses: %s", (text, exact, guesses) => {
+    const reads = powershell(text, pwsh()).paths.files.filter((item) => item.role === "read")
+    expect(reads.filter((item) => !item.guess).map((item) => item.spelled)).toEqual(exact)
+    expect(reads.filter((item) => item.guess).map((item) => item.spelled)).toEqual(guesses)
+  })
+
+  test("PowerShell keeps unary comma expressions as one-element arrays", () => {
+    for (const text of ["Get-Content (,'a') -Force", "Get-Content @(,'a') -Force", "Get-Content -Path:(,'a') -Force"]) {
+      const arg = powershell(text, pwsh()).commands[0].source!.arguments[0]
+      expect((arg.bound ?? arg).kind).toBe("ArrayLiteralAst")
+    }
+  })
+
+  test.each([
+    ["findstr /OFF /G:a x", "/G:a"],
+    ["findstr /F:a x", "/F:a"],
+    ["findstr /OFF '/D:b;a' x", "/D:b;a"],
+    ["grep --file=a", "--file=a"],
+    ["grep -fa", "-fa"],
+    ["grep -rfa x", "-rfa"],
+    ["grep -f:a", "-f:a"],
+    ["grep -f:b,('a')", "b"],
+    ["grep b,('a')", "b"],
+  ])("native PowerShell guesses include words and option values: %s", (text, word) => {
+    const guesses = powershell(text, pwsh()).paths.files.filter((item) => item.role === "read" && item.guess)
+    expect(guesses.map((item) => item.spelled)).toContain(word)
+    expect(guesses.map(cell)).toContain("read C:\\work\\a")
+  })
+
+  // A colon-bound value that is not a constant gives no word, so the option's own text is not guessed either.
+  // Mutation (test gate, 16 Dec): the option text kept whatever its bound value.
+  test("native PowerShell guesses nothing from an option bound to a variable", () => {
+    const guesses = powershell("grep -f:$x a", pwsh()).paths.files.filter((item) => item.role === "read" && item.guess)
+    expect(guesses.map((item) => item.spelled)).toEqual(["a"])
+  })
+
+  test("bound array paths reach the cmdlet binder without becoming auto-allowable", () => {
+    const result = powershell("Copy-Item -Path:('other.txt','a') -Destination b", pwsh())
+    expect(reasons(result)).toContain("array")
+    expect(files(result)).toContain("source C:\\work\\a")
+  })
+
   type Row = [text: string, windows: string[], linux: string[], reasons?: { windows?: string[]; linux?: string[] }]
   const rows: Row[] = [
     ["Remove-Item -Path a -Recurse", ["remove C:\\work\\a"], ["remove /work/a"]],
@@ -603,7 +1069,7 @@ describe("PowerShell forms", () => {
     ["Remove-Item a\\..\\..\\x", ["remove C:\\x"], ["remove /x"]],
     ["Remove-Item //srv/share/x", ["remove //srv/share/x [share]"], ["remove //srv/share/x [share]"]],
     ["Remove-Item \\\\srv\\share\\x", ["remove \\\\srv\\share\\x [share]"], ["remove //srv/share/x [share]"]],
-    ["Remove-Item \\\\?\\C:\\x", ["remove \\\\?\\C:\\x [device,share]"], ["remove //?/C:/x [device,share]"]],
+    ["Remove-Item \\\\?\\C:\\x", ["remove C:\\x"], ["remove //?/C:/x [device,share]"]],
     ["Remove-Item 'f.txt:s'", ["remove C:\\work\\f.txt:s [stream]"], ["remove /work/f.txt:s"]],
     ["Remove-Item PROGRA~1\\x", ["remove C:\\work\\PROGRA~1\\x [short-name]"], ["remove /work/PROGRA~1/x"]],
     ["Remove-Item 'x. '", ["remove C:\\work\\x [trailing]"], ["remove /work/x. "]],
@@ -664,7 +1130,8 @@ describe("PowerShell directory changes", () => {
     ["Set-Location sub; Remove-Item x", 1, ["remove C:\\work\\x|C:\\work\\sub\\x"]],
     ["Set-Location sub", 0, []],
     ["Set-Location .; Remove-Item x", 1, ["remove C:\\work\\x"]],
-    ["Set-Location -StackName s; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
+    // A stack name alone chooses the stack; the location stays.
+    ["Set-Location -StackName s; Remove-Item x", 1, ["remove C:\\work\\x"]],
     ["Set-Location $d; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
     ["Pop-Location; Remove-Item x", 1, ["remove x [directory] (dynamic)"]],
   ] as const)("%s", (text, count, expected) => {
@@ -833,5 +1300,50 @@ describe("the module is pure", () => {
       expect(powershell(text, pwsh()).opaque).toBeUndefined()
       expect(powershell(text, pwshLinux()).opaque).toBeUndefined()
     }
+  })
+})
+
+// permissions-3a-p2, the coordinator's decision of 12 Dec (classes 3 and 4): every spelling of a folder change moves the
+// folders later words are placed from, a script a command starts begins in the folders of that command, and a change the
+// text cannot place leaves later relative words unknown. Mutations: `folderChange` without `builtin` and `command` (their
+// rows keep only `/work/x`); `eval` not taken as a change (its rows are placed from `/work`); `nest` without `start` (the
+// nested rows are placed from `/work` alone); `ctx.folder` not read (the `$d` row stays dynamic).
+describe("folder changes: every spelling, and the scripts a command starts", () => {
+  test.each([
+    ["builtin cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["command cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["command -p cd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    ["builtin pushd sub; rm x", ["remove /work/x|/work/sub/x"]],
+    // `command -v` only looks the name up.
+    ["command -v cd; rm x", ["remove /work/x"]],
+    ["eval cd sub; rm x", ["remove x [directory] (dynamic)"]],
+    ["eval 'cd sub'; rm x", ["remove x [directory] (dynamic)"]],
+    ["eval echo hi; rm x", ["remove /work/x"]],
+  ])("%s", (text, expected) => {
+    expect(files(bash(text))).toEqual(expected)
+  })
+
+  test.each([
+    ["bash -c 'rm x'", ["remove /work/x"]],
+    ["cd sub && bash -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["cd sub; sh -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["pushd sub && zsh -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["builtin cd sub && dash -c 'rm x'", ["remove /work/x|/work/sub/x"]],
+    ["popd; bash -c 'rm x'", ["remove x [directory] (dynamic)"]],
+  ])("%s", (text, expected) => {
+    expect(nest(bash(text), linux()).nested?.map((item) => files(item.analysis))).toEqual([expected])
+  })
+
+  test("a script two levels down starts where the level above it is", () => {
+    const result = nest(bash("cd a && bash -c \"cd b && sh -c 'rm x'\""), linux())
+    const deepest = result.nested?.[0]?.analysis.nested?.[0]?.analysis
+    expect(deepest ? files(deepest) : undefined).toEqual(["remove /work/x|/work/a/x|/work/b/x|/work/a/b/x"])
+  })
+
+  test("a location that a variable the shell defines for folders names moves the folders", () => {
+    const folder = (text: string) => (text === "$d" ? "C:\\elsewhere" : undefined)
+    expect(files(powershell("Set-Location $d; Remove-Item x", pwsh({ folder })))).toEqual([
+      "remove C:\\work\\x|C:\\elsewhere\\x",
+    ])
   })
 })

@@ -41,8 +41,14 @@ import { it } from "./lib/effect"
 
 const sessionID = Session.ID.make("ses_prompt_editor")
 
-// `project` is the session folder; `worktree` is the project's, when the session folder is below it.
-const provide = (project: string, trusted = true, worktree = project) =>
+// `project` is the session folder; `worktree` is the project's, when the session folder is below it. `fsUtil` replaces
+// the file system helpers the stack reads the disk through.
+const provide = (
+  project: string,
+  trusted = true,
+  worktree = project,
+  fsUtil?: Layer.Layer<FSUtil.Service>,
+) =>
   Effect.provide(
     Layer.mergeAll(
       AppNodeBuilder.build(
@@ -64,6 +70,7 @@ const provide = (project: string, trusted = true, worktree = project) =>
         ]),
         [
           ...(trusted ? [] : untrustedProjectNodes),
+          ...(fsUtil === undefined ? [] : [FSUtil.node.replace(fsUtil)]),
           Location.node.replace(
             Layer.succeed(
               Location.Service,
@@ -657,6 +664,111 @@ describe("mentioned files at admission", () => {
         ],
         ["deny", [["open", "a.txt"]]],
       ])
+    }),
+  )
+})
+
+// sweep-m6-a-tools T8 (FU-M4-125, classes 4 and 12; spec §2a B): an editor path or a mentioned file that names a device
+// or a share is refused before anything of it is looked at on disk: a stat of a device can block, and opening a share
+// connects to its host. The field or the mention is left out with its existing log line, and the prompt is admitted.
+// Every helper the stack reads the disk through is wrapped, and a call that names the device or share is recorded and
+// refused without reaching the disk, so no row can block. A file of the project is the control, kept in each row.
+// Mutation: `readCheck` resolves with `access.resolve` again (the device rows are looked at, and the editor field of a
+// device in the project folder or under /dev is kept).
+describe("device and share paths at admission", () => {
+  // Whether a path names one of the spellings under test, in any form the stack derives from it.
+  const special = (file: string) =>
+    /^(con|nul)$/i.test(path.win32.basename(file)) ||
+    file.startsWith("\\\\") ||
+    file.startsWith("//") ||
+    file.startsWith("/dev/")
+  // Records every call of the file system helpers that names a special path, and refuses it there.
+  const recording = (touched: string[]) =>
+    Layer.effect(
+      FSUtil.Service,
+      Effect.gen(function* () {
+        const real = yield* FSUtil.Service
+        // Every helper is an own property of the service, as the spread in tool-read.test.ts relies on too.
+        const wrapped = Object.entries(real).map(([key, value]) => [
+          key,
+          typeof value !== "function"
+            ? value
+            : (...args: unknown[]) => {
+                const named = args.find((arg): arg is string => typeof arg === "string" && special(arg))
+                if (named === undefined) return value.apply(real, args)
+                touched.push(`${key} ${named}`)
+                return Effect.fail(new FSUtil.FileSystemError({ method: key }))
+              },
+        ])
+        return FSUtil.Service.of(Object.fromEntries(wrapped) as FSUtil.Interface)
+      }),
+    ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+
+  const spellings = (project: string) =>
+    process.platform === "win32"
+      ? [
+          ["a reserved device name in the project folder", path.join(project, "CON")],
+          ["a named pipe", "\\\\.\\pipe\\orbit-editor"],
+          ["a share", "\\\\host\\share\\f.txt"],
+        ]
+      : [["a device under /dev", "/dev/zero"]]
+
+  it.live("an editor path that names a device or a share is dropped before any disk access", () =>
+    Effect.gen(function* () {
+      const project = (yield* tmpdirScoped()).path
+      const control = path.join(project, "a.txt")
+      fs.writeFileSync(control, "open notes")
+      const touched: string[] = []
+      const results = yield* Effect.gen(function* () {
+        yield* prepare(project, [allow])
+        return yield* Effect.forEach([...spellings(project), ["the control, a project file", control]], ([name, file]) =>
+          Effect.gen(function* () {
+            const logs: string[] = []
+            const payload = yield* admit({ text: "hi", editor: { path: file } }).pipe(Effect.provide(logged(logs)))
+            return [
+              name,
+              payload.text,
+              payload.editor !== undefined,
+              logs.filter((line) => line === "The editor context was dropped from the prompt").length,
+            ] as const
+          }),
+        )
+      }).pipe(provide(project, true, project, recording(touched)))
+      expect(results).toEqual([
+        ...spellings(project).map(([name]) => [name, "hi", false, 1] as const),
+        ["the control, a project file", "hi", true, 0],
+      ])
+      expect(touched).toEqual([])
+    }),
+  )
+
+  it.live("a mentioned file that names a device or a share is left out before any disk access", () =>
+    Effect.gen(function* () {
+      const project = (yield* tmpdirScoped()).path
+      const control = path.join(project, "a.txt")
+      fs.writeFileSync(control, "open notes")
+      const touched: string[] = []
+      const results = yield* Effect.gen(function* () {
+        yield* prepare(project, [allow])
+        return yield* Effect.forEach(spellings(project), ([name, file]) =>
+          Effect.gen(function* () {
+            const logs: string[] = []
+            const files = [
+              { uri: pathToFileURL(file).href, name: "device" },
+              { uri: pathToFileURL(control).href, name: "a.txt" },
+            ]
+            const payload = yield* admit({ text: "hi", files }).pipe(Effect.provide(logged(logs)))
+            return [
+              name,
+              payload.text,
+              (payload.files ?? []).map((item) => item.name),
+              logs.filter((line) => line === "A mentioned file was dropped from the prompt").length,
+            ] as const
+          }),
+        )
+      }).pipe(provide(project, true, project, recording(touched)))
+      expect(results).toEqual(spellings(project).map(([name]) => [name, "hi", ["a.txt"], 1] as const))
+      expect(touched).toEqual([])
     }),
   )
 })
