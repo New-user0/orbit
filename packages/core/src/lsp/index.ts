@@ -213,7 +213,7 @@ const layer = Layer.effect(
       if (!(yield* trust.trustedAt(file)))
         return yield* skip(file, "language server skipped a file whose folder is not trusted")
       return yield* fs.real(file).pipe(
-        Effect.map((real) => FSUtil.normalizePath(real ?? path.resolve(file))),
+        Effect.map((real) => real ?? path.resolve(file)),
         Effect.catch((error) => skip(file, "language server skipped a file whose real path cannot be read", { error })),
       )
     })

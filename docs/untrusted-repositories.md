@@ -1038,12 +1038,16 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   spellings), `test/formatter.test.ts`, and `test/tool-lsp.test.ts` (the `LSP` tool's new actions refused while the folder
   is untrusted, with no server started). The git ignore check of `Lsp.ignored` runs only after the request has passed
   this gate and checks the folder's trust itself (`test/lsp-ignored.test.ts`, the untrusted row), in the trusted Location's repository, through `Git.Service`'s resolved executable, with the paths on stdin.
-  `trustedAt` refuses a share or device spelling, and a file that a link on its way leads to one, before any file
-  system call names it (classes 4 and 6; `test/lsp-trust.test.ts`, "a link to a share or device is refused before any
-  file system call", and `test/tool-lsp.test.ts`, "LSP tool: a link to a share or device"). The late-problems reminder
-  asks `trustedAt` again for each touched file at every drain, so a revoke holds from the next step
+  `trustedAt` refuses a device spelling, a share spelling outside the project's folders, and a file that a link on its
+  way leads to one, before any file system call names it (classes 4 and 6; `test/lsp-trust.test.ts`, "a link to a share
+  or device is refused before any file system call", and `test/tool-lsp.test.ts`, "LSP tool: a link to a share or
+  device"). A share in the project's own folders is where the person opened the project, as `FileAccess.locate` allows
+  it (Windows, `test/lsp-trust.test.ts` and `test/tool-lsp.test.ts`, "a project opened at a share"). The late-problems
+  reminder asks `trustedAt` again for each touched file at every drain, so a revoke holds from the next step
   (`test/lsp-reminder.test.ts`, "the drain asks the file's folder at the drain"), and finds a file by its real long
-  path (`fs.resolve`, then `FSUtil.normalizePath`, taken only after `trustedAt` allowed the file). The check after a
+  path (`fs.real`, the system's own real path with the case and long names the disk uses, taken only after `trustedAt`
+  allowed the file; a file that is not there keeps its own spelling, and one whose real path the system refuses is
+  skipped alone with one log line, `test/lsp-drain.test.ts`). The check after a
   Write reads the file from the Write tool's own output and never resolves the model's input in its place, so a hook
   that replaced the result costs that Write its diagnostics (class 3; `test/plugin/lsp-diagnostics.test.ts`, "LspPlugin
   through the runner"). A Location that is a junction or link to a subfolder of a repository hides no ignored result:
