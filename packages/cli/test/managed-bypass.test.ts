@@ -161,19 +161,21 @@ describe("orb with managed settings that turn bypass off", () => {
     expect(occurrences(result.stderr)).toBe(0)
   }, CLI_STALL_LIMIT)
 
-  // The notice is printed before the interface starts, and the interface never ends by itself, so the row stops it 5 s
-  // after it has switched to its own screen and drawn the home screen: a second notice printed in that time, as the
-  // interface settles, is read too.
-  test("the root command goes on to the terminal UI instead of being refused", async () => {
+  // The root command prints no notice of its own. The terminal UI reads the server's settings at home and shows one
+  // notice before any prompt (permission-mode.test.tsx). Dropping the home notice leaves stdout with none.
+  // Printing the root handler's notice again raises the CLI count to one.
+  test("the root command goes on to the terminal UI, which shows the managed notice once on its home screen", async () => {
+    const homeNotice = "Bypass permissions mode is turned off"
     const drawn = (stdout: string) => stdout.includes("\u001b[?1049h") && stdout.includes("Ask anything")
     const seen = { drawn: false }
     const result = await orb(["--standalone", "--auto"], closed, (printed, stop) => {
-      if (seen.drawn || !drawn(printed.stdout)) return
+      if (seen.drawn || !drawn(printed.stdout) || !printed.stdout.includes(homeNotice)) return
       seen.drawn = true
       setTimeout(stop, 5_000)
     })
     expect(drawn(result.stdout)).toBe(true)
-    expect(occurrences(result.output)).toBe(1)
+    expect(occurrences(result.output)).toBe(0)
+    expect(result.stdout.split(homeNotice).length - 1).toBe(1)
   }, CLI_STALL_LIMIT)
 
   // Dropping the mode is never wider than refusing: the run keeps asking, and a question nobody can answer is declined.

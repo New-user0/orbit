@@ -448,3 +448,28 @@ test("footer reports working and needs-input activity for the terminal title", a
     app.renderer.destroy()
   }
 })
+
+// clients-ux-20 (§2.9, a test gate row): the status line keeps the mode through patches that do not name it and drops it
+// when a patch clears it, and a notice event is shown as the footer's notice. Mutations: lose the mode on another patch;
+// drop the notice event.
+test("footer keeps the permission mode through unrelated patches and shows a notice", async () => {
+  const app = await setup()
+  try {
+    await app.renderOnce()
+    app.footer.event({ type: "stream.patch", patch: { permissionMode: "plan mode on" } })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("plan mode on")
+    app.footer.event({ type: "stream.patch", patch: { model: "GPT-5.1" } })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("plan mode on")
+    app.footer.event({ type: "stream.patch", patch: { permissionMode: "" } })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).not.toContain("plan mode on")
+    app.footer.event({ type: "notice", message: "marker-notice" })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("marker-notice")
+  } finally {
+    app.footer.destroy()
+    app.renderer.destroy()
+  }
+})
