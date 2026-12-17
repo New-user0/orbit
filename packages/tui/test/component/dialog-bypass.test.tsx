@@ -46,12 +46,15 @@ type Launch = {
   untrusted?: boolean
   /** Holds the first selection the server gets until the row releases it. */
   holdSet?: boolean
+  /** Holds the first mode read the server gets until the row releases it. */
+  holdGet?: boolean
 }
 
 async function start(launch: Launch) {
   const state = await tmpdir()
   const server = modeServer({ mode: launch.mode, bypass: launch.bypass })
   const held = launch.holdSet ? server.holdNextSet() : undefined
+  const read = launch.holdGet ? server.holdNextGet() : undefined
   const prompts: string[] = []
   const creates: Array<Record<string, unknown>> = []
   const routes = sessionRoutes({ server, prompts, creates })
@@ -104,6 +107,7 @@ async function start(launch: Launch) {
   return {
     server,
     held,
+    read,
     prompts,
     creates,
     written,
@@ -249,8 +253,9 @@ test("closing the bypass warning exits 0 and sends nothing", async () => {
 
 // Added by the build, forced timing: the launch's selection is answered before the startup prompt goes, both once the
 // warning is accepted and, for a launch that does not ask for bypass, once the first session's read has settled that no
-// warning shows. The selection is held each time. Mutation: settle the warning before the selection is sent (the prompt
-// goes while the selection is held).
+// warning shows. The selection is held each time, and the first read is answered only once everything else the prompt
+// waits for is ready. Mutation: settle the warning before the selection is sent (the prompt goes while the selection is
+// held).
 for (const row of [
   {
     name: "after Yes",
@@ -262,6 +267,7 @@ for (const row of [
     name: "after the first session's read",
     launch: {
       args: { sessionID: "ses_root", prompt: "hi", mode: { candidates: ["plan" as const], allowBypass: false, auto: false } },
+      holdGet: true,
     },
     yes: false,
     selection: { mode: "plan" },
@@ -269,6 +275,12 @@ for (const row of [
 ])
   test(`the launch's selection is answered before the startup prompt goes: ${row.name}`, async () => {
     await using run = await start({ ...row.launch, holdSet: true })
+    if (run.read) {
+      await run.read.reached
+      await run.until((frame) => frame.includes("Model") && frame.includes("› hi"), "the prompt waiting for the read")
+      await run.setup.flush()
+      run.read.release()
+    }
     if (row.yes) {
       await warned(run)
       run.setup.mockInput.pressArrow("down")

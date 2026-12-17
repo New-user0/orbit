@@ -10,6 +10,7 @@
 // again (rows "trusted after the question" and "Not now" send the prompt while the question is open).
 import { expect, test } from "bun:test"
 import type { TrustStatus } from "@orbit/client"
+import type { TuiInput } from "../../../src/app"
 import { TUI_STALL_LIMIT } from "../../../../core/test/fixture/runner-stall"
 import { createAppFixture } from "../../fixture/app"
 import { tmpdir } from "../../fixture/fixture"
@@ -64,19 +65,27 @@ function startup(input: { trusted: boolean }) {
         return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
       if (url.pathname === "/api/session" && request.method === "GET") return json({ data: [session], cursor: {} })
       if (url.pathname === `/api/session/${session.id}` && request.method === "GET") return json({ data: session })
+      // `-s ses_root --fork`: the fork answers a while after the start folder's trust has been read, so the home screen
+      // is up, with its folder trusted, before the forked session comes into view.
+      if (url.pathname === `/api/session/${session.id}/fork` && request.method === "POST") {
+        await Bun.sleep(1_000)
+        return json({ data: { ...session, id: "ses_fork" } })
+      }
+      if (url.pathname === "/api/session/ses_fork" && request.method === "GET")
+        return json({ data: { ...session, id: "ses_fork" } })
       return routes(url, request)
     },
   }
 }
 
-async function start(input: { trusted: boolean; state: string }) {
+async function start(input: { trusted: boolean; state: string; mode?: TuiInput["args"]["mode"]; fork?: boolean }) {
   const fixture = startup(input)
   const setup = await createAppFixture({
     state: input.state,
     width: 120,
     height: 30,
     config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
-    args: { sessionID: "ses_root", prompt: marker },
+    args: { sessionID: "ses_root", prompt: marker, mode: input.mode, fork: input.fork },
     fetch: fixture.fetch,
   })
   fixture.server.attach((event) => setup.events.emit(event))
@@ -145,3 +154,39 @@ test("a --prompt into a session whose folder is trusted is sent at once (control
   await Bun.sleep(300)
   expect(run.prompts).toEqual(["ses_root"])
 }, TUI_STALL_LIMIT)
+
+// Added by the build (§2a.4, class 3): a bypass launch into a session whose folder is not trusted asks about that folder
+// before it shows the bypass warning, even though the folder the terminal UI started in is trusted, and the warning still
+// comes once the question is answered. Mutations: show the warning before the folder in view has been read (it opens
+// for the start folder, ahead of the question); show it from the home screen a fork passes through (the fork row).
+for (const fork of [false, true])
+  test(
+    `a bypass launch into a session whose folder is not trusted asks about that folder before it warns${fork ? ": --fork" : ""}`,
+    async () => {
+      await using state = await tmpdir()
+      const run = await start({
+        trusted: false,
+        state: state.path,
+        mode: { candidates: ["bypass"], allowBypass: true, auto: false },
+        fork,
+      })
+      await using _setup = run.setup
+      const frames: string[] = []
+      const seen = async (found: (frame: string) => boolean, what: string) =>
+        run.until((frame) => {
+          frames.push(frame)
+          return found(frame)
+        }, what)
+
+      await seen((frame) => frame.includes(title), "the question about the session's folder")
+      await run.setup.flush()
+      await Bun.sleep(300)
+      expect(frames.some((frame) => frame.includes("Yes, I accept"))).toBe(false)
+      run.setup.mockInput.pressEscape()
+      const warned = await seen((frame) => frame.includes("Yes, I accept"), "the bypass warning after the question")
+      expect(warned).not.toContain(title)
+      expect(run.prompts).toEqual([])
+      expect(run.server.sets()).toEqual([])
+    },
+    TUI_STALL_LIMIT,
+  )

@@ -200,7 +200,8 @@ export function Session(props: {
 
   createEffect(() => currentLocation.set(location()))
   useTrustPrompt()
-  useBypassWarning()
+  // `synced`, declared below, is set by the time the warning's effect first runs.
+  useBypassWarning(() => synced())
   const trust = useTrust()
   // Sends --prompt once everything submit needs is ready; it runs once. It waits for the session's folder to be trusted,
   // whichever folder that is, so "Not now" leaves it unsent in the input, and for the bypass warning (§2a.4). An effect

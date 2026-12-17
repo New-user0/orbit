@@ -57,9 +57,11 @@ export function DialogBypass(props: { onAccept: () => Promise<void>; onDecline: 
  * Shows the bypass warning once per start, when the launch or the first session calls for it and the person has not
  * accepted it before. The question about the folder in view comes first, and nothing the launch asks for is sent until
  * the warning is accepted (§2a.4). "Yes" records the acceptance in the person's own cli.json, so the next start does not
- * ask; "No, exit" ends the terminal UI with status 1, and closing the warning ends it with status 0.
+ * ask; "No, exit" ends the terminal UI with status 1, and closing the warning ends it with status 0. `ready` says that the
+ * route shows the folder the launch works in: a launch that opens a session warns from that session once it is loaded,
+ * never from the home screen it passes through, whose folder may be another.
  */
-export function useBypassWarning() {
+export function useBypassWarning(ready: () => boolean) {
   const permission = usePermission()
   const trust = useTrust()
   const dialog = useDialog()
@@ -68,7 +70,7 @@ export function useBypassWarning() {
   const toast = useToast()
 
   createEffect(() => {
-    if (permission.modeState.warning() !== "ask") return
+    if (permission.modeState.warning() !== "ask" || !ready()) return
     // Until the folder in view is read and its question answered, that question is the one to show.
     if (trust.asked() === undefined || trust.pending() !== undefined || dialog.stack.length > 0) return
     const answer = { given: false }
