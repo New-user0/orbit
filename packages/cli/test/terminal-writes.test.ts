@@ -88,7 +88,11 @@ const listed: ReadonlyArray<readonly [file: string, value: string, reason: strin
   ["commands/handlers/loop.ts", "times", "typed: a number"],
   ["commands/handlers/loop.ts", "session", "typed or Orbit: the --session argument or a new session ID"],
   ["commands/handlers/mcp/add.ts", "input.name", "typed: an argument"],
-  ["commands/handlers/mcp/add.ts", "configPath", "Orbit: the person's global config file"],
+  [
+    "commands/handlers/mcp/add.ts",
+    "plainPath(target)",
+    "escaped: the real project or global config path (plugin-config.test.ts)",
+  ],
   ["commands/handlers/mcp/list.ts", "lines", `escaped: plain on each name and error (${dumps} "orb mcp list")`],
   ["commands/handlers/mcp/logout.ts", "input.name", "typed: an argument", 3],
   ["commands/handlers/models.ts", "models", `escaped: plain on each name (${dumps} "orb models")`],
@@ -837,8 +841,12 @@ const handedOn: ReadonlyArray<readonly [file: string, place: string, reason: str
     'import "@orbit/tui"',
     "the terminal UI, which draws its own frames (the terminal UI's class 9 rows in docs/untrusted-repositories.md, tui/test/body-sinks.test.tsx)",
   ],
+  [
+    "commands/handlers/mcp/add.ts",
+    "writeFile()",
+    "commitMcpConfig's default writer, called with a temporary file beside the real config target or the new config",
+  ],
   ...[
-    ["commands/handlers/mcp/add.ts", "writeFile(configPath)"],
     ["commands/handlers/plugin/add.ts", "writeFile(temporary)"],
     ["commands/handlers/plugin/remove.ts", "writeFile(temporary)"],
   ].map(

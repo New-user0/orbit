@@ -1,6 +1,10 @@
 import { EOL } from "node:os"
 import path from "node:path"
-import { readFile, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { code, replaceFile } from "@orbit/util/replace-file-plain"
+import { FSUtil } from "@orbit/util/fs-util"
+import { LinkShare } from "@orbit/util/link-share"
+import { plain, plainPath } from "@orbit/util/plain"
 import { Effect, Option } from "effect"
 import { applyEdits, modify } from "jsonc-parser"
 import { Global } from "@orbit/util/global"
@@ -41,13 +45,44 @@ export default Runtime.handler(
     if (refusal) return yield* Effect.fail(new Error(refusal))
 
     const global = yield* Global.Service
-    const configPath = yield* Effect.promise(() => resolveConfigPath(input.global ? global.config : process.cwd()))
-    yield* Effect.promise(() => write(configPath, input.name, server))
-    process.stdout.write(`MCP server "${input.name}" added to ${configPath}` + EOL)
+    const target = yield* addMcpServer(
+      input.global ? global.config : process.cwd(),
+      input.global ? "global" : "project",
+      input.name,
+      server,
+    )
+    process.stdout.write(`MCP server "${input.name}" added to ${plainPath(target)}` + EOL)
   }),
 )
 
-export async function resolveConfigPath(directory: string) {
+type ConfigWriter = (file: string, text: string, options: { mode?: number }) => Promise<void>
+type ConfigIO = { read?: (file: string) => Promise<string>; write?: ConfigWriter }
+
+export function addMcpServer(
+  directory: string,
+  scope: "global" | "project",
+  name: string,
+  server: unknown,
+  io: ConfigIO = {},
+) {
+  const failure = (error: unknown) => new Error(plain(error instanceof Error ? error.message : String(error)))
+  return Effect.gen(function* () {
+    // Only the write and cleanup delay Ctrl-C. Resolving or reading a linked config can stall on a share.
+    const plan = yield* Effect.tryPromise({
+      try: async () => {
+        const file = await resolveConfigPath(directory, scope)
+        return planMcpConfig(file, name, server, scope === "project" ? directory : undefined, io.read)
+      },
+      catch: failure,
+    })
+    return yield* Effect.tryPromise({
+      try: () => commitMcpConfig(plan, io.write),
+      catch: failure,
+    }).pipe(Effect.uninterruptible)
+  })
+}
+
+export async function resolveConfigPath(directory: string, scope: "global" | "project" = "global") {
   const candidates = [
     path.join(directory, "orbit.json"),
     path.join(directory, "orbit.jsonc"),
@@ -55,24 +90,72 @@ export async function resolveConfigPath(directory: string) {
     path.join(directory, ".orbit", "orbit.jsonc"),
   ]
   for (const candidate of candidates) {
-    if (
-      await stat(candidate).then(
-        (info) => info.isFile(),
-        () => false,
-      )
-    )
-      return candidate
+    // Even stat follows a link to a share and can authenticate to a host chosen by the project.
+    if (scope === "project") requireLocalPath(candidate)
+    if ((await stat(candidate).catch(missing))?.isFile()) return candidate
   }
   return candidates[0]
 }
 
-async function write(configPath: string, name: string, server: unknown) {
-  const text = await readFile(configPath, "utf8").catch((error) => {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return "{}"
-    throw error
-  })
-  const edits = modify(text, ["mcp", "servers", name], server, {
+function requireLocalPath(file: string) {
+  const share = LinkShare.ofSync(file)
+  if (share !== undefined)
+    throw new Error(`Refusing project config ${plainPath(file)} because it leads to ${plainPath(share)}`)
+}
+
+// A name that is not there, also when a part of it is a file (`.orbit` as a file), is a config that is missing.
+function missing(error: unknown) {
+  if (code(error) === "ENOENT" || code(error) === "ENOTDIR") return
+  throw error
+}
+
+export async function writeMcpConfig(
+  configPath: string,
+  name: string,
+  server: unknown,
+  project: string | undefined,
+  io: ConfigIO = {},
+) {
+  return commitMcpConfig(await planMcpConfig(configPath, name, server, project, io.read), io.write)
+}
+
+async function planMcpConfig(
+  configPath: string,
+  name: string,
+  server: unknown,
+  project: string | undefined,
+  read = (file: string) => readFile(file, "utf8"),
+) {
+  if (project !== undefined) requireLocalPath(configPath)
+  const real = await realpath(configPath).catch(missing)
+  const folder = project === undefined ? undefined : await realpath(project)
+  if (folder !== undefined && real !== undefined && !FSUtil.contains(folder, real))
+    throw new Error(
+      `Refusing project config ${plainPath(configPath)} because it leads outside the working folder to ${plainPath(real)}`,
+    )
+
+  // At project scope discovery creates only orbit.json in the working folder. Rename replaces a dangling link itself.
+  const target = real ?? (folder === undefined ? configPath : path.join(folder, "orbit.json"))
+  const source = real === undefined ? "{}" : await read(real)
+  const mode = real !== undefined ? (await stat(real)).mode & 0o777 : project === undefined ? 0o600 : undefined
+  const edits = modify(source, ["mcp", "servers", name], server, {
     formattingOptions: { tabSize: 2, insertSpaces: true },
   })
-  await writeFile(configPath, applyEdits(text, edits))
+  if (real === undefined && project === undefined) await mkdir(path.dirname(target), { recursive: true })
+  return { target, real, mode, text: applyEdits(source, edits) }
+}
+
+async function commitMcpConfig(plan: Awaited<ReturnType<typeof planMcpConfig>>, write: ConfigWriter = writeFile) {
+  const temp = `${plan.target}.tmp-${crypto.randomUUID()}`
+  await write(temp, plan.text, plan.mode === undefined ? {} : { mode: plan.mode })
+    .then(async () => {
+      // Creation applies the process umask, which can take away bits the replaced file had.
+      if (plan.mode !== undefined && process.platform !== "win32") await chmod(temp, plan.mode)
+      await replaceFile(temp, plan.target)
+    })
+    .catch(async (error) => {
+      await rm(temp, { force: true }).catch(() => undefined)
+      throw error
+    })
+  return plan.real ?? realpath(plan.target)
 }

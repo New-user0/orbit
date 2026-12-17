@@ -11,7 +11,7 @@ import { Effect } from "effect"
 import { ConfigOverlay } from "../src/config-overlay"
 import { ServiceConfig } from "../src/services/service-config"
 import { ORBIT_VERSION } from "../src/version"
-import { canMapDrive, mapDrive } from "../../core/test/fixture/mapped-drive"
+import { canMapDrive, mapDrive, mapsDrives } from "../../core/test/fixture/mapped-drive"
 import { removeTree } from "../../core/test/fixture/remove-tree"
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "orbit-overlay-")))
@@ -515,10 +515,14 @@ test("--add-dir skips a missing folder silently and a file with one line naming 
 // server a folder it would skip with a line only in its own log. On Windows a folder on a mapped network drive has the
 // share as its real path; elsewhere a link can lead to a folder whose name holds `*`. Each is a one-line usage error
 // naming the value as typed; the control, the same folder by its own local path, is written. Mutation: drop the
-// `FolderName.refusal` of the real path in `addDirectories` (both rows build, writing the folder).
+// `FolderName.refusal` of the real path in `addDirectories` (both rows build, writing the folder). The drive is mapped
+// only on CI (`mapsDrives`; owner, 17 Dec: "restrict to CI").
 const driveShare = `\\\\localhost\\${root.slice(0, 1)}$`
 const hasMappedDrive =
-  process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
+  mapsDrives &&
+  process.platform === "win32" &&
+  existsSync(`${driveShare}${root.slice(2)}`) &&
+  (await canMapDrive(driveShare))
 const ledRows: ReadonlyArray<
   readonly [string, boolean, string, (folder: string) => Promise<{ value: string; done?: () => Promise<unknown> }>]
 > = [

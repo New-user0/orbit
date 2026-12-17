@@ -1159,6 +1159,30 @@ next request uses it (`packages/server/test/git-trust-change.test.ts`, `packages
 
 **What to do:** Nothing.
 
+### Config updates, skill downloads and memory index upgrades write whole files
+
+Settings changes and `orb mcp add` leave the old config visible until the new file is ready. If a write or
+rename fails, Orbit tries to remove the temporary file. On POSIX, replacing an existing config or upgrading
+`MEMORY.md` keeps its permission bits. New global config files and new memory indexes in Orbit's data folder
+use mode `0600`. A new project `orbit.json` uses the system default permissions.
+
+Hard links to a config file or to `MEMORY.md` keep the old contents. A config symlink to an existing file
+keeps working. When the selected config is a dangling symlink, Orbit replaces the link with a regular file
+and leaves its missing target alone. The memory header upgrade follows symlinks within the memory folder.
+
+Ctrl-C stops `orb mcp add` while it reads the config. A pending read that finishes later leaves the
+config unchanged. Once the write starts, the command waits for the write or cleanup to finish before exiting.
+At project scope, `orb mcp add` refuses a config that leads to an existing file outside the working folder,
+including through a linked `.orbit` directory. On Windows it also refuses shares and devices. With `--global`,
+it still follows links to existing files outside the config folder. The command prints the actual file it updated.
+
+If you interrupt a settings update, skill download or memory index upgrade while Orbit writes the temporary file,
+Orbit finishes replacing the file or cleaning up before it stops. The next skill pull fetches any missing file again.
+
+**Affects:** people who share config, downloaded skills or project memory across running sessions.
+
+**What to do:** Keep a shared project config inside the project folder and use a symlink if another path needs to see updates.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.

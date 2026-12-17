@@ -3,11 +3,14 @@ import path from "path"
 import { createServer } from "node:http"
 import { describe, expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
-import { Effect } from "effect"
+import { Effect, Exit } from "effect"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Global } from "@orbit/util/global"
+import { Hash } from "@orbit/util/hash"
+import type { LayerNode } from "@orbit/util/effect/layer-node"
 import { SkillDiscovery } from "@orbit/core/skill/discovery"
+import { halfWrittenFileSystem, interruptDuringWrite, pendingWriteFileSystem } from "./fixture/held-write"
 import { tmpdir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
@@ -33,7 +36,7 @@ const fixture = Effect.gen(function* () {
   return {
     cache: tmp.path,
     base,
-    pull: (skills: unknown[], files: Record<string, string> = {}) =>
+    pull: (skills: unknown[], files: Record<string, string> = {}, replacements: LayerNode.Replacements = []) =>
       Effect.gen(function* () {
         state.skills = skills
         state.files = files
@@ -44,7 +47,10 @@ const fixture = Effect.gen(function* () {
           return yield* discovery.pull(base)
         }).pipe(
           Effect.provide(
-            AppNodeBuilder.build(SkillDiscovery.node, [Global.node.replace(Global.layerWith({ cache: tmp.path }))]),
+            AppNodeBuilder.build(SkillDiscovery.node, [
+              Global.node.replace(Global.layerWith({ cache: tmp.path })),
+              ...replacements,
+            ]),
           ),
         )
         return { directories, requests: state.requests.slice() }
@@ -105,6 +111,35 @@ describe("SkillDiscovery.pull", () => {
       expect(
         yield* Effect.promise(() => Bun.file(path.join(result.directories[0], "references", "guide.md")).text()),
       ).toBe("# Guide")
+    }),
+  )
+
+  it.live("leaves no temporary file when a skill download is interrupted mid-write", () =>
+    Effect.gen(function* () {
+      const catalog = yield* fixture
+      const root = path.join(catalog.cache, "skills", Hash.fast(catalog.base), "deploy")
+      const held = pendingWriteFileSystem()
+      const writing = yield* catalog
+        .pull([{ name: "deploy", files: ["SKILL.md"] }], { "/catalog/deploy/SKILL.md": "# Deploy" }, [held.layer])
+        .pipe(Effect.forkChild)
+      yield* interruptDuringWrite(held, writing)
+      expect(yield* Effect.promise(() => fs.readdir(root))).toEqual(["SKILL.md"])
+      expect(yield* Effect.promise(() => fs.readFile(path.join(root, "SKILL.md"), "utf8"))).toBe("# Deploy")
+    }),
+  )
+
+  it.live("removes an interrupted download and fetches the whole file on the next pull", () =>
+    Effect.gen(function* () {
+      const catalog = yield* fixture
+      const skills = [{ name: "deploy", files: ["SKILL.md"] }]
+      const files = { "/catalog/deploy/SKILL.md": "# Deploy" }
+      const root = path.join(catalog.cache, "skills", Hash.fast(catalog.base), "deploy")
+      const stopped = yield* Effect.exit(catalog.pull(skills, files, [halfWrittenFileSystem(Effect.interrupt)]))
+      expect(Exit.hasInterrupts(stopped)).toBe(true)
+      expect(yield* Effect.promise(() => fs.readdir(root))).toEqual([])
+      const next = yield* catalog.pull(skills, files)
+      expect(next.requests).toContain(`${catalog.base}deploy/SKILL.md`)
+      expect(yield* Effect.promise(() => fs.readFile(path.join(root, "SKILL.md"), "utf8"))).toBe("# Deploy")
     }),
   )
 
