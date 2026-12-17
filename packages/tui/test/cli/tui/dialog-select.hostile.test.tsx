@@ -121,3 +121,45 @@ test.each([
   expect(parsed.provider).not.toMatch(/\p{C}/u)
   for (const written of ["\\x1b", "\\x07", "\\u{202e}", "\\x9b", "\\u{200b}"]) expect(drawn).toContain(written)
 })
+
+// The same picker with a connected provider lists the Favorites and Recent sections, which build their rows apart from the
+// main list; a hostile model or provider name is written out there too (class 9).
+test("the Favorites and Recent sections of the model picker write out a hostile model and provider name (class 9)", async () => {
+  const { renderLocal, model } = await import("../../fixture/local")
+  const { json } = await import("../../fixture/tui-client")
+  const { DialogModel } = await import("../../../src/component/dialog-model")
+  await using app = await renderLocal({
+    models: [
+      { ...model("one"), name: "F\u001b" },
+      { ...model("two"), name: "R\u0007\u202e\u009b\u200b" },
+    ],
+    preferences: {
+      favorite: [{ providerID: "provider", modelID: "one" }],
+      recent: [{ providerID: "provider", modelID: "two" }],
+    },
+    fetch: async (url) => {
+      const location = { directory: url.searchParams.get("location[directory]") ?? "" }
+      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "provider", name: "P\u001b\u0007" }] })
+      if (url.pathname === "/api/integration")
+        return json({
+          location,
+          data: [
+            {
+              id: "provider",
+              name: "Provider",
+              methods: [{ type: "key" }],
+              connections: [{ type: "credential", method: "key", id: "cred", label: "Provider" }],
+            },
+          ],
+        })
+    },
+  })
+  await app.data.location.sync()
+  app.dialog.replace(() => <DialogModel />)
+  await app.waitForFrame((text) => text.includes("Favorites"))
+  await app.waitForVisualIdle()
+  const drawn = app.captureCharFrame()
+  expect(drawn).toContain("Recent")
+  expect(drawn.split("\n").join("")).not.toMatch(/\p{C}/u)
+  for (const written of ["F\\x1b", "R\\x07\\u{202e}\\x9b\\u{200b}", "P\\x1b\\x07"]) expect(drawn).toContain(written)
+})
