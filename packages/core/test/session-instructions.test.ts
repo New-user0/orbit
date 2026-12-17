@@ -1770,6 +1770,52 @@ describe("InstructionTriggers", () => {
   )
 })
 
+// sweep-m6-a-instructions (FU-M4-130, class 3), supporting: a read can hand the session an administrator's file as well
+// as the start of the session does, and what it imports from outside the project is held by the project's whole rule
+// there too: trusted, and bounded (`ProjectTrust.bounded`). A home project trusted for the session leaves it closed to a
+// session below it; a project trusted for good opens it (the control). Mutation: answering the managed file's `outward`
+// in `SessionInstructions` with `trusted()` alone sends the import in the first row.
+describe("SessionInstructions holds an administrator's import from outside to the project's rule", () => {
+  const rows = [
+    {
+      name: "with the session below a home project trusted for the session, leaves out",
+      harness: placed((home) => path.join(home, "Downloads", "x"), false),
+      persistent: false,
+    },
+    {
+      name: "with a project trusted for good, sends",
+      harness: placed((home) => path.join(home, "repo"), false, (home) => path.join(home, "repo")),
+      persistent: true,
+    },
+  ]
+  for (const row of rows)
+    row.harness.live(`${row.name} the import from outside of an administrator's file`, () =>
+      Effect.gen(function* () {
+        const trust = yield* ProjectTrust.Service
+        const status = yield* trust.grant({ persist: true, via: "test" })
+        expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({ trusted: true, persistent: row.persistent })
+        const dir = (yield* Location.Service).directory
+        yield* mkdir(dir)
+        const outside = (yield* tmpdirScoped()).path
+        const elsewhere = path.join(outside, "elsewhere.md")
+        const managed = path.join(outside, "managed", "ORBIT.md")
+        yield* mkdir(path.dirname(managed))
+        yield* writeAgents(elsewhere, "ELSEWHERE MARKER")
+        yield* writeAgents(managed, `POLICY MARKER\n@${elsewhere.replaceAll("\\", "/")}`)
+        const instructions = yield* SessionInstructions.Service
+        const sessionID = yield* sessionIn(dir)
+
+        yield* instructions.load({ sessionID, entries: [{ path: managed, scope: "managed" }] })
+
+        const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+        expect({ policy: text.includes("POLICY MARKER"), elsewhere: text.includes("ELSEWHERE MARKER") }).toEqual({
+          policy: true,
+          elsewhere: row.persistent,
+        })
+      }),
+    )
+})
+
 // sweep-m6-a-instructions I3 (FU-M4-46, class 4, row 13): the folder the session started in bounds the nested files by its
 // real path, whatever spelling the read hands over. The start folder's own file is the baseline's, so a read of a file
 // in it, a listing of it, or a read of a nested folder's own instruction file brings nothing, in another case, with a
@@ -1865,6 +1911,58 @@ describe("InstructionTriggers bounds the started folder by its real path, whatev
         })
         expect(texts.join("\n")).not.toContain("ROOT MARKER")
       }
+    }),
+  )
+
+  // Supporting, for the compares of the walk that the rows above cannot reach, since both sides there come from one
+  // spelling: the started folder itself, touched as a file, brings no rule that matches it, and a rule is not brought
+  // back by a read of its own file, when the touch spells them in another case. A read of the file being read as a
+  // nested instruction file is the other compare: the rule rows' filter drops it as well. Windows tells no case apart, so
+  // the case rows run there; elsewhere the same spelling is the control. A read of another file below shows both rules
+  // apply (the control). Mutations: `real === root` or `entry.path !== real` back in `InstructionTriggers.walk` each
+  // bring a marker.
+  started.live("brings nothing for the started folder itself or the file being read, in another case", () =>
+    Effect.gen(function* () {
+      const dir = (yield* Location.Service).directory
+      const home = path.dirname(dir)
+      // A rule matched from the folder above the started one, so that a pattern can match the started folder itself.
+      const top = path.join(dir, ".orbit", "rules", "top.md")
+      const rule = path.join(dir, "notes", "rule.md")
+      yield* mkdir(path.dirname(top))
+      yield* mkdir(path.dirname(rule))
+      yield* writeAgents(top, "TOP RULE MARKER")
+      yield* writeAgents(rule, "SELF RULE MARKER")
+      yield* writeAgents(path.join(dir, "notes", "other.md"), "other")
+      yield* nested(dir, "AGENTS.md", "SUB MARKER")
+      const discovery = yield* InstructionDiscovery.Service
+      yield* discovery.transform((editor) => {
+        for (const [file, base] of [
+          [top, home],
+          [rule, dir],
+        ])
+          editor.conditional(
+            new InstructionDiscovery.ConditionalRule({
+              path: AbsolutePath.make(file),
+              patterns: ["*"],
+              base: AbsolutePath.make(base),
+              scope: "project",
+            }),
+          )
+      })
+      const cased = (file: string) => (process.platform === "win32" ? file.toUpperCase() : file)
+      const triggers = yield* InstructionTriggers.Service
+      const touch = Effect.fnUntraced(function* (target: string) {
+        const sessionID = yield* sessionIn(dir)
+        yield* triggers.touched({ sessionID, targets: [{ path: target }] })
+        return (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+      })
+      expect(yield* touch(cased(dir))).toBe("")
+      expect(yield* touch(path.join(dir, "sub", process.platform === "win32" ? "agents.md" : "AGENTS.md"))).not.toContain(
+        "SUB MARKER",
+      )
+      expect(yield* touch(cased(rule))).not.toContain("SELF RULE MARKER")
+      const other = yield* touch(path.join(dir, "notes", "other.md"))
+      expect({ top: other.includes("TOP RULE MARKER"), self: other.includes("SELF RULE MARKER") }).toEqual({ top: true, self: true })
     }),
   )
 })

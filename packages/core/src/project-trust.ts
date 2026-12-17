@@ -107,6 +107,13 @@ export interface Interface {
    */
   readonly outward: (importer: string) => Effect.Effect<{ readonly open: boolean; readonly directory?: string }>
   /**
+   * Whether a decision for the project speaks for the folder the session started in: the project can be trusted for good,
+   * or the session started at its root. A home or filesystem-root project trusted for the session does not stand for a
+   * session below it. `outward` holds the project's files to it, and the managed file's imports from outside the project
+   * are held to it as well.
+   */
+  readonly bounded: () => Effect.Effect<boolean>
+  /**
    * Whether a file that a config directory, or a root of another product, holds may be read now: its agents, commands,
    * skills and output styles. Any file may while the project is trusted. Until then only a file whose real path is
    * inside the project's folders may, so that a link in a repository does not carry a file of the user's into the
@@ -249,6 +256,13 @@ const layer = Layer.effect(
       return within(file) && within(yield* lead(file))
     })
 
+    const bounded = Effect.fn("ProjectTrust.bounded")(function* () {
+      if ((yield* trust.status(root)).persistent) return true
+      const top = yield* fs.resolve(root)
+      const start = yield* fs.resolve(location.directory)
+      return FSUtil.contains(top, start) && FSUtil.contains(start, top)
+    })
+
     // Files that were left out, so that one that keeps being asked for is reported once.
     const skipped = new Set<string>()
 
@@ -344,9 +358,7 @@ const layer = Layer.effect(
       }),
       outward: Effect.fn("ProjectTrust.outward")(function* (importer) {
         const project = yield* trust.status(root)
-        const top = yield* fs.resolve(root)
-        const start = yield* fs.resolve(location.directory)
-        const reachable = project.persistent || (FSUtil.contains(top, start) && FSUtil.contains(start, top))
+        const reachable = yield* bounded()
         if (real.some((folder) => FSUtil.contains(folder, importer)))
           return reachable ? { open: project.trusted, directory: root } : { open: false }
         const owner = (yield* Project.root(fs, AbsolutePath.make(path.dirname(importer)))) ?? path.dirname(importer)
@@ -356,6 +368,7 @@ const layer = Layer.effect(
         if (!reachable) return { open: false }
         return project.trusted ? { open: holder.trusted, directory: owner } : { open: false, directory: root }
       }),
+      bounded,
       escapes: Effect.fn("ProjectTrust.escapes")(function* (file) {
         if ((yield* trust.status(root)).trusted) return undefined
         const leads = yield* lead(file)

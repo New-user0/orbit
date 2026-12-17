@@ -185,7 +185,7 @@ export class Info extends Schema.Class<Info>("Config.Info")({
     description: "Named slash command definitions",
   }),
   instructions: Schema.String.pipe(Schema.Array, optional).annotate({
-    description: "Additional paths or URLs supplying ambient instructions",
+    description: "Additional paths or URLs supplying ambient instructions. Not read yet: files named here are not loaded.",
   }),
   instructions_exclude: Schema.String.pipe(Schema.Array, optional).annotate({
     description:

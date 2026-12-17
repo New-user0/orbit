@@ -883,8 +883,9 @@ export type Loaded = {
 
 /**
  * An import that a project file made and that was left out because it leads outside the project and the folder that holds
- * the importing file is not trusted to reach out. `directory` is the folder whose trust would lift it, when a grant made
- * from this session could.
+ * the importing file is not trusted to reach out. `target` is the import as the importer spelled it, resolved against the
+ * importer's folder, and not where a link in it leads. `directory` is the folder whose trust would lift it, when a grant
+ * made from this session could.
  */
 export type Skipped = { readonly importer: string; readonly target: string; readonly directory?: string }
 
@@ -928,8 +929,9 @@ type LoadInput = {
  * itself. A file with nothing left once it is processed adds nothing, and its imports are not followed.
  *
  * Before an import is statted, resolved or read, a network path is refused, then the path is followed to where it really
- * leads and that real path is what `allow` is asked about and what is read. The result is `undefined` when the file
- * itself cannot be read; `read` lists every import that was read, for the caller to watch.
+ * leads by reading its links, and that real path is what `allow` is asked about, before the target is statted, and what
+ * is read. The result is `undefined` when the file itself cannot be read; `read` lists every import that was read, for
+ * the caller to watch.
  */
 export const load = Effect.fn("ConfigInstructionFile.load")(function* (input: LoadInput) {
   const platform = input.platform ?? process.platform
@@ -981,24 +983,28 @@ export const load = Effect.fn("ConfigInstructionFile.load")(function* (input: Lo
           yield* Effect.logDebug("instruction import excluded", { path: spelling })
           return true
         }
-        // Not there, or not a file (a folder, a pipe, a device): skipped without a word, as prose such as `@team` is common.
-        if (!(yield* input.fs.isFile(real))) {
-          input.visited.add(dead(spelling))
-          return true
-        }
+        // Decided before the target is looked at: nothing of a place the project may not reach is statted or read, so
+        // a refused import costs the same whether its target is there or not.
         if (input.scope === "project" && !(yield* input.allow(real, spelling))) {
           // The holder of the importing file decides, not the file that was imported: a chain does not inherit.
           const known = outward.get(importer) ?? (input.outward ? yield* input.outward(importer) : { open: false })
           outward.set(importer, known)
           if (!known.open) {
-            // One warning for each importer and target, however many ways the importer spells it.
+            // Named as the importer spelled it: where a link leads is not the project's to show. A spelling refused once is
+            // not asked about again in the pass (`dead`), so each has one warning.
             input.visited.add(dead(spelling, importer))
-            if (!skipped.some((item) => item.importer === importer && key(item.target) === key(real)))
-              skipped.push(
-                known.directory === undefined ? { importer, target: real } : { importer, target: real, directory: known.directory },
-              )
+            skipped.push({
+              importer,
+              target: spelling,
+              ...(known.directory === undefined ? {} : { directory: known.directory }),
+            })
             return true
           }
+        }
+        // Not there, or not a file (a folder, a pipe, a device): skipped without a word, as prose such as `@team` is common.
+        if (!(yield* input.fs.isFile(real))) {
+          input.visited.add(dead(spelling))
+          return true
         }
         if (!isText(spelling)) {
           yield* Effect.logDebug("instruction import skipped", { path: spelling, reason: "not a text file" })

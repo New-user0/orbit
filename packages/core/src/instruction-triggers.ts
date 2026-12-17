@@ -179,7 +179,7 @@ const layer = Layer.effect(
       const real = yield* fs.resolve(target.path)
       // Only what is inside the folder the session started in: a file outside it brings nothing. Both paths are real, so a
       // link cannot make a file outside look inside, or the other way round.
-      if (real === root || !FSUtil.contains(root, real)) return
+      if (same(real, root) || !FSUtil.contains(root, real)) return
       const compat = yield* config.compatEnabled()
       const conditional = target.listing ? [] : yield* discovery.conditionalRules()
       const matching = (scope: InstructionDiscovery.ConditionalRule["scope"]) =>
@@ -204,7 +204,7 @@ const layer = Layer.effect(
 
       const start = target.listing ? real : dirname(real)
       const folders = new Set<string>()
-      for (let folder = start; folder !== root && FSUtil.contains(root, folder); folder = dirname(folder)) folders.add(folder)
+      for (let folder = start; !same(folder, root) && FSUtil.contains(root, folder); folder = dirname(folder)) folders.add(folder)
       const discovered =
         folders.size === 0
           ? []
@@ -228,7 +228,7 @@ const layer = Layer.effect(
       // before it: reading a folder's first file must not bring the second. The model reads the outermost folder's files
       // first, and in a folder the shared file before the local one.
       const picked = ConfigInstructionFile.pick(candidates, { compat, file: (item) => item.file }).filter(
-        (item) => item.real !== real,
+        (item) => !same(item.real, real),
       )
       // The rule files, and the folders under the rules folders, are counted over all the folders of the read, not folder by
       // folder.
@@ -249,7 +249,7 @@ const layer = Layer.effect(
             ]
           }),
       )
-      const entries = [...outer, ...nested.flat(), ...inner].filter((entry) => entry.path !== real).filter(
+      const entries = [...outer, ...nested.flat(), ...inner].filter((entry) => !same(entry.path, real)).filter(
         (entry, index, all) => all.findIndex((other) => other.path === entry.path) === index,
       )
       if (entries.length === 0) return
@@ -283,3 +283,7 @@ export const node = makeLocationNode({
     SessionInstructions.node,
   ],
 })
+
+// Two real paths name one folder or file whatever their spelling: another case or a trailing separator on Windows must
+// not make the start folder look like a folder below it.
+const same = (a: string, b: string) => FSUtil.contains(a, b) && FSUtil.contains(b, a)

@@ -838,3 +838,109 @@ test("choosing a file row beside a held import's warning asks nothing about trus
   expect(trust.asked).toEqual([])
   expect(trust.posted).toEqual([])
 })
+
+// Supporting rows for the grant from a held import's warning (FU-M4-118, classes 7, 9 and 13): a refusal of the question
+// or of the grant reaches the person as the server's message, written out, and a grant says whether it lasts. A warning
+// that names no folder to trust, such as an import a grant could not open, asks nothing. Mutations: dropping either
+// refusal's toast, the line that names a grant that lasts only until a restart, or the check for a missing folder.
+function answering(recorded: ReturnType<typeof server>, input: { get?: () => Response; post?: () => Response }) {
+  const asked: string[] = []
+  const posted: (string | null)[] = []
+  const fetch = async (url: URL, request: Request) => {
+    if (url.pathname === "/api/location/trust" && request.method === "GET") {
+      const directory = url.searchParams.get("location[directory]") ?? ""
+      asked.push(directory)
+      return input.get?.() ?? json({ directory, trusted: false, persistent: true, withheld: [] })
+    }
+    if (url.pathname === "/api/location/trust" && request.method === "POST") {
+      const directory = url.searchParams.get("location[directory]")
+      posted.push(directory)
+      return input.post?.() ?? json({ directory: directory ?? "", trusted: true, persistent: true, withheld: [] })
+    }
+    return recorded.fetch(url, request)
+  }
+  return { asked, posted, fetch }
+}
+
+const refusal = (message: string) =>
+  json({ _tag: "InvalidRequestError", message, field: "location", kind: "refused" }, { status: 400 })
+
+test("a held import's warning shows the server's refusal of the question, and grants nothing", async () => {
+  await using tmp = await project()
+  const team = path.join(path.parse(tmp.dir).root, "team")
+  const recorded = server(tmp.dir, { listing: () => heldImport(tmp.dir, team) })
+  const trust = answering(recorded, { get: () => refusal("no folder here \u001b[31m") })
+  await using setup = await renderLocal({ directory: tmp.dir, url: "http://127.0.0.1:4096", fetch: trust.fetch })
+  forget()
+  show(setup, () => <DialogMemory open={async () => {}} />)
+  await until(setup, "Left out an import")
+  setup.mockInput.pressArrow("down")
+  setup.mockInput.pressEnter()
+  await wait(() => toasts.current?.currentToast != null)
+  expect(trust.asked).toEqual([team])
+  expect(toasts.current?.currentToast).toMatchObject({ variant: "error" })
+  expect(toasts.current?.currentToast?.message).toContain("no folder here \\x1b[31m")
+  expect(trust.posted).toEqual([])
+})
+
+test("a grant from a held import's warning says whether it lasts, and shows the server's refusal of it", async () => {
+  const rows = [
+    { name: "for good", post: undefined, variant: "success", message: (folder: string) => `Trusted ${folder}` },
+    {
+      name: "until a restart",
+      post: (folder: string) => () => json({ directory: folder, trusted: true, persistent: false, withheld: [] }),
+      variant: "success",
+      message: (folder: string) => `Trusted ${folder} until Orbit restarts`,
+    },
+    {
+      name: "refused",
+      post: () => () => refusal("not now \u001b[31m"),
+      variant: "error",
+      message: (folder: string) => `Could not trust ${folder}: not now \\x1b[31m`,
+    },
+  ]
+  for (const row of rows) {
+    await using tmp = await project()
+    const team = path.join(path.parse(tmp.dir).root, "team")
+    const recorded = server(tmp.dir, { listing: () => heldImport(tmp.dir, team) })
+    const trust = answering(recorded, { post: row.post?.(team) })
+    await using setup = await renderLocal({ directory: tmp.dir, url: "http://127.0.0.1:4096", fetch: trust.fetch })
+    forget()
+    show(setup, () => <DialogMemory open={async () => {}} />)
+    await until(setup, "Left out an import")
+    setup.mockInput.pressArrow("down")
+    setup.mockInput.pressEnter()
+    await frameWith(setup, "Trust it")
+    setup.mockInput.pressEnter()
+    await wait(() => toasts.current?.currentToast != null)
+    expect({ name: row.name, posted: trust.posted, toast: toasts.current?.currentToast }).toMatchObject({
+      name: row.name,
+      posted: [team],
+      toast: { variant: row.variant, message: row.message(team) },
+    })
+  }
+})
+
+test("a warning that names no folder to trust asks nothing about trust", async () => {
+  await using tmp = await project()
+  const agents = path.join(tmp.dir, "AGENTS.md")
+  const recorded = server(tmp.dir, {
+    listing: () =>
+      listing(tmp.dir, {
+        files: [{ path: agents, kind: "project", chars: 1, role: "project", exists: true, target: fileTarget(agents) }],
+        warnings: [{ path: agents, type: "import-external", target: path.join(path.parse(tmp.dir).root, "x.md"), message: "Left out an import." }],
+        folders: [],
+      }),
+  })
+  const trust = answering(recorded, {})
+  await using setup = await renderLocal({ directory: tmp.dir, url: "http://127.0.0.1:4096", fetch: trust.fetch })
+  show(setup, () => <DialogMemory open={async () => {}} />)
+  await until(setup, "Left out an import")
+  setup.mockInput.pressArrow("down")
+  setup.mockInput.pressEnter()
+  const frame = flat(await settle(setup))
+  expect(frame).toContain("Left out an import")
+  expect(trust.asked).toEqual([])
+  expect(trust.posted).toEqual([])
+  expect(recorded.posted).toEqual([])
+})

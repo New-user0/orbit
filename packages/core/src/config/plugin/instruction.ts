@@ -216,12 +216,16 @@ export const Plugin = define({
           // outside waits for the folder that holds the importing file to be trusted (`outward`).
           allow: (real, spelling) => trust.importable(spelling, real),
           // The managed file is held by an administrator's folder, which says nothing about the project it is read for:
-          // what it imports from outside the project waits for the project itself to be trusted.
+          // what it imports from outside the project waits for the project itself, under the rule a project file's import
+          // meets. A home project trusted for the session does not open it to a session below it, and no grant from
+          // that session could, so no folder is named then.
           outward:
             fromManaged
               ? () =>
-                  trust.trusted().pipe(
-                    Effect.map((open) => ({ open, directory: location.project.canonical })),
+                  Effect.all([trust.trusted(), trust.bounded()]).pipe(
+                    Effect.map(([open, bounded]) =>
+                      bounded ? { open, directory: location.project.canonical } : { open: false },
+                    ),
                   )
               : trust.outward,
         })

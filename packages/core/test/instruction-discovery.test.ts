@@ -26,6 +26,7 @@ import { WellKnown } from "@orbit/core/wellknown"
 import { Document, Event, Info } from "@orbit/schema/config"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { shellArgument } from "@orbit/util/shell-argument"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { emptyCredentialNode, emptyManagedNode, emptyWellknownNode } from "./fixture/config-nodes"
 import { scriptedMarkdown } from "./fixture/front-matter"
@@ -292,6 +293,39 @@ describe("InstructionDiscovery", () => {
 
       yield* discovery.transform((editor) => editor.unavailable())
       expect((yield* discovery.status()).available).toBe(false)
+    }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([InstructionDiscovery.node, Bus.node])))),
+  )
+
+  // sweep-m6-a-instructions (FU-M4-118, classes 3 and 9): a held import's warning names its folder and the command that
+  // trusts it, and a clone picks both names, so they are written out. Mutation: dropping `plain` from the target or the
+  // folder puts the escape sequence into the message.
+  it.effect("writes out the names in a held import's warning, and names the command that trusts its folder", () =>
+    Effect.gen(function* () {
+      const discovery = yield* InstructionDiscovery.Service
+      const plainFolder = path.join(path.parse(process.cwd()).root, "team")
+      yield* discovery.transform((editor) => {
+        editor.add(file("/repo/AGENTS.md", "repo"))
+        editor.kind("/repo/AGENTS.md", "project")
+        for (const [target, directory] of [
+          ["/t\u001b]0;x\u0007/style.md", "/repo"],
+          ["/repo/style.md", "/t\u001b]0;x\u0007"],
+          [path.join(plainFolder, "style.md"), plainFolder],
+        ])
+          editor.warn(
+            new InstructionDiscovery.ImportWarning({
+              path: AbsolutePath.make("/repo/AGENTS.md"),
+              kind: "import",
+              target: AbsolutePath.make(target),
+              directory: AbsolutePath.make(directory),
+            }),
+          )
+      })
+      const messages = (yield* discovery.status()).warnings.map((item) => item.message)
+      expect(messages.map((message) => /[\u0000-\u001f]/.test(message))).toEqual([false, false, false])
+      expect(messages[0]).toContain("/t\\x1b]0;x\\x07/style.md")
+      expect(messages[1]).toContain("/t\\x1b]0;x\\x07")
+      expect(messages[1]).toContain("by typing `orb trust` and the folder")
+      expect(messages[2]).toContain(`\`orb trust ${shellArgument(plainFolder)}\``)
     }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([InstructionDiscovery.node, Bus.node])))),
   )
 
@@ -2052,11 +2086,12 @@ describe("ConfigInstructionPlugin.Plugin keeps a project's imports inside the pr
               const text = (yield* readBody(yield* discovery.load())).text
               // The control: the import inside the project is sent.
               expect(text).toContain("INSIDE MARKER")
-              // A trusted project may follow a link out; a dangling one still leads nowhere, in silence.
+              // A trusted project may follow a link out; a dangling one still leads nowhere, in silence. An untrusted
+              // project's link out is refused before its target is looked at, so a dangling one is named as well.
               const followed = trusted && !mode.dangling
               expect(text.includes("TOP SECRET MARKER")).toBe(followed)
               expect((placesOf(yield* discovery.list()) as string[]).includes(secret)).toBe(followed)
-              expect((yield* discovery.warnings()).some((item) => item.kind === "import")).toBe(!trusted && !mode.dangling)
+              expect((yield* discovery.warnings()).some((item) => item.kind === "import")).toBe(!trusted)
             }).pipe(Effect.provide(layerFor(where, { trusted, filesystemLayer })))
           }),
       )
@@ -5095,6 +5130,34 @@ describe("sweep-m6-a-instructions: an outside owner's import opens with the owne
     },
     CORE_STALL_LIMIT,
   )
+  // Supporting (FU-M4-130, class 3): the warning of the managed file's held import names a folder to trust only when a
+  // grant of it would open the import. Below a home project trusted for the session none would, so it names none; a
+  // project that can be trusted for good, and is not yet, names the project. Mutations: naming the project whatever
+  // `bounded` says fails the first; opening on `bounded` alone fails the second.
+  for (const row of [
+    { name: "names no folder to trust when no grant could open it", below: true },
+    { name: "names the project to trust when a grant of it would open it", below: false },
+  ])
+    it.live(`the managed file's held import ${row.name}`, () =>
+      Effect.gen(function* () {
+        const base = yield* folders
+        const directory = path.join(base.home, "Downloads", "x")
+        const where = row.below ? { ...base, repo: base.home, directory, packageFile: path.join(directory, "AGENTS.md") } : base
+        yield* Effect.promise(() => fs.mkdir(where.directory, { recursive: true }))
+        const elsewhere = yield* managedLayout(where)
+        yield* Effect.gen(function* () {
+          if (row.below) yield* grantProject()
+          const discovery = yield* start()
+          expect(
+            (yield* discovery.status()).warnings.map((item) => [item.type, item.path, item.target, item.directory]),
+          ).toEqual([
+            row.below
+              ? ["import-external", path.join(managedOf(where), "ORBIT.md"), elsewhere, undefined]
+              : ["import-untrusted", path.join(managedOf(where), "ORBIT.md"), elsewhere, where.repo],
+          ])
+        }).pipe(Effect.provide(layerFor(where, { trusted: false, managed: managedOf(where) })))
+      }),
+    )
   prompted(
     "with a project trusted for good, the managed file's import from outside is sent",
     function* (s) {

@@ -47,8 +47,9 @@ export class StatusWarning extends Schema.Class<StatusWarning>("Instruction.Stat
   /** For `size`: the length of the file and the limit. */
   chars: Schema.optional(Schema.Int),
   limit: Schema.optional(Schema.Int),
-  /** For an import warning: the real path the import leads to, which was not opened. */
+  /** For an import warning: the import as the file spelled it, resolved against the file's folder. It was not opened. */
   target: Schema.optional(Schema.String),
+  /** For an import that waits for a folder: the folder whose trust would let it load. */
   directory: Schema.optional(Schema.String),
 }) {}
 

@@ -173,11 +173,16 @@ const layer = Layer.effect(
             imports: entry.patterns === undefined,
             rules: entry.rule === true || entry.patterns !== undefined,
             allow: (real, spelling) => trust.importable(spelling, real),
-            // What an administrator's file imports from outside the project waits for the project to be trusted.
+            // What an administrator's file imports from outside the project waits for the project, under the rule a
+            // project file's import meets (`ProjectTrust.bounded`), as it does at the start of the session.
             ...(entry.scope === "managed"
               ? {
                   outward: () =>
-                    trust.trusted().pipe(Effect.map((open) => ({ open, directory: location.project.canonical }))),
+                    Effect.all([trust.trusted(), trust.bounded()]).pipe(
+                      Effect.map(([open, bounded]) =>
+                        bounded ? { open, directory: location.project.canonical } : { open: false },
+                      ),
+                    ),
                 }
               : {}),
             // An import that is already in the conversation, or that a read in flight is loading, is not loaded again.
