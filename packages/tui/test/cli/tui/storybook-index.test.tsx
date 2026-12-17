@@ -20,7 +20,8 @@ import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 // the letters from a, leaving out j and k, which move the selection. The index draws each story's key in front of its
 // title, the key opens that story (the one Enter opens on that row), and the layer compiles with no error. Drawn as
 // `ORBIT_STORY=1` draws it: the storybook plugin's route with no story asked for.
-const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e"]
+// clients-ux-20 registers the permission mode story, the fifteenth, behind "f".
+const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
 
 async function render() {
   const opened: string[] = []
@@ -87,7 +88,7 @@ test("each story has a key of its own, drawn on its row, that opens it, and the 
     const { app, opened } = await render()
     try {
       const frame = await app.waitForFrame((frame) => frame.includes("storybook"))
-      // Fourteen stories, each drawn behind its key.
+      // Fifteen stories, each drawn behind its key.
       expect(rows(frame).map((row) => row.key)).toEqual(KEYS)
 
       // Enter on each row, from the first down, opens the stories in order: the truth each key is held to.

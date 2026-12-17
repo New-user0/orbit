@@ -20,7 +20,6 @@ import { useUpdateNotification } from "../context/update-notification"
 import { useExit } from "../context/exit"
 import { FadeInText } from "../component/fade-in-text"
 
-let once = false
 const tips = [
   { key: "/init", label: "write AGENTS.md for this repo" },
   { key: "@file", label: "attach a file as context" },
@@ -44,7 +43,7 @@ export function Home() {
   // Global MCP elicitations can arrive without a session route, so keep them reachable from Home.
   const currentLocation = () => route.location ?? data.location.default()
   const forms = createMemo(() => data.session.form.list("global", currentLocation()) ?? [])
-  let sent = false
+  let startup: string | undefined
 
   // Track only the route location and (when absent) the default location; location.set
   // reads other signals internally and tracking them would re-assert the route location
@@ -61,11 +60,12 @@ export function Home() {
   })
 
   const bind = (r: PromptRef | undefined) => {
+    if (r && !route.prompt && !startup) {
+      startup = args.takeHomePrompt()
+      if (startup) r.set({ text: startup, files: [], agents: [], pasted: [] })
+    }
     setRef(r)
     promptRef.set(r)
-    if (once || !r || route.prompt || !args.prompt) return
-    r.set({ text: args.prompt, files: [], agents: [], pasted: [] })
-    once = true
   }
 
   createEffect(() => {
@@ -78,13 +78,12 @@ export function Home() {
   // Wait for everything submit needs before auto-submitting --prompt, the folder's trust among it; it runs once.
   createEffect(() => {
     const r = ref()
-    if (sent) return
+    if (!startup) return
     if (!r || !trust.typing()) return
     if (!local.model.ready || !local.model.catalogReady) return
     if (!local.agent.current() || !local.model.current()) return
-    if (!args.prompt) return
-    if (r.current.text !== args.prompt) return
-    sent = true
+    if (r.current.text !== startup) return
+    startup = undefined
     r.submit()
   })
 

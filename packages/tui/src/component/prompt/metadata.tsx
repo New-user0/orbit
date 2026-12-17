@@ -1,6 +1,9 @@
 import { RGBA, TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, Show } from "solid-js"
+import type { PermissionMode } from "@orbit/client/promise"
+import { Keymap } from "../../context/keymap"
+import { labels } from "../../util/permission-mode"
 import { useTheme } from "../../context/theme"
 import { Locale } from "../../util/locale"
 import { stringWidth } from "../../util/string-width"
@@ -13,11 +16,12 @@ export const VIM_VISUAL_LINE_LABEL = "-- VISUAL LINE --"
 const VIM_LABELS = { insert: VIM_INSERT_LABEL, visual: VIM_VISUAL_LABEL, visual_line: VIM_VISUAL_LINE_LABEL }
 
 export function PromptMetadataRow(props: {
-  mode: "normal" | "shell"
+  promptMode: "normal" | "shell"
+  width?: number
   /** Show this vim mode's label first in the row. */
   vimMode?: "insert" | "visual" | "visual_line"
   agent?: string
-  auto: boolean
+  mode: PermissionMode | "unknown"
   model: string
   provider: string
   variant?: string
@@ -29,19 +33,29 @@ export function PromptMetadataRow(props: {
 }) {
   const theme = useTheme()
   const dimensions = useTerminalDimensions()
+  const shortcut = Keymap.useShortcut("permission.mode.cycle")
+  const width = () => props.width ?? dimensions().width
+  const indicator = createMemo(() => {
+    if (props.mode === "default" || props.mode === "unknown") return
+    const item = labels[props.mode]
+    const text = `${item.symbol} ${width() < 44 ? item.short : item.label} on`
+    const key = shortcut()
+    const hint = width() >= 100 && key ? ` (${key} to cycle)` : ""
+    return { text, hint, cells: stringWidth(text + hint) + 1 }
+  })
   const layout = createMemo(() => {
-    if (props.mode === "shell") return { agent: props.agent ?? "Shell", model: "" }
+    if (props.promptMode === "shell") return { agent: props.agent ?? "Shell", model: "" }
     return promptMetadataLayout({
       // The label's width (and the gap after it) comes off the budget first, so the model name truncates, not the label.
       width: Math.max(
         0,
-        dimensions().width -
-          (dimensions().width < 44 ? 9 : 13) -
+        width() -
+          (width() < 44 ? 9 : 13) -
+          (indicator()?.cells ?? 0) -
           (props.vimMode ? stringWidth(VIM_LABELS[props.vimMode]) + 1 : 0),
       ),
-      terminalWidth: dimensions().width,
+      terminalWidth: width(),
       agent: props.agent ?? "",
-      auto: props.auto,
       model: props.model,
       provider: props.provider,
       variant: props.variant,
@@ -50,22 +64,19 @@ export function PromptMetadataRow(props: {
 
   return (
     <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
-      <Show when={props.vimMode && props.mode !== "shell"}>
+      <Show when={props.vimMode && props.promptMode !== "shell"}>
         <text flexShrink={0} fg={theme.text.muted}>
           {props.vimMode ? VIM_LABELS[props.vimMode] : ""}
         </text>
       </Show>
       <Show
-        when={(props.mode === "shell" || props.agent) && (layout().agent || layout().model)}
+        when={(props.promptMode === "shell" || props.agent) && (layout().agent || layout().model)}
         fallback={<box height={1} />}
       >
         <Show when={layout().agent}>
           {(agent) => <text fg={fade(props.highlight, props.agentAlpha)}>{agent()}</text>}
         </Show>
-        <Show when={props.mode === "normal" && layout().auto}>
-          <text fg={fade(theme.text.muted, props.agentAlpha)}>auto</text>
-        </Show>
-        <Show when={props.mode === "normal" && layout().model}>
+        <Show when={props.promptMode === "normal" && layout().model}>
           <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
             <Show when={layout().agent}>
               <text fg={fade(theme.text.muted, props.modelAlpha)}>·</text>
@@ -102,6 +113,14 @@ export function PromptMetadataRow(props: {
           </box>
         </Show>
       </Show>
+      <Show when={indicator()}>
+        {(item) => (
+          <text flexShrink={0} fg={theme.text.base}>
+            {item().text}
+            <span style={{ fg: theme.text.muted }}>{item().hint}</span>
+          </text>
+        )}
+      </Show>
     </box>
   )
 }
@@ -112,7 +131,6 @@ function fade(color: RGBA, alpha: number) {
 
 type Layout = {
   agent?: string
-  auto?: boolean
   model: string
   provider?: string
   variant?: string
@@ -122,7 +140,6 @@ function promptMetadataLayout(input: {
   width: number
   terminalWidth: number
   agent: string
-  auto?: boolean
   model: string
   provider: string
   variant?: string
@@ -130,7 +147,6 @@ function promptMetadataLayout(input: {
   const agent = input.terminalWidth < 44 ? undefined : input.agent
   const provider = input.terminalWidth < 44 ? "" : input.provider
   const candidates: Layout[] = [
-    { agent, auto: input.auto, model: input.model, provider, variant: input.variant },
     { agent, model: input.model, provider, variant: input.variant },
     {
       agent,
@@ -158,7 +174,6 @@ function promptMetadataLayout(input: {
 function text(input: Layout) {
   return [
     ...(input.agent ? [input.agent] : []),
-    ...(input.auto ? ["auto"] : []),
     ...(input.model ? [...(input.agent ? ["·"] : []), input.model] : []),
     ...(input.provider ? [input.provider] : []),
     ...(input.variant ? ["·", input.variant] : []),

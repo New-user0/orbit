@@ -15,6 +15,7 @@ import { assistantFooterStory } from "./assistant-footer"
 import { agentCreateStory } from "./agent-create"
 import { ideStory } from "./ide"
 import { todosStory } from "./todos"
+import { permissionModeStory } from "./permission-mode"
 import { rewindStory } from "./rewind"
 
 /**
@@ -42,6 +43,7 @@ const stories: Story[] = [
   todosStory,
   agentCreateStory,
   rewindStory,
+  permissionModeStory,
 ]
 
 // One key per story, drawn in front of its title: the digits, then the letters but `j` and `k`, which move the

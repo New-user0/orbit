@@ -5310,14 +5310,17 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     appended without Windows' trailing dots and spaces, so `perl -e 'open(F, ">", "lnk/n.txt")'` meets an Edit deny
     of the folder `lnk` leads to. A literal word of one part costs a check only when its folder lists it (case ignored) or, on
     Windows, when it may be another spelling of a name (`~`, `:`, a trailing dot or space), so ordinary text costs
-    nothing. A folder or wildcard on a share is never listed (class 6). Past the budget `ShellGuard` adds a `crowded`
-    probe for Read and for Edit, which any deny of that action that names a place meets, in every mode, with a message
-    that the deny rules could not be checked for that many paths; with none, the command is unplaced as before. See the
-    round 22 table in `packages/core/test/permission/shell-climb.test.ts` ("a wildcard through a link or junction into a
-    denied folder" and "a new file written through a link into an Edit-denied folder" for bash, Windows PowerShell and
-    pwsh, "past the budget: refused under a deny, unplaced with none" and "a long message of ordinary words keeps its
-    prefix allows"), and "links resolve on every path (round 22)" and "at most 1,024 checks" in
-    `packages/core/test/shell-guard.test.ts`.
+    nothing. A folder or wildcard on a share is never listed, and neither is a working folder on one (class 6). A
+    match, and a run of literal parts after a wildcard part, is followed as a plain fragment is, through `ProjectTrust`,
+    so a link to a share that a wildcard reaches is never read (the test gate on 3fdac214 found the expansion asking the
+    disk for the real place of such a link, which waited about 20 seconds on the share). Past the budget `ShellGuard`
+    adds a `crowded` probe for Read and for Edit, which any deny of that action that names a place meets, in every mode,
+    with a message that the deny rules could not be checked for that many paths; with none, the command is unplaced as
+    before. See the round 22 table in `packages/core/test/permission/shell-climb.test.ts` ("a wildcard through a link
+    or junction into a denied folder" and "a new file written through a link into an Edit-denied folder" for bash,
+    Windows PowerShell and pwsh, "past the budget: refused under a deny, unplaced with none" and "a long message of
+    ordinary words keeps its prefix allows"), and "links resolve on every path (round 22)", "at most 1,024 checks" and
+    "never looks up a place a link leads to on a share" in `packages/core/test/shell-guard.test.ts`.
   - Round 23 (classes 4 and 6). Literal and wildcard fragments share one walk. Before opening a match that could
     be a link, `ShellGuard` asks `ProjectTrust.leads` and drops share and unresolved targets. The Windows row
     "a wildcard never opens a link to a share" in `packages/core/test/shell-guard.test.ts` records the calls for

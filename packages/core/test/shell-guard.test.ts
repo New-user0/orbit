@@ -17,6 +17,7 @@ import { ShellParse } from "@orbit/core/shell/parse"
 import { PowerShellParse } from "@orbit/core/shell/powershell-parse"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Glob } from "@orbit/util/glob"
+import { Global } from "@orbit/util/global"
 import { LinkShare } from "@orbit/util/link-share"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { location } from "./fixture/location"
@@ -114,6 +115,8 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
         String.raw`echo '\\host\share\x'`,
         // A wildcard on a share is never listed (round 22).
         String.raw`echo '\\host\share\*' '\\?\UNC\host\share\x*'`,
+        // A folder a command changes to on a share is never listed (test gate on 3fdac214).
+        String.raw`cd '\\host\share\d' && echo y`,
         String.raw`xargs '-a\\host\share\x' echo`,
         "grep -n //TODO a",
         `echo '\\\\?\\${site.project}\\sub'`,
@@ -155,20 +158,30 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
 
   // A place a link leads to on a share is never looked up (class 6): the link's lead is the share, which is left out, so
   // nothing asks the disk for the link's path, which would connect to the share. Making the link needs the right to make
-  // one on Windows. Mutation: links not followed (`trust.leads` dropped) makes the lookup ask for `lnk\s.txt`.
+  // one on Windows. Mutation: links not followed (`trust.leads` dropped) makes the lookup ask for `lnk\s.txt`. The same
+  // holds for a link a wildcard matches and for one in a literal run after a wildcard (test gate on 3fdac214: the
+  // expansion of round 22 asked the disk for the real place of `lnk` and `sub\shl`, which waited about 20 seconds on the
+  // share). Mutation: a match or a run placed by `placeOf` without `leadsOf` (`real …lnk` is called).
   windows("never looks up a place a link leads to on a share", () =>
     Effect.gen(function* () {
       const site = yield* layout
       const recorded = recordedFileSystem()
       const made = yield* Effect.promise(() =>
-        fs.symlink("\\\\192.0.2.201\\share\\x", path.join(site.project, "lnk"), "dir").then(
+        Promise.all([
+          fs.symlink("\\\\192.0.2.201\\share\\x", path.join(site.project, "lnk"), "dir"),
+          fs.symlink("\\\\192.0.2.201\\share\\y", path.join(site.project, "sub", "shl"), "dir"),
+        ]).then(
           () => true,
           () => false,
         ),
       )
       if (!made) return
-      yield* facts("echo lnk/s.txt", { cwd: site.project }).pipe(provide(site.project, true, recorded))
-      expect(recorded.calls.filter((call) => call.startsWith("real ") && call.includes(path.join(site.project, "lnk")))).toEqual([])
+      for (const command of ["echo lnk/s.txt", "echo 'l*/s.txt'", "echo 'l?k'", "echo 's?b/shl/x'"])
+        yield* facts(command, { cwd: site.project }).pipe(provide(site.project, true, recorded))
+      const links = [path.join(site.project, "lnk"), path.join(site.project, "sub", "shl")]
+      expect(
+        recorded.calls.filter((call) => call.startsWith("real ") && links.some((link) => call.includes(link))),
+      ).toEqual([])
       expect(sharesTouched(recorded.touched)).toEqual([])
     }),
     CORE_STALL_LIMIT,
@@ -226,6 +239,131 @@ describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
         // FileAccess drops the trailing dots of a word it names; a wildcard's literal parts are named here.
         if (win) expect(placesOf(yield* facts("echo 'l?k/n.txt..'", { cwd: site.project }))).toContain(`${sub}/n.txt`)
       }).pipe(provide(site.project, true))
+    }),
+  )
+
+  // Test gate on 3fdac214: the rest of the rules a mutation left unpinned. Mutations, each failing the row named: a word
+  // of one part with a wildcard, a home word, or `.` charged only when a listing names it (`l?k`, `~`, `.` give no place);
+  // a listed name compared without normalizing it (the decomposed `café` is not looked up); a wildcard part matched with
+  // its case (`L?K/x`); the parts after a literal run dropped (`l?k/inner/*`); a file matched before the last part
+  // (`sfile/x` is a place).
+  it.live("a home word, `.`, a wildcard of one part and a name in another normal form are always looked up", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const recorded = recordedFileSystem()
+      const nfc = "café"
+      yield* Effect.promise(async () => {
+        await fs.writeFile(path.join(site.project, nfc), "x")
+        await link(path.join(site.project, "sub"), path.join(site.project, "lnk"))
+      })
+      const sub = slash(path.join(yield* Effect.promise(() => fs.realpath(site.project)), "sub"))
+      yield* Effect.gen(function* () {
+        yield* facts(`echo ~ ${nfc.normalize("NFD")}`, { cwd: site.project })
+        expect(recorded.calls).toContain(`real ${Global.Path.home}`)
+        expect(recorded.calls).toContain(`real ${path.join(site.project, nfc.normalize("NFD"))}`)
+        const dot = yield* facts("echo .", { cwd: path.join(site.project, "lnk") })
+        expect(placesOf(dot)).toContain(sub)
+        expect(placesOf(yield* facts("echo 'l?k'", { cwd: site.project }))).toContain(sub)
+      }).pipe(provide(site.project, true, recorded))
+    }),
+  )
+
+  it.live("a wildcard part is matched without case, a file only as the last part, and the parts after a literal run too", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(site.project, "sub", "inner"))
+        await fs.writeFile(path.join(site.project, "sub", "inner", "y"), "y")
+        await fs.writeFile(path.join(site.project, "sfile"), "s")
+        await link(path.join(site.project, "sub"), path.join(site.project, "lnk"))
+      })
+      const real = slash(yield* Effect.promise(() => fs.realpath(site.project)))
+      yield* Effect.gen(function* () {
+        expect(placesOf(yield* facts("echo 'L?K/x'", { cwd: site.project }))).toContain(`${real}/sub/x`)
+        expect(placesOf(yield* facts("echo 'l?k/inner/*'", { cwd: site.project }))).toContain(`${real}/sub/inner/y`)
+        const places = placesOf(yield* facts("echo 's*/x'", { cwd: site.project }))
+        expect(places).toContain(`${real}/sub/x`)
+        expect(places).not.toContain(`${real}/sfile/x`)
+      }).pipe(provide(site.project, true))
+    }),
+  )
+
+  // A working folder on a share is never listed (class 6), even when the session runs there: the administrative share of
+  // the test's own drive stands for one. Mutation: every folder listed, shares too (`readDirectoryEntries \\localhost\…`).
+  const windows = win ? it.live : it.live.skip
+  windows("never lists a working folder on a share", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const share = `\\\\localhost\\${site.project[0]}$${site.project.slice(2)}`
+      const recorded = recordedFileSystem()
+      yield* facts("echo y", { cwd: share }).pipe(provide(share, true, recorded))
+      expect(recorded.calls.filter((call) => call.startsWith("readDirectoryEntries \\\\"))).toEqual([])
+    }),
+  )
+
+  // A folder that is there but cannot be listed may hold any name, so each word of one part is looked up from it; one that
+  // is not there names none, though input Orbit cannot place may change to it. Mutations: a folder that cannot be listed
+  // names nothing (`y` is not looked up from `sub`); a folder that is not there names anything (`y` is looked up from
+  // `nothere`).
+  it.live("a folder that cannot be listed may name any word of one part, and one that is not there none", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const sub = path.join(site.project, "sub")
+      for (const unlistable of [[], [sub]]) {
+        const recorded = recordedFileSystem(unlistable)
+        yield* facts("cd sub && echo y", { cwd: site.project }).pipe(provide(site.project, true, recorded))
+        expect(recorded.calls.includes(`real ${path.join(sub, "y")}`)).toBe(unlistable.length > 0)
+      }
+      const recorded = recordedFileSystem()
+      const found = yield* facts("for i in 1; do cd nothere; cat y; done", { cwd: site.project }).pipe(
+        provide(site.project, true, recorded),
+      )
+      expect(found.unplaced).toBe(true)
+      expect(recorded.calls).toContain(`isDir ${path.join(site.project, "nothere")}`)
+      expect(recorded.calls).not.toContain(`real ${path.join(site.project, "nothere", "y")}`)
+    }),
+  )
+
+  // The budget to its last check, as round 23 charges it (the coordinator's decision of 17 Dec after review round 23): the
+  // working folder's listing is one check, a separated word whose first part is not there one, each entry a wildcard part
+  // is compared with one (a plain file is not compared when parts follow it), each match that may be a link one, and each
+  // literal part walked after a wildcard one; a listing read once is not read or paid again. `many` holds the folders
+  // `sa` and `sb` and ten files. Mutations, each failing the case named: a check that leaves exactly nothing counted as
+  // past the budget (1,009 words and `s*`); comparisons not paid (1,010 words and `s*`); a literal part after a wildcard
+  // not paid, or files compared when parts follow (`s*/x`); a folder listed past the budget (`sa/*`).
+  it.live("pays each listing, each comparison, each match that may be a link and each literal part, to the budget's last check", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const many = path.join(site.project, "many")
+      const recorded = recordedFileSystem()
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(many, "sa"), { recursive: true })
+        await fs.mkdir(path.join(many, "sb"))
+        await Promise.all(Array.from({ length: 10 }, (_, i) => fs.writeFile(path.join(many, `f${i}`), "")))
+      })
+      const missing = (count: number) => Array.from({ length: count }, (_, i) => `q${i}/a`).join(" ")
+      const crowded = (found: ShellGuard.Facts) => [
+        found.unplaced,
+        found.findings.some((finding) => finding.reason === "unplaced"),
+      ]
+      const listed = () =>
+        recorded.calls.filter((call) => call.startsWith("readDirectoryEntries ") && path.basename(call) === "sa")
+      yield* Effect.gen(function* () {
+        // 1 listing, 1,009 missing first parts, 12 comparisons and 2 matches spend the 1,024 checks exactly.
+        expect(crowded(yield* facts(`echo ${missing(1009)} 's*'`, { cwd: many }))).toEqual([false, false])
+        expect(crowded(yield* facts(`echo ${missing(1010)} 's*'`, { cwd: many }))).toEqual([true, true])
+        // With a part after it, `s*` is compared with the two folders only: 1, 1,017, 2 comparisons, 2 matches and `x`
+        // from each of them.
+        expect(crowded(yield* facts(`echo ${missing(1017)} 's*/x'`, { cwd: many }))).toEqual([false, false])
+        expect(crowded(yield* facts(`echo ${missing(1018)} 's*/x'`, { cwd: many }))).toEqual([true, true])
+        // Within the budget `sa/*` lists `sa`; once `s*` has spent the last check, it does not.
+        recorded.calls.length = 0
+        expect(crowded(yield* facts("echo 's*' 'sa/*'", { cwd: many }))).toEqual([false, false])
+        expect(listed()).not.toEqual([])
+        recorded.calls.length = 0
+        expect(crowded(yield* facts(`echo ${missing(1009)} 's*' 'sa/*'`, { cwd: many }))).toEqual([true, true])
+        expect(listed()).toEqual([])
+      }).pipe(provide(site.project, true, recorded))
     }),
   )
 })

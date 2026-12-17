@@ -1,66 +1,221 @@
-import { createEffect, createSignal, onCleanup } from "solid-js"
+import { isPermissionModeForbiddenError, isPermissionModeUnavailableError, type ConfigEffective } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
+import { Permission } from "@orbit/schema/permission"
+import { Schema } from "effect"
+import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { useConfig } from "../config"
 import { useToast } from "../ui/toast"
 import { useArgs } from "./args"
 import { useClient } from "./client"
 import { createSimpleContext } from "./helper"
 import { useLog } from "./log"
+import { createModeController, launchMode, next, refusalMessage, type LaunchMode, type ModeState } from "../util/permission-mode"
+import { useRoute } from "./route"
+import type { useData } from "./data"
 
-export type PermissionMode = "prompt" | "autoaccept"
+type Create = ReturnType<typeof useData>["session"]["create"]
 
-// What the toast says for each answer that leaves auto-accept off. Only the server's refusal names causes, and all of
-// them, since its no covers its settings, a `permission.mode` statement of any scope and its root guard alike. An answer
-// that is missing or could not be read says only that it cannot be confirmed (class 13).
-const NOT_IN_FORCE = {
-  refused:
-    "Auto-accept is not available on this server: its settings or its organization's policy turn it off, or it runs as root without ORBIT_SANDBOXED=1. Permission prompts stay on.",
-  unreported:
-    "Cannot confirm that this server allows auto-accept (the server does not report it), so permission prompts stay on.",
-  unreachable:
-    "Cannot confirm that this server allows auto-accept (it could not be asked), so permission prompts stay on until it answers.",
+export function createModeState(input: {
+  client: Pick<ReturnType<typeof useClient>, "api" | "event">
+  session: () => string | undefined
+  home: () => boolean
+  directory: string
+}) {
+  const args = useArgs()
+  const toast = useToast()
+  const [state, change] = createSignal<ModeState>("unknown")
+  const notify = (message: string) => toast.show({ message, variant: "warning" })
+  const controller = createModeController({ api: () => input.client.api.session.permissionMode, change, notify })
+  // The launch's request, applied once: to the first session created or opened, which takes it from here. A home keeps
+  // its own copy from when it opened, so what a create or an open takes meanwhile never changes what a pending home read
+  // decides from.
+  let launch = args.mode
+  const home = createMemo(on(input.home, (active) => {
+    if (!active) return
+    const view = createHomeMode({
+      launch,
+      // A home read that refuses the bypass candidate hands the rest of the launch on, unless a create or an open has
+      // already taken the launch, which then applies it itself.
+      reduce: (from, to) => {
+        if (launch === from) launch = to
+      },
+      notify,
+      read: () =>
+        input.client.api.config.effective(
+          { location: { directory: input.directory } },
+          { signal: AbortSignal.timeout(10_000) },
+        ),
+    })
+    onCleanup(view.leave)
+    return view
+  }))
+  const creating = new Map<string, Promise<unknown>>()
+  const [promptBlocked, setPromptBlocked] = createSignal<string>()
+
+  createEffect(on(input.session, (id) => {
+    if (!id) return void controller.open()
+    const request = launch
+    launch = undefined
+    const pending = creating.get(id)
+    if (pending) {
+      controller.open()
+      void pending.then(() => {
+        if (id === input.session()) void controller.open(id)
+      }, () => {})
+      return
+    }
+    const ready = controller.open(id, request)
+    if (request && (request.candidates.length || request.allowBypass)) {
+      setPromptBlocked(id)
+      void ready?.then((accepted) => {
+        if (accepted) setPromptBlocked(undefined)
+      })
+    }
+  }))
+  function refresh() {
+    if (input.home()) return home()?.refresh()
+    return controller.refresh()
+  }
+  onCleanup(input.client.event.on("server.connected", refresh))
+  onCleanup(input.client.event.on("config.updated", refresh))
+  onCleanup(input.client.event.on("session.permission.mode.selected", (event) => controller.selected(event.data.sessionID)))
+  onCleanup(controller.close)
+
+  return {
+    get mode() {
+      const view = home()
+      if (view) return view.mode()
+      const current = state()
+      return current === "unknown" ? current : current.mode
+    },
+    promptBlocked,
+    cycle() {
+      const view = home()
+      if (view) return view.cycle()
+      controller.cycle()
+    },
+    set: controller.set,
+    create(create: Create, payload: Parameters<Create>[0]) {
+      const request = launch
+      launch = undefined
+      const choice = home()?.take()
+      const submit: NonNullable<Parameters<Create>[0]["send"]> = async (body) => {
+        const send = (permission_mode?: Permission.Mode, allow_bypass?: true) =>
+          input.client.api.session.create({ ...body, permission_mode, allow_bypass })
+        const selected = await choice
+        if (!selected) return request ? launchMode(request, send, notify) : send()
+        const allow = request?.allowBypass || undefined
+        return send(selected, allow).catch((error: unknown) => {
+          if (!isPermissionModeForbiddenError(error) && !isPermissionModeUnavailableError(error)) throw error
+          notify(refusalMessage(error))
+          return send("default", allow)
+        })
+      }
+      const created = create({ ...payload, send: choice || request ? submit : undefined })
+      creating.set(created.id, created.request)
+      const done = () => creating.delete(created.id)
+      void created.request.then(done, done)
+      return created
+    },
+  }
+}
+
+function createHomeMode(input: {
+  launch: LaunchMode | undefined
+  reduce: (from: LaunchMode, to: LaunchMode) => void
+  notify: (message: string) => void
+  read: () => Promise<ConfigEffective>
+}) {
+  const [mode, show] = createSignal<Permission.Mode | "unknown">("unknown")
+  let launch = input.launch
+  let available: Permission.Mode[] = []
+  let chosen: Permission.Mode | undefined
+  let presses = 0
+  let pending: Promise<void> | undefined
+  // Set when a create waits for this home's pending read: that read still decides from the launch after the navigation
+  // the create starts has left this home.
+  let taking = false
+
+  function refresh() {
+    show("unknown")
+    const result = input.read().catch(() => undefined).then((effective) => {
+      if (result !== pending) return
+      pending = undefined
+      const permissions = homePermissions(effective)
+      if (!permissions) {
+        presses = 0
+        chosen = undefined
+        return
+      }
+      if (!permissions.bypass && launch?.candidates[0] === "bypass") {
+        // The start is told once, before any prompt, and the launch goes on without the refused candidate, so a refresh,
+        // the first create and the first open neither ask for it again nor repeat the notice.
+        input.notify(
+          permissions.reason === "managed"
+            ? "Bypass permissions mode is turned off here by this server's settings or its organization's policy."
+            : `Bypass permissions mode cannot be used here${permissions.reason === undefined ? "" : ` (${plain(permissions.reason)})`}.`,
+        )
+        const rest = { ...launch, candidates: launch.candidates.slice(1) }
+        input.reduce(launch, rest)
+        launch = rest
+      }
+      const allow = permissions.bypass && launch?.allowBypass
+      const start =
+        launch?.candidates.find((candidate) => candidate !== "auto" && (candidate !== "bypass" || allow)) ??
+        permissions.mode
+      available = ["default", "accept-edits", "plan"]
+      if (allow || (permissions.bypass && start === "bypass")) available.push("bypass")
+      available.push("dont-ask")
+      if (chosen && !available.includes(chosen)) chosen = undefined
+      show(chosen ?? (available.includes(start) ? start : "default"))
+      while (presses > 0) {
+        presses--
+        cycle()
+      }
+    })
+    pending = result
+  }
+
+  function cycle() {
+    if (pending) {
+      presses++
+      return
+    }
+    const current = mode()
+    if (current === "unknown") return
+    chosen = next({ mode: current, available })
+    show(chosen)
+  }
+
+  refresh()
+  return {
+    mode,
+    refresh,
+    cycle,
+    // A home that was left holds no launch any more, unless its create waits for its read: the create or the open that
+    // took the launch applies it, so a read that answers later neither tells nor reduces it again.
+    leave() {
+      if (!taking) launch = undefined
+    },
+    take() {
+      if (!presses && !chosen) return
+      taking = true
+      return Promise.resolve(pending).then(() => chosen)
+    },
+  }
 }
 
 /**
- * The permission mode in force. Auto-accept is what was asked for (the --auto flag or the setting) only while the
- * server says it leaves it open. It starts as prompt; a server that does not report it, or a first read that fails,
- * leaves it at prompt, so a guess never skips a prompt, and a read that fails after an answer keeps that answer. When
- * auto-accept was asked for and is not in force, a toast says why, once for each reason, so an answer that follows a
- * failed first read is told too, and a refusal that comes back after the server lifted it is not told again.
+ * What the home ring needs from `config.effective`, read once here, as the generated client does not decode it. An
+ * answer without a known mode or a boolean `bypass` is no answer; a `bypass_reason` that is not a string names no
+ * reason, so a newer server's value costs only itself (class 7).
  */
-export function createPermissionMode(input: {
-  client: Pick<ReturnType<typeof useClient>, "api" | "event">
-  directory: string
-  requested: () => PermissionMode
-  toast: Pick<ReturnType<typeof useToast>, "show">
-}) {
-  const log = useLog({ component: "permission" })
-  const [answer, setAnswer] = createSignal<"pending" | "open" | keyof typeof NOT_IN_FORCE>("pending")
-  const refresh = () =>
-    input.client.api.config
-      .effective({ location: { directory: input.directory } })
-      .then((effective) =>
-        setAnswer(
-          effective.permissions === undefined ? "unreported" : effective.permissions.bypass ? "open" : "refused",
-        ),
-      )
-      .catch((error) => {
-        log.warn("failed to read the effective configuration", { error })
-        if (answer() === "pending") setAnswer("unreachable")
-      })
-
-  void refresh()
-  onCleanup(input.client.event.on("server.connected", refresh))
-  onCleanup(input.client.event.on("config.updated", refresh))
-
-  const told = new Set<string>()
-  createEffect(() => {
-    const current = answer()
-    if (input.requested() !== "autoaccept" || current === "pending" || current === "open" || told.has(current)) return
-    told.add(current)
-    input.toast.show({ message: NOT_IN_FORCE[current], variant: "warning" })
-  })
-
-  return () => (input.requested() === "autoaccept" && answer() === "open" ? "autoaccept" : "prompt")
+function homePermissions(effective: ConfigEffective | undefined) {
+  const permissions = effective?.permissions
+  const mode = permissions?.mode ?? "default"
+  if (typeof permissions?.bypass !== "boolean" || !Schema.is(Permission.Mode)(mode)) return
+  const reason: unknown = permissions.bypass_reason
+  return { mode, bypass: permissions.bypass, reason: typeof reason === "string" ? reason : undefined }
 }
 
 export type HookPolicy = "open" | "disabled" | "managed_only" | "unknown"
@@ -104,17 +259,30 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     const args = useArgs()
     const config = useConfig()
     const client = useClient()
-    const mode = createPermissionMode({
+    const route = useRoute()
+    const toast = useToast()
+    if (config.data.session.permissions !== undefined)
+      toast.show({
+        variant: "warning",
+        message: "session.permissions is no longer read. Use Shift+Tab, orb --permission-mode, or permission_mode in orbit.json.",
+      })
+    const mode = createModeState({
       client,
       directory: props.directory,
-      requested: () => (args.auto ? "autoaccept" : config.data.session.permissions),
-      toast: useToast(),
+      home: () => route.data.type === "home",
+      session: () => {
+        if (route.data.type !== "session" || (args.continue && route.data.sessionID === "dummy")) return
+        return route.data.sessionID
+      },
     })
     const hooks = createHookPolicy({ client, directory: props.directory })
     return {
-      get mode(): PermissionMode {
-        return mode()
+      modeState: mode,
+      get mode() {
+        return mode.mode
       },
+      cycle: mode.cycle,
+      create: mode.create,
       get hooks(): HookPolicy {
         return hooks()
       },

@@ -950,15 +950,15 @@ for (const flags of [["--permission-mode", "accept-edits"], []])
 // Rows the build adds beside the spec's, one for each path of the doors that no row above takes, so that each line that
 // decides behaviour has a test that fails when it breaks.
 
-// The interface applies a launch's mode in clients-ux-20; until then these two flags stop it before it connects, rather
-// than be ignored. Mutation: drop the check (the interface starts and the flag means nothing).
+// Resolve a resume target to reach the interactive launch path, then stop before taking over the terminal.
 for (const flags of [["--permission-mode", "plan"], ["--allow-dangerously-skip-permissions"]])
-  test(`orb ${flags[0]} stops the interface until the interface applies the mode`, async () => {
+  test(`orb ${flags[0]} proceeds to interactive session lookup`, async () => {
     await using t = await launch()
-    const done = await t.run(flags)
+    const id = "ses_0123456789abNotThereAtAll"
+    const done = await t.run([...flags, "--resume", id, "--fork"])
     expect(done.code).toBe(1)
-    expect(linesOf(done.stderr, /not applied by the interactive interface yet/)).toHaveLength(1)
-    expect(t.seen).toEqual([])
+    expect(done.stderr).toContain("--fork with --resume needs the ID of an existing session")
+    expect(t.seen.some((request) => request.path === `/api/session/${id}`)).toBe(true)
   })
 
 // A selection the server refuses on a session that exists is reported with the server's reason, as a create's is, and
