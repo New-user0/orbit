@@ -1014,22 +1014,31 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `test/session-instructions.test.ts`), and a token with a control character is dropped alone, never joined into a
   path. For each
   import, before it is statted, resolved, read or watched: a network spelling (`//host/share`, `\\host\share`) is
-  refused without any disk access, in every scope; `ProjectTrust.leads` gives the real path, which names a link to a
-  share as the share without opening it, and that real path is what is checked and read. A project file's import must
+  refused without any disk access, in every scope. A user-level file's import is followed to its real path
+  (`ProjectTrust.leads`, which names a link to a share as the share without opening it). A project file's import is
+  followed only while it stays in the folders the rule below accepts (`ProjectTrust.reach`): the folder that holds it is
+  followed to its real path, and the import is read as a link only while it lies in one of those folders, so a link that
+  leads out is answered with where it points, which is not looked at, and one that leads out and back in is refused. A project file's import must
   really lie (real paths, whatever the trust decision) inside a project folder that can be trusted for good, or inside the folder
   the session started in when that folder can be or is trusted now; the home directory and a filesystem root can count only once a person trusts them for the session, and then only as the folder the session started in, so a session or repository at `~` that nobody trusted does not open the home
   folder to a downloaded folder's `@~/.ssh/id_rsa` (`ProjectTrust.importable`), and be accepted by
-  `ProjectTrust.reachable`. That rule is asked before the target is statted or read, so nothing of a refused target is
-  looked at (proof: "refuses an import through a link out of the project, or to a missing file, without probing the
-  target" in `test/instruction-discovery.test.ts`, with a file system that counts the loader's stats and reads). An import
+  `ProjectTrust.reachable`. That rule is asked of where `reach` led, so nothing of a refused target is statted, resolved,
+  read as a link or read; the folders on the way to it are (proof: "refuses an import out of the project, by a link or
+  by its path, without probing the target, under its spelling" in `test/instruction-discovery.test.ts`, with a file
+  system that counts every stat, real path, link read, `isFile` and read of the target and the spelling). An import the
+  rule lets in, or the holder opens, is then followed to its real path, which is what is read, and a place there that a
+  link read did not show (a mount point) is asked about again ("an import that resolves out of the project without a
+  link ..." in the same file). An import
   that fails it is skipped with one `ImportWarning` per importer and spelling, named by that spelling and not by where a
   link in it leads, unless the folder that holds the importing file opens it (`ProjectTrust.outward`, asked only after `importable` refused,
   and kept for one pass). A file in the project's folders is held by the project, the canonical root's decision and not
   the folder the session started in, so a grant for a subfolder opens nothing and a linked worktree follows its
   repository; it opens when that is trusted now and can be trusted for good, or is the folder the session started in, so a
   session below `~` stays bounded even when the home project is trusted for the session. A file outside the project's
-  folders (one above it, or one a trusted file brought in) is held by the folder that owns it (found as `trustedAt`
-  finds an owner), which must be trusted now and able to be trusted for good, and the project must open as well; a home
+  folders (one above it, or one a trusted file brought in) is held by the folder a Location there is decided by, its
+  project's canonical folder (`ProjectTrust.folder`), which is what a grant of the holder's folder trusts, so a linked
+  worktree is held by its main checkout; it must be trusted now and able to be trusted for good, and the project must
+  open as well; a home
   directory or a filesystem root never holds. A chain does not inherit: what `~/team/rules.md` imports waits for
   `~/team`. The warning carries the `directory` whose trust would lift it, unset when no grant made from this session
   could, and its text names that folder through `plain` and the command that trusts it (`trustCommand`: `orb trust` with
@@ -1041,7 +1050,9 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   grant that lands while a refresh runs is seen by the refresh after it. Proof: the I5 rows of
   `packages/server/test/session-instructions.test.ts` (through the Location trust route), the held-import rows of
   `packages/tui/test/component/dialog-memory.test.tsx`, and "a grant of the import's owner that lands while a pass is
-  held is not lost" in `test/instruction-discovery.test.ts`. A user-level file's import is gated by the network refusal alone, and the network refusal holds in every scope,
+  held is not lost" and "a grant of a linked worktree that holds an import opens it, and its warning names the main
+  checkout" in `test/session-instructions.test.ts` (each granted through the route's `ProjectTrust` of a Location at that
+  folder). A user-level file's import is gated by the network refusal alone, and the network refusal holds in every scope,
   trusted or not. A file the model's reads load later imports only from where `ProjectTrust.importable` accepts, which includes the folder the session started in while it is trusted: a session started at home, with home trusted for the session, reads a nested file's import of `~/.ssh/config`, as the reference reads an include inside the folder it started in (`test/session-instructions.test.ts`, "a nested file's import of a file in a home session is read"). No instruction file or import is held to the Read rules, as in the reference ("an import of a file under a Read deny is read"). `instructions_exclude` is asked before the file is opened, a name outside the text extensions and
   a NUL in the text are refused, and a missing target that the rule allows, a folder or a pipe is skipped silently. The watch set is the real
   path of each import that was read, and nothing refused is ever subscribed. The managed and local files have their own

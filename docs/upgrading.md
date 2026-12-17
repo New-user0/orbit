@@ -7508,12 +7508,14 @@ An import in an instruction file that leads outside the project waits for the fo
 be trusted, and `/memory` lists a warning for it. Choosing that warning now asks the server which folder a grant would
 trust, names that folder, with its control characters written out, and trusts it when you answer yes. The import is
 sent from the next message on, with no restart. The warning's text names `orb trust` with that folder, quoted for a
-shell, for a client that has no such question; before, it said to run a bare `orb trust` in it.
+shell, for a client that has no such question; before, it said to run a bare `orb trust` in it. When the importing file
+is in a linked worktree, the warning names the worktree's main checkout, which is the folder that trusting either of them
+trusts; before, it named the worktree, and trusting it did not send the import.
 
 A refused import is now decided before its target is looked at, and is named as the instruction file wrote it, not by
 where a link in it leads. An import that a project not yet trusted may not reach is no longer checked for being there,
 so one that names a missing file outside the project gets a warning too. Two spellings of one refused file each get a
-warning of their own.
+warning of their own. An import through a link that leads out of the project and back into it is refused as well.
 
 The managed instruction file's imports from outside the project follow the rule a project file's import follows. A
 project at your home folder or at a filesystem root that is trusted for this session only does not open them to a
