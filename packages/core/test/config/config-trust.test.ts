@@ -27,7 +27,7 @@ import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes
 import { withEnv } from "../fixture/env"
 import { grantFolder } from "../fixture/grant"
 import { location } from "../fixture/location"
-import { canMapDrive, mapDrive } from "../fixture/mapped-drive"
+import { canMapDrive, mapDrive, mapsDrives } from "../fixture/mapped-drive"
 import { recordedFileSystem, sharesTouched } from "../fixture/recorded-fs"
 import { shortPath } from "../fixture/short-name"
 import { canLinkFile } from "../fixture/symlink"
@@ -675,9 +675,10 @@ const hasLinks = (() => {
 // account may open it.
 const adminShare = (host: string, file: string) => `\\\\${host}\\${file.slice(0, 1)}$${file.slice(2)}`
 const hasAdminShare = process.platform === "win32" && nodeFs.existsSync(adminShare("localhost", probeFile))
-// The admin share of the drive the temporary folders are on, for a mapped network drive that names it.
+// The admin share of the drive the temporary folders are on, for a mapped network drive that names it, mapped only on
+// CI (`mapsDrives`; owner, 17 Dec: "restrict to CI").
 const driveShare = `\\\\localhost\\${probeFile.slice(0, 1)}$`
-const hasMappedDrive = hasAdminShare && (await canMapDrive(driveShare))
+const hasMappedDrive = mapsDrives && hasAdminShare && (await canMapDrive(driveShare))
 nodeFs.rmSync(probe, { recursive: true, force: true })
 
 describe("Config explicit file", () => {
