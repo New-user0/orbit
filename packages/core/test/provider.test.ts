@@ -3,6 +3,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect } from "effect"
 import { Provider } from "@orbit/core/provider"
+import { plain } from "@orbit/util/plain"
 import { tmpdir } from "./fixture/tmpdir"
 
 describe("Provider", () => {
@@ -97,6 +98,16 @@ describe("Provider", () => {
         expect(String(refused.cause)).toContain(specifier)
       }
       expect(await Bun.file(marker).exists()).toBe(false)
+
+      // The error names the specifier as `plain` writes it, so an escape sequence or a right-to-left override in the
+      // config's text cannot act on the terminal that shows the error (class 9).
+      const hostile = "\\pkg\x1b[2J\u202ex.mjs"
+      const escaped = await Effect.runPromise(Provider.loadPackage(hostile).pipe(Effect.flip))
+      expect({ tag: escaped._tag, controls: /[\x1b\u202e]/.test(String(escaped.cause)) }).toEqual({
+        tag: "Provider.LoadError",
+        controls: false,
+      })
+      expect(String(escaped.cause)).toContain(plain(hostile))
 
       expect(
         (await Effect.runPromise(Provider.loadPackage(path.join(directory.path, "control.mjs")))).model,
