@@ -1,7 +1,10 @@
 import { EOL } from "node:os"
 import path from "node:path"
-import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
-import { replaceFile } from "@orbit/util/replace-file-plain"
+import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises"
+import { code, replaceFile } from "@orbit/util/replace-file-plain"
+import { FSUtil } from "@orbit/util/fs-util"
+import { LinkShare } from "@orbit/util/link-share"
+import { plain, plainPath } from "@orbit/util/plain"
 import { Effect, Option } from "effect"
 import { applyEdits, modify } from "jsonc-parser"
 import { Global } from "@orbit/util/global"
@@ -42,13 +45,19 @@ export default Runtime.handler(
     if (refusal) return yield* Effect.fail(new Error(refusal))
 
     const global = yield* Global.Service
-    const configPath = yield* Effect.promise(() => resolveConfigPath(input.global ? global.config : process.cwd()))
-    yield* Effect.promise(() => writeMcpConfig(configPath, input.name, server))
-    process.stdout.write(`MCP server "${input.name}" added to ${configPath}` + EOL)
+    const project = input.global ? undefined : process.cwd()
+    const target = yield* Effect.tryPromise({
+      try: async () => {
+        const file = await resolveConfigPath(project ?? global.config, input.global ? "global" : "project")
+        return writeMcpConfig(file, input.name, server, project)
+      },
+      catch: (error) => new Error(plain(error instanceof Error ? error.message : String(error))),
+    })
+    process.stdout.write(`MCP server "${input.name}" added to ${plainPath(target)}` + EOL)
   }),
 )
 
-export async function resolveConfigPath(directory: string) {
+export async function resolveConfigPath(directory: string, scope: "global" | "project" = "global") {
   const candidates = [
     path.join(directory, "orbit.json"),
     path.join(directory, "orbit.jsonc"),
@@ -56,34 +65,58 @@ export async function resolveConfigPath(directory: string) {
     path.join(directory, ".orbit", "orbit.jsonc"),
   ]
   for (const candidate of candidates) {
-    if (
-      await stat(candidate).then(
-        (info) => info.isFile(),
-        () => false,
-      )
-    )
-      return candidate
+    // Even stat follows a link to a share and can authenticate to a host chosen by the project.
+    if (scope === "project") requireLocalPath(candidate)
+    if ((await stat(candidate).catch(missing))?.isFile()) return candidate
   }
   return candidates[0]
+}
+
+function requireLocalPath(file: string) {
+  const share = LinkShare.ofSync(file)
+  if (share !== undefined)
+    throw new Error(`Refusing project config ${plainPath(file)} because it leads to ${plainPath(share)}`)
+}
+
+// A name that is not there, also when a part of it is a file (`.orbit` as a file), is a config that is missing.
+function missing(error: unknown) {
+  if (code(error) === "ENOENT" || code(error) === "ENOTDIR") return
+  throw error
 }
 
 export async function writeMcpConfig(
   configPath: string,
   name: string,
   server: unknown,
-  write: (file: string, text: string, options: { mode: number }) => Promise<void> = writeFile,
+  project: string | undefined,
+  write: (file: string, text: string, options: { mode?: number }) => Promise<void> = writeFile,
 ) {
-  const text = await readFile(configPath, "utf8").catch((error) => {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return
-    throw error
-  })
-  const target = text === undefined ? configPath : await realpath(configPath)
-  const source = text ?? "{}"
+  if (project !== undefined) requireLocalPath(configPath)
+  const real = await realpath(configPath).catch(missing)
+  const folder = project === undefined ? undefined : await realpath(project)
+  if (folder !== undefined && real !== undefined && !FSUtil.contains(folder, real))
+    throw new Error(
+      `Refusing project config ${plainPath(configPath)} because it leads outside the project to ${plainPath(real)}`,
+    )
+
+  // Discovery creates only orbit.json at the project root. Rename replaces a dangling link itself.
+  const target = real ?? (folder === undefined ? configPath : path.join(folder, "orbit.json"))
+  const source = real === undefined ? "{}" : await readFile(real, "utf8")
+  const mode = real !== undefined ? (await stat(real)).mode & 0o777 : project === undefined ? 0o600 : undefined
   const edits = modify(source, ["mcp", "servers", name], server, {
     formattingOptions: { tabSize: 2, insertSpaces: true },
   })
-  await mkdir(path.dirname(target), { recursive: true })
+  if (real === undefined && project === undefined) await mkdir(path.dirname(target), { recursive: true })
   const temp = `${target}.tmp-${crypto.randomUUID()}`
-  await write(temp, applyEdits(source, edits), { mode: 0o600 })
-  await replaceFile(temp, target)
+  await write(temp, applyEdits(source, edits), mode === undefined ? {} : { mode })
+    .then(async () => {
+      // Creation applies the process umask, which can take away bits the replaced file had.
+      if (mode !== undefined && process.platform !== "win32") await chmod(temp, mode)
+      await replaceFile(temp, target)
+    })
+    .catch(async (error) => {
+      await rm(temp, { force: true }).catch(() => undefined)
+      throw error
+    })
+  return real ?? realpath(target)
 }

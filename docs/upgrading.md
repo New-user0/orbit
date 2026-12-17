@@ -1161,17 +1161,24 @@ next request uses it (`packages/server/test/git-trust-change.test.ts`, `packages
 
 ### Config updates, skill downloads and memory index upgrades write whole files
 
-Settings changes and `orb mcp add` leave the old config visible until the new file is ready. On POSIX, both
-create or replace `orbit.jsonc` and `orbit.json` with mode `0600` (only the owner can read and write). In-place
-updates used to keep the file's mode.
+Settings changes and `orb mcp add` leave the old config visible until the new file is ready. If a write or
+rename fails, Orbit tries to remove the temporary file. On POSIX, replacing an existing config or upgrading
+`MEMORY.md` keeps its permission bits. New global config files and new memory indexes in Orbit's data folder
+use mode `0600`. A new project `orbit.json` uses the system default permissions.
 
-Hard links to either config file or to `MEMORY.md` keep the old contents. Config symlinks still see updates
-because Orbit replaces the file they name. The memory header upgrade also follows symlinks within the memory
-folder. After an interrupted skill download, the next pull fetches the missing file again.
+Hard links to a config file or to `MEMORY.md` keep the old contents. A config symlink to an existing file
+keeps working. When the selected config is a dangling symlink, Orbit replaces the link with a regular file
+and leaves its missing target alone. The memory header upgrade follows symlinks within the memory folder.
+
+At project scope, `orb mcp add` refuses a config that leads to an existing file outside the project folder,
+including through a linked `.orbit` directory. On Windows it also refuses shares and devices. With `--global`,
+it still follows links to existing files outside the config folder. The command prints the actual file it updated.
+
+After an interrupted skill download, the next pull fetches the missing file again.
 
 **Affects:** people who share config, downloaded skills or project memory across running sessions.
 
-**What to do:** Use a symlink if another config path needs to see updates.
+**What to do:** Keep a shared project config inside the project folder and use a symlink if another path needs to see updates.
 
 ## Clients
 

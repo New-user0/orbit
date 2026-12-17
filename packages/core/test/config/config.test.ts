@@ -1,7 +1,8 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Effect, Fiber, Layer, Logger, Schema, Stream } from "effect"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Effect, Exit, Fiber, FileSystem, Layer, Logger, PlatformError, Schema, Stream } from "effect"
 import { FastCheck } from "effect/testing"
 import { CompatNames } from "@orbit/compat/names"
 import { Config } from "@orbit/core/config"
@@ -11,6 +12,7 @@ import { ConfigModel } from "@orbit/schema/config/model"
 import { ConfigProvider } from "@orbit/schema/config/provider"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { filesystem } from "@orbit/util/effect/app-node-platform"
 import { LayerNode } from "@orbit/util/effect/layer-node"
 import { Credential } from "@orbit/core/credential"
 import { ConfigMigrateV1 } from "@orbit/core/v1/config/migrate"
@@ -108,6 +110,7 @@ describe("Config", () => {
       const file = path.join(global, "orbit.jsonc")
       const old = '{\n  // kept\n  "language": "English"\n}\n'
       yield* Effect.promise(() => Bun.write(file, old))
+      if (process.platform !== "win32") yield* Effect.promise(() => fs.chmod(file, 0o644))
       const original = path.join(tmp.path, "original.jsonc")
       yield* Effect.promise(() => fs.link(file, original))
       const held = heldWrite()
@@ -119,12 +122,58 @@ describe("Config", () => {
         expect(during).toBe(old)
         expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe(old.replace("English", "Japanese"))
         expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe(old)
-        if (process.platform !== "win32") expect((yield* Effect.promise(() => fs.stat(file))).mode & 0o777).toBe(0o600)
+        if (process.platform !== "win32") expect((yield* Effect.promise(() => fs.stat(file))).mode & 0o777).toBe(0o644)
       }).pipe(Effect.provide(buildConfigLayer([halfWrittenFileSystem(Effect.promise(held.pause))], tmp.path, global)))
     }),
   )
 
+  const failure = PlatformError.systemError({ _tag: "Unknown", module: "FileSystem", method: "rename" })
+  const failedRename = Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (real) =>
+      FileSystem.FileSystem.of({ ...real, rename: () => Effect.fail(failure) }),
+    ),
+  ).pipe(Layer.provide(NodeFileSystem.layer))
+
+  for (const row of [
+    { name: "rename fails", layer: filesystem.replace(failedRename), interrupted: false },
+    { name: "writing is interrupted", layer: halfWrittenFileSystem(Effect.interrupt), interrupted: true },
+  ])
+    it.live("Config.update removes the temporary file when " + row.name, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const global = path.join(tmp.path, "global")
+        const file = path.join(global, "orbit.jsonc")
+        const old = '{"language":"English"}\n'
+        yield* Effect.promise(() => Bun.write(file, old))
+        const result = yield* Config.Service.use((config) => config.update!({ language: "Japanese" })).pipe(
+          Effect.provide(buildConfigLayer([row.layer], tmp.path, global)),
+          Effect.exit,
+        )
+        if (row.interrupted) expect(Exit.hasInterrupts(result)).toBe(true)
+        if (!row.interrupted) expect(yield* Effect.flip(result)).toBe(failure)
+        expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe(old)
+        expect(yield* Effect.promise(() => fs.readdir(global))).toEqual(["orbit.jsonc"])
+      }),
+    )
+
   const linked = canLinkFile ? it.live : it.live.skip
+  linked("Config.update replaces a dangling link without creating its target", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const file = path.join(tmp.path, "global", "orbit.jsonc")
+      const missing = path.join(tmp.path, "missing.jsonc")
+      yield* Effect.promise(() => fs.mkdir(path.dirname(file)))
+      yield* Effect.promise(() => fs.symlink(missing, file, "file"))
+      yield* Config.Service.use((config) => config.update!({ language: "Japanese" })).pipe(
+        Effect.provide(testLayer(tmp.path)),
+      )
+      expect((yield* Effect.promise(() => fs.lstat(file))).isFile()).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(file).json())).toEqual({ language: "Japanese" })
+      expect(yield* Effect.promise(() => Bun.file(missing).exists())).toBe(false)
+    }),
+  )
+
   linked("Config.update keeps the config symlink and updates its target", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()

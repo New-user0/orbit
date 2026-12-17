@@ -599,6 +599,7 @@ describe("memory written before v2", () => {
         const index = path.join(l.memory, "MEMORY.md")
         const entries = "- [test-commands](test-commands.md): Run tests with bun test from packages/core\n"
         yield* write(index, OLD_HEADER + entries)
+        if (process.platform !== "win32") yield* Effect.promise(() => fs.chmod(index, 0o664))
         const original = path.join(l.root, "original.md")
         yield* Effect.promise(() => fs.link(index, original))
         const out = yield* Effect.gen(function* () {
@@ -608,6 +609,8 @@ describe("memory written before v2", () => {
         const text = yield* Effect.promise(() => fs.readFile(index, "utf8"))
         expect(text).toBe(`# Project memory\n\n${entries}`)
         expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe(OLD_HEADER + entries)
+        if (process.platform !== "win32")
+          expect((yield* Effect.promise(() => fs.stat(index))).mode & 0o777).toBe(0o664)
         expect(out.text).toContain("- [test-commands](test-commands.md)")
         expect(out.text).not.toContain("Memory tool")
       }),
@@ -812,6 +815,8 @@ describe("memory written before v2, with memory.directory set", () => {
       expect(yield* Effect.promise(() => fs.readFile(path.join(target, "MEMORY.md"), "utf8"))).toContain(
         "(before-trust.md)",
       )
+      if (process.platform !== "win32")
+        expect((yield* Effect.promise(() => fs.stat(path.join(target, "MEMORY.md")))).mode & 0o777).toBe(0o600)
       expect(yield* exists(path.join(custom, "before-trust.md"))).toBe(false)
       expect(yield* Effect.promise(() => fs.readFile(path.join(custom, "MEMORY.md"), "utf8"))).toBe("- CUSTOM-INDEX\n")
       expect(out.text).toContain("CUSTOM-INDEX")

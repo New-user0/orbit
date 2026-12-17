@@ -15,7 +15,7 @@ import { Credential } from "./credential.js"
 import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@orbit/util/fs-util"
-import { replaceFileEffect } from "@orbit/util/replace-file"
+import { replaceFileEffect, writeGlobalTemp } from "@orbit/util/replace-file"
 import { plain, plainPath } from "@orbit/util/plain"
 import { LinkShare } from "@orbit/util/link-share"
 import { Global } from "@orbit/util/global"
@@ -812,8 +812,10 @@ export const layer = (options?: Options) =>
           })
           yield* fs.ensureDir(path.dirname(target))
           const temp = `${target}.tmp-${crypto.randomUUID()}`
-          yield* fs.writeFileString(temp, updated.endsWith("\n") ? updated : `${updated}\n`, { mode: 0o600 })
-          yield* replaceFileEffect(fs, temp, target)
+          yield* writeGlobalTemp(fs, temp, target, updated.endsWith("\n") ? updated : `${updated}\n`).pipe(
+            Effect.andThen(replaceFileEffect(fs, temp, target)),
+            Effect.onError(() => fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+          )
           yield* requestReload
         },
         (effect) => updateLock.withPermit(effect),
