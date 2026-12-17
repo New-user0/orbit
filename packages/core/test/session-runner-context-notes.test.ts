@@ -370,6 +370,33 @@ describe("editor context", () => {
     expect(body[1]).toContain("Problems in /p/a.ts")
   })
 
+  // A selection with no text is no selection, so with problems the problems note is the only editor note, as with none.
+  // Mutation: count a selection with empty text as selected.
+  test("an empty selection with problems renders only the problems note", () => {
+    const body = parts(
+      editorOf({ path: "/p/a.ts", selection: { start: 1, end: 1, text: "" }, problems: [problem(1, "m")] }),
+      "a",
+    )
+    expect(body).toHaveLength(2)
+    expect(body[0]).toContain("Problems in /p/a.ts")
+    expect(body[0]).not.toContain("is open in the person's editor")
+  })
+
+  // Rows on one line are ordered by column. Mutation: order by line only.
+  test("problems on one line are ordered by column", () => {
+    const problems = [problem(3, "later", { column: 9 }), problem(3, "earlier", { column: 2 })]
+    expect(rows(parts(editorOf({ path: "/p/a.ts", problems }), "a")[0])).toEqual([
+      "  error 3:2 earlier",
+      "  error 3:9 later",
+    ])
+  })
+
+  // An empty code or source says nothing, so the row names neither. Mutation: keep an empty code or source.
+  test("an empty code or source is left out of its row", () => {
+    const problems = [problem(1, "m", { code: "", source: "" })]
+    expect(rows(parts(editorOf({ path: "/p/a.ts", problems }), "a")[0])).toEqual(["  error 1:1 m"])
+  })
+
   test("an empty list renders no problems note", () => {
     const body = parts(editorOf({ path: "/p/a.ts", problems: [] }), "a")
     expect(body).toHaveLength(2)
