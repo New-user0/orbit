@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { OptimizedBuffer, RGBA, SyntaxStyle, TextBuffer } from "@opentui/core"
+import { EditBuffer, OptimizedBuffer, RGBA, SyntaxStyle, TextBuffer, type TextareaRenderable } from "@opentui/core"
 import type { JSX } from "solid-js"
 import { render } from "@opentui/solid"
 import { createTestRendererTimed } from "../fixture/render"
@@ -136,6 +136,96 @@ test("the guard drops a chunk's last character only for a CR that the next chunk
     const rows = frame.split("\n").map((row) => row.trimEnd())
     expect(rows.slice(0, 3)).toEqual(["keep", "next", "lone\\x0dafter"])
   } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("the guard writes out a CR that ends the last chunk, where no LF follows it", async () => {
+  const app = await guarded(() => (
+    <text>
+      <span>{"first"}</span>
+      <span>{"last\r"}</span>
+    </text>
+  ))
+  try {
+    const frame = await app.waitForFrame((frame) => frame.includes("last"))
+    expect(frame.split("\n")[0].trimEnd()).toBe("firstlast\\x0d")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+// Values code puts into an input or a text area (class 9): a form default, a stored prompt put back. Each row draws one
+// hostile value beside a plain control. What a person types or pastes (`insertText`) is theirs and is kept as it is.
+type Ref = (area: TextareaRenderable) => void
+const values: {
+  entry: string
+  draw: (text: string, ref: Ref) => JSX.Element
+  later?: (area: TextareaRenderable, text: string) => void
+  expected?: string
+}[] = [
+  {
+    entry: "a text area's initial value",
+    draw: (text, ref) => <textarea ref={ref} width={width} initialValue={`[${text}]`} />,
+  },
+  // An input is one line: it drops a carriage return before it takes the value.
+  {
+    entry: "an input's value",
+    draw: (text) => <input width={width} value={`[${text.replace("\r", "")}]`} />,
+    expected: written.replace("\\x0d", ""),
+  },
+  {
+    entry: "a text area's setText (a stored prompt put back)",
+    draw: (_, ref) => <textarea ref={ref} width={width} />,
+    later: (area, text) => area.setText(`[${text}]`),
+  },
+  {
+    entry: "a text area's replaceText",
+    draw: (_, ref) => <textarea ref={ref} width={width} />,
+    later: (area, text) => area.editBuffer.replaceText(`[${text}]`),
+  },
+  {
+    entry: "an edit buffer's setTextOwned",
+    draw: (_, ref) => <textarea ref={ref} width={width} />,
+    later: (area, text) => area.editBuffer.setTextOwned(`[${text}]`),
+  },
+  {
+    entry: "an edit buffer's replaceTextOwned",
+    draw: (_, ref) => <textarea ref={ref} width={width} />,
+    later: (area, text) => area.editBuffer.replaceTextOwned(`[${text}]`),
+  },
+]
+
+test.each(values)("the guard writes out $entry at the width it draws", async (value) => {
+  let area: TextareaRenderable | undefined
+  const app = await guarded(() => (
+    <box flexDirection="column">
+      {value.draw(hostile, (item) => (area = item))}
+      <text>[plainrecord]</text>
+    </box>
+  ))
+  try {
+    await app.waitForFrame((frame) => frame.includes("[plainrecord]"))
+    if (area) value.later?.(area, hostile)
+    const frame = await app.waitForFrame((frame) => frame.includes(`[${value.expected ?? written}]`))
+    const rows = frame.split("\n").map((row) => row.trimEnd())
+    expect(rows.join("")).not.toMatch(/\p{C}/u)
+    expect(rows).toContain(`[${value.expected ?? written}]`)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("the guard leaves what a person types or pastes (insertText) as it is", async () => {
+  const app = await guarded(() => <text>idle</text>)
+  const buffer = EditBuffer.create("unicode")
+  try {
+    buffer.insertText("a\u001b]0;pwn\u0007b\u202ec")
+    expect(buffer.getText()).toBe("a\u001b]0;pwn\u0007b\u202ec")
+    buffer.setText("plain\ttext\nline")
+    expect(buffer.getText()).toBe("plain\ttext\nline")
+  } finally {
+    buffer.destroy()
     app.renderer.destroy()
   }
 })

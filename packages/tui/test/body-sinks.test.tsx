@@ -914,3 +914,29 @@ test("without the renderer's guard the prompt's variant is drawn as given", asyn
   const frame = await guardDraw(guardRows[0], "Plainmodelname", framedVariant, {})
   expect(frame).toContain("\u001b]0;pwn")
 })
+
+// Undoing a queued prompt puts its stored text back into the prompt's text area (`Prompt.set`), which draws a value that a
+// stored record chose (class 9). The renderer's guard writes it out; a plain prompt is put back unchanged.
+test.each([
+  { text: hostile, shown: written },
+  { text: "plainqueued", shown: "plainqueued" },
+])("undoing a queued prompt draws its text $shown in the prompt", async (row) => {
+  const frame = await screen(
+    [user],
+    [{ id: "queued-0", type: "user", delivery: "queue", payload: { text: row.text }, time: { created: 5 } }],
+    async (app) => {
+      await click(app, "1 queued")
+      await app.waitForFrame((frame) => frame.includes("Queued prompts"))
+      app.mockInput.pressKey("u", { ctrl: true })
+      await app.waitForFrame((frame) => !frame.includes("Queued prompts") && frame.includes(row.shown), { maxPasses: 100 })
+    },
+    row.text,
+    undefined,
+    {
+      guard: true,
+      fetch: async (url) => (url.pathname.includes("/inbox/") ? new Response(null, { status: 204 }) : undefined),
+    },
+  )
+  expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+  expect(frame).toContain(row.shown)
+})
