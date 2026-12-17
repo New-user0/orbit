@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Context, Deferred, Effect, Layer, Logger } from "effect"
+import { Context, Deferred, Effect, Layer, Logger, PlatformError, Schema } from "effect"
+import { Document, Info } from "@orbit/schema/config"
 import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
 import { Config } from "@orbit/core/config"
 import { Location } from "@orbit/core/location"
@@ -21,12 +22,14 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
 // The step drain reads every touched file of a session (up to 500) and asks for each, at that drain, whether its folder
-// is still trusted. Both rows run the production drain: `LspReminder.durable(...).run` over the real collector and the
-// real Lsp. No language server is configured, so what is measured is the decision alone.
+// is still trusted. Every row runs the production drain: `LspReminder.durable(...).run` over the real collector and the
+// real Lsp. Without `serve` no language server is configured, so what is measured is the decision alone; with it the
+// test language server handles `.fake` files.
 
 const session = Session.ID.make("ses_lsp_drain")
+const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 
-const build = (filesystem?: Layer.Layer<FSUtil.Service>) =>
+const build = (filesystem?: Layer.Layer<FSUtil.Service>, serve = false) =>
   Effect.gen(function* () {
     const root = (yield* tmpdirScoped()).path
     const project = path.join(root, "project")
@@ -37,7 +40,20 @@ const build = (filesystem?: Layer.Layer<FSUtil.Service>) =>
     )
     const context = yield* Layer.build(
       AppNodeBuilder.build(LayerNode.group([LspDiagnostics.node, Lsp.node, WorkspaceTrust.node]), [
-        Config.node.replace(Config.testLayer([])),
+        Config.node.replace(
+          Config.testLayer(
+            serve
+              ? [
+                  new Document({
+                    type: "document",
+                    info: Schema.decodeUnknownSync(Info)({
+                      lsp: { fake: { command: [process.execPath, server], extensions: [".fake"] } },
+                    }),
+                  }),
+                ]
+              : [],
+          ),
+        ),
         ...(filesystem === undefined ? [] : [FSUtil.node.replace(filesystem)]),
         Global.node.replace(tempGlobalLayer),
         WorkspaceTrust.node.replace(WorkspaceTrust.configured({ implicit: false })),
@@ -55,6 +71,7 @@ const build = (filesystem?: Layer.Layer<FSUtil.Service>) =>
     yield* trust.grant(project, { persist: false, via: "test" })
     yield* trust.grant(trusted, { persist: false, via: "test" })
     const collector = Context.get(context, LspDiagnostics.Service)
+    const lsp = Context.get(context, Lsp.Service)
     const touch = (files: readonly string[]) =>
       Effect.gen(function* () {
         yield* Effect.promise(() => Promise.all(files.map((file) => Bun.write(file, "a HINT\n"))))
@@ -68,7 +85,7 @@ const build = (filesystem?: Layer.Layer<FSUtil.Service>) =>
         firstStep: true,
         messages: [],
       } as unknown as SessionReminders.Input)
-    return { project, untrusted, trusted, touch, drain }
+    return { project, untrusted, trusted, lsp, touch, drain }
   })
 
 describe("the language-server drain", () => {
@@ -112,14 +129,14 @@ describe("the language-server drain", () => {
           Effect.map((real) =>
             FSUtil.Service.of({
               ...real,
-              resolve: (file) =>
+              real: (file) =>
                 Effect.gen(function* () {
                   if (files.has(file) && !arrived.has(file)) {
                     arrived.add(file)
                     if (arrived.size === files.size) yield* Deferred.succeed(all, undefined)
                     yield* Deferred.await(all)
                   }
-                  return yield* real.resolve(file)
+                  return yield* real.real(file)
                 }),
             }),
           ),
@@ -131,6 +148,99 @@ describe("the language-server drain", () => {
       touched.forEach((file) => files.add(file))
       expect(yield* h.drain()).toEqual([])
       expect([...arrived].sort()).toEqual([...touched].sort())
+    }),
+  )
+
+  // Class 7: one bad entry costs only itself. A session keeps its touched files for good, so a file whose real path
+  // cannot be read, because a folder on its path became a file or the system refuses the walk, meets every drain, and a
+  // sibling's published problem must still be handed over. The first row is a real file system: on POSIX the walk fails
+  // with ENOTDIR, which counts as a file that is not there and keeps its own spelling, so nothing is logged (Windows
+  // answers "not there" itself, so the row pins this only on POSIX). The second holds on every platform: the file system
+  // fails that one file as the system does under a folder it may not read: `stat` and `real` fail, and `resolve` dies, as
+  // it does for any failure but a missing file; that file is skipped with one log line over two
+  // drains. Mutation: take the real path with `fs.resolve` again in `allowed` (index.ts), and the drain dies and hands
+  // over nothing; drop the log in `allowed`'s error branch, and no line is written.
+  const unreadable = [
+    {
+      name: "a folder on its path became a file",
+      filesystem: () => undefined,
+      prepare: (project: string) =>
+        Effect.promise(async () => {
+          await fs.rm(path.join(project, "build"), { recursive: true })
+          await Bun.write(path.join(project, "build"), "")
+        }),
+      logged: 0,
+    },
+    {
+      name: "the system refuses its real path",
+      filesystem: (bad: (file: string) => boolean) =>
+        Layer.effect(
+          FSUtil.Service,
+          FSUtil.Service.pipe(
+            Effect.map((real) => {
+              const refused = (method: string, file: string) =>
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method,
+                  pathOrDescriptor: file,
+                  cause: Object.assign(new Error(`EACCES: permission denied, ${method}`), { code: "EACCES" }),
+                })
+              return FSUtil.Service.of({
+                ...real,
+                stat: (file) => (bad(file) ? Effect.fail(refused("stat", file)) : real.stat(file)),
+                real: (file) =>
+                  bad(file)
+                    ? Effect.fail(new FSUtil.FileSystemError({ method: "real", cause: refused("realpath", file) }))
+                    : real.real(file),
+                resolve: (file) => (bad(file) ? Effect.die(refused("realPath", file)) : real.resolve(file)),
+              })
+            }),
+          ),
+        ).pipe(Layer.provide(LayerNode.compile(FSUtil.node))),
+      prepare: () => Effect.void,
+      logged: 1,
+    },
+  ] as const
+
+  unreadable.forEach((row) =>
+    it.live(`still hands over a sibling's problems when ${row.name}`, () =>
+      Effect.gen(function* () {
+        const holder = { bad: "" }
+        const h = yield* build(
+          row.filesystem((file) => file === holder.bad),
+          true,
+        )
+        holder.bad = path.join(h.project, "build", "a.fake")
+        const good = path.join(h.project, "good.fake")
+        yield* h.touch([holder.bad, good])
+        yield* row.prepare(h.project)
+        expect((yield* h.lsp.diagnostics([good]))[good]?.length).toBe(1)
+        const lines: string[] = []
+        const logger = Logger.layer([
+          Logger.make((entry) => {
+            const text = JSON.stringify(entry.message)
+            if (text.includes("language server skipped a file whose real path cannot be read")) lines.push(text)
+          }),
+        ])
+        const first = yield* h.drain().pipe(Effect.provide(logger))
+        expect(first.map((entry) => entry.data?.content ?? "")).toEqual(["good.fake:\n  hint 1:3 found HINT"])
+        expect(yield* h.drain().pipe(Effect.provide(logger))).toEqual([])
+        expect(lines).toHaveLength(row.logged)
+      }),
+    ),
+  )
+
+  // A file that is not there has no real path, and that is not a refusal: it keeps its own spelling and goes on to the
+  // usual answers, here that no language server handles it (none is configured). Only a walk the system refuses skips
+  // the file. Mutation: answer a file that is not there as refused in `allowed` (index.ts), and the request says its
+  // folder is not trusted.
+  it.live("does not refuse a file in a trusted folder because it is not there", () =>
+    Effect.gen(function* () {
+      const h = yield* build()
+      const missing = path.join(h.project, "missing.fake")
+      const error = yield* h.lsp.request("textDocument/hover", missing, {}).pipe(Effect.flip)
+      expect(error.message).toBe("No language server is available for missing.fake.")
     }),
   )
 })

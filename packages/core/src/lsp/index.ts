@@ -206,12 +206,22 @@ const layer = Layer.effect(
 
     // A server reads the configuration near the file it is told about, and several of them run it, so a file outside the
     // project needs its own folder to be trusted too. A refused file is skipped. An allowed one gives its real long
-    // path, the key that what a server publishes for it is filed under, whichever spelling it was asked by.
+    // path, the key that what a server publishes for it is filed under, whichever spelling it was asked by. A file that
+    // is not there keeps its own spelling. One whose real path the system refuses (a folder it may not read) is skipped
+    // too, so it costs only itself and never the other files of a drain (class 7).
     const allowed = Effect.fnUntraced(function* (file: string) {
-      if (yield* trust.trustedAt(file)) return FSUtil.normalizePath(yield* fs.resolve(file))
+      if (!(yield* trust.trustedAt(file)))
+        return yield* skip(file, "language server skipped a file whose folder is not trusted")
+      return yield* fs.real(file).pipe(
+        Effect.map((real) => FSUtil.normalizePath(real ?? path.resolve(file))),
+        Effect.catch((error) => skip(file, "language server skipped a file whose real path cannot be read", { error })),
+      )
+    })
+
+    const skip = Effect.fnUntraced(function* (file: string, message: string, detail: Record<string, unknown> = {}) {
       if (skipped.has(file)) return undefined
       skipped.add(file)
-      yield* Effect.logWarning("language server skipped a file whose folder is not trusted", { file })
+      yield* Effect.logWarning(message, { file, ...detail })
       return undefined
     })
 
