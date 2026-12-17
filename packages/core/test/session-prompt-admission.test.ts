@@ -1,0 +1,297 @@
+import { describe, expect } from "bun:test"
+import { Effect, Exit, Fiber, Layer, LayerMap } from "effect"
+import { eq } from "drizzle-orm"
+import { Database } from "@orbit/core/database/database"
+import { AppNodeBuilder } from "@orbit/core/effect/app-node-builder"
+import { LayerNode } from "@orbit/util/effect/layer-node"
+import { makeGlobalNode } from "@orbit/util/effect/app-node"
+import { Bus } from "@orbit/core/bus"
+import { FileAccess } from "@orbit/core/file-access"
+import { Location } from "@orbit/core/location"
+import { Permission } from "@orbit/core/permission"
+import { Project } from "@orbit/core/project"
+import { ProjectTable } from "@orbit/core/project/sql"
+import { AbsolutePath } from "@orbit/core/schema"
+import { Session } from "@orbit/core/session"
+import { SessionMessage } from "@orbit/core/session/message"
+import { SessionProjector } from "@orbit/core/session/projector"
+import { SessionExecution } from "@orbit/core/session/execution"
+import { SessionInbox } from "@orbit/core/session/inbox"
+import { SessionInboxTable, SessionTable } from "@orbit/core/session/sql"
+import { SessionStore } from "@orbit/core/session/store"
+import { LocationServiceMap } from "@orbit/core/location-service-map"
+import type { LocationServices } from "@orbit/core/location-services"
+import { Image } from "@orbit/core/image"
+import { Plugin } from "@orbit/core/plugin"
+import { PluginHooks } from "@orbit/core/plugin/hooks"
+import { Snapshot } from "@orbit/core/snapshot"
+import { Skill } from "@orbit/core/skill"
+import { testEffect } from "./lib/effect"
+import { Watcher } from "@orbit/core/filesystem/watcher"
+import { trustedProject } from "./fixture/project-trust"
+import { processNativeLayer } from "./fixture/native-watcher"
+import { permissionLayer } from "./lib/permission"
+
+// Every preparation of a prompt passes `activation` once, so its count is how many times a prompt's hooks ran. A row
+// holds preparation there until it releases it, to act while a prompt is being admitted.
+let activations = 0
+let held: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined
+const activation = Effect.suspend(() => {
+  activations += 1
+  const gate = held
+  if (!gate) return Effect.void
+  gate.entered.resolve()
+  return Effect.promise(() => gate.release.promise)
+})
+const hold = () => {
+  const gate = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+  held = gate
+  activations = 0
+  return {
+    entered: Effect.promise(() => gate.entered.promise),
+    release: Effect.sync(() => {
+      held = undefined
+      gate.release.resolve()
+    }),
+  }
+}
+// Lets a request just forked go as far as it can while preparation is held: to its wait for the admission in flight, or,
+// when it prepares again, into `activation`. All it does before that is in-process, so a few turns of the event loop
+// are enough, and a request that prepares again ends the wait at once.
+const reached = Effect.promise(async () => {
+  for (let turn = 0; turn < 100 && activations < 2; turn++) await Bun.sleep(1)
+})
+const executionCalls: Session.ID[] = []
+const interruptCalls: Session.ID[] = []
+const interruptContinuations: Array<boolean | undefined> = []
+const wakeCalls: Session.ID[] = []
+const activeSessions = new Set<Session.ID>()
+const execution = Layer.succeed(
+  SessionExecution.Service,
+  SessionExecution.Service.of({
+    active: Effect.sync(() => new Set(activeSessions)),
+    isActive: (sessionID) => Effect.sync(() => activeSessions.has(sessionID)),
+    resume: (sessionID) =>
+      Effect.sync(() => {
+        executionCalls.push(sessionID)
+      }),
+    interrupt: (sessionID, options) =>
+      Effect.sync(() => {
+        interruptCalls.push(sessionID)
+        interruptContinuations.push(options?.resume)
+        return activeSessions.delete(sessionID)
+      }),
+    wake: (sessionID) =>
+      Effect.sync(() => {
+        wakeCalls.push(sessionID)
+      }),
+    hold: () => Effect.void,
+    release: () => Effect.void,
+    awaitIdle: () => Effect.void,
+  }),
+)
+const locations = makeGlobalNode({
+  service: LocationServiceMap.Service,
+  layer: Layer.effect(
+    LocationServiceMap.Service,
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      return yield* LayerMap.make(
+        (ref: Location.Ref) =>
+          // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+          Layer.mergeAll(
+            // A mentioned file is resolved with the read tool's resolver and checked against the read rules at
+            // admission; no rule denies one here (session-prompt-editor.test.ts holds the rules' rows).
+            LayerNode.compile(LayerNode.group([PluginHooks.node, Skill.node, FileAccess.node, Permission.node]), {
+              replacements: [
+                Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+                Location.node.replace(Location.boundNode(ref)),
+                Permission.node.replace(permissionLayer()),
+                // Layer.fresh builds apart from the row's memo map, so the node names the process's watches itself.
+                Watcher.nativeNode.replace(processNativeLayer),
+              ],
+            }),
+            Layer.mock(Image.Service, {
+              normalize: (_resource, content) =>
+                Effect.succeed({
+                  content: content.content.length > 5 * 1024 * 1024 ? { ...content, content: "AA==" } : content,
+                  // A prompt attachment gets no resize note yet; the mock reports one so a note would show.
+                  ...(content.content.length > 5 * 1024 * 1024
+                    ? { resized: { from: { width: 4_000, height: 3_000 }, to: { width: 2_000, height: 1_500 } } }
+                    : {}),
+                }),
+            }),
+            Layer.mock(Snapshot.Service, {
+              capture: () => Effect.undefined,
+              restore: () => Effect.void,
+            }),
+            // Preparation waits here while a row holds it, as it waits for a plugin still being installed.
+            Layer.mock(Plugin.Service, { awaitActivation: activation }),
+            // A drain starts only in a trusted folder (trust-first).
+            trustedProject,
+          ).pipe(Layer.fresh) as unknown as Layer.Layer<LocationServices>,
+      )
+    }),
+  ),
+  deps: [Bus.node],
+})
+const it = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionStore.node, Session.node]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      SessionExecution.node.replace(execution),
+      LocationServiceMap.node.replace(locations),
+    ],
+  ),
+)
+const sessionID = Session.ID.make("ses_admission_test")
+const otherID = Session.ID.make("ses_admission_other")
+
+const setup = Effect.gen(function* () {
+  const { db } = yield* Database.Service
+  yield* db
+    .insert(ProjectTable)
+    .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+    .onConflictDoNothing()
+    .run()
+    .pipe(Effect.orDie)
+  yield* Effect.forEach(
+    [sessionID, otherID],
+    (id) =>
+      db
+        .insert(SessionTable)
+        .values({
+          id,
+          project_id: Project.ID.global,
+          slug: id,
+          directory: "/project",
+          title: "test",
+          version: "test",
+        })
+        .onConflictDoNothing()
+        .run()
+        .pipe(Effect.orDie),
+    { discard: true },
+  )
+})
+
+const admitted = (id: SessionMessage.ID) => Database.Service.use(({ db }) => SessionInbox.find(db, id))
+const users = (session: Session.ID) =>
+  Database.Service.use(({ db }) =>
+    db.select().from(SessionInboxTable).where(eq(SessionInboxTable.session_id, session)).all().pipe(Effect.orDie),
+  )
+
+// clients-ux-21-p3, coordinator decision of 17 Dec (classes 7 and 14): once a prompt that names its item reaches the
+// server, the server finishes admitting it, whether or not the caller still waits. A UserPromptSubmit hook or a plugin
+// install can outlast a client's time limit, and an HTTP client that gives up aborts its request, which interrupts the
+// request's fiber. Each row holds preparation where a plugin install holds it and acts at that moment.
+describe("Session.prompt admission", () => {
+  // Mutation: prepare in the caller's fiber again (as before the decision): the item is never admitted.
+  it.effect("a caller that gives up on a prompt with an ID leaves its admission running to the end", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold()
+      wakeCalls.length = 0
+      const id = SessionMessage.ID.create()
+      const caller = yield* session.prompt({ sessionID, id, text: "slow hooks" }).pipe(Effect.forkChild)
+      yield* gate.entered
+
+      yield* Fiber.interrupt(caller)
+      expect(yield* admitted(id)).toBeUndefined()
+      yield* gate.release
+
+      // The client's same-ID request finds the admission, in flight or done, and its hooks do not run again.
+      const again = yield* session.prompt({ sessionID, id, text: "slow hooks" })
+      expect(again.id).toBe(id)
+      expect(yield* admitted(id)).toMatchObject({ id, payload: { text: "slow hooks" } })
+      expect(activations).toBe(1)
+      expect(wakeCalls).toContain(sessionID)
+    }),
+  )
+
+  // Mutation: a second request with the ID prepares again (the hook runs twice and the second admission conflicts).
+  it.effect("the same ID sent while its admission is in flight waits for that admission", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold()
+      const id = SessionMessage.ID.create()
+      const first = yield* session.prompt({ sessionID, id, text: "once" }).pipe(Effect.forkChild)
+      yield* gate.entered
+      const second = yield* session.prompt({ sessionID, id, text: "once" }).pipe(Effect.forkChild)
+      yield* reached
+      expect(activations).toBe(1)
+      yield* gate.release
+
+      expect((yield* Fiber.join(first)).id).toBe(id)
+      expect((yield* Fiber.join(second)).id).toBe(id)
+      expect(activations).toBe(1)
+      expect((yield* users(sessionID)).filter((row) => row.id === id)).toHaveLength(1)
+    }),
+  )
+
+  // Mutation: a request for another Session joins the admission in flight (it answers with the first Session's item).
+  it.effect("the same ID in flight for another Session is a conflict", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold()
+      const id = SessionMessage.ID.create()
+      const first = yield* session.prompt({ sessionID, id, text: "mine" }).pipe(Effect.forkChild)
+      yield* gate.entered
+
+      const other = yield* session.prompt({ sessionID: otherID, id, text: "mine" }).pipe(Effect.flip, Effect.forkChild)
+      yield* reached
+      yield* gate.release
+      expect((yield* Fiber.join(first)).id).toBe(id)
+      expect((yield* Fiber.join(other))._tag).toBe("Session.PromptConflictError")
+      expect(yield* users(otherID)).toEqual([])
+    }),
+  )
+
+  // Mutation: `interrupt` leaves the admissions in flight alone (the held prompt is admitted once released).
+  it.effect("interrupting the Session while a prompt is admitted admits nothing", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold()
+      const id = SessionMessage.ID.create()
+      const caller = yield* session.prompt({ sessionID, id, text: "stopped" }).pipe(Effect.forkChild)
+      yield* gate.entered
+
+      yield* session.interrupt(sessionID)
+      // The interrupt has ended the admission by now; a release that came first would let a missed one finish.
+      yield* gate.release
+      const exit = yield* Fiber.await(caller)
+
+      expect(Exit.hasInterrupts(exit)).toBeTrue()
+      expect(yield* admitted(id)).toBeUndefined()
+      expect(activations).toBe(1)
+    }),
+  )
+
+  // A caller that names no item cannot ask for it again, so interrupting it still ends its preparation, as interrupting a
+  // subagent's parent always did. Mutation: drop the `onInterrupt` (the prompt is admitted after its caller stopped).
+  it.effect("interrupting a caller whose prompt names no item admits nothing", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold()
+      const before = (yield* users(sessionID)).length
+      const caller = yield* session.prompt({ sessionID, text: "no ID" }).pipe(Effect.forkChild)
+      yield* gate.entered
+
+      yield* Fiber.interrupt(caller)
+      yield* gate.release
+      // A prompt released after the interrupt would be admitted by the time a later one is.
+      yield* session.prompt({ sessionID, text: "after", resume: false })
+
+      expect((yield* users(sessionID)).map((row) => row.payload)).not.toContainEqual(
+        expect.objectContaining({ text: "no ID" }),
+      )
+      expect((yield* users(sessionID)).length).toBe(before + 1)
+    }),
+  )
+})

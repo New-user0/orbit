@@ -146,6 +146,8 @@ export class Controller {
   private shifts = 0
   private readonly owned = new Map<string, Promise<boolean>>()
   private readonly abort = new AbortController()
+  // The prompt being admitted, whose admission Stop cancels.
+  private admitting: { stopped: boolean } | undefined
   // The last trust answer. A read that fails leaves it as it was, because a dropped connection says nothing about trust.
   private status: TrustStatus | undefined
   // The server has no trust routes: it is older than workspace trust.
@@ -469,9 +471,11 @@ export class Controller {
 
   /**
    * Sends a prompt. Every command, starter and button that starts work in the chat ends here, so the question about
-   * trusting the folder is asked here, before a session exists and before the model is asked anything.
+   * trusting the folder is asked here, before a session exists and before the model is asked anything. `_shown` is the
+   * extension's own line about the editor context, which the chat no longer draws: it draws the line of the context the
+   * server admitted, as a reopened session does.
    */
-  async send(text: string, shown?: string, editor?: PromptEditorContext) {
+  async send(text: string, _shown?: string, editor?: PromptEditorContext) {
     // A session whose history did not load could not draw the reply, so nothing is sent to it until a retry loads it.
     if (this.session !== undefined && this.unloaded === this.session)
       return this.update({
@@ -510,36 +514,81 @@ export class Controller {
     }
     const sessionID = this.session ?? (await this.create(text))
     if (!sessionID) return
-    const user = { type: "user" as const, id: `user:${crypto.randomUUID()}`, text, context: shown }
+    // The line about the editor context is drawn from what the server admitted, as `open` draws it, never from what was
+    // asked: the server drops a field its read rules deny, and the line must not name context the model never got.
+    const user = { type: "user" as const, id: `user:${crypto.randomUUID()}`, text }
     this.update(user)
     this.busy(true)
     // The editor's context is the prompt's own field, so the server's read rules decide all of it, and a prompt that is
-    // not admitted leaves none of it behind (classes 3 and 8). The ID is the chat's: a prompt whose answer is too late is
-    // sent once more under it, and the server keeps the first admission, so it runs once (FU-M4-079, FU-M4-080).
+    // not admitted leaves none of it behind (classes 3 and 8). The ID is the chat's, so that the prompt can be asked about
+    // again by it (FU-M4-079, FU-M4-080).
     const request = { sessionID, id: SessionMessage.ID.create(), text, delivery: "steer" as const, ...(editor && { editor }) }
-    const admit = () => this.client.session.prompt(request, this.limit("prompt"))
-    const answer = await admit()
-      .catch((error: unknown) => (late(error) ? admit() : Promise.reject(error)))
-      .then(
-        (admitted) => ({ admitted }),
-        (error: unknown) => ({ error }),
-      )
+    const admitting = { stopped: false }
+    this.admitting = admitting
+    const answer = await this.admit(request, admitting)
+    if (this.admitting === admitting) this.admitting = undefined
+    if (this.items.delete(`admitting:${request.id}`)) this.emit({ type: "remove", id: `admitting:${request.id}` })
     // The delivered message keeps the ID of the inbox item, so the prompt's changes can be asked for by it.
-    if ("admitted" in answer) return this.update({ ...user, messageID: answer.admitted.id })
+    if ("admitted" in answer) {
+      const admitted = answer.admitted.payload.editor
+      return this.update({
+        ...user,
+        context: admitted && contextLine(place(this.directory, admitted.path), admitted),
+        messageID: answer.admitted.id,
+      })
+    }
+    // The chat has moved to another session, whose busy state is its own.
+    if ("left" in answer) return
     this.busy(false)
-    // Only an answer that is an error says the prompt was not admitted. No answer in time says nothing either way.
-    if (late(answer.error))
+    // Stopped while the server was still admitting it, and the server ended the admission: nothing was admitted. Only when
+    // it then answers no more in time is the outcome not known, as the chat cannot ask again without admitting it anew.
+    if (admitting.stopped)
       return this.update({
         type: "note",
         id: `error:${crypto.randomUUID()}`,
-        text: "The Orbit service did not answer in time, so the message may or may not have been sent. Open the session from history to see whether it arrived before you send it again.",
+        text: late(answer.error)
+          ? "Stopped. The Orbit service did not answer in time, so whether the message arrived before the stop is not known. Open the session from history to see before you send it again."
+          : "Stopped before the message was admitted, so it was not sent.",
         tone: "error",
       })
     this.emit({ type: "log", text: `The message was not sent: ${plain(message(answer.error))}` })
     this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: plain(message(answer.error)), tone: "error" })
   }
 
+  /**
+   * Asks the server to admit a prompt until it answers. Once the request reaches the server, admitting it is the server's
+   * work, which no client time limit cancels: a UserPromptSubmit hook or a plugin install may take far longer than
+   * `limits.prompt`. So an answer that is late is not an outcome. The same ID is sent again, which waits for the admission
+   * in flight or answers with the item admitted, and runs no hook twice, and the chat says the message is still being
+   * admitted, with Stop to cancel it (classes 7 and 13). After Stop, or once the chat has left the session, nothing is
+   * sent again: the first would admit the prompt anew, and the second needs no answer.
+   */
+  private async admit(
+    request: Parameters<OrbitClient["session"]["prompt"]>[0] & { readonly id: string },
+    admitting: { stopped: boolean },
+  ): Promise<
+    | { readonly admitted: Awaited<ReturnType<OrbitClient["session"]["prompt"]>> }
+    | { readonly error: unknown }
+    | { readonly left: true }
+  > {
+    const answer = await this.client.session.prompt(request, this.limit("prompt")).then(
+      (admitted) => ({ admitted }),
+      (error: unknown) => ({ error }),
+    )
+    if ("admitted" in answer || !late(answer.error) || admitting.stopped) return answer
+    if (this.session !== request.sessionID) return { left: true }
+    this.update({
+      type: "note",
+      id: `admitting:${request.id}`,
+      text: "Orbit is still admitting the message: a hook or plugin that runs first is taking a while. It is sent once they finish; Stop cancels it.",
+      tone: "muted",
+    })
+    return this.admit(request, admitting)
+  }
+
   async stop() {
+    // A prompt still being admitted is not sent again once stopped; the interrupt ends its admission on the server.
+    if (this.admitting) this.admitting.stopped = true
     if (this.session) await this.client.session.interrupt({ sessionID: this.session }).catch(() => undefined)
   }
 

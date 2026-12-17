@@ -3359,17 +3359,29 @@ chat did: Orbit's sentence and the count inside the reminder, then the file and 
 after it. When problems go without a selection, the model is no longer also told that the file is open, since the
 problems name it.
 
-The message and its context are now one request, which carries an ID the chat chooses. When the server does not answer
-within 10 seconds, the chat sends it once more under the same ID, and the server keeps only the first, so the message
-runs once. If that answer is late too, the chat says it cannot tell whether the message arrived. The log says "The
-message was not sent" only when the server refused it. Opening a session from history draws the muted line about the
-editor context under each message again, from what the server stored.
+The message and its context are now one request, which carries an ID the chat chooses. Once a prompt request that
+names its ID reaches the server, the server finishes admitting it, running its `UserPromptSubmit` hooks and waiting for
+plugins still being installed, even if the client stops waiting or the connection drops. The same ID sent again waits
+for that admission, or gets the message it admitted, so the hooks run once and the message is admitted once. When the
+server has not answered within 10 seconds, the chat sends the message again under the same ID until the server
+answers, and says meanwhile that the message is still being admitted. It then shows the message as sent, or the
+server's reason for refusing it. Stop while a message is being admitted interrupts the session, which ends the
+admission, and the chat says the message was not sent; only when the server then does not answer in time either does
+the chat say it cannot tell whether the message arrived. Interrupting a session through the API also ends any prompt
+it is still admitting. A caller that sends a prompt without an ID still ends that prompt's admission when it stops
+waiting, as before. The log says "The message was not sent" only when the server refused it.
+
+The muted line about the editor context under your message is now drawn from what the server admitted, so a file your
+read rules deny, whose context the server drops, gets no line, and the line matches the one drawn when you open the
+session from history. Opening a session from history draws that line under each message again, from what the server
+stored.
 
 A slash command's prompt delivered while the agent is still working no longer gets the note that says you wrote after
 its task had begun, since running a command is not a remark about the task under way.
 
 **Affects:** VS Code users; clients and SDK callers that send or read a prompt's `editor` field (it may now hold
-`problems`); scripts that steer a command into a running session.
+`problems`), or send a prompt with an `id` and then abort the request or interrupt the session; scripts that steer a
+command into a running session.
 
 **What to do:** Nothing. A server older than this ignores `problems`, so update the server with the extension.
 

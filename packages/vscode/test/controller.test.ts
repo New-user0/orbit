@@ -363,11 +363,15 @@ test("the folders of a review read trust through wait.trust", async () => {
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
-// FU-M4-080 (class 7), forced: a prompt whose answer never comes is sent once more under the same ID, and when that
-// answer is late too the chat says it cannot tell whether the message arrived. It never says the message was not
-// sent, since the server refused nothing. Mutations: no retry (one request), a new ID on the retry, or the "not sent"
-// line on a late answer.
-test("a prompt with no answer twice is sent once more with the same ID, and its outcome is said to be unknown", async () => {
+// FU-M4-080 and the coordinator decision of 17 Dec (classes 7 and 13), forced: an answer that never comes is not an
+// outcome, since the server goes on admitting the prompt (prompt-admission.test.ts drives that through a real hook). The
+// chat sends the prompt again under the same ID until the server answers, and says meanwhile that the message is still
+// being admitted. The stand-in leaves the first `silent` requests unanswered and hands the rest to the server. Rows:
+// answered on the third request; Stop while no request is answered, after which nothing is sent again and the chat
+// says it cannot tell (the one case left, as asking again would admit the prompt anew); and leaving the session, after
+// which nothing is sent again or said. Mutations: a new ID on a retry; one retry and then "may or may not" (the first
+// row); asking again after Stop; asking again after leaving.
+function silent(count: number) {
   const real = connect()
   const prompts: Array<Parameters<typeof real.session.prompt>[0]> = []
   const client: typeof real = {
@@ -376,6 +380,7 @@ test("a prompt with no answer twice is sent once more with the same ID, and its 
       ...real.session,
       prompt: (...args: Parameters<typeof real.session.prompt>) => {
         prompts.push(args[0])
+        if (prompts.length > count) return real.session.prompt(...args)
         const signal = args[1]?.signal
         return new Promise<never>((_, reject) =>
           signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
@@ -384,6 +389,7 @@ test("a prompt with no answer twice is sent once more with the same ID, and its 
     },
   }
   const items = new Map<string, Item>()
+  const drawn: Item[] = []
   const logs: string[] = []
   const busy: boolean[] = []
   const controller = new Controller(
@@ -392,23 +398,71 @@ test("a prompt with no answer twice is sent once more with the same ID, and its 
     (update) => {
       if (update.type === "busy") return void busy.push(update.busy)
       if (update.type === "log") return void logs.push(update.text)
-      if (update.type === "item") items.set(update.item.id, update.item)
+      if (update.type === "remove") return void items.delete(update.id)
+      if (update.type !== "item") return
+      items.set(update.item.id, update.item)
+      drawn.push(update.item)
     },
     neverAsked,
     { ...limits, read: 5_000, trust: 10_000, prompt: 300 },
   )
+  const notes = () => [...items.values()].flatMap((item) => (item.type === "note" ? [item] : []))
+  const admitting = () => drawn.some((item) => item.type === "note" && item.id.startsWith("admitting:"))
+  return { real, controller, prompts, items, drawn, logs, busy, notes, admitting }
+}
 
-  await controller.send("No answer")
+test("a prompt with no answer is sent again under the same ID until the server answers", async () => {
+  const chat = silent(2)
 
-  const ids = prompts.map((prompt) => prompt.id)
-  expect(ids).toHaveLength(2)
-  expect(ids[0]).toBeString()
-  expect(ids[1]).toBe(ids[0])
-  const notes = [...items.values()].flatMap((item) => (item.type === "note" ? [item.text] : []))
-  expect(notes).toEqual([expect.stringContaining("may or may not have been sent")])
-  expect(logs.filter((line) => line.includes("not sent"))).toEqual([])
-  expect(busy.at(-1)).toBe(false)
-  controller.dispose()
+  await chat.controller.send("No answer twice")
+
+  const id = chat.prompts[0]?.id
+  expect(id).toBeString()
+  expect(chat.prompts.map((prompt) => prompt.id)).toEqual([id, id, id])
+  expect(chat.drawn).toContainEqual(expect.objectContaining({ id: `admitting:${id}`, tone: "muted" }))
+  expect(chat.notes()).toEqual([])
+  expect([...chat.items.values()].find((item) => item.type === "user")).toMatchObject({ messageID: id })
+  const sessionID = (await chat.controller.sessions())[0]?.id ?? ""
+  const history = (await chat.real.message.list({ sessionID, limit: 50, order: "asc" })).data
+  const pending = await chat.real.session.inbox.list({ sessionID })
+  expect([...history, ...pending].filter((message) => message.id === id)).toHaveLength(1)
+  expect(chat.logs.filter((line) => line.includes("not sent"))).toEqual([])
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+test("Stop while no request is answered sends nothing more and says the outcome is not known", async () => {
+  const chat = silent(Number.POSITIVE_INFINITY)
+
+  const sent = chat.controller.send("Stopped unanswered")
+  await until(() => (chat.admitting() ? true : undefined))
+  await chat.controller.stop()
+  const asked = chat.prompts.length
+  // A chat that went on asking would never end its send, so the count is read after a bounded wait first.
+  await Promise.race([sent, Bun.sleep(5_000)])
+  expect(chat.prompts.length).toBe(asked)
+  await sent
+
+  expect(chat.notes().map((note) => note.text)).toEqual([expect.stringContaining("Stopped. The Orbit service did not")])
+  expect(chat.busy.at(-1)).toBe(false)
+  chat.controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+test("leaving the session while no request is answered sends nothing more and says nothing", async () => {
+  const chat = silent(Number.POSITIVE_INFINITY)
+
+  const sent = chat.controller.send("Left unanswered")
+  await until(() => (chat.admitting() ? true : undefined))
+  chat.controller.reset()
+  const asked = chat.prompts.length
+  const busy = chat.busy.length
+  await Promise.race([sent, Bun.sleep(5_000)])
+  expect(chat.prompts.length).toBe(asked)
+  await sent
+
+  // Starting over clears the chat's view itself (`Chat.reset` in extension.ts); nothing is drawn for the session it left.
+  expect(chat.notes().filter((note) => note.tone === "error")).toEqual([])
+  expect(chat.busy.length).toBe(busy)
+  chat.controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
 test("a message with no editor context admits no synthetic message", async () => {
@@ -689,6 +743,44 @@ test("reopening draws the context line", async () => {
   other.dispose()
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
+
+// P3-T5, matrix row 25, the denied rows (review round 1 of p3; coordinator decision of 17 Dec, parity): the live line is
+// drawn from the field the server admitted, as the reopened one is, so a file the read rules deny (row 20) and a share
+// or device spelling (row 21), whose whole field the server drops, get no line live or reopened. The allowed row above
+// is the control. Before the fix the live chat drew the extension's own line, naming the selection and the problems the
+// model never got. Mutation: draw the line from what was asked (`shown`) again.
+test.each([
+  ["a file a Read rule denies (row 20)", path.join(workspace, "secret", "secret.env")],
+  ["a share or device spelling (row 21)", process.platform === "win32" ? "\\\\host\\share\\device.env" : "/dev/zero"],
+])(
+  "the live line equals the reopened line, and there is none, for %s",
+  async (_, file) => {
+    const client = connect()
+    const first = steps.length
+    const { controller, items, busy } = await chat(client)
+    await fromEditor(controller, "Dropped context DROPPED", file, "DROPPED")
+    await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
+    const live = [...items.values()].flatMap((item) => (item.type === "user" ? [[item.text, item.context]] : []))
+    const sessionID = (await controller.sessions())[0]?.id ?? ""
+
+    const replayed = new Map<string, Item>()
+    const other = new Controller(
+      client,
+      workspace,
+      (update) => {
+        if (update.type === "item") replayed.set(update.item.id, update.item)
+      },
+      neverAsked,
+    )
+    await other.open(sessionID)
+    const reopened = [...replayed.values()].flatMap((item) => (item.type === "user" ? [[item.text, item.context]] : []))
+    expect(live).toEqual([["Dropped context DROPPED", undefined]])
+    expect(reopened).toEqual(live)
+    other.dispose()
+    controller.dispose()
+  },
+  VSCODE_STALL_LIMIT,
+)
 
 // Review of m5-quality fix loop 1: reopening a session draws a slash command's prompt as the command that was run, as
 // the terminal UI does; its expansion is the model's. A plain prompt is drawn as its text (the control).
