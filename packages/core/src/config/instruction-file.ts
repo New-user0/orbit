@@ -4,7 +4,6 @@ import { CompatInstructions } from "@orbit/compat/instructions"
 import type { Entry } from "@orbit/schema/config"
 import { Glob } from "@orbit/util/glob"
 import { FSUtil } from "@orbit/util/fs-util"
-import { LinkShare } from "@orbit/util/link-share"
 import { Effect, Result } from "effect"
 import { basename, dirname, extname, posix, relative, win32 } from "path"
 import { ConfigMarkdown } from "./markdown.js"
@@ -975,10 +974,9 @@ export const load = Effect.fn("ConfigInstructionFile.load")(function* (input: Lo
         yield* Effect.logDebug("instruction import excluded", { path: spelling })
         return true
       }
-      // Each token that gets as far as a walk of its path spends from the pass's allowance.
-      const budget = budgetOf(input.visited)
-      if (budget.left <= 0) return true
-      budget.left--
+      // Each token that gets as far as a walk of its path spends from the pass's allowance; the loop that hands it over
+      // checks that some is left.
+      budgetOf(input.visited).left--
       // A project file's import is decided on where it leads as far as it may be followed (`reach`), before the target is
       // looked at: a refused target is never statted, resolved, read as a link or read, so a refused import costs the same
       // whether it is there or not. A user file's import is followed to its real path at once, and is not asked about.
@@ -1009,9 +1007,10 @@ export const load = Effect.fn("ConfigInstructionFile.load")(function* (input: Lo
   })
 
   // Whether an import that leads to `real` may be looked at further: not a network path, not handled already in the pass,
-  // not excluded.
+  // not excluded. A chain of links that was never followed to its end is answered with two separators in front
+  // (`LinkShare.unresolved`), so it is refused as a network path is.
   const usable = Effect.fnUntraced(function* (spelling: string, real: string) {
-    if (/^[\\/]{2}/.test(real) || LinkShare.isUnresolved(real)) {
+    if (/^[\\/]{2}/.test(real)) {
       yield* Effect.logDebug("instruction import refused", { path: spelling, reason: "a network path, or links with no end" })
       return false
     }
