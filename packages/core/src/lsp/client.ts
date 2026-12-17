@@ -112,16 +112,33 @@ export async function start(input: {
     () => undefined,
     () => undefined,
   )
+  // Every request still waiting on the server fails the moment it ends: the connection itself never answers a request
+  // whose server went away. Each request holds its own rejecter here only while it waits; a reaction on a promise that
+  // stays pending for the server's whole life would keep every finished answer alive until the server exits.
+  const waiting = new Set<(error: Error) => void>()
+  const state = { over: false }
+  const gone = () => new Error(`Language server ${input.id} exited`)
   // Once the process has ended, what it published is dropped.
-  const ended = exited.then(() => published.clear())
-  // Every request still waiting on the server fails with this the moment it ends: the connection itself never answers
-  // a request whose server went away.
-  const failed = exited.then(() => Promise.reject(new Error(`Language server ${input.id} exited`)))
-  failed.catch(() => undefined)
+  const ended = exited.then(() => {
+    state.over = true
+    published.clear()
+    waiting.forEach((reject) => reject(gone()))
+    waiting.clear()
+  })
   const connection = createMessageConnection(
     new StreamMessageReader(NodeStream.toReadableNever(child.stdout)),
     new StreamMessageWriter(toServer),
   )
+  const request = (method: string, params?: unknown) =>
+    state.over
+      ? Promise.reject(gone())
+      : new Promise<unknown>((resolve, reject) => {
+          waiting.add(reject)
+          connection
+            .sendRequest(method, params)
+            .then(resolve, reject)
+            .finally(() => waiting.delete(reject))
+        })
 
   connection.onNotification("textDocument/publishDiagnostics", (params: unknown) => {
     const publication = decodePublication(params)
@@ -143,9 +160,8 @@ export async function start(input: {
 
   const root = pathToFileURL(input.root).href
   const initialized = await Promise.race([
-    failed,
     timeout(INITIALIZE_TIMEOUT_MS, `Language server ${input.id} did not start`),
-    connection.sendRequest("initialize", {
+    request("initialize", {
       processId: process.pid,
       rootUri: root,
       workspaceFolders: [{ uri: root, name: path.basename(input.root) }],
@@ -223,7 +239,7 @@ export async function start(input: {
       return published.get(key) ?? []
     },
     open: sync,
-    send: (method, params) => Promise.race([failed, connection.sendRequest(method, params)]),
+    send: request,
     shutdown: async () => {
       await Promise.race([
         connection.sendRequest("shutdown").then(() => connection.sendNotification("exit")),

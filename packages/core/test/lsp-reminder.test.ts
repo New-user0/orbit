@@ -27,7 +27,7 @@ import type { SessionReminders } from "@orbit/core/session/reminders"
 import { WorkspaceTrust } from "@orbit/core/workspace-trust"
 import { CrossSpawnSpawner } from "@orbit/util/cross-spawn-spawner"
 import { LayerNode } from "@orbit/util/effect/layer-node"
-import { Context, Effect, Fiber, Layer, Schema, type Scope } from "effect"
+import { Context, Effect, Fiber, Layer, Option, Schema, type Scope } from "effect"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { LLMEvent } from "@orbit/ai"
 import { TestLLM } from "@orbit/ai/testing"
@@ -836,11 +836,85 @@ describe("a language server client whose server exits", () => {
   )
 })
 
+// Row 5, the cost of failing waiting requests on exit: a request that has finished is not held by the server's exit.
+// Twenty reference lookups of 120 locations each finish on a live server; once nothing but a WeakRef points at an
+// answer, a full collection after the job that made the WeakRefs frees them. A request sent after the server ended
+// fails at once with the exit error. Mutations: race each request against one promise that settles only at the exit,
+// or keep a request's rejecter after it settles (all twenty answers stay held); send to the ended server instead of
+// refusing (the request fails with the connection's own error).
+describe("a language server client's requests", () => {
+  const begin = Effect.gen(function* () {
+    const directory = (yield* tmpdirScoped()).path
+    const spawner = yield* ChildProcessSpawner
+    return yield* Effect.acquireRelease(
+      Effect.promise(() =>
+        LspClient.start({ id: "fake", command: [process.execPath, server], root: directory, spawner }),
+      ),
+      (client) => Effect.promise(() => client.shutdown().catch(() => undefined)),
+    ).pipe(Effect.map((client) => ({ client, directory })))
+  })
+
+  spawned.live("keep no finished answer alive while the server runs", () =>
+    Effect.gen(function* () {
+      const started = yield* begin
+      const uri = yield* Effect.promise(() =>
+        started.client.open(path.join(started.directory, "many.fake"), "many\n"),
+      )
+      // Only WeakRefs leave this function, so nothing on the test's side holds an answer.
+      const answers = yield* Effect.promise(async () => {
+        const refs: WeakRef<object>[] = []
+        for (const _ of Array.from({ length: 20 })) {
+          const answer = await started.client.send("textDocument/references", {
+            textDocument: { uri },
+            position: { line: 0, character: 1 },
+            context: { includeDeclaration: true },
+          })
+          // The control: each answer is the full list, so a freed answer is a real one.
+          expect(Array.isArray(answer) && answer.length).toBe(120)
+          refs.push(new WeakRef(answer as object))
+        }
+        return refs
+      })
+      yield* Effect.promise(async () => {
+        await Bun.sleep(10)
+        Bun.gc(true)
+        await Bun.sleep(10)
+        Bun.gc(true)
+      })
+      // The collector scans the stack conservatively, so a stale pointer may keep the latest answer; the exit race kept
+      // all twenty.
+      expect(answers.filter((ref) => ref.deref() !== undefined).length).toBeLessThanOrEqual(1)
+    }),
+    CORE_STALL_LIMIT,
+  )
+
+  spawned.live("fail at once with the exit error once the server has ended", () =>
+    Effect.gen(function* () {
+      const started = yield* begin
+      yield* Effect.promise(() =>
+        started.client.diagnostics(path.join(started.directory, "exit.fake"), "EXIT\n").catch(() => []),
+      )
+      const ended = yield* Effect.promise(() => started.client.exited).pipe(Effect.timeoutOption("10 seconds"))
+      expect(ended._tag).toBe("Some")
+      const outcome = yield* Effect.promise(() =>
+        started.client
+          .send("textDocument/hover", { textDocument: { uri: "file:///x.fake" }, position: { line: 0, character: 0 } })
+          .then(
+            () => "answered",
+            (error: Error) => error.message,
+          ),
+      ).pipe(Effect.timeoutOption("10 seconds"))
+      expect(outcome).toEqual(Option.some("Language server fake exited"))
+    }),
+    CORE_STALL_LIMIT,
+  )
+})
+
 // FU-M4-138 (b), row 5 through the runner, forced timing: an LSP tool call waits on a hover the fake server never
 // answers. It exits (QUIT) or is killed (CRASH) on that hover, so the end always comes while the request waits, and the
 // call fails with the exit error, which the next request carries. A HANG hover leaves the server up: the session is
 // interrupted once the marker says the request arrived, and the run ends. Each row has a ten-second deadline, far below
-// the 45 s the client would otherwise wait for nothing. Mutation: a `send` that does not race the exit.
+// the 45 s the client would otherwise wait for nothing. Mutation: a `send` that is not failed at the exit.
 describe("an LSP tool call whose server ends or whose session stops while it waits", () => {
   const hover = (s: Scenario, file: string) =>
     s.llm.push(
