@@ -179,7 +179,8 @@ async function rootCommit(dir: string) {
 // checks that `resolve`, which these tests run trusted and so with git, names the same folder. A `.git` that git stops at
 // but that holds no layout Orbit reads does not settle it. Mutations: a folder with no marker, or one below `.hg`,
 // answered with none fails its row; the holder of `.git` instead of its layout's main checkout fails the linked
-// worktree's row; the folder itself for a `.git` with no layout fails the last row.
+// worktree's row; the folder itself for a `.git` with no layout fails the last row; the folder as it was spelled
+// instead of its real path fails the row reached through a link.
 describe("Project.canonical", () => {
   const withFiles = testEffect(
     AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node, FSUtil.node])),
@@ -192,6 +193,16 @@ describe("Project.canonical", () => {
       },
       ask: "plain/sub",
       canonical: "plain/sub",
+    },
+    {
+      // A junction on Windows, which needs no elevation; a folder link elsewhere.
+      name: "a folder reached through a link",
+      build: async (root: string) => {
+        await fs.mkdir(path.join(root, "target", "sub"), { recursive: true })
+        await fs.symlink(path.join(root, "target"), path.join(root, "via"), "junction")
+      },
+      ask: "via/sub",
+      canonical: "target/sub",
     },
     {
       name: "a folder below a repository",
