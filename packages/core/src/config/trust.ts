@@ -50,8 +50,11 @@ import { LinkShare } from "@orbit/util/link-share"
 // - `escapes`: the path that a file tool is given (`FileAccess`), which asks about the folder a link leads to, as for any
 //   path outside the project.
 //
-// One reader cannot ask, because a Location, and `ProjectTrust` with it, exists only once the project is known: the one
-// that finds the project. `GitLayout` (`Project.resolve`, `LocationWatcher`) reads a folder's `.git`, the `commondir` and
+// The CLI's `orb mcp add` runs without a Location. At project scope it checks for shares before probing candidates
+// and refuses to read a config whose real path falls outside the working folder (`realpath(process.cwd())`).
+//
+// Project discovery also runs before a Location and its `ProjectTrust` exist.
+// `GitLayout` (`Project.resolve`, `LocationWatcher`) reads a folder's `.git`, the `commondir` and
 // `gitdir` files of its worktree entry, and the shared `config` for one URL. It opens only what git itself wrote for the
 // folder, never reads through a `.git` that is a link or opens a share, bounds every read, and starts git for a folder only
 // once `WorkspaceTrust` trusts it. The same resolve reads the project ID that a repository may keep in `.git/orbit` (in

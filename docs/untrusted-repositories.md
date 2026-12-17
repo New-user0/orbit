@@ -603,6 +603,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   `packages/vscode/test/trust-reference.test.ts`. `ConfigPluginSource.scan` and the terminal UI's plugin discovery
   (`discoverPluginTargets`, `plugin-trust-read.test.ts`) still leave out a project plugin whose real path lies outside
   the project, and the terminal UI refuses a project plugin whose tui entry leaves its folder (`plugin-trust.test.ts`).
+- At project scope, `orb mcp add` runs without a Location. It checks each candidate with `LinkShare.ofSync` before
+  even a stat, then uses `FSUtil.contains` to check that the real config path lies within the working folder
+  (`realpath(process.cwd())`) before reading or writing it. If no config exists, the command creates `orbit.json`
+  in the working folder, replacing a dangling link there. The command shows the actual target on success and
+  both paths on refusal, escaped with `plainPath`.
+  `packages/cli/test/plugin-config.test.ts` covers root and nested file links and a linked `.orbit` directory for
+  both config names, with global writes as controls (classes 3, 4 and 9).
 - An MCP server's tool title: `McpTool.traits` (`packages/core/src/tool/mcp.ts`) stores it as the tool's `displayName`
   with control and format characters written out. A plugin or a simulated tool supplies its `displayName` raw, but the
   publisher writes every declared name through `plain` (`@orbit/util/plain`) onto the durable `session.tool.input.started`

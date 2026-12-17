@@ -7,6 +7,7 @@ import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
 import { Hash } from "@orbit/util/hash"
 import { LinkShare } from "@orbit/util/link-share"
+import { replaceFileEffect, writeGlobalTemp } from "@orbit/util/replace-file"
 import { ModelText } from "../session/model-text.js"
 import { Bus } from "../bus.js"
 import { ConfigInstructionFile } from "../config/instruction-file.js"
@@ -97,7 +98,7 @@ const layer = Layer.effect(
       if (real === undefined) return
       const text = yield* fs.readFileString(real)
       if (text.startsWith(TOOL_HEADER))
-        yield* fs.writeFileString(real, `# Project memory\n${text.slice(TOOL_HEADER.length)}`)
+        yield* writeIndex(fs, real, `# Project memory\n${text.slice(TOOL_HEADER.length)}`)
     }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory index header not rewritten", { cause })))
 
     yield* carryOver(fs, global, location)
@@ -320,8 +321,17 @@ const carryOver = (fs: FSUtil.Interface, global: Global.Interface, location: Loc
     )
     if (lines.length === 0) return
     const separator = current === "" || current.endsWith("\n") ? "" : "\n"
-    yield* fs.writeWithDirs(index, `${current}${separator}${lines.join("\n")}\n`)
+    yield* writeIndex(fs, index, `${current}${separator}${lines.join("\n")}\n`)
   }).pipe(Effect.catchCause((cause) => Effect.logWarning("memory notes from before trust not moved", { cause })))
+
+function writeIndex(fs: FSUtil.Interface, file: string, text: string) {
+  const temp = `${file}.tmp-${crypto.randomUUID()}`
+  return writeGlobalTemp(fs, temp, file, text).pipe(
+    Effect.andThen(replaceFileEffect(fs, temp, file)),
+    Effect.onError(() => fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+    Effect.uninterruptible,
+  )
+}
 
 function summary(text: string) {
   const line = text.split("\n").find((item) => item.trim()) ?? ""
