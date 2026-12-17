@@ -89,8 +89,7 @@ process.exit(0)
 )
 
 // The host's later exit listener measures only the exit hook, before waiting for grandchildren to finish ending
-// (TerminateProcess returns first). A Toolhelp snapshot can still list a finished taskkill.exe while its handle is
-// open, so count only processes whose handles are not signaled.
+// (TerminateProcess returns first).
 test.skipIf(process.platform !== "win32").each([
   { name: "a status line command in flight is stopped", count: 1, dispose: 0 },
   { name: "a status line command being stopped by cleanup is stopped", count: 1, dispose: 1 },
@@ -116,42 +115,16 @@ while (existsSync(process.argv[2])) await Bun.sleep(250)
       // its root would not own the status line, and disposing it would run none of the line's cleanup.
       const solid = Bun.resolveSync("solid-js", path.join(import.meta.dir, "../../src/util")).replaceAll("\\", "/")
       const util = path.join(import.meta.dir, "../../../util/src/program-lookup").replaceAll("\\", "/")
+      const fixture = path.join(import.meta.dir, "../../../util/test/fixture/windows-processes").replaceAll("\\", "/")
       await Bun.write(
         host,
-        `import { dlopen } from "bun:ffi"
+        `import { windowsProcesses } from ${JSON.stringify(fixture)}
 import { writeFileSync } from "node:fs"
 import { createRoot } from ${JSON.stringify(solid)}
 import { ProgramLookup } from ${JSON.stringify(util)}
 import { createStatusLine } from ${JSON.stringify(source)}
 ProgramLookup.install()
-const kernel32 = dlopen(ProgramLookup.systemFolder() + "\\\\kernel32.dll", {
-  OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
-  WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
-  CreateToolhelp32Snapshot: { args: ["u32", "u32"], returns: "ptr" },
-  Process32FirstW: { args: ["ptr", "ptr"], returns: "i32" },
-  Process32NextW: { args: ["ptr", "ptr"], returns: "i32" },
-  CloseHandle: { args: ["ptr"], returns: "i32" },
-})
-// PROCESSENTRY32W on 64-bit Windows: dwSize at 0, th32ProcessID at 8, th32ParentProcessID at 32, szExeFile at 44.
-const runningChildren = (name: string) => {
-  const snapshot = kernel32.symbols.CreateToolhelp32Snapshot(0x2, 0)
-  const entry = new Uint8Array(568)
-  const view = new DataView(entry.buffer)
-  view.setUint32(0, entry.length, true)
-  const SYNCHRONIZE = 0x00100000
-  const WAIT_TIMEOUT = 258
-  let count = 0
-  for (let more = kernel32.symbols.Process32FirstW(snapshot, entry); more; more = kernel32.symbols.Process32NextW(snapshot, entry)) {
-    const exe = new TextDecoder("utf-16le").decode(entry.subarray(44, 44 + 520)).split("\\0")[0].toLowerCase()
-    if (view.getUint32(32, true) !== process.pid || exe !== name) continue
-    const handle = kernel32.symbols.OpenProcess(SYNCHRONIZE, 0, view.getUint32(8, true))
-    if (!handle) continue
-    if (kernel32.symbols.WaitForSingleObject(handle, 0) === WAIT_TIMEOUT) count++
-    kernel32.symbols.CloseHandle(handle)
-  }
-  kernel32.symbols.CloseHandle(snapshot)
-  return count
-}
+const processes = windowsProcesses()
 const files = ${JSON.stringify(files)}
 const before = process.listenerCount("exit")
 const stops = files.map((file) => createRoot((dispose) => {
@@ -166,16 +139,14 @@ const deadline = Date.now() + ${TUI_STALL_LIMIT - 25_000}
 const grandchildren = await Promise.all(files.map(async (file) => {
   const pid = async () => Number(await Bun.file(file).text().catch(() => ""))
   while ((await pid()) === 0 && Date.now() < deadline) await Bun.sleep(50)
-  const handle = kernel32.symbols.OpenProcess(0x00100000, 0, await pid())
-  if (!handle) throw new Error("Could not open grandchild for " + file)
-  return handle
+  return processes.open(await pid())
 }))
 stops.slice(0, ${row.dispose}).forEach((stop) => stop())
 const hooks = process.listenerCount("exit") - before
 process.on("exit", () => {
   const elapsed = performance.now() - start
-  const taskkill = runningChildren("taskkill.exe")
-  const waits = grandchildren.map((handle) => kernel32.symbols.WaitForSingleObject(handle, 5_000))
+  const taskkill = processes.runningChildren("taskkill.exe")
+  const waits = grandchildren.map((handle) => processes.wait(handle, 5_000))
   writeFileSync(${JSON.stringify(result)}, JSON.stringify({ hooks, elapsed, taskkill, waits }))
 })
 const start = performance.now()

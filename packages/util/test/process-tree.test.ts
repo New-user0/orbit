@@ -1,4 +1,4 @@
-import { dlopen, type Pointer } from "bun:ffi"
+import { dlopen } from "bun:ffi"
 import { expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
@@ -8,6 +8,7 @@ import path from "node:path"
 import { ProcessTree } from "@orbit/util/process-tree"
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { UTIL_STALL_LIMIT } from "../../core/test/fixture/runner-stall.js"
+import { WAIT_TIMEOUT, windowsProcesses } from "./fixture/windows-processes.js"
 
 test.each([
   { pid: 0, exitCode: 0, signalCode: null },
@@ -67,19 +68,7 @@ test.skipIf(process.platform !== "win32")(
 test.skipIf(process.platform !== "win32")(
   "finishSync ends the pending taskkill and stops the command and its grandchild before exit",
   async () => {
-    const kernel32 = dlopen(path.join(ProgramLookup.systemFolder(), "kernel32.dll"), {
-      OpenProcess: { args: ["u32", "i32", "u32"], returns: "ptr" },
-      WaitForSingleObject: { args: ["ptr", "u32"], returns: "u32" },
-      CloseHandle: { args: ["ptr"], returns: "i32" },
-    })
-    const handles: (Pointer | bigint)[] = []
-    const open = (pid: number) => {
-      const SYNCHRONIZE = 0x00100000
-      const handle = kernel32.symbols.OpenProcess(SYNCHRONIZE, 0, pid)
-      if (!handle) throw new Error(`Could not open process ${pid}`)
-      handles.push(handle)
-      return handle
-    }
+    using processes = windowsProcesses()
     const dir = await mkdtemp(path.join(os.tmpdir(), "process-tree-exit-"))
     const hold = path.join(dir, "hold.ts")
     const file = path.join(dir, "pid.txt")
@@ -101,26 +90,55 @@ while (existsSync(process.argv[2])) await Bun.sleep(250)
       const deadline = Date.now() + UTIL_STALL_LIMIT - 15_000
       const pid = async () => Number(await Bun.file(file).text().catch(() => ""))
       while ((await pid()) === 0 && child.exitCode === null && Date.now() < deadline) await Bun.sleep(50)
-      const grandchild = open(await pid())
+      const grandchild = processes.open(await pid())
       stop = ProcessTree.stopWindows(child)
       const taskkill = ProcessTree.pendingTaskkill(child.pid)
       if (!taskkill?.pid) throw new Error("No asynchronous taskkill started")
-      const handle = open(taskkill.pid)
+      const handle = processes.open(taskkill.pid)
       // taskkill /T reports a failure when a process of its snapshot ends before it can end it, which a pending
       // taskkill cut short can cause; the exit hook ignores that, so the row pins what follows instead.
       try {
         ProcessTree.finishSync([child.pid])
       } catch {}
-      const wait = kernel32.symbols.WaitForSingleObject(handle, 0)
+      const wait = processes.wait(handle, 0)
       expect({ killed: taskkill.killed, wait }).toEqual({ killed: true, wait: 0 })
-      expect(kernel32.symbols.WaitForSingleObject(grandchild, 5_000)).toBe(0)
+      expect(processes.wait(grandchild, 5_000)).toBe(0)
       if (child.exitCode === null) await once(child, "exit", { signal: AbortSignal.timeout(5_000) })
     } finally {
-      handles.forEach((handle) => kernel32.symbols.CloseHandle(handle))
-      kernel32.close()
       if (child.exitCode === null) child.kill()
       await rm(dir, { recursive: true, force: true })
       await stop
+    }
+  },
+  UTIL_STALL_LIMIT,
+)
+
+test.skipIf(process.platform !== "win32")(
+  "finishSync ends the pending taskkill for an exited PID without targeting it again",
+  async () => {
+    using processes = windowsProcesses()
+    const child = spawn(path.join(ProgramLookup.systemFolder(), "cmd.exe"), ["/d", "/c", "ping -n 30 127.0.0.1 >nul"], {
+      stdio: "ignore",
+      windowsHide: true,
+      env: ProgramLookup.environment(undefined),
+    })
+    if (child.pid === undefined) throw new Error("Could not start cmd.exe")
+    const command = processes.open(child.pid)
+    const stop = ProcessTree.stopWindows(child)
+    try {
+      const taskkill = ProcessTree.pendingTaskkill(child.pid)
+      if (!taskkill?.pid) throw new Error("No asynchronous taskkill started")
+      const handle = processes.open(taskkill.pid)
+      // A live command stands in for a process that has taken the exited command's PID.
+      ProcessTree.finishSync([], [child.pid])
+      expect(taskkill.killed).toBe(true)
+      // TerminateProcess returns before the process has ended: wait for the pending taskkill to end, then count.
+      expect(processes.wait(handle, 5_000)).toBe(0)
+      expect(processes.runningChildren("taskkill.exe")).toBe(0)
+      expect(processes.wait(command, 0)).toBe(WAIT_TIMEOUT)
+    } finally {
+      await stop
+      if ((await ProcessTree.stopWindows(child)).status === "failed") child.kill()
     }
   },
   UTIL_STALL_LIMIT,

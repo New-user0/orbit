@@ -2776,7 +2776,7 @@ On Windows, stopping a status line command or a process Orbit starts through its
 tools and language servers) now does nothing if the process has already ended. Otherwise Orbit holds a handle to the
 process until `taskkill` exits so Windows cannot give its ID to another process while `taskkill` is starting. If Orbit
 cannot open that handle, it stops only the process it started. When the terminal UI quits or exits with status line
-commands running or still being stopped, Orbit ends them all with one `taskkill` and waits for it at most 5 seconds
+commands running or still being stopped, Orbit ends them all with one `taskkill` and waits up to about 5 seconds
 in total before the process exits.
 Under Node, Orbit checks that the process has not ended and then runs `taskkill` at once without holding a handle.
 The status line already made this check, and the spawner now does too. `taskkill` ends the tree it finds when it runs.

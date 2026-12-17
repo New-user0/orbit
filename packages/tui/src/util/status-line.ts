@@ -116,6 +116,9 @@ type Child = { readonly pid: number; readonly exitCode: number | null; kill(): v
 
 const commands = new Set<Child>()
 
+// For tests of Windows command cleanup.
+export const statusLineCommandCount = () => commands.size
+
 // Run one taskkill synchronously. The process ends as soon as the exit hook returns, closing the handles
 // that keep Windows from reusing the commands' process IDs.
 function finishStops() {

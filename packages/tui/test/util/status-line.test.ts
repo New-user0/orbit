@@ -7,7 +7,7 @@ import { createRoot, createSignal } from "solid-js"
 import { ProgramLookup } from "@orbit/util/program-lookup"
 import { currentDirectoryOnPath, plant } from "../../../core/test/fixture/decoy"
 import { TUI_STALL_LIMIT } from "../../../core/test/fixture/runner-stall"
-import { createStatusLine, firstLine, killTree } from "../../src/util/status-line"
+import { createStatusLine, firstLine, killTree, statusLineCommandCount } from "../../src/util/status-line"
 import { statusLinePayload } from "../../src/util/status-line-payload"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -339,6 +339,46 @@ test("colors are kept as spans only when status_line.colors is on", () => {
     expect(off.spans()).toEqual([{ text: "red plain", attributes: 0 }])
   })
 })
+
+test.skipIf(process.platform !== "win32")(
+  "the Windows status line releases commands and its exit listener after completion, replacement and disposal",
+  async () => {
+    const by = deadline()
+    const before = process.listenerCount("exit")
+    const runs: number[] = []
+    const root = createRoot((dispose) => {
+      const status = createStatusLine({
+        command: () => {
+          runs.push(statusLineCommandCount())
+          return runs.length === 1 ? "echo first" : "ping -n 3 127.0.0.1 >nul"
+        },
+        interval: () => TUI_STALL_LIMIT,
+        payload: () => ({}),
+      })
+      return { status, dispose }
+    })
+    try {
+      await until(() => root.status.line() === "first", by)
+      expect(root.status.line()).toBe("first")
+      expect(statusLineCommandCount()).toBe(0)
+      expect(process.listenerCount("exit")).toBe(before)
+      root.status.trigger()
+      await until(() => statusLineCommandCount() === 1, by)
+      expect(statusLineCommandCount()).toBe(1)
+      expect(process.listenerCount("exit")).toBe(before + 1)
+      root.status.trigger()
+      await until(() => runs.length === 3, by)
+      // The replacement read the command while the second run was still registered.
+      expect(runs).toEqual([0, 0, 1])
+    } finally {
+      root.dispose()
+    }
+    await until(() => statusLineCommandCount() === 0, by)
+    expect(statusLineCommandCount()).toBe(0)
+    expect(process.listenerCount("exit")).toBe(before)
+  },
+  TUI_STALL_LIMIT,
+)
 
 // This row, the next and the one whose command closes its stdout hand out the next command on each read of command(),
 // and count the reads as runs. The interval reads it too, so theirs is as long as the row's limit: a stall that holds a
