@@ -60,7 +60,7 @@ type Launch = {
    * While a flag is set, that read fails (503), or for `older` the mode routes answer 404 as a server older than them
    * does, or for `hang` the first session's mode read never answers.
    */
-  down?: { effective?: boolean; mode?: boolean; older?: boolean; hang?: boolean }
+  down?: { effective?: boolean; mode?: boolean; older?: boolean; hang?: boolean; session?: boolean }
   /** The write of cli.json fails. */
   failWrite?: boolean
   /**
@@ -75,6 +75,18 @@ type Launch = {
   rootFirst?: boolean
   /** The terminal's height in rows; 30 unless set. */
   height?: number
+  /** The folder the session `ses_root` works in, where it is not the folder the terminal UI started in (`/work`). */
+  sessionFolder?: string
+  /**
+   * Whether the server's settings let a session use bypass, by folder, as `config.effective` says for that folder; a
+   * folder not named permits it. The server refuses a selection of bypass where the folder `ses_root` works in turns it off.
+   */
+  folders?: Record<string, boolean | "down">
+  /**
+   * Holds every `config.effective` read for this folder until the row releases it. The start's own reads (the plugins',
+   * the hook policy's) are for the folder it started in, so a row holds another one, `sessionFolder`.
+   */
+  holdEffective?: string
 }
 
 // The session a fork of `ses_root` makes: it starts in default, as every fork does (`PermissionMode.starting`).
@@ -109,6 +121,12 @@ async function start(launch: Launch) {
   const root = launch.holdRoot ? Promise.withResolvers<void>() : undefined
   const rootRead = Promise.withResolvers<void>()
   const missing = Promise.withResolvers<void>()
+  const effectiveHold = Promise.withResolvers<void>()
+  // Set by a row: every `config.effective` read from then on is held too.
+  const holding = { armed: false }
+  // The folder of each `config.effective` read, in order, and the folder of each one held.
+  const effectiveFolders: string[] = []
+  const effectiveHeld: string[] = []
   const routes = sessionRoutes({ server, prompts, creates })
   const config = {
     animations: false,
@@ -144,11 +162,19 @@ async function start(launch: Launch) {
         answered.push(status)
         return json(status)
       }
+      if (url.pathname === "/api/config/effective") {
+        const folder = url.searchParams.get("location[directory]") ?? ""
+        effectiveFolders.push(folder)
+        if (holding.armed || (launch.holdEffective !== undefined && folder === launch.holdEffective)) {
+          effectiveHeld.push(folder)
+          await effectiveHold.promise
+        }
+      }
       if (url.pathname === "/api/config/effective" && (launch.holdRoot || launch.rootFirst)) await rootRead.promise
       // Where the server's settings turn bypass off, a selection of bypass is refused as the server refuses it, and any
       // other mode is taken.
       if (
-        launch.permits === false &&
+        (launch.permits === false || launch.folders?.[launch.sessionFolder ?? "/work"] === false) &&
         request.method === "POST" &&
         /^\/api\/session\/[^/]+\/permission-mode$/.test(url.pathname) &&
         (await request.clone().json()).mode === "bypass"
@@ -159,6 +185,11 @@ async function start(launch: Launch) {
         )
       if (url.pathname === "/api/config/effective" && launch.down?.effective)
         return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
+      if (launch.folders && url.pathname === "/api/config/effective") {
+        const permits = launch.folders[url.searchParams.get("location[directory]") ?? ""] ?? true
+        if (permits === "down") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
+        return json(effective(permits))
+      }
       if (launch.permits !== undefined && url.pathname === "/api/config/effective")
         return json(effective(launch.permits))
       if (launch.configured !== undefined && url.pathname === "/api/config/effective")
@@ -188,9 +219,12 @@ async function start(launch: Launch) {
           { status: 404 },
         )
       if (url.pathname === "/api/session/ses_root" && request.method === "GET") {
+        if (launch.down?.session) return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
         rootReads.push(url.pathname)
         rootRead.resolve()
         if (rootReads.length === 1) await root?.promise
+        if (launch.sessionFolder)
+          return json({ data: { ...fork, id: "ses_root", title: "Session ses_root", location: { directory: launch.sessionFolder } } })
       }
       return routes(url, request)
     },
@@ -215,6 +249,11 @@ async function start(launch: Launch) {
     held,
     read,
     write,
+    effectiveHold,
+    /** Holds every `config.effective` read made from now on until `effectiveHold` is resolved. */
+    holdEffective: () => void (holding.armed = true),
+    effectiveFolders,
+    effectiveHeld,
     prompts,
     creates,
     forks,
@@ -747,34 +786,33 @@ test("a fork without bypass is made at once and decides, whatever the folder's c
 }, TUI_STALL_LIMIT)
 
 // Added by the test gate, forced timing: a bypass launch that forks reads the session it forks to show home in its
-// folder, and where the server turns bypass off the warning settles without a question, so the fork is made while that
-// read is still out. The server says so only once that read has come, and the read is held until the fork's prompt has
-// gone; its answer then leaves the fork in view.
-// Mutation: let the late answer show home anyway (the frame after it is home's, and the fork leaves the view).
-test("a fork made while the read of its parent is out stays in view when that read answers", async () => {
+// folder. Fix round 2 (class 3): whether bypass is off is decided for that folder, so where the server turns bypass off
+// the fork is made only once that read has answered, never while it is out, and it then stays in view with no warning.
+// The read is held, and nothing is forked meanwhile. Mutations: decide for the start folder only (the fork is made while
+// the read is held); let the late answer show home anyway (the frame after the fork is home's).
+test("a bypass fork where the server turns bypass off waits for the folder of the session it forks", async () => {
   await using run = await start({
     args: { sessionID: "ses_root", fork: true, prompt: "hi", mode: bypassThenPlan },
     permits: false,
     holdRoot: true,
   })
 
-  await run.until(() => run.prompts.length > 0, "the prompt in the fork")
-  expect({ forks: run.forks, prompts: run.prompts, reads: run.rootReads.length }).toEqual({
-    forks: ["/api/session/ses_root/fork"],
-    prompts: ["ses_fork"],
-    reads: 1,
-  })
-  const before = await run.until(() => true, "the fork in view")
-  expect(before).not.toContain("Welcome")
+  await run.until(() => run.rootReads.length > 0, "the read of the session it forks")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  expect({ forks: run.forks, prompts: run.prompts }).toEqual({ forks: [], prompts: [] })
   run.root!.resolve()
+  await run.until(() => run.prompts.length > 0, "the prompt in the fork")
   await run.setup.flush()
   await Bun.sleep(500)
   await run.setup.flush()
-  const after = await run.until(() => true, "the frame after the late read")
+  const after = await run.until(() => true, "the fork in view")
   expect(after).not.toContain("Welcome")
   expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
-  expect({ prompts: run.prompts, selections: run.server.sets() }).toEqual({
+  expect({ forks: run.forks, prompts: run.prompts, reads: run.rootReads.length, selections: run.server.sets() }).toEqual({
+    forks: ["/api/session/ses_root/fork"],
     prompts: ["ses_fork"],
+    reads: 1,
     selections: [{ mode: "plan", allow_bypass: true }],
   })
 }, TUI_STALL_LIMIT)
@@ -937,6 +975,269 @@ for (const row of [
     expect(run.written).toEqual([])
   }, TUI_STALL_LIMIT)
 
+// Fix round 2 (coordinator, 17 Dec, class 3): whether bypass is off is decided for the folder the launch works in, the
+// folder of the session `-s` or `--continue` opens, and the folder the terminal UI started in is asked too: the stricter
+// answer wins. Where the session's folder turns bypass off, the server there refuses the launch's request with its
+// notice, so no warning shows. Where only the start folder turns it off, the launch drops its request for bypass, and the
+// session is never given it. Where both let a session use it, the warning shows. Mutation: read the start folder only
+// (the first rows warn, the second select bypass in the session without a warning).
+const bypassThenEdits = { candidates: ["bypass" as const, "accept-edits" as const], allowBypass: true, auto: false }
+for (const opens of [
+  { name: "-s", args: { sessionID: "ses_root" }, session: "ses_root" },
+  { name: "--continue", args: { continue: true }, session: "ses_root" },
+  // The fork works in the folder of the session it forks, where home is shown until the warning is settled.
+  { name: "-s --fork", args: { sessionID: "ses_root", fork: true }, session: "ses_fork" },
+])
+  for (const row of [
+    {
+      name: "the session's folder turns bypass off",
+      folders: { "/work": true, "/other": false },
+      warns: false,
+      notice: "marker-managed",
+      sets: [{ mode: "accept-edits", allow_bypass: true }],
+    },
+    {
+      name: "only the start folder turns bypass off",
+      folders: { "/work": false, "/other": true },
+      warns: false,
+      // The first line of the notice, which wraps in its toast.
+      notice: "Bypass permissions mode is turned off where Orbit",
+      // Bypass is neither selected nor made available: the launch's next mode is, without `allow_bypass`.
+      sets: [{ mode: "accept-edits" }],
+    },
+    { name: "both folders let a session use bypass", folders: { "/work": true, "/other": true }, warns: true },
+  ])
+    test(`a bypass launch into a ${opens.name} session in another folder: ${row.name}`, async () => {
+      await using run = await start({
+        args: { ...opens.args, prompt: "hi", mode: bypassThenEdits },
+        sessionFolder: "/other",
+        folders: row.folders,
+      })
+
+      if (row.warns) {
+        await warned(run)
+        expect(run.effectiveFolders).toContain("/other")
+        run.setup.mockInput.pressEnter()
+        await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+        await run.setup.ended
+        expect(process.exitCode).toBe(1)
+        expect({ prompts: run.prompts, forks: run.forks, selections: run.server.sets() }).toEqual({
+          prompts: [],
+          forks: [],
+          selections: [],
+        })
+        return
+      }
+      await run.until((frame) => frame.includes(row.notice!), "the notice")
+      await run.until(() => run.prompts.length > 0, "the startup prompt")
+      await run.setup.flush()
+      await Bun.sleep(300)
+      expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+      expect({ prompts: run.prompts, selections: run.server.sets(), mode: run.server.mode(opens.session) }).toEqual({
+        prompts: [opens.session],
+        selections: row.sets!,
+        mode: "accept-edits",
+      })
+    }, TUI_STALL_LIMIT)
+
+// Fix round 2 (coordinator, 17 Dec, class 12): while the read that decides the warning is out, or the warning waits for
+// its answer, the prompt keeps what is typed and holds Enter. The held text goes into the session once the warning is
+// accepted, and No ends the terminal UI with nothing sent to any session. Rows: the mode read of the session `-s` opens,
+// and of the session picked in `--resume`'s list, held. Mutation: let Enter through while the warning is unsettled (each
+// row sends while the read is held).
+for (const row of [
+  { name: "the session -s opens", launch: { args: { sessionID: "ses_root" } }, resume: false },
+  { name: "the session picked in --resume's list", launch: { args: { resume: "" } }, resume: true },
+])
+  for (const answer of ["yes", "no"] as const)
+    test(`Enter is held while the mode read of ${row.name} is out: ${answer}`, async () => {
+      await using run = await start({ ...row.launch, mode: "bypass", bypass: true, holdGet: true })
+
+      if (row.resume) {
+        await run.until((frame) => frame.includes("Sessions") && frame.includes("Session ses_root"), "the session list")
+        await run.setup.flush()
+        run.setup.mockInput.pressEnter()
+      }
+      await run.read!.reached
+      await run.until((frame) => frame.includes("Model") && frame.includes("›"), "the prompt during the held read")
+      await run.setup.mockInput.typeText("typed")
+      run.setup.mockInput.pressEnter()
+      await run.until((frame) => frame.includes("› typed"), "the typed text kept in the input")
+      await run.setup.flush()
+      await Bun.sleep(500)
+      expect(run.prompts).toEqual([])
+      run.read!.release()
+      await warned(run)
+      if (answer === "no") {
+        run.setup.mockInput.pressEnter()
+        await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+        await run.setup.ended
+        expect(process.exitCode).toBe(1)
+        expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets() }).toEqual({
+          prompts: [],
+          creates: [],
+          selections: [],
+        })
+        return
+      }
+      run.setup.mockInput.pressArrow("down")
+      run.setup.mockInput.pressEnter()
+      await run.until(() => run.prompts.length > 0, "the held text after Yes")
+      await run.setup.flush()
+      await Bun.sleep(300)
+      expect({ prompts: run.prompts, creates: run.creates }).toEqual({ prompts: ["ses_root"], creates: [] })
+    }, TUI_STALL_LIMIT)
+
+// Fix round 2 (class 12): a bypass launch that forks shows home in the folder of the session it forks while the server is
+// asked whether bypass is off there. Enter on that home is held, so no session is created from it with the launch's
+// bypass, and No ends the terminal UI with nothing created or forked; after Yes the fork is made once and nothing is
+// created beside it. Mutation: let Enter through while the read is out (home creates a session in bypass).
+for (const answer of ["yes", "no"] as const)
+  test(`Enter is held on the home of a bypass fork while the server is asked about bypass: ${answer}`, async () => {
+    await using run = await start({
+      args: { sessionID: "ses_root", fork: true, mode: bypassLaunch },
+      holdRoot: true,
+    })
+
+    // The start's own reads are made while the read of the session it forks is held; the reads after it are held.
+    await run.until((frame) => run.rootReads.length > 0 && frame.includes("Welcome") && frame.includes("›"), "the start")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    run.holdEffective()
+    run.root!.resolve()
+    await run.until(() => run.effectiveHeld.length > 0, "the read about bypass")
+    await run.until((frame) => frame.includes("Welcome") && frame.includes("›"), "home's prompt")
+    await run.setup.mockInput.typeText("typed")
+    run.setup.mockInput.pressEnter()
+    await run.until((frame) => frame.includes("› typed"), "the typed text kept in the input")
+    await run.setup.flush()
+    await Bun.sleep(500)
+    expect({ creates: run.creates, forks: run.forks, prompts: run.prompts }).toEqual({ creates: [], forks: [], prompts: [] })
+    run.effectiveHold.resolve()
+    await warned(run)
+    if (answer === "no") {
+      run.setup.mockInput.pressEnter()
+      await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+      await run.setup.ended
+      expect(process.exitCode).toBe(1)
+      expect({ creates: run.creates, forks: run.forks, prompts: run.prompts }).toEqual({ creates: [], forks: [], prompts: [] })
+      return
+    }
+    run.setup.mockInput.pressArrow("down")
+    run.setup.mockInput.pressEnter()
+    await run.until(() => run.server.sets().length > 0, "the fork's selection")
+    await run.setup.flush()
+    await Bun.sleep(500)
+    expect({ creates: run.creates, forks: run.forks, selections: run.server.sets() }).toEqual({
+      creates: [],
+      forks: ["/api/session/ses_root/fork"],
+      selections: [{ mode: "bypass", allow_bypass: true }],
+    })
+  }, TUI_STALL_LIMIT)
+
+// Fix round 2: Shift+Tab in a session sends a selection, so it waits for the warning like the launch's own. The read of
+// whether bypass is off is held after the session's mode was read, and a press meanwhile sends nothing. Mutation: let the
+// press through (it selects accept edits before the warning).
+test("Shift+Tab in a session sends nothing while the warning is unsettled", async () => {
+  await using run = await start({
+    args: { sessionID: "ses_root", mode: bypassLaunch },
+    sessionFolder: "/other",
+    holdEffective: "/other",
+  })
+
+  await run.until(() => run.server.gets() > 0 && run.effectiveHeld.length > 0, "the session's read")
+  await run.until((frame) => frame.includes("Model") && frame.includes("›"), "the session's prompt")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  run.setup.mockInput.pressTab({ shift: true })
+  await run.setup.flush()
+  await Bun.sleep(500)
+  expect(run.server.sets()).toEqual([])
+  run.effectiveHold.resolve()
+  await warned(run)
+}, TUI_STALL_LIMIT)
+
+// Fix round 2 (class 3 and class 7): the folder a bypass launch works in is read before it is decided for, and a read
+// that fails there never skips the warning: the read of the session's own folder, and the read of whether bypass is off
+// in it, each fail alone, and the start shows "could not read the permission mode" and sends nothing. Mutations: decide
+// from the start folder when the session's folder cannot be read (each row warns or sends).
+for (const row of [
+  { name: "the read of the session's folder fails", launch: { down: { session: true } } as Partial<Launch> },
+  { name: "the read of whether bypass is off in the session's folder fails", launch: { folders: { "/other": "down" } } as Partial<Launch> },
+])
+  test(`a bypass launch into a session in another folder waits when ${row.name}`, async () => {
+    await using run = await start({
+      args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch },
+      sessionFolder: "/other",
+      ...row.launch,
+    })
+
+    const frame = await run.until(
+      (frame) => frame.includes("could not read the permission mode") || run.prompts.length > 0 || frame.includes(accept),
+      "the failed read",
+      25_000,
+    )
+    expect(frame).toContain("could not read the permission mode")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets() }).toEqual({
+      prompts: [],
+      creates: [],
+      selections: [],
+    })
+  }, TUI_STALL_LIMIT)
+
+// Fix round 2: text held while the warning was unsettled goes into the session only once the launch's selection for it
+// is answered, as the startup prompt does. The text is typed while the read of whether bypass is off is held, and the
+// selection is held after Yes. Mutation: send the held text as soon as the warning is settled (it goes while the
+// selection is held).
+for (const again of [false, true])
+  test(`held text goes only once the launch's selection is answered${again ? ", and not again after the person sent it" : ""}`, async () => {
+    await using run = await start({
+      args: { sessionID: "ses_root", mode: bypassLaunch },
+      // The fixture's server takes a selection of bypass only for a session that holds it already.
+      bypass: true,
+      sessionFolder: "/other",
+      holdEffective: "/other",
+      holdSet: true,
+    })
+
+    await run.until(() => run.effectiveHeld.length > 0, "the read about bypass")
+    await run.until((frame) => frame.includes("Model") && frame.includes("›"), "the prompt during the held read")
+    await run.setup.mockInput.typeText("typed")
+    run.setup.mockInput.pressEnter()
+    await run.until((frame) => frame.includes("› typed"), "the typed text kept in the input")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.prompts).toEqual([])
+    run.effectiveHold.resolve()
+    await warned(run)
+    run.setup.mockInput.pressArrow("down")
+    run.setup.mockInput.pressEnter()
+    await run.until(() => run.server.sets().length > 0, "the launch's selection")
+    await run.setup.flush()
+    await Bun.sleep(500)
+    expect(run.prompts).toEqual([])
+    // Added for the gate's clearing: once the warning is settled, an Enter of the person's own sends at once, and the
+    // held one is dropped, so a draft typed after it stays in the input. Mutation: keep it held (the answered selection
+    // sends the draft too).
+    if (again) {
+      run.setup.mockInput.pressEnter()
+      await run.until(() => run.prompts.length > 0, "the person's own Enter")
+      await run.setup.mockInput.typeText("draft")
+      await run.until((frame) => frame.includes("› draft"), "the draft")
+    }
+    run.held!.release()
+    await run.until(() => run.prompts.length > 0, "the held text after the selection")
+    await run.setup.flush()
+    await Bun.sleep(500)
+    expect({ prompts: run.prompts, selections: run.server.sets() }).toEqual({
+      prompts: ["ses_root"],
+      selections: [{ mode: "bypass", allow_bypass: true }],
+    })
+    if (again) expect(await run.until(() => true, "the frame after the selection")).toContain("› draft")
+  }, TUI_STALL_LIMIT)
+
 // Added by the gate: while "Yes" writes cli.json the warning takes no other answer, so a "No, exit" pressed meanwhile
 // does not end a start the person accepted. Mutation: leave the warning open to answers while the write is pending (the
 // second answer exits 1).
@@ -995,17 +1296,23 @@ type MiniRow = {
   /** The launch's flags ask for bypass, or for some mode (`requests`). */
   bypass?: boolean
   requests?: boolean
-  /** The session `-s` or `--continue` names; none creates one. */
-  existing?: { fork: boolean }
+  /** The session `-s` or `--continue` names, and its folder when not the start folder; none creates one. */
+  existing?: { fork: boolean; folder?: string }
   /** The named session's mode state. */
   mode?: Mode
   allow?: boolean
   /** What `config.effective` answers, or that it fails or never answers. */
   effective?: unknown
+  /** What `config.effective` answers by folder, in place of `effective`. */
+  folders?: Record<string, unknown>
   /** The named session's mode read fails, never answers, or answers a state that does not decode. */
   read?: "fails" | "hangs" | "odd"
   /** "starts", or the words of the one line it ends with. */
   outcome: string
+  /** Holds the named session's mode read: `reached` is called when it comes, and it answers once `release` settles. */
+  hold?: { reached: () => void; release: Promise<void> }
+  /** Where the Mini logs what it settles, resolves and draws, so a row can look at it while a read is held. */
+  order?: string[]
 }
 
 const bypassLine = "accept the bypass warning once in `orb` first"
@@ -1034,11 +1341,16 @@ async function mini(row: MiniRow) {
             withheld: [],
           })
         if (url.pathname === "/api/config/effective") {
+          const folder = url.searchParams.get("location[directory]") ?? ""
+          if (row.folders?.[folder] === "fails") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
+          if (row.folders) return json(row.folders[folder] ?? permits("default"))
           if (row.effective === "fails") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
           if (row.effective === "hangs") return never(request)
           return json(row.effective ?? permits("default"))
         }
         if (url.pathname === "/api/session/ses_root/permission-mode" && request.method === "GET") {
+          row.hold?.reached()
+          await row.hold?.release
           if (row.read === "fails") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
           if (row.read === "hangs") return never(request)
           if (row.read === "odd") return json({ data: { mode: "future-mode", root: "ses_root" } })
@@ -1050,7 +1362,7 @@ async function mini(row: MiniRow) {
   )
   stubCatalogLists(sdk)
   const api = createFooterApiFixture({ events: [] }).api
-  const order: string[] = []
+  const order = row.order ?? []
   const result = await runMiniFrontend(
     {
       host: host(written),
@@ -1058,7 +1370,12 @@ async function mini(row: MiniRow) {
       directory: "/projects/app",
       bypass: row.bypass,
       requests: row.requests,
-      existing: async () => row.existing && { sessionID: "ses_root", directory: "/projects/app", fork: row.existing.fork },
+      existing: async () =>
+        row.existing && {
+          sessionID: "ses_root",
+          directory: row.existing.folder ?? "/projects/app",
+          fork: row.existing.fork,
+        },
       settle: async () => void order.push("settle"),
       target: async () => {
         order.push("target")
@@ -1161,6 +1478,45 @@ const miniRows: MiniRow[] = [
   { name: "a bypass launch on a server that does not report permissions", bypass: true, effective: { compatibility: true }, outcome: bypassLine },
   { name: "a bypass launch whose server cannot say", bypass: true, effective: "fails", outcome: unreadLine },
   { name: "a bypass launch that forks", bypass: true, requests: true, existing: { fork: true }, effective: effective(true), outcome: bypassLine },
+  // Fix round 2 (coordinator, 17 Dec, class 3): a bypass launch into a session in another folder is decided for that
+  // folder, and the start folder is asked too: the stricter answer wins. Where the session's folder turns bypass off, the
+  // server there refuses the request with its notice and the Mini starts; where only the start folder turns it off, Mini
+  // cannot drop the request and does not start; where both permit it, the warning would show. Mutation: read the start
+  // folder only (the first row is refused, the second starts).
+  ...[false, true].flatMap((fork): MiniRow[] => [
+    {
+      name: `a bypass launch into a ${fork ? "fork of a " : ""}session whose folder turns bypass off`,
+      bypass: true,
+      requests: true,
+      existing: { fork, folder: "/projects/other" },
+      folders: { "/projects/app": effective(true), "/projects/other": effective(false) },
+      outcome: "starts",
+    },
+    {
+      name: `a bypass launch into a ${fork ? "fork of a " : ""}session in another folder where only the start folder turns it off`,
+      bypass: true,
+      requests: true,
+      existing: { fork, folder: "/projects/other" },
+      folders: { "/projects/app": effective(false), "/projects/other": effective(true) },
+      outcome: "turned off where `orb mini` started",
+    },
+    {
+      name: `a bypass launch into a ${fork ? "fork of a " : ""}session in another folder where both permit it`,
+      bypass: true,
+      requests: true,
+      existing: { fork, folder: "/projects/other" },
+      folders: { "/projects/app": effective(true), "/projects/other": effective(true) },
+      outcome: bypassLine,
+    },
+    {
+      name: `a bypass launch into a ${fork ? "fork of a " : ""}session in another folder whose folder cannot be read`,
+      bypass: true,
+      requests: true,
+      existing: { fork, folder: "/projects/other" },
+      folders: { "/projects/app": effective(false), "/projects/other": "fails" },
+      outcome: unreadLine,
+    },
+  ]),
 ]
 
 // Row 25 and fix round 1 (coordinator, 17 Dec): Mini cannot ask. A Mini start that would show the bypass warning, or
@@ -1170,6 +1526,34 @@ const miniRows: MiniRow[] = [
 // let a failed read through (the unread rows start); read the configured mode for a launch that asks for a mode (the plan
 // row is refused); read the parent's mode for a fork (the fork row is refused); check the flags after `settle` (the
 // bypass rows settle).
+// Fix round 2 (coordinator, 17 Dec): the same in Mini. While the mode read of the session `-s` names is out, nothing is
+// settled, resolved or drawn, so there is no prompt to type into, and the start then ends with the warning's line.
+// Mutation: hand the terminal over before the read answers (the order has entries while it is held).
+test("a Mini start whose session's mode read is held settles and draws nothing until it answers", async () => {
+  const reached = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const order: string[] = []
+  const running = mini({
+    name: "a held read",
+    existing: { fork: false },
+    mode: "bypass",
+    outcome: bypassLine,
+    hold: { reached: () => reached.resolve(), release: release.promise },
+    order,
+  })
+  await reached.promise
+  await Bun.sleep(300)
+  expect(order).toEqual([])
+  release.resolve()
+  const run = await running
+  expect({ result: run.result, order: run.order, selections: run.selections }).toEqual({
+    result: { exitCode: 1 },
+    order: [],
+    selections: [],
+  })
+  expect(run.written.stderr).toEqual([expect.stringContaining(bypassLine)])
+}, TUI_STALL_LIMIT)
+
 for (const row of miniRows)
   test(`a Mini start that would show the bypass warning ends with one line: ${row.name}`, async () => {
     const run = await mini(row)

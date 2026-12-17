@@ -32,6 +32,14 @@ export type MiniFrontendResult = {
 const bypassRefusal =
   "Bypass permissions mode lets Orbit run tools without asking, and `orb mini` cannot show the warning about it, so it did not start: accept the bypass warning once in `orb` first."
 
+/**
+ * Where the folder Mini started in turns bypass off and the folder of the session the launch opens does not, the stricter
+ * answer wins (class 3). The terminal UI drops the launch's request for bypass there; Mini, which settles the launch as
+ * it came, does not start.
+ */
+const startFolderRefusal =
+  "Bypass permissions mode is turned off where `orb mini` started, so it did not open a session in another folder in bypass permissions mode."
+
 /** Where the read that says whether that warning would show fails or times out, nothing starts either (class 7). */
 const unreadRefusal = "Orbit could not read the permission mode this start works in, so `orb mini` did not start. Try again."
 
@@ -50,19 +58,27 @@ export async function runMiniFrontend(input: MiniFrontendInput, deps?: RunRuntim
   if ("refusal" in start) return refuse(start.refusal)
   // Only the person's own cli.json can accept the warning, and only with `true` (a bad value costs only itself).
   const accepted = (await resolveRunTuiConfig(input.tuiConfig, input.host.platform)).session.bypass_accepted === true
-  // A launch that asks for bypass is refused before its mode is settled, so nothing it asks for is sent, unless the
-  // server's settings turn bypass off: the terminal UI shows no warning there, and the request is refused with its notice.
-  if (input.bypass && !accepted) {
-    const effective = await readEffective(input.sdk, input.directory)
-    if (effective === "failed") return refuse(unreadRefusal)
-    if (effective?.bypass !== false) return refuse(bypassRefusal)
-  }
   // `-s` and `--continue` name a session that may work in another folder, which must be trusted too before it is
   // selected or forked (class 3).
   const existing = await input.existing?.(input.sdk)
   if (existing) {
     const folder = await trustRefusal({ sdk: input.sdk, directory: existing.directory, session: true })
     if ("refusal" in folder) return refuse(folder.refusal)
+  }
+  // A launch that asks for bypass is refused before its mode is settled, so nothing it asks for is sent, unless the
+  // server's settings turn bypass off in the folder the launch works in (the session's, or the start folder for a session
+  // it creates): the terminal UI shows no warning there, and the request is refused there with its notice. The start
+  // folder is asked too, and the stricter answer wins (class 3).
+  if (input.bypass && !accepted) {
+    const answers = await Promise.all(
+      [...new Set([input.directory, existing?.directory ?? input.directory])].map((directory) =>
+        readEffective(input.sdk, directory),
+      ),
+    )
+    const start = answers[0]
+    const acted = answers.at(-1)
+    if (start === "failed" || acted === "failed") return refuse(unreadRefusal)
+    if (acted?.bypass !== false) return refuse(start?.bypass === false ? startFolderRefusal : bypassRefusal)
   }
   if (!accepted) {
     const bypass = await startsInBypass(input, existing)

@@ -1334,9 +1334,25 @@ export function Prompt(props: PromptProps) {
     ],
   }))
 
+  // While the read that decides the bypass warning is pending, or the warning waits for its answer, Enter is held: what
+  // is typed stays in the input, and it is sent once this view may send (`ready`), so nothing reaches a session before
+  // the warning is settled (§2a.4, class 12). "No, exit" ends the terminal UI with it unsent.
+  const [held, hold] = createSignal<SessionInbox.Delivery>()
+  createEffect(() => {
+    const delivery = held()
+    if (!delivery || !local.permission.modeState.ready(props.sessionID)) return
+    hold(undefined)
+    void submit(delivery)
+  })
+
   let submitting = false
   async function submit(delivery: SessionInbox.Delivery = "steer") {
     if (disabled()) return false
+    if (local.permission.modeState.warning() !== "clear") {
+      hold(delivery)
+      return false
+    }
+    hold(undefined)
     // Prevent overlapping invocations (e.g. a double-pressed Enter, or the
     // input's native onSubmit racing another dispatch). Without this guard,
     // a second call slips past the empty-input check before the first call

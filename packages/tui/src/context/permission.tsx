@@ -1,4 +1,9 @@
-import { isPermissionModeForbiddenError, isPermissionModeUnavailableError, type ConfigEffective } from "@orbit/client/promise"
+import {
+  isPermissionModeForbiddenError,
+  isPermissionModeUnavailableError,
+  isSessionNotFoundError,
+  type ConfigEffective,
+} from "@orbit/client/promise"
 import { plain } from "@orbit/flow/plain"
 import { Permission } from "@orbit/schema/permission"
 import { Schema } from "effect"
@@ -19,6 +24,8 @@ export function createModeState(input: {
   client: Pick<ReturnType<typeof useClient>, "api" | "event">
   session: () => string | undefined
   home: () => boolean
+  /** The folder home shows: the home route's own, else the folder the TUI started in. */
+  folder: () => string
   directory: string
   /** Whether the person accepted the bypass warning before, in their own cli.json. */
   accepted: boolean
@@ -30,10 +37,11 @@ export function createModeState(input: {
   // until the server says whether a session can use bypass at all, "check" until the first session in view says whether
   // it shows, "ask" until the person accepts it, "failed" while the read that decides it could not be made, and "clear"
   // once it never shows in this run. A launch that asks for bypass (every flag that asks for it also makes it available,
-  // `allowBypass`) asks once the server lets a session use it. Otherwise the first view the launch works in decides: the
-  // session it opens, by its mode state, or home, by the mode `config.effective` says a create starts in, which is the
-  // configured `permission_mode` when the launch asks for no mode. Nothing the launch asks for is sent before the warning
-  // is settled, and a read that fails or times out never settles it (class 7): it waits for a retry.
+  // `allowBypass`) asks once the server lets a session use it in the folder the launch works in. Otherwise the first view
+  // the launch works in decides: the session it opens, by its mode state, or home, by the mode `config.effective` says a
+  // create starts in, which is the configured `permission_mode` when the launch asks for no mode. Nothing the launch asks
+  // for is sent before the warning is settled, and a read that fails or times out never settles it (class 7): it waits
+  // for a retry.
   const initial = input.accepted ? "clear" : args.mode?.allowBypass ? "policy" : "check"
   const [warning, setWarning] = createSignal<"policy" | "check" | "ask" | "failed" | "clear">(initial)
   // Which read a retry makes again once the one that decides the warning failed.
@@ -48,6 +56,9 @@ export function createModeState(input: {
   // its own copy from when it opened, so what a create or an open takes meanwhile never changes what a pending home read
   // decides from.
   let launch = args.mode
+  // Whether the launch forks a session: what a person typed on the home it passes through while the warning was unsettled
+  // is not sent from there once it is settled, as that would make a session beside the fork.
+  const forks = Boolean(args.fork && (args.sessionID || args.continue))
   const home = createMemo(on(input.home, (active) => {
     if (!active) return
     const view = createHomeMode({
@@ -126,22 +137,61 @@ export function createModeState(input: {
     if (id && launch) open(id)
     setWarning("clear")
   }
-  // Where the server's settings or its organization's policy turn bypass off, the launch's request for it is refused with
-  // a notice, so there is nothing to warn about. An answer that says neither (an older server) warns.
-  function policy() {
-    void input.client.api.config
-      .effective({ location: { directory: input.directory } }, { signal: AbortSignal.timeout(10_000) })
-      .then(
-        (effective) => (homePermissions(effective)?.bypass === false ? settle() : setWarning("ask")),
-        () => fail("policy"),
-      )
+  // Whether bypass is off is decided for the folder the launch works in (class 3): the folder of the session it opens or
+  // forks, or home's, where a session it creates works. The folder the TUI started in is asked too, and the stricter
+  // answer wins. Where the server's settings or its organization's policy turn bypass off in the folder the launch works
+  // in, the server refuses the launch's request for it there with a notice, so there is nothing to warn about. Where only
+  // the start folder turns it off, the launch drops its request for bypass here, with that notice, as the server there
+  // would take it. An answer that says neither (an older server) warns. The view is known once the session the launch
+  // opens is in view or home is where it works; until then nothing is read.
+  let deciding: string | undefined
+  createEffect(() => {
+    if (warning() !== "policy") return
+    const id = input.session()
+    const view = id ? `session ${id}` : input.home() && !args.opening() ? `home ${input.folder()}` : undefined
+    if (!view || view === deciding) return
+    deciding = view
+    void policy(view, id)
+  })
+  async function policy(view: string, id: string | undefined) {
+    const current = () => deciding === view && untrack(warning) === "policy"
+    const folder = id
+      ? await input.client.api.session.get({ sessionID: id }, { signal: AbortSignal.timeout(10_000) }).then(
+          (session) => session.location.directory,
+          (error: unknown) => (isSessionNotFoundError(error) ? ("missing" as const) : ("failed" as const)),
+        )
+      : untrack(input.folder)
+    if (!current()) return
+    // A session the server does not have decides nothing: the launch goes on home, which decides.
+    if (folder === "missing") return
+    if (folder === "failed") return fail("policy")
+    const answers = await Promise.all(
+      [...new Set([input.directory, folder])].map((directory) =>
+        input.client.api.config
+          .effective({ location: { directory } }, { signal: AbortSignal.timeout(10_000) })
+          .then(homePermissions, () => "failed" as const),
+      ),
+    )
+    if (!current()) return
+    const start = answers[0]
+    const acted = answers.at(-1)
+    if (start === "failed" || acted === "failed") return fail("policy")
+    if (acted?.bypass === false) return settle()
+    if (start?.bypass !== false) return setWarning("ask")
+    notify(
+      start.reason === "managed"
+        ? "Bypass permissions mode is turned off where Orbit started, by this server's settings or its organization's policy."
+        : `Bypass permissions mode cannot be used where Orbit started${start.reason === undefined ? "" : ` (${plain(start.reason)})`}.`,
+    )
+    const rest = launch && launch.candidates.filter((candidate) => candidate !== "bypass")
+    launch = rest?.length ? { ...launch!, candidates: rest, allowBypass: false } : undefined
+    settle()
   }
-  if (initial === "policy") policy()
   // Makes the read that failed again, for the view the launch works in now.
   function retry() {
     if (failed === "policy") {
-      setWarning("policy")
-      return policy()
+      deciding = undefined
+      return setWarning("policy")
     }
     const id = input.session()
     if (id) check(id)
@@ -166,6 +216,15 @@ export function createModeState(input: {
     },
     promptBlocked,
     /**
+     * Whether a prompt held while the warning was unsettled may be sent now: the warning is settled and, in a session,
+     * the launch's selection for it is answered; at home, the launch forks no session.
+     */
+    ready(sessionID: string | undefined) {
+      if (warning() !== "clear") return false
+      if (sessionID) return promptBlocked() !== sessionID
+      return !forks
+    },
+    /**
      * Whether the bypass warning is yet to be settled ("policy", "check"), waits for its answer ("ask"), waits for a retry
      * of the read that decides it ("failed") or never shows ("clear").
      */
@@ -177,6 +236,8 @@ export function createModeState(input: {
     cycle() {
       const view = home()
       if (view) return view.cycle()
+      // A press in a session sends a selection, which waits for the warning to be settled like everything else.
+      if (warning() !== "clear") return
       controller.cycle()
     },
     set: controller.set,
@@ -363,6 +424,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
       directory: props.directory,
       accepted: config.data.session.bypass_accepted === true,
       home: () => route.data.type === "home",
+      folder: () => (route.data.type === "home" ? route.data.location?.directory : undefined) ?? props.directory,
       session: () => {
         if (route.data.type !== "session" || (args.continue && route.data.sessionID === "dummy")) return
         return route.data.sessionID
