@@ -908,6 +908,26 @@ describe("a language server client's requests", () => {
     }),
     CORE_STALL_LIMIT,
   )
+
+  // Forced timing: the server exits on the first bytes it reads, which are the initialize request, so the exit always
+  // comes while initialize waits. Mutation: send initialize without failing it at the exit (the start then waits out
+  // the 45 s initialize limit).
+  spawned.live("fail a start whose server exits while initialize waits, at once, with the exit error", () =>
+    Effect.gen(function* () {
+      const directory = (yield* tmpdirScoped()).path
+      const spawner = yield* ChildProcessSpawner
+      const quits = path.join(directory, "quits.ts")
+      yield* Effect.promise(() => Bun.write(quits, `process.stdin.once("data", () => process.exit(0))\n`))
+      const outcome = yield* Effect.promise(() =>
+        LspClient.start({ id: "fake", command: [process.execPath, quits], root: directory, spawner }).then(
+          (client) => client.shutdown().then(() => "started"),
+          (error: Error) => error.message,
+        ),
+      ).pipe(Effect.timeoutOption("10 seconds"))
+      expect(outcome).toEqual(Option.some("Language server fake exited"))
+    }),
+    CORE_STALL_LIMIT,
+  )
 })
 
 // FU-M4-138 (b), row 5 through the runner, forced timing: an LSP tool call waits on a hover the fake server never
