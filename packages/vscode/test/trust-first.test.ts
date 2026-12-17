@@ -3,7 +3,7 @@ import { Orbit } from "@orbit/client"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Controller, type TrustAnswer, type Update } from "../src/controller"
+import { Controller, limits, type TrustAnswer, type Update } from "../src/controller"
 import type { TrustView } from "../src/protocol"
 import { serve, until } from "./fixture/serve"
 import { removeTree } from "../../core/test/fixture/remove-tree"
@@ -72,7 +72,7 @@ afterAll(async () => {
 })
 
 setDefaultTimeout(VSCODE_STALL_LIMIT)
-const patient = { read: 20_000, grant: 20_000 }
+const patient = { ...limits, read: 20_000, trust: 20_000, grant: 20_000 }
 
 let count = 0
 // A fresh clone with no config: only instructions that would steer the model.

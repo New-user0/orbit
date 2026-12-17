@@ -14,7 +14,7 @@ import { createTwoFilesPatch, formatPatch, structuredPatch } from "diff"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { Controller, permissionItem, type Update } from "../src/controller"
+import { Controller, limits, permissionItem, type Update } from "../src/controller"
 import type { Item } from "../src/protocol"
 import {
   changedNotice,
@@ -221,7 +221,7 @@ function client(fetcher?: typeof fetch) {
 // A chat in `directory`. With `auto`, every question is allowed as it comes.
 async function chat(
   directory: string,
-  options: { fetcher?: typeof fetch; auto?: boolean; wait?: { read: number; grant: number } } = {},
+  options: { fetcher?: typeof fetch; auto?: boolean; wait?: typeof limits } = {},
 ) {
   const items = new Map<string, Item>()
   const updates: Update[] = []
@@ -237,7 +237,7 @@ async function chat(
         void holder.controller?.reply(update.item.id, "once")
     },
     async () => "later",
-    options.wait ?? { read: 20_000, grant: 20_000 },
+    options.wait ?? { ...limits, read: 20_000, trust: 20_000, grant: 20_000 },
   )
   holder.controller = controller
   opened.push(controller)
@@ -840,7 +840,7 @@ test("no server folders means text only", async () => {
     [chatGarbled.fetcher, elsewhere.id],
     [chatOld.fetcher, elsewhere.id],
   ] as const) {
-    const { controller } = await chat(project, { fetcher, wait: { read: 3_000, grant: 20_000 } })
+    const { controller } = await chat(project, { fetcher, wait: { ...limits, read: 3_000, trust: 3_000, grant: 20_000 } })
     expect(await controller.folders(sessionID)).toEqual({ refused: "unavailable" })
     const shown = editor({ controller, window: [root] })
     const seen = recorded()
@@ -854,7 +854,7 @@ test("no server folders means text only", async () => {
 
 describe("answers from a review tab", () => {
   // A real question: the model reads `name` and writes "two" over "one".
-  async function asked(name: string, options: { fetcher?: typeof fetch; wait?: { read: number; grant: number } } = {}) {
+  async function asked(name: string, options: { fetcher?: typeof fetch; wait?: typeof limits } = {}) {
     const file = path.join(work, name)
     await Bun.write(file, "one\n")
     const opened = await chat(work, options)
@@ -1080,7 +1080,7 @@ describe("answers from a review tab", () => {
     const slow = recording((url, init) =>
       url.pathname.endsWith("/reply") ? Bun.sleep(1_000).then(() => fetch(url, init)) : undefined,
     )
-    const late = await asked("late.txt", { fetcher: slow.fetcher, wait: { read: 20_000, grant: 200 } })
+    const late = await asked("late.txt", { fetcher: slow.fetcher, wait: { ...limits, read: 20_000, trust: 20_000, grant: 200 } })
     const shown = editor({ controller: late.controller, window: [work] })
     const review = new Review(shown.host)
     await review.open(late.question, false)
@@ -1606,7 +1606,7 @@ test("View changes and a restore give up on a service that does not answer, with
     const log = recording((url, init) =>
       at(url, typeof init?.body === "string" ? init.body : "") ? hang(init) : undefined,
     )
-    const again = await chat(work, { fetcher: log.fetcher, wait: { read: 20_000, grant } })
+    const again = await chat(work, { fetcher: log.fetcher, wait: { ...limits, read: 20_000, trust: 20_000, grant } })
     await again.controller.open(sessionID)
     log.sent.length = 0
     return { ...again, log, before: again.notes().length }

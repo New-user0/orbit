@@ -3412,6 +3412,57 @@ your notification and sound pack settings.
 
 **What to do:** Correct the setting named in the warning to use it again.
 
+### The VS Code chat sends the editor's problems with the message, and the read rules decide them
+
+The VS Code chat used to send the problems of the open file as a hidden message of its own, admitted before your
+message. No Read rule saw it, so a file your rules deny still had its name and diagnostics sent, and when your message
+then failed the problems stayed behind and went with the next one. They now go in the message's own `editor` field, as
+the open file and its selection already did, in a new `problems` list (line, column, severity, message, code and
+source). The server checks the field's path against your read rules: a file they deny, or a path that names a network
+share or a device, sends neither its selection nor its problems. The server writes the problems for the model as the
+chat did: Orbit's sentence and the count inside the reminder, then the file and the rows (at most 4,000 characters)
+after it. When problems go without a selection, the model is no longer also told that the file is open, since the
+problems name it.
+
+The message and its context are now one request, which carries an ID the chat chooses. Once a prompt request that
+names its ID reaches the server, the server finishes admitting it, running its `UserPromptSubmit` hooks and waiting for
+plugins still being installed, even if the client stops waiting or the connection drops. The same ID sent again waits
+for that admission, or gets how it ended: the message it admitted, or, for five minutes after the admission ended, its
+refusal or its interruption, whether or not any request was still waiting when it ended. So the hooks run once and the
+message is admitted at most once. The server keeps those refusals and interruptions in memory only, the newest 1,000
+for each session; once one has expired, or the server has restarted, the same ID is prepared as a new message. When the
+server has not answered within 10 seconds, the chat sends the message again under the same ID until the server
+answers, and says meanwhile that the message is still being admitted. It then shows the message as sent, or the
+server's reason for refusing it. Stop while a message is being admitted interrupts the session, which ends the
+admission, and the chat says the message was not sent; only when the server then does not answer in time either does
+the chat say it cannot tell whether the message arrived. Interrupting a session through the API also ends any prompt
+it is still admitting. A caller that sends a prompt without an ID still ends that prompt's admission when it stops
+waiting, as before. The log says "The message was not sent" only when the server refused it.
+
+A prompt whose admission a session interrupt ended, from this chat, another client or the API, now gets a typed
+answer: the prompt route answers 409 with a `PromptInterruptedError` (`sessionID`, `messageID` and the sentence "The
+session was interrupted before the message was admitted, so it was not sent."), and so does the same ID sent again
+while the server keeps that end. It used to answer an empty 503, the answer for a server that is going away, which a
+client could take as a reason to retry. A command whose prompt is interrupted that way answers its usual
+`CommandExecutionError` with the same sentence. A chat that did not press Stop itself now shows that sentence.
+
+The muted line about the editor context under your message is now drawn from what the server admitted, so a file your
+read rules deny, whose context the server drops, gets no line, and the line matches the one drawn when you open the
+session from history. Opening a session from history draws that line under each message again, from what the server
+stored.
+
+A slash command's prompt delivered while the agent is still working no longer gets the note that says you wrote after
+its task had begun, since running a command is not a remark about the task under way.
+
+**Affects:** VS Code users; clients and SDK callers that send or read a prompt's `editor` field (it may now hold
+`problems`), or send a prompt with an `id` and then abort the request or interrupt the session; clients and SDK
+callers that treat a 503 from the prompt route as a reason to send it again; scripts that steer a command into a
+running session.
+
+**What to do:** Nothing. A server older than this ignores `problems`, so update the server with the extension. A
+client that handled the prompt route's 503 should handle `PromptInterruptedError` instead; it must not send the
+message again under a new ID unless the person asks.
+
 ## Permissions
 
 Changes to what Orbit asks about before it acts, and to how rules and saved approvals apply.

@@ -102,16 +102,27 @@ it.live("takes turn options on a prompt and returns them, with the delivery, on 
       })
     expect((yield* request(`/api/session/${sessionID}/message?order=asc`)).body.data).toEqual([])
 
-    // A schema that decodes but cannot be enforced is refused at admission with the problem and the field, and admits nothing.
-    for (const [schema, message] of [
-      [{ type: "array" }, /"type": "object"/],
-      [{ type: "object", properties: { a: { $ref: "https://example.com/a.json" } } }, /outside the schema/],
-      [{ type: "object", frobnicate: true }, /Unknown keyword "frobnicate"/],
+    // A schema that decodes but cannot be enforced is refused at admission with the problem and the field, and admits
+    // nothing. Each goes as an item of its own: the server answers an item it refused with that refusal for
+    // `Session.promptOutcomeMillis`, so its hooks run once (clients-ux-21-p3, coordinator decision of 17 Dec after review
+    // round 2), as the last row shows through this route.
+    const refusedID = SessionMessage.ID.create()
+    for (const [id, schema, message] of [
+      [refusedID, { type: "array" }, /"type": "object"/],
+      [
+        SessionMessage.ID.create(),
+        { type: "object", properties: { a: { $ref: "https://example.com/a.json" } } },
+        /outside the schema/,
+      ],
+      [SessionMessage.ID.create(), { type: "object", frobnicate: true }, /Unknown keyword "frobnicate"/],
     ] as const) {
-      const refused = yield* prompt({ id: ids.first, text: "Refused", turn: { output: { schema } } })
+      const refused = yield* prompt({ id, text: "Refused", turn: { output: { schema } } })
       expect(refused).toMatchObject({ status: 400, body: { _tag: "InvalidRequestError", field: "turn.output.schema" } })
       expect(String(refused.body.message)).toMatch(message)
     }
+    const again = yield* prompt({ id: refusedID, text: "Limited work", turn })
+    expect(again).toMatchObject({ status: 400, body: { _tag: "InvalidRequestError", field: "turn.output.schema" } })
+    expect(String(again.body.message)).toMatch(/"type": "object"/)
     expect((yield* request(`/api/session/${sessionID}/message?order=asc`)).body.data).toEqual([])
     expect((yield* request(`/api/session/${sessionID}/inbox`)).body.data).toEqual([])
 

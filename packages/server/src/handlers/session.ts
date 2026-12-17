@@ -25,6 +25,7 @@ import {
   MessageNotFoundError,
   PermissionModeForbiddenError,
   PermissionModeUnavailableError,
+  PromptInterruptedError,
   RewindFilesError,
   ServiceUnavailableError,
   SessionBusyError,
@@ -490,6 +491,17 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                     new ConflictError({
                       message: `Prompt message ID conflicts with an existing durable record: ${error.messageID}`,
                       resource: error.messageID,
+                    }),
+                  ),
+                ),
+                // A session interrupt ended the admission: without this the interruption reaches the client as an empty
+                // 503, the answer for a server that is going away (class 13).
+                Effect.catchTag("Session.PromptInterruptedError", (error) =>
+                  Effect.fail(
+                    new PromptInterruptedError({
+                      sessionID: error.sessionID,
+                      messageID: error.messageID,
+                      message: error.message,
                     }),
                   ),
                 ),
