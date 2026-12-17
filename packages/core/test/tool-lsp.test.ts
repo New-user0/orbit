@@ -1,6 +1,8 @@
 import { describe, expect } from "bun:test"
 import { $ } from "bun"
+import { existsSync } from "fs"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Document, Info } from "@orbit/schema/config"
 import { Effect, Layer, Schema } from "effect"
@@ -55,6 +57,8 @@ const project = <A, E>(
     readonly granted?: boolean
     // The file system every service uses, such as one that records its calls.
     readonly filesystem?: Layer.Layer<FSUtil.Service>
+    // Opens the project's folder by its loopback admin share (`\\127.0.0.1\C$\...`) instead of its drive letter.
+    readonly share?: boolean
   },
   body: (fixture: {
     readonly directory: string
@@ -65,10 +69,11 @@ const project = <A, E>(
   }) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
-    const directory = (yield* tmpdirScoped()).path
+    const local = (yield* tmpdirScoped()).path
+    const directory = options.share ? adminShare(local) : local
     const file = path.join(directory, "main.fake")
-    const log = path.join(directory, "requests.log")
-    const marker = path.join(directory, "opened.log")
+    const log = path.join(local, "requests.log")
+    const marker = path.join(local, "opened.log")
     yield* Effect.promise(async () => {
       await Bun.write(file, SOURCE)
       await Bun.write(log, "")
@@ -140,6 +145,14 @@ const requests = (log: string) =>
 const at = (action: string, line: keyof typeof LINES) => ({ action, line: LINES[line], character: 1 })
 
 const windowsOnly = process.platform === "win32" ? it.live : it.live.skip
+
+// The loopback admin share of a local folder (`\\127.0.0.1\C$\...`): reachable only where the Server service runs and
+// the account may open it. The host is an address: a file URL drops the host `localhost`, so a server could not name the
+// file back.
+function adminShare(folder: string) {
+  return `\\\\127.0.0.1\\${folder.slice(0, 1)}$${folder.slice(2)}`
+}
+const hasAdminShare = process.platform === "win32" && existsSync(adminShare(os.tmpdir()))
 
 describe("LSP tool", () => {
   it.live("implementation prints each location, a link at its whole target when it has no selection", () =>
@@ -580,6 +593,24 @@ describe("LSP tool: a link to a share or device", () => {
         }),
       )
     }), CORE_STALL_LIMIT,
+  )
+})
+
+// Classes 4 and 6, the trusted control of rows 10 to 12: a project opened at a share is a placement the read tool allows,
+// so a file in it gets its diagnostics, not the refusal for a file outside the trusted folders. Mutation: drop the
+// exception for the project's own folders in `trustedAt`.
+describe.skipIf(!hasAdminShare)("LSP tool: a project opened at a share (Windows)", () => {
+  it.live("diagnostics of a file in it come from its language server", () =>
+    project({ granted: true, share: true }, ({ call, directory, marker }) =>
+      Effect.gen(function* () {
+        expect(directory.startsWith("\\\\127.0.0.1\\")).toBe(true)
+        const file = path.join(directory, "sub", "a.fake")
+        yield* Effect.promise(() => Bun.write(file, "an ERROR\n"))
+        const found = yield* call({ action: "diagnostics", path: file })
+        expect(found).toEqual({ failed: false, text: expect.stringContaining("found ERROR") })
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toContain("a.fake")
+      }),
+    ), CORE_STALL_LIMIT,
   )
 })
 

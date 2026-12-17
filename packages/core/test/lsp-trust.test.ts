@@ -1,5 +1,7 @@
 import { describe, expect } from "bun:test"
+import { existsSync } from "fs"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { Document, Info } from "@orbit/schema/config"
 import { Context, Effect, Layer, Schema } from "effect"
@@ -23,6 +25,12 @@ import { it } from "./lib/effect"
 
 const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 
+// The loopback admin share of a local folder (`\\127.0.0.1\C$\...`): reachable only where the Server service runs and
+// the account may open it. The host is an address: a file URL drops the host `localhost`, so a server could not name the
+// file back.
+const adminShare = (folder: string) => `\\\\127.0.0.1\\${folder.slice(0, 1)}$${folder.slice(2)}`
+const hasAdminShare = process.platform === "win32" && existsSync(adminShare(os.tmpdir()))
+
 // A language server and a formatter read the configuration around the file they are given, and several of them run it.
 // The matrix: placements x surfaces. Placements are inside the project, an absolute path outside it (an untrusted owner
 // and a trusted one as the control), `..`, a folder link that leads out, a dangling link, and the Windows case of a name.
@@ -31,10 +39,11 @@ const server = path.join(import.meta.dir, "fixtures", "lsp", "fake-server.ts")
 // the file reaches these services; the plugin never resolves Write's input itself (lsp-diagnostics.test.ts). UNC and device paths are
 // refused earlier still, by FileAccess (file-access.test.ts).
 describe("language servers and formatters for a file outside the project", () => {
-  const layoutWith = (filesystem?: Layer.Layer<FSUtil.Service>) => Effect.gen(function* () {
+  // `spell` names the project's folder as the person opened it, such as by a share.
+  const layoutWith = (filesystem?: Layer.Layer<FSUtil.Service>, spell = (folder: string) => folder) => Effect.gen(function* () {
     const root = (yield* tmpdirScoped()).path
     const marker = path.join(root, "opened.txt")
-    const project = path.join(root, "project")
+    const project = spell(path.join(root, "project"))
     const untrusted = path.join(root, "untrusted")
     const trusted = path.join(root, "trusted")
     yield* Effect.promise(() =>
@@ -211,6 +220,56 @@ describe("language servers and formatters for a file outside the project", () =>
       expect(control).toEqual({ allowed: true, calls: [] })
       expect(fsCalls.state.calls.length).toBeGreaterThan(0)
     }),
+  )
+
+  // Classes 4 and 6, the trusted control of the share refusal: a project opened at a share (the loopback admin share,
+  // `\\127.0.0.1\C$\...`) is a placement `FileAccess.locate` allows, so a file in it has language servers and its
+  // formatter, as by a drive letter. The same share spelling of a folder outside the project, even a trusted one, stays
+  // refused. Mutation: drop the exception for the project's own folders in `trustedAt`.
+  describe.skipIf(!hasAdminShare)("a project opened at a share (Windows)", () =>
+    it.live("a file in it has language servers and its formatter; the share outside it is refused", () =>
+      Effect.gen(function* () {
+        const { root, marker, project, trusted, services } = yield* layoutWith(undefined, adminShare)
+        expect(project.startsWith("\\\\127.0.0.1\\")).toBe(true)
+        const inside = path.join(project, "sub", "a.fake")
+        const ran = path.join(root, "formatted.txt")
+        yield* Effect.promise(() => Bun.write(inside, "an ERROR\n"))
+        const found = yield* Effect.gen(function* () {
+          const projectTrust = yield* ProjectTrust.Service
+          const lsp = yield* Lsp.Service
+          const formatter = yield* Formatter.Service
+          yield* formatter.transform((editor) =>
+            editor.set({
+              name: "marker",
+              extensions: [".fake"],
+              enabled: Effect.succeed([
+                process.execPath,
+                "-e",
+                `require('fs').appendFileSync(${JSON.stringify(ran)}, process.argv.at(-1) + '\\n')`,
+                "$FILE",
+              ]),
+            }),
+          )
+          return {
+            inside: yield* projectTrust.trustedAt(inside),
+            outside: yield* projectTrust.trustedAt(adminShare(path.join(trusted, "a.fake"))),
+            diagnostics: Object.entries(yield* lsp.diagnostics([inside])).map(([file, items]) => [
+              file,
+              items.map((item) => item.message),
+            ]),
+            formatted: yield* formatter.file(inside),
+          }
+        }).pipe(Effect.provide(services))
+        expect(found).toEqual({
+          inside: true,
+          outside: false,
+          diagnostics: [[inside, ["found ERROR"]]],
+          formatted: true,
+        })
+        expect(yield* opened(marker)).toContain("a.fake")
+        expect(yield* Effect.promise(() => Bun.file(ran).text())).toContain("a.fake")
+      }),
+    ),
   )
 
   // A linked worktree has a `.git` file, not a folder, and is a folder of its own: trusting the repository it was made

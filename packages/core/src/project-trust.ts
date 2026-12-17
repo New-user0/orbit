@@ -367,9 +367,14 @@ const layer = Layer.effect(
       // a folder inside the project or to one with a trusted owner: a link in a folder with no marker, which owns
       // itself, cannot lend it a trusted folder's `.git`.
       // A share or a device, by its spelling or where a link leads, is refused before anything asks about it: a stat
-      // there connects to the host the repository named, or opens the device.
+      // there connects to the host the repository named, or opens the device. A share in the project's own folders is
+      // where the person opened it, as `FileAccess.locate` allows it; a device never is. A walk of links that never
+      // ended is spelled as a share outside every folder.
       trustedAt: Effect.fn("ProjectTrust.trustedAt")(function* (file) {
         if (!(yield* trust.status(root)).trusted) return false
+        const unreachable = (place: string) =>
+          (LinkShare.isShare(place) && ![...folders, ...real].some((folder) => FSUtil.contains(folder, place))) ||
+          DevicePath.blocked(place)
         const spelled = path.resolve(file)
         if (unreachable(spelled)) return false
         const leads = yield* lead(file)
@@ -408,9 +413,6 @@ const layer = Layer.effect(
     })
   }),
 )
-
-// A share or a device, as `FileAccess` refuses them. A walk of links that never ended is spelled as a share.
-const unreachable = (file: string) => LinkShare.isShare(file) || DevicePath.blocked(file)
 
 export const node = makeLocationNode({
   service: Service,
