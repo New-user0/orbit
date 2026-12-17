@@ -190,8 +190,11 @@ async function start(launch: Launch) {
         if (permits === "down") return json({ _tag: "UnknownError", message: "down" }, { status: 503 })
         return json(effective(permits))
       }
-      if (launch.permits !== undefined && url.pathname === "/api/config/effective")
-        return json(effective(launch.permits))
+      if (launch.permits !== undefined && url.pathname === "/api/config/effective") {
+        const answer = effective(launch.permits)
+        if (launch.configured === undefined) return json(answer)
+        return json({ ...answer, permissions: { ...answer.permissions, mode: launch.configured } })
+      }
       if (launch.configured !== undefined && url.pathname === "/api/config/effective")
         return json({ ...effective(true), permissions: { bypass: true, always: true, mode: launch.configured } })
       if (/^\/api\/session\/[^/]+\/permission-mode$/.test(url.pathname) && request.method === "GET") {
@@ -716,12 +719,21 @@ test("a bypass launch in a folder that is not trusted asks about trust, then war
 // Row 27 (control): a start that does not ask for bypass shows no warning and sends its prompt, into the session it opens
 // and from home, where no session decides anything. Mutation (added by the gate): leave a start on home waiting for a
 // first session (its prompt is never sent).
+// Added by the test gate: a configured bypass that the server turns off is not the mode a create from home starts in
+// (it starts in default), so home shows no warning. Mutation: decide from the configured mode rather than the mode a
+// create starts in (the row warns, and its prompt is never sent).
 for (const row of [
   { name: "into an opened session", args: { sessionID: "ses_root", prompt: "hi" } },
   { name: "from home", args: { prompt: "hi" } },
+  {
+    name: "from home, whose configured bypass the server turns off",
+    args: { prompt: "hi" },
+    configured: "bypass",
+    permits: false,
+  },
 ])
   test(`a launch without bypass shows no warning (control): ${row.name}`, async () => {
-    await using run = await start({ args: row.args })
+    await using run = await start({ args: row.args, configured: row.configured, permits: row.permits })
 
     await run.until(() => run.prompts.length > 0, "the startup prompt")
     await run.setup.flush()
@@ -765,6 +777,10 @@ for (const row of [
       creates: [],
       selections: [],
     })
+    // Added by the test gate: a session the server does not have has no folder to ask about, so only the folder home
+    // shows is asked whether bypass is off. Mutation: go on with a session that is not found as if its folder had been
+    // read (the server is asked about a folder named "missing").
+    expect(run.effectiveFolders.filter((folder) => folder !== "/work")).toEqual([])
   }, TUI_STALL_LIMIT)
 
 // Added by the test gate: a fork starts in default (`PermissionMode.starting`), so a launch that does not ask for bypass
@@ -1040,6 +1056,33 @@ for (const opens of [
       })
     }, TUI_STALL_LIMIT)
 
+// Added by the test gate (class 3): where only the start folder turns bypass off and the launch asks for nothing but
+// bypass (the flag that selects it, or the allow flag alone), nothing is left of its request once bypass is dropped: the
+// session is sent no selection, so it is never given bypass. Mutation: keep the launch's request when nothing but bypass
+// is left of it (the session is given bypass, with no warning).
+for (const row of [
+  { name: "a bypass launch", mode: bypassLaunch },
+  { name: "the allow flag alone", mode: { candidates: [], allowBypass: true, auto: false } },
+])
+  test(`${row.name} into a -s session in another folder where only the start folder turns bypass off selects nothing`, async () => {
+    await using run = await start({
+      args: { sessionID: "ses_root", prompt: "hi", mode: row.mode },
+      sessionFolder: "/other",
+      folders: { "/work": false, "/other": true },
+    })
+
+    await run.until((frame) => frame.includes("Bypass permissions mode is turned off where Orbit"), "the notice")
+    await run.until(() => run.prompts.length > 0, "the startup prompt")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
+    expect({ prompts: run.prompts, selections: run.server.sets(), mode: run.server.mode("ses_root") }).toEqual({
+      prompts: ["ses_root"],
+      selections: [],
+      mode: "default",
+    })
+  }, TUI_STALL_LIMIT)
+
 // Fix round 2 (coordinator, 17 Dec, class 12): while the read that decides the warning is out, or the warning waits for
 // its answer, the prompt keeps what is typed and holds Enter. The held text goes into the session once the warning is
 // accepted, and No ends the terminal UI with nothing sent to any session. Rows: the mode read of the session `-s` opens,
@@ -1161,9 +1204,16 @@ test("Shift+Tab in a session sends nothing while the warning is unsettled", asyn
 // that fails there never skips the warning: the read of the session's own folder, and the read of whether bypass is off
 // in it, each fail alone, and the start shows "could not read the permission mode" and sends nothing. Mutations: decide
 // from the start folder when the session's folder cannot be read (each row warns or sends).
+// Added by the test gate: the read of whether bypass is off in the folder the terminal UI started in fails while the
+// session's folder lets a session use it. Mutation: decide from the session's folder alone when the start folder's read
+// fails (the row warns).
 for (const row of [
   { name: "the read of the session's folder fails", launch: { down: { session: true } } as Partial<Launch> },
   { name: "the read of whether bypass is off in the session's folder fails", launch: { folders: { "/other": "down" } } as Partial<Launch> },
+  {
+    name: "the read of whether bypass is off in the start folder fails",
+    launch: { folders: { "/work": "down", "/other": true } } as Partial<Launch>,
+  },
 ])
   test(`a bypass launch into a session in another folder waits when ${row.name}`, async () => {
     await using run = await start({
@@ -1514,6 +1564,17 @@ const miniRows: MiniRow[] = [
       requests: true,
       existing: { fork, folder: "/projects/other" },
       folders: { "/projects/app": effective(false), "/projects/other": "fails" },
+      outcome: unreadLine,
+    },
+    // Added by the test gate: the start folder cannot be read while the session's folder lets a session use bypass.
+    // Mutation: decide from the session's folder alone when the start folder's read fails (the row gets the warning's
+    // line).
+    {
+      name: `a bypass launch into a ${fork ? "fork of a " : ""}session in another folder whose start folder cannot be read`,
+      bypass: true,
+      requests: true,
+      existing: { fork, folder: "/projects/other" },
+      folders: { "/projects/app": "fails", "/projects/other": effective(true) },
       outcome: unreadLine,
     },
   ]),
