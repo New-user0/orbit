@@ -1,9 +1,19 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
+import {
+  closeSync,
+  existsSync,
+  ftruncateSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { replaceFile } from "@orbit/util/replace-file-plain"
 import { Effect } from "effect"
 import { withEnv } from "../../core/test/fixture/env"
 import { STALL_LIMIT } from "../../core/test/fixture/runner-stall"
@@ -237,6 +247,21 @@ describe("the scan of a plugin's graph", () => {
       await writeFile(path.join(folder, file), text)
     }
   }
+  // A racing load must never see a half-written file. On Windows Bun's writeFile overwrites the old bytes
+  // before truncating, so a shorter replacement can leave the old tail visible to the import.
+  const replace = async (
+    folder: string,
+    files: Record<string, string>,
+    write: (file: string, text: string) => Promise<void> = writeFile,
+  ) => {
+    for (const [file, text] of Object.entries(files)) {
+      const target = path.join(folder, file)
+      const temp = `${target}.tmp`
+      mkdirSync(path.dirname(target), { recursive: true })
+      await write(temp, text)
+      await replaceFile(temp, target)
+    }
+  }
   const link = (target: string, at: string) => symlink(target, at, process.platform === "win32" ? "junction" : "dir")
   // Reads the plugin twice, with the entry changed between the reads, and returns what each read loaded.
   const twice = async (sources: ReturnType<typeof createPluginSources>, entry: string, source: string) => {
@@ -311,7 +336,7 @@ describe("the scan of a plugin's graph", () => {
           async (file) => {
             if (changes || file !== path.join(folder, row.target) || !row.write) return
             await new Promise<void>((resolve) => setImmediate(resolve))
-            await layout(folder, row.write)
+            await replace(folder, row.write)
           },
           unexpectedWarning,
           () => changes++,
@@ -325,6 +350,63 @@ describe("the scan of a plugin's graph", () => {
         expect(changes).toBe(0)
       },
     )
+
+    // The marker appeared within 21.6 ms at most in 50 held writes on Windows with the core tests running alongside;
+    // twice that, rounded up to 5 s, is the limit.
+    const MARKER_LIMIT = 5_000
+    // These rows need the new text shorter than the old one, so a write in place tears: `export default "after""`.
+    const longer = 'export default "before"'
+    test.each([
+      { name: "the writer replaces the file whole", whole: true },
+      { name: "the writer writes in place", whole: false },
+    ])("V2 helper held mid-write while its import reads it: $name", async (row) => {
+      await using where = await plugins("plugin")
+      const folder = path.join(where.root, "plugin")
+      const loaded = path.join(where.root, "loaded")
+      await layout(folder, {
+        "package.json": manifest,
+        "helper.ts": longer,
+        "index.ts": `import { writeFileSync } from "node:fs"
+export default await import("./helper.ts").then((m) => m.default).finally(() => writeFileSync(${JSON.stringify(loaded)}, ""))`,
+      })
+      let watched = false
+      let changes = 0
+      const sources = createPluginSources(
+        async (file) => {
+          if (watched || file !== path.join(folder, "helper.ts")) return
+          watched = true
+          const held = async (target: string, text: string) => {
+            // Bun's writeFile on Windows with the gap held open: the new bytes over the old ones, then the truncate.
+            const fd = openSync(target, target === file ? "r+" : "w")
+            writeSync(fd, text, 0)
+            const marker = Promise.withResolvers<boolean>()
+            const timeout = Promise.withResolvers<boolean>()
+            const poll = setInterval(() => {
+              if (existsSync(loaded)) marker.resolve(true)
+            }, 5)
+            const timer = setTimeout(() => timeout.resolve(false), MARKER_LIMIT)
+            const found = await Promise.race([marker.promise, timeout.promise])
+            clearInterval(poll)
+            clearTimeout(timer)
+            ftruncateSync(fd, Buffer.byteLength(text))
+            closeSync(fd)
+            if (!found)
+              throw new Error("index.ts did not write its marker within 5 s: the import of helper.ts never settled")
+          }
+          if (row.whole) return replace(folder, { "helper.ts": after }, held)
+          await held(file, after)
+        },
+        unexpectedWarning,
+        () => changes++,
+      )
+      using _sources = { [Symbol.dispose]: sources.dispose }
+      const first = sources.read(where.entries[0]!)
+      if (row.whole) expect((await first).module).toMatchObject({ default: "before" })
+      if (!row.whole) await expect(first).rejects.toThrow("Unterminated string literal")
+      expect(watched).toBe(true)
+      expect(changes).toBe(1)
+      expect((await sources.read(where.entries[0]!)).module).toMatchObject({ default: "after" })
+    })
   })
 
   // A watch can fail (the loader interrupts it) while another of the read's watches is still arming. The read settles only
@@ -354,7 +436,7 @@ export { default } from "./helper.ts"`,
         if (file !== path.join(folder, "helper.ts")) return
         await failed.promise
         await new Promise<void>((resolve) => setImmediate(resolve))
-        await layout(folder, { "helper.ts": 'export default "after"' })
+        await replace(folder, { "helper.ts": 'export default "after"' })
       },
       unexpectedWarning,
       () => changes++,
