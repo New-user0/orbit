@@ -1,6 +1,7 @@
 import type { Analysis, Command } from "./analysis.js"
 import { ClmTypes } from "./clm-types.js"
 import type { PowerShellParse } from "./powershell-parse.js"
+import { ShellWords } from "./words.js"
 
 // The PowerShell security checks (decision 5 of the shell chain): constructs that run code Orbit cannot read in advance, or
 // that reach beyond the files of the project. Every hit is an ask; nothing here denies. The checks read PowerShell's own
@@ -58,7 +59,8 @@ export function base(name: string) {
 }
 
 function names(command: Command) {
-  const written = (command.source?.written ?? "").replace(/^(["'])(.*)\1$/s, "$2").replace(/`(.)/gs, "$1").toLowerCase()
+  // Read by the one reader of PowerShell escapes, as pwsh reads the name (`` Invoke-Expressio`u{6e} `` is Invoke-Expression).
+  const written = ShellWords.powershellName(command.source?.written ?? "").value.toLowerCase()
   // A module qualifier (`Microsoft.PowerShell.Utility\Invoke-Expression`) is not part of the name.
   const qualified = written.includes("\\") && !/^(?:[a-z]:|\\\\|\.{1,2}\\)/.test(written) ? written.slice(written.lastIndexOf("\\") + 1) : written
   return [command.head, qualified, base(command.head), base(qualified)]

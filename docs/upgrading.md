@@ -2036,8 +2036,10 @@ form when it is stored.
 Provider, model and variant names are written out the same way wherever the terminal UI and Mini draw them: the
 prompt's model line, the Home welcome line, the model picker (its rows, sections and footers), the variant picker,
 Mini's menu, status line, 'Show status' notice and turn summary, and the model name on a subagent row. The terminal UI
-and Mini now also write these characters out of any other text they draw, so a place that shows text Orbit did not
-write still shows `\x1b` rather than passing the escape to the terminal. In the terminal UI and Mini, the line and
+and Mini now also write these characters out of any other text they draw, and of the value that Orbit puts into an input
+or a text area (the default of an integration or form field, a prompt put back from history, a revert or an undone
+queued prompt), so a place that shows text Orbit did not write still shows `\x1b` rather than passing the escape to the
+terminal. What you type or paste is not changed. In the terminal UI and Mini, the line and
 paragraph separators (U+2028 and U+2029), the word joiner (U+2060) and the zero-width no-break space (U+FEFF) are
 written out as well: the screen drew the first two as a space and the other two as an empty cell that hid the next
 character.
@@ -3697,9 +3699,9 @@ now also carries `findings`.
 **What to do:** Approve the folder once, or add an `external_directory` allow for it. Write an allow rule for the commands you
 mean, such as `Bash printf *`. Until the follow-up that makes these asks unliftable (shell-safety-12), a broad allow rule
 (the default `* *` allow included) still lifts a statement with no command and input Orbit cannot read, because it matches
-every resource of the request. It also still lifts a target that is built when the command runs
-(`Remove-Item (Join-Path ...)`) and a read through a glob, a .NET call or a nested shell, even when a `Read` deny names
-the file: the deny meets only the files that Orbit can name before the command runs.
+every resource of the request. A Read or Edit deny still stops a command that names the file, including a literal
+path in a .NET call or a nested script. A program can still build a filename at runtime that Orbit cannot identify
+in the command text (FU-M6-024).
 
 ### A PowerShell command spelled as a path to a location cmdlet is asked about
 
@@ -4723,6 +4725,294 @@ empty or not a policy, and organizations whose managed settings turn bypass off.
 **What to do:** A workflow that relied on `auto` to approve what an ask rule asks about now has that ask rejected:
 change the rule to `allow` for what the workflow needs. Write `permissions` as `reject` or `auto`, or leave it out to
 take the run's default. Otherwise nothing.
+
+### A deny or ask written for a session folder's real place decides the files read through another spelling of it
+
+A session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` now
+has a Read or Edit call's place also matched under the folder's real path. A deny or an ask written for where the file
+really is (`C:\work\project\secret.txt`) now refuses or asks for a call that names it from the session's spelling
+(`secret.txt` in `Q:\` or in `C:\work\PROJEC~1`). Before, only the spelling the session started with was matched, so
+such a rule missed the call. An allow is still matched only against the place as named.
+
+**Affects:** people who start Orbit in a folder through `subst`, a junction, a link or a short name and write rules for
+the real path.
+
+**What to do:** Nothing.
+
+### A shell command that names a share, a device or a data stream is refused
+
+On Windows a shell command that opens as a file a word naming a network share (`\\server\share\x`,
+`//server/share/x`, `\\?\UNC\…`), a device (`\\.\pipe\x`, `\\?\Volume{…}\x`) or a data stream (`x::$DATA`,
+`notes.txt:s`), such as `cat '//server/share/x'`, is now refused before it runs, with the same message the file tools
+give for such a path. Before, the command was asked about, or ran where a rule allowed it, and a word such as
+`//localhost/C$/…` read a file that a Read deny covered. A `\\?\` or `\\.\` prefix before a drive path (`\\?\C:\x`) is
+now read as that drive path, so the Read and Edit rules for it decide the word. A word that the program may read as
+text rather than open, such as the pattern in `grep -rn '//TODO' src` or the revision in `git diff main:a.ts`, is asked
+about as before and not refused. So is a share or device that only the raw text of a command names, where the command
+cannot be read word by word.
+
+**Affects:** Windows users whose shell commands name shares, devices or data streams.
+
+**What to do:** Use the local drive path, or map the share to a drive letter, which is an ordinary path to the rules.
+
+### A shell command can be refused just for mentioning a denied file
+
+Orbit now scans every Bash and PowerShell command for file names, even when it knows where the command runs.
+A Read or Edit deny that covers a name anywhere in the text stops the command in every mode, including bypass.
+The refusal identifies the fragment and the rule that covers it.
+
+For example, a Read deny on `repo/plain/s.txt` stops `echo plain/s.txt` and even `cat s.txt`. The scan checks
+the last path component whatever comes before it, including `$PWD/plain/s.txt`, `~+/plain/s.txt` and the option
+`-aplain/s.txt`. Any path ending in the component `s.txt` matches, so this deny now also stops `echo deep/s.txt`.
+
+A deny covering `.env` stops `grep x --exclude=.env other.txt` even though the option excludes that file.
+An Edit deny on `repo/plain/s.txt` also stops `cat plain/s.txt`, even though it would only read the file.
+
+A folder deny on `repo/deep/**` stops `echo deep/s.txt`. Naming the folder itself also counts. For example,
+a deny on `repo/plain/**` stops `tar -cf - plain`. The scan leaves `ls .` and `ls; echo hi` alone. A tool-wide
+deny like `Edit *` names no file, so the scan alone does not block a read of an unrelated file. The usual
+checks on files a command reads or writes still apply.
+
+Orbit checks wildcard arguments against Read denies even for commands that only print names. With the
+`repo/plain/s.txt` deny, both `cd plain && echo *` and `cd plain && sed -n p *` are refused. Orbit also
+counts `sed` input files as reads, including when `sed -i` writes them back.
+
+Orbit also looks up each name in the command that exists on disk and checks where it really leads, so another
+spelling of a denied file or folder is refused too: a link or junction into a denied folder (`perl -pe 1 lnk/s.txt`,
+`tar -chf - lnk`), a Windows 8.3 short name (`plain/SECRET~1.TXT`) and the trailing dots and spaces Windows ignores
+(`plain/s.txt.`). A name is looked up from the working folder and from each folder the command changes to, by what it
+ends in after a separator (`$PWD\plain\SECRET~1.TXT`), and an option's value glued to its letters
+(`xargs -aplain/SECRET~1.TXT`). Names on a network share are never looked up.
+
+When a shell word reaches a link to a network share or a device path, Orbit treats it as the file tools treat
+the same link. In a folder that is not trusted, the command is refused in every mode, with the message the file
+tools give for a share; the refusal names the word as written, or the working folder when the working folder itself
+is reached through such a link. In a trusted folder, the command asks one folder question that names the share
+(`//host/share/...`) before anything on the share is opened, and answering no opens nothing. Bypass and an allow of
+every tool treat that question as they treat it for Read and Edit. A chain of links Orbit cannot follow to its end
+(a loop, or more links than any system follows) refuses the command in every mode.
+
+Orbit expands wildcard arguments one part at a time. A leading `#` or `!` in a pattern is literal. Orbit refuses
+`./#*/s.txt` and `./!*/s.txt` when they match a link into a denied folder.
+For `de*/jl/../s.txt`, Orbit checks both where `..` leads after following the link `jl` and where it leads by
+dropping `jl` from the spelling. A deny on either path wins. A new file written through a link into an Edit-denied
+folder is still refused, including `perl -e 'open(F, ">", "lnk/n.txt")'`, `python -c "open('lnk/n.txt','w')"`
+and PowerShell's `[IO.File]::WriteAllText("$PWD\lnk\n.txt","x")`.
+
+Orbit allows 1,024 checks per command for this scan. Listing a folder costs one check. A path with separators
+costs one check per literal name through the first missing part. Repeated steps from the same real folder are free.
+Orbit also checks suffixes after separators. A one-part word costs a check only if the listing names it or Windows
+might recognize another spelling, such as an 8.3 name, a trailing dot or space, or a data stream. A list of 120
+paths like `src/feature/module/f0.ts` in `git add --dry-run` can now stay within the budget.
+
+Every entry compared at every wildcard part costs one check, including misses and plain files skipped because
+more parts follow. For example, `*/x` spends a check on each file in the folder even if only one directory
+could contain `x`. Following a matching directory or link also costs a step. A single wildcard can therefore
+exhaust the budget. With a Read or Edit deny that names a place, Orbit refuses a command over budget in every
+mode, including bypass. The message explains that Orbit could not check that many paths and advises you to
+split the command into shorter commands or use a narrower pattern. With no such deny, Orbit treats the command
+as one it cannot place. It asks with no "always" option, a prefix allow like `Bash(echo *)` no longer applies,
+and bypass or an allow of the whole shell tool lifts the question. Input longer than 10,000 characters is not
+parsed at all.
+
+Wildcard arguments also meet a relative deny written in the older wildcard form, read from the session folder as the
+file tools read it: with `Read(plain/**)`, `cat p*/s.txt`, `cat */s.txt` and `cat pl?in/s.txt` are refused.
+
+**How to reword the command**
+
+If the command only mentions a file, omit the name or use a description instead. For a search, list the files
+you want to search and leave out the exclusion that names the denied file.
+
+### A shell word that climbs with `..` after a link is checked both ways
+
+A path in a shell command that climbs with `..`, such as `cat lnk/../secret.txt`, is now checked at two places: by its
+name, where `..` drops the part before it (`secret.txt` beside `lnk`), and where the system opens it, with the link
+followed before the `..` is applied (`secret.txt` beside the folder `lnk` leads to). The stricter answer wins: a deny
+at either place refuses the command, and a place outside the project at either place is asked about. This holds on
+Linux, macOS and Windows, in bash, Git Bash and PowerShell. Before, Linux and macOS checked only one of the two places
+for most words, and Windows checked the name only, although Git Bash follows a junction or link before a `..`, so
+`cat lnk/../secret.txt` there read a file outside the project with no question and past a deny.
+
+The folder a command changes to is tracked both ways too, through `cd`, `cd -P`, `cd -L`, `pushd` and `Set-Location`,
+whatever an earlier `set -P` said. So `cd -P lnk/.. && cat secret.txt`, `set -P; cd lnk/..; cat secret.txt` and
+`cd lnk && cat ../secret.txt` are checked at the file the system opens, and `cd lnk/../.. && ls` at the folder bash
+goes to as well. The folders git starts in after such a change, and a folder named by `git -C`, are probed both ways.
+Each change may double the folders a command can be in, so after more than 64 of them (seven changes or more) a later
+relative path is no longer placed: it is not known where it leads. A command Orbit cannot read (for example while the
+PowerShell parser is still starting, or bash it does not parse) has each of its words checked the same two ways, as a
+file it may read, from the folder it runs in and from every folder it changes to; before, in a trusted project, only the
+folders it changes to were checked. The file tools still open a path by its name, as before.
+
+A script that a command starts (`bash -c`, `sh -c`, `zsh -c`, `dash -c`, `pwsh -c`, `powershell -Command`) now starts in
+the folders of that command, so `cd plain && bash -c 'cat s.txt'`, `pushd plain && bash -c 'cat s.txt'` and
+`Set-Location plain; powershell -Command 'Get-Content s.txt'` are checked at `plain/s.txt`; before, the words of such a
+script were placed from the session folder, and a deny of `plain/s.txt` did not stop them. `builtin cd` and `command cd`
+change folder as `cd` does, a `Set-Location` to `$HOME` or `$env:NAME` moves to the folder it names, and a
+`Set-Location -StackName` alone no longer counts as a move. The words of a script Orbit cannot read, such as
+`cmd /c type s.txt` or a nested script it does not parse, are each checked as a file it may read from the folders that
+script starts in.
+
+Where the folder a word is opened from cannot be told, the command is now asked about as the root of the drive it runs
+on (`C:\` or `/`): a relative word after a folder change Orbit cannot place (`cd "$X"`, `cd -`, `popd`, `Pop-Location`,
+`Set-Location $PWD\x`, `eval cd x`, `Set-Location (Join-Path . x)`), a script handed to a shell that is built as the
+command runs or encoded (`bash -c "$S"`, `pwsh -EncodedCommand`, `pwsh -WorkingDirectory`), and a script Orbit cannot
+read that changes folder itself (`cmd /c "cd x & type y"`). Before, such a command ran with no question. A deny that
+names a file the command still checks refuses it first; an `external_directory` allow of that root, or of every folder,
+lifts the question.
+
+Orbit now places the words of a shell command only in code it models: straight-line code (commands joined by `;`,
+`&&`, `||`, `|` and `&`, whose folder changes it follows in order), a literal script handed to a shell (`bash -c '...'`),
+and a loop, `if`, subshell, substitution or PowerShell block that changes no folder. A command it cannot place is
+decided in this order, the reference's:
+
+1. A deny refuses it, in every mode, bypass included: a deny written for the whole text or for one of its fragments, or
+   a Read or Edit deny of a file one of its words names from any folder the command can reach. Each word, folder target
+   and option value is read as the shell reads it in these forms: quotes, backslash and PowerShell backtick escapes,
+   `$'...'` and a brace list of up to 64 words are applied first, so `s\.txt`,
+   `s"".txt` and `s{,}.txt` are `s.txt`, `cd "pl"ain` and `cd pl{a..a}in` go to `plain`, and a `$` before a closing
+   quote is itself (`"a$"b` is `a$b`). A word in another form is not read as a name: a tilde prefix other than `~` and
+   `~/` (`cd ~+`, `cd ~-`, `cd ~user`) or a brace list past 64 words leaves the folders untold, as below. Those folders
+   are the folder it starts in and every folder its plain folder changes lead to, in any order and any number of times,
+   both by the name and where the system opens it (a change into a folder that is not there is not followed further).
+   A command's own folder option is such a change: `env -C`/`--chdir`, `git -C`, `make
+   -C`/`--directory`, `tar -C`/`--directory`, `npm --prefix`, `pnpm -C`/`--dir`, `yarn --cwd`, `cargo
+   --manifest-path` (its folder), `sudo -D`/`--chdir`, `chroot`'s folder and PowerShell's `-WorkingDirectory`, also
+   behind `timeout`, `nice` or another program. The folders are told only when every command of the input is one Orbit
+   knows: a keyword, a builtin that changes no folder (`echo`, `export`, `test`), a program from a fixed list (`cat`,
+   `git`, `make`, `node` and the like, each of which runs in a process of its own), a PowerShell cmdlet from a fixed list
+   (`Get-Content`, `Write-Output`, `ForEach-Object` and the like), or a folder change to one plain folder, also after
+   assignments or redirections (`X=1 cd plain`, `2>/dev/null cd plain`) and, in PowerShell, as a parenthesised or array
+   expression of one string (`Set-Location -Path ('plain')`, `Push-Location @('plain')`). Anything else leaves them
+   untold: a name not on the lists (a program Orbit does not know, a function the input defines), a change with no
+   target, to `-` or to a stack entry (`cd`, `cd -`, `pushd +1`, `popd`, a bare `Set-Location`), a target or option
+   value that is built as the command runs or is a wildcard (`cd pla*`, `Set-Location pl*n`, `Set-Location -Path
+   (Join-Path . x)`), a substitution anywhere in the input, an assignment anywhere to `HOME`, `OLDPWD`, `CDPATH` or
+   `PWD` (`HOME=plain cd`, `OLDPWD=plain cd -`, `HOME=plain; cd ~`), `printf -v`, `find -execdir`, `cdable_vars`, and
+   code that runs in the shell itself without Orbit reading it, which can change folder with no change in the text:
+   `source go.sh`, `. ./go.sh`, `eval` of a script built as it runs or of one that holds such a name, `trap`, an
+   alias, a program named by a
+   variable, and in PowerShell `.\go.ps1`, `. .\go.ps1`, `& .\go.ps1`, Invoke-Expression, Invoke-Command and a script
+   block made from a string (`[scriptblock]::Create(...)`). Before, a folder change Orbit did not recognise (`X=1 cd
+   plain`, `HOME=plain cd`, `Set-Location -Path ('plain')`) counted as none, so a deny of the file a later pass opened
+   did not stop it. Then a deny meets each
+   relative word as the end of the path it names: a deny of `repo/plain/s.txt` refuses `cd "$X"; cat s.txt` and
+   `cd "$X"; cat plain/s.txt`, and a deny of a whole folder (`repo/plain/**`) refuses `cd "$X"; cat deep/s.txt`, which
+   may name `repo/plain/deep/s.txt`. A word that is still a wildcard once read (`cat s*`, `cat *.txt`) is refused by a
+   deny of a file it could match, from each folder it can be opened in or as the end of a path, and so is such a word in
+   any command Orbit places (`cat s*` beside a deny of `s.txt`). A script the shell runs in itself is a file it reads,
+   as in a command Orbit places: a Read deny of `go.sh` or `go.ps1` refuses `. ./go.sh`, `& .\go.ps1` and `.\go.ps1`
+   in input Orbit cannot read too (before, only `source ./go.sh` was refused there). The scan of every command also
+   checks a program named by its path (`./go.sh`), a name in an assignment
+   (`for i in 1 2; do X=s.txt; cat "$X"; cd plain; done`) and wildcard fragments such as `'[s].txt'`.
+   It checks the raw text and the words as Orbit reads them, including decoded PowerShell escapes.
+   A PowerShell backtick is read as pwsh 7 reads it, outside single quotes, in a bare word and inside double quotes
+   alike: `` `u{hex} `` (one to six hex digits, up to U+10FFFF) is that character, so `Get-Content s.t`u{78}t` names
+   `s.txt` with or without quotes; `` `0 `a `b `e `f `n `r `t `v `` are their control characters; a backtick before any
+   other character is that character. Before a word starts, a backtick before a blank or a line break continues the
+   line, so `` Get-Content ` s.txt `` names `s.txt`; inside a word a backtick before a CR and LF escapes the CR alone,
+   and the next line is a command of its own, as PowerShell runs it. Before, Orbit read a bare word's `` `u{78} `` as
+   `u{78}`, an escaped blank before a word as part of it, and a backtick, CR and LF inside a word as one line, which hid
+   the next line's command, also from the check that refuses a removal of your home or a drive in text PowerShell
+   cannot parse. A malformed `` `u{...} ``, which pwsh does not parse, now leaves the word unread.
+   A command's name is read the same way, so `` Get-Conten`u{74} `` is Get-Content and `` Set-Locatio`u{6e} `` changes
+   the folder. Before, Orbit read those names as `Get-Contenu{74}` and `Set-Locatiou{6e}`, commands it did not know,
+   while pwsh 7 ran them, so the file they read escaped a Read deny in the default mode and in bypass. A name with a
+   malformed `` `u{...} `` (Windows PowerShell 5.1 runs one inside quotes) now asks as a computed name does, and text
+   piped into PowerShell is scanned with its escapes read the same way.
+2. A rule for its whole text, word for word, decides it next: your own, a saved approval or the session's.
+3. Otherwise it asks, with no "always" option. Bypass lifts that question, and so does an allow of the shell with no
+   specifier (`Bash`, or the built-in `* *` allow of every tool). An allow of a prefix (`Bash(git *)`), in your rules,
+   a saved approval or the managed rules, does not; don't-ask refuses it. A plugin hook's allow answers it, as it
+   answers any question no rule wrote.
+
+This is the reference's boundary. For a command it cannot place, the reference meets denies with the whole text and its
+fragments and then asks, and bypass or an allow of the whole shell lifts that question. Orbit also places each word
+from every folder such a command can reach and scans raw fragments in **every** command. Both checks are best-effort.
+They read only the forms listed above, and a shell reads more. A spelling they miss runs when bypass, an
+allow of the whole shell or an allow of the command's whole text lifts the question, as it does in the reference. This
+is a known gap, carried to `shell-safety-12` (FU-M6-025 in [follow-ups.md](follow-ups.md)). A deny written for the
+whole text or for one of its fragments refuses the command in every mode, and a prefix allow still leaves it asking.
+
+A folder outside the project that such a command can change to is asked about as the folder it is; where the folders
+reach the root of the drive (`cd ..` repeated) or cannot be told, the command is asked about as that root. Such commands
+are:
+
+- a folder change inside a loop, a condition, an `if`, a subshell or a substitution (`for i in 1 2; do cat a; cd b;
+  done`, where `cat a` runs from `b` on the second pass, `(cd b && make)`, `if cd b; then ...`);
+- PowerShell input that changes location and also has a script block, loop or function, which may run after the change
+  (`foreach ($i in 1,2) { Get-Content a; Set-Location b }`), and `cd..`, `cd\`, the `$ExecutionContext` location calls;
+- code a command hands on that Orbit does not read: `eval`, `trap`, `source` and `.`, `xargs`, `find -exec`, `-execdir`,
+  `-ok` and `-okdir`, `command bash -c` and `builtin eval`, a shell or an interpreter that reads its script from a pipe,
+  a here-string or a here-document (`echo ... | bash`, `node <<< ...`), a program named by a variable, a wrapper whose
+  options Orbit cannot read, `alias`, and in PowerShell dot-sourcing, Invoke-Expression, Invoke-Command,
+  Start-Process, Start-Job, a `.ps1` script, `ForEach-Object -Parallel` and a call whose target is not a name;
+- a command with its own folder option from the list above (`git -C sub status`, `make -C sub`, `env -C sub cat s`);
+- a folder change whose target cannot be told (`cd "$X"`, `popd`, `Pop-Location`), as above;
+- input the analysis cannot walk (a function, `case`, a brace group, an unknown variable) that holds any folder change or
+  any of that code. Such input that holds neither is placed from the folder it starts in, as before.
+
+Before, Orbit followed some of these in the order of the text, and a word that ran from another folder on a later pass or
+after a deferred change was checked in the wrong place, so a Read deny of the file it opened did not stop it, in any
+mode.
+
+In any command, a word right after a substitution (`cat $(true) plain/s.txt`, ``cat `true` plain/s.txt``,
+`cat <(true) plain/s.txt`) is now read as a word of the command; before, it was taken for the name of a program, and a
+Read deny of the file it names did not stop it.
+A `CDPATH` assignment or `cdable_vars` in the text leaves a later `cd` unplaced in straight-line code too
+(`CDPATH=x cd sub; cat s`), as `CDPATH` in the environment already did.
+
+The read-only list decides automatic approval. Orbit still checks Read deny and ask rules when a command fails
+that check. In PowerShell, listed cmdlets keep their file arguments even with unknown parameters or a variable
+in another argument. This covers aliases, module-qualified names, commands started by `&` or `.` and commands in
+blocks, loops and conditions. Native forms of `cat`, `type` and `gc` use the same rules as `Get-Content`, including
+`/usr/bin/cat` on Linux.
+
+PowerShell path checks recognize literal bare words and quoted strings, one level of `(...)` or `@(...)` around
+a quoted string or a flat comma list of quoted strings, and comma arrays of these literals. This includes
+`Get-Content other.txt, ('plain/s.txt') -Force` and the unary comma in `Get-Content -Path:(,'plain/s.txt') -Force`.
+If even one argument that Orbit checks for a read or write fails to reduce to literals, the whole input is now
+unplaced. This includes array elements and colon-bound values. For example, `Get-Content (('plain/s.txt'))`,
+`Get-Content @('other.txt'; 'plain/s.txt')` and `Get-Content $('plain/s.txt')` are unplaced. The raw fragment scan
+checks `plain/s.txt` in these commands just as it does in a placed command.
+A matching deny stops the command in every mode. Otherwise, unless a rule decides the whole text, Orbit asks
+without an "always" option. Bypass and a tool-wide shell allow lift that question.
+
+Both shells recognize programs in Orbit's Bash reader table by name, ignoring their folder and a final `.exe`,
+`.com`, `.cmd` or `.bat`. Bash now finds readers behind `command` (optional `-p` then optional `--`), `builtin`
+(optional `--`), `exec` (with `-c`, `-l`, `-a NAME` and `--`) and recognized wrappers such as `env`, `nice` and
+`timeout` in any order. A Read deny for `plain/s.txt` now stops `command -- cat plain/s.txt`,
+`command env cat plain/s.txt` and `command exec -a x cat plain/s.txt`. The "round 18 reader" rows in
+`packages/core/test/shell-analysis/paths.test.ts` cover these forms and clustered options. The lookup forms
+`command -v`, `-V`, `-pv` and `-pV` do not count as reads. If Orbit cannot parse an inner wrapper's options, it
+checks each following non-option word as a possible read. It checks file operands and declared
+path options written separately, joined or clustered, such as `man -l file`, `pgrep -Ffile` and `pgrep -xFfile`.
+The Bash fallback also checks the value of any `--name=value` option, including abbreviations such as `--pidf=file`.
+PowerShell also covers `findstr`, `tree` and `file`. When a native command such as `findstr.exe` or `more.com` needs
+the fallback, Orbit checks possible paths in its words and option values, including values attached to clustered
+short options (`grep -rfa x` checks `a`). A pattern that matches a path rule
+can therefore trigger a question or refusal. The scan also catches literal paths in `perl -pe 1 plain/s.txt`,
+`certutil -dump plain\s.txt` on Windows and PowerShell's `[IO.File]::ReadAllText('plain/s.txt')`. A program that
+builds a name at runtime can still read a denied file if the command text does not name it and bypass or a
+tool-wide shell allow lifts the question (FU-M6-024).
+
+**Affects** anyone whose agent runs these commands under Read or Edit deny rules. A matching deny now stops the
+command even in bypass.
+A command Orbit cannot place that runs a program or cmdlet outside its lists is now asked about as the root of the drive.
+A fragment naming a denied file stops a command whether or not Orbit can place it.
+Anyone who allows the shell by prefix only (`Bash(git *)`) or by a saved approval of a prefix: such commands now ask
+each time. Under the built-in `* *` allow, an allow of `Bash`, or bypass, they run as before, unless a deny meets them or
+they reach a folder outside the project.
+
+**What to do:** Approve them as they come, allow the exact command, or ask the agent for straight-line commands
+(`cd b && make` instead of `(cd b && make)` or `make -C b`).
+
+PowerShell and a Windows program apply `..` by the name, so such a command can now be asked about, or refused, for a
+place the shell does not open: the stricter answer is kept.
+
+**Affects:** Users with Read or Edit deny rules, or folders outside the project, and links or junctions in their
+projects, on every platform.
+
+**What to do:** Nothing.
 
 ### Rules can be written as `Tool(pattern)` in allow, ask and deny lists
 
@@ -7992,7 +8282,7 @@ Opaque PowerShell input that starts with a path to a program in the repository (
 
 The shell guard now records the file that an output option names as a write: `sort -o`, `-oFILE`, `--output` (and any prefix of it that `sort` accepts), the second operand of `uniq IN OUT`, `find -fprint`, `-fprint0`, `-fprintf` and `-fls`, `tree -o` and `--output`, and the file of a `w`, `W` or `s///w` command (and the file of an `r`) in a sed script given on the command line. An `Edit` rule on that file applies, a file outside the project asks the folder question, and the sandbox treats it as a write. Before, these files were recorded as reads or not at all. `rg --pre` and `--hostname-bin` name a program, so such a command is asked about as a whole. Sed reads `[/]` as a bracket that holds the delimiter, so `sed -n '/[/]/w out'` records `out`. A git output file (`git diff --output`, `git format-patch -o`, `git archive -o`) is not checked as a write, and an assignment-shaped argument such as `cat x=~/s` has its `~` read literally, although bash expands it (`paths.test.ts`); both are follow-ups carried by `shell-safety-12`. `dd` is the exception: `dd if=~/x of=~/y` expands both, as bash does (`paths.test.ts`), and `sed` refuses a word such as `f=~/x` rather than guess (`sed.test.ts`). Writers that the guard does not model (`curl -o`, `wget -O`, `awk` redirects, `tar -x`, interpreter one-liners) are unchanged.
 
-A read through a wildcard (`cat secr*.txt`, `head *`) is still checked against your `Read` rules for the folder it starts in, not for each file the wildcard matches. A glob spelling of a file can therefore still read past a `Read` deny on that file. That is a known gap, carried as a follow-up by `shell-safety-12`.
+A read through a wildcard (`cat secr*.txt`, `cat plain/*`, `cat p*/s.txt`, `sed -n p *`) now meets a `Read` deny on a file the wildcard matches: the wildcard is matched as a pattern against your deny rules and expanded on the disk, links followed, and a match the deny names refuses the command in every mode (see "A shell command can be refused just for mentioning a denied file" above). Glob spellings that depend on shell options (`dotglob`, `globstar`, `extglob`, `nocaseglob`), character classes the guard reads differently from the shell, and folders that cannot be listed are not modelled yet; they are a known gap, carried as a follow-up (FU-M3-288) by `shell-safety-12`.
 
 **Affects:** anyone with `Edit` deny rules who also lets the model run shell commands.
 
