@@ -1047,7 +1047,8 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   (`test/lsp-reminder.test.ts`, "the drain asks the file's folder at the drain"), and finds a file by its real long
   path (`fs.real`, the system's own real path with the case and long names the disk uses, taken only after `trustedAt`
   allowed the file; a file that is not there keeps its own spelling, and one whose real path the system refuses is
-  skipped alone with one log line, `test/lsp-drain.test.ts`). The check after a
+  skipped alone with one log line while its siblings still drain, `test/lsp-drain.test.ts`, "still hands over a
+  sibling's problems when ..."). The check after a
   Write reads the file from the Write tool's own output and never resolves the model's input in its place, so a hook
   that replaced the result costs that Write its diagnostics (class 3; `test/plugin/lsp-diagnostics.test.ts`, "LspPlugin
   through the runner"). A Location that is a junction or link to a subfolder of a repository hides no ignored result:
@@ -2795,13 +2796,20 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
   share, a device and a link to a share before anything reads it' (both record every file system call and assert that
   none names the share, and that the link is only read with `readLink`), and the share and device rows of
   `packages/sdk/test/embedded.test.ts` 'sessions.move fails with the HTTP endpoint's errors'.
-- The language-server and formatter check (`ProjectTrust.trustedAt`) refuses a share or device spelling before it reads
-  anything, and then a file that a link on its way leads to one, found by reading links only (`lead`), before
-  `Project.root` or the trust store is asked about it. Proof: `packages/core/test/lsp-trust.test.ts` "a link to a share
-  or device is refused before any file system call" (the recording file system sees no call that names the share or the
-  device; a link inside the project is the control). What a language server publishes is filed under the file's real
-  long path, so a junction, subst or 8.3 spelling of a touched file finds it (`packages/core/test/lsp-reminder.test.ts`
-  "a touched file spelled another way").
+- The language-server and formatter check (`ProjectTrust.trustedAt`) refuses a device spelling and a share spelling
+  outside the project's own folders before it reads anything, and then a file that a link on its way leads to one,
+  found by reading links only (`lead`), before `Project.root` or the trust store is asked about it. Proof:
+  `packages/core/test/lsp-trust.test.ts` "a link to a share or device is refused before any file system call" (the
+  recording file system sees no call that names the share or the device; a link inside the project is the control).
+  A share inside the project's own folders, as named or as real, is where the person opened the project, and is
+  allowed as `FileAccess.locate` allows it; a device never is. Proof, on Windows: `packages/core/test/lsp-trust.test.ts`
+  "a project opened at a share (Windows)" (the same share spelling of a trusted folder outside the project stays
+  refused) and `packages/core/test/tool-lsp.test.ts` "LSP tool: a project opened at a share (Windows)". What a language
+  server publishes is filed under the file's real long path, taken with `fs.real` after `trustedAt` allowed the file,
+  so a junction, subst or 8.3 spelling of a touched file finds it (`packages/core/test/lsp-reminder.test.ts` "a touched
+  file spelled another way"). A file that is not there keeps its own spelling; a file whose real path the system
+  refuses is skipped alone with one log line, and its siblings still drain (class 7;
+  `packages/core/test/lsp-drain.test.ts` "still hands over a sibling's problems when ...").
 - Every allow Orbit writes for a folder is a wildcard, `<folder>/*`, and `Wildcard` reads a `\` as a separator, so
   outside Windows it would match `<folder>\x`, a folder beside the folder. Each such allow is held to its folder where it
   is made: the folders are in the rule's `origin` with its mark (`Agent.held` for the Plan agent's folder, and every
@@ -3080,9 +3088,10 @@ one table covers every spelling.
     share before it takes a real path (`packages/vscode/test/diff-review.test.ts` "a share or device spelling is refused
     before the disk is touched", whose `link-to-share` row needs the right to make links on Windows).
     The plugin discovery checks above do not cover entry files inside a plugin or the native watcher.
-    `ProjectTrust.trustedAt`, which language servers and formatters ask, refuses a share before it looks for the share's
-    owner (`packages/core/test/lsp-trust.test.ts`, "a link to a share or device is refused before any file system
-    call").
+    `ProjectTrust.trustedAt`, which language servers and formatters ask, refuses a share outside the project's own
+    folders before it looks for the share's owner (`packages/core/test/lsp-trust.test.ts`, "a link to a share or device
+    is refused before any file system call"); a share that is the project's own folder is allowed as `FileAccess.locate`
+    allows it ("a project opened at a share (Windows)").
     (The git calls of the flow runner are a different class: they wait for trust, see the Known gaps on
     `orb flow run`.)
 
