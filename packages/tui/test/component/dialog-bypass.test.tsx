@@ -216,6 +216,9 @@ async function start(launch: Launch) {
       if (url.pathname === "/api/session/ses_missing/permission-mode") setTimeout(() => missing.resolve(), 300)
       if (url.pathname === "/api/session/ses_missing" && request.method === "GET" && !launch.args.fork)
         await missing.promise
+      // The placeholder session a `--continue` start shows until it finds the latest session is not one the server has.
+      if (/^\/api\/session\/dummy(\/|$)/.test(url.pathname))
+        return json({ _tag: "SessionNotFoundError", sessionID: "dummy", message: "Session not found: dummy" }, { status: 404 })
       if (/^\/api\/session\/ses_missing(\/|$)/.test(url.pathname))
         return json(
           { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Session not found: ses_missing" },
@@ -831,6 +834,38 @@ test("a bypass fork where the server turns bypass off waits for the folder of th
     reads: 1,
     selections: [{ mode: "plan", allow_bypass: true }],
   })
+}, TUI_STALL_LIMIT)
+
+// Added by the test gate, forced timing: a `--continue --fork` bypass launch reads the session it forks to show home in
+// that session's folder. While that read is out, the placeholder session a `--continue` start shows is not found and its
+// view leaves for home, which is then where the launch works and decides: the server turns bypass off there, and the
+// fork is made at once. The read is held until the fork's prompt has gone, and its late answer leaves the fork in view.
+// Mutation: let the late answer show home anyway (the frame after the answer is home's).
+test("a fork made while the read of its parent is out stays in view when that read answers", async () => {
+  await using run = await start({
+    args: { continue: true, fork: true, prompt: "hi", mode: bypassThenPlan },
+    permits: false,
+    holdRoot: true,
+  })
+
+  await run.until(() => run.rootReads.length > 0, "the read of the session it forks")
+  await run.until(() => run.prompts.length > 0, "the prompt in the fork")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  expect({ forks: run.forks, prompts: run.prompts, reads: run.rootReads.length }).toEqual({
+    forks: ["/api/session/ses_root/fork"],
+    prompts: ["ses_fork"],
+    reads: 1,
+  })
+  run.root!.resolve()
+  await run.setup.flush()
+  await Bun.sleep(500)
+  await run.setup.flush()
+  const after = await run.until(() => true, "the frame after the read answers")
+  expect(after).not.toContain("Welcome")
+  // The fork's own view, with the prompt it was sent.
+  expect(after).toContain("› hi")
+  expect(run.frames.some((frame) => frame.includes(accept))).toBe(false)
 }, TUI_STALL_LIMIT)
 
 // Added by the test gate (class 7): the "could not read the permission mode" question ends the terminal UI as the
