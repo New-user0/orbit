@@ -39,7 +39,8 @@ for (const managed of [false, true]) {
         message: "marker-managed",
       })
     await using app = await createAppFixture({
-      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+      // The warning before a bypass start was accepted: this row is about the launch's selection.
+      config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide", bypass_accepted: true } },
       args: {
         sessionID: "ses_root",
         mode: { candidates: managed ? ["bypass", "plan"] : [], allowBypass: true, auto: false },

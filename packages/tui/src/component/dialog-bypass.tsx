@@ -1,0 +1,104 @@
+import { createEffect, createSignal, untrack } from "solid-js"
+import { useConfig } from "../config"
+import { BypassDeclined, useExit } from "../context/exit"
+import { usePermission } from "../context/permission"
+import { useTheme } from "../context/theme"
+import { useTrust } from "../context/trust"
+import { useDialog } from "../ui/dialog"
+import { DialogSelect } from "../ui/dialog-select"
+import { useToast } from "../ui/toast"
+
+const DialogBypassKey = Symbol("DialogBypass")
+
+/**
+ * The warning before a start in bypass permissions mode. "No, exit" comes first and is where the focus starts, so an
+ * Enter that was not meant for the warning never accepts it.
+ */
+export function DialogBypass(props: { onAccept: () => Promise<void>; onDecline: () => void }) {
+  const dialog = useDialog()
+  const theme = useTheme().surface("dialog")
+  const [pending, setPending] = createSignal(false)
+
+  dialog.setCentered(true)
+
+  const accept = async () => {
+    setPending(true)
+    await props.onAccept().finally(() => setPending(false))
+  }
+
+  return (
+    <DialogSelect
+      title="Bypass permissions mode"
+      renderFilter={false}
+      locked={pending()}
+      focusTarget="decline"
+      header={
+        <box flexDirection="column" gap={1}>
+          <text fg={theme.text.feedback.warning.base} wrapMode="word">
+            In bypass permissions mode Orbit runs tools without asking you first, including commands that change or
+            delete files and reach the network.
+          </text>
+          <text fg={theme.text.muted} wrapMode="word">
+            Use it only where whatever goes wrong can be undone, such as a container or a disposable machine with
+            limited network access. Your deny rules still apply.
+          </text>
+        </box>
+      }
+      options={[
+        { title: "No, exit", value: "decline" },
+        { title: "Yes, I accept", value: "accept" },
+      ]}
+      onSelect={(option) => (option.value === "accept" ? void accept() : props.onDecline())}
+    />
+  )
+}
+
+/**
+ * Shows the bypass warning once per start, when the launch or the first session calls for it and the person has not
+ * accepted it before. The question about the folder in view comes first, and nothing the launch asks for is sent until
+ * the warning is accepted (§2a.4). "Yes" records the acceptance in the person's own cli.json, so the next start does not
+ * ask; "No, exit" ends the terminal UI with status 1, and closing the warning ends it with status 0.
+ */
+export function useBypassWarning() {
+  const permission = usePermission()
+  const trust = useTrust()
+  const dialog = useDialog()
+  const exit = useExit()
+  const config = useConfig()
+  const toast = useToast()
+
+  createEffect(() => {
+    if (permission.modeState.warning() !== "ask") return
+    // Until the folder in view is read and its question answered, that question is the one to show.
+    if (trust.asked() === undefined || trust.pending() !== undefined || dialog.stack.length > 0) return
+    const answer = { given: false }
+    untrack(() =>
+      dialog.replace(
+        () => (
+          <DialogBypass
+            onAccept={async () => {
+              answer.given = true
+              // A write that fails leaves the launch to go on: the person accepted, and the next start asks again.
+              await config
+                .update((draft) => {
+                  draft.session = { ...draft.session, bypass_accepted: true }
+                })
+                .catch(toast.error)
+              // Settled before the warning closes, so that closing it does not open it again.
+              permission.modeState.accept()
+              dialog.clear()
+            }}
+            onDecline={() => {
+              answer.given = true
+              exit(new BypassDeclined(1))
+            }}
+          />
+        ),
+        () => {
+          if (!answer.given) exit(new BypassDeclined(0))
+        },
+        { key: DialogBypassKey },
+      ),
+    )
+  })
+}

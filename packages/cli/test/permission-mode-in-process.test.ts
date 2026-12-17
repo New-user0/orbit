@@ -41,11 +41,15 @@ setDefaultTimeout(stallLimit(21.5))
 const opened: Array<{ readonly sessionID: string; readonly resume: boolean | undefined }> = []
 // Whether each launch gave the frontend something to settle before it hands the terminal over.
 const settles: boolean[] = []
+// Whether each launch told the frontend that it asks for bypass, which the frontend refuses before it settles anything
+// unless the person accepted the bypass warning (`dialog-bypass.test.tsx` pins the frontend's side).
+const bypasses: boolean[] = []
 const realMini = await import("@orbit/tui/mini")
 mock.module("@orbit/tui/mini", () => ({
   ...realMini,
   runMiniFrontend: async (input: Parameters<typeof realMini.runMiniFrontend>[0]) => {
     settles.push(input.settle !== undefined)
+    bypasses.push(input.bypass === true)
     await input.settle?.()
     for (const _ of [1, 2]) {
       const target = await input.target(input.sdk, AbortSignal.timeout(CLI_STALL_LIMIT - 10_000))
@@ -1161,6 +1165,7 @@ test("control: orb mini without mode flags settles nothing and selects nothing",
       exitCode: result.exitCode,
       stderr: result.stderr,
       settles: settles.slice(count),
+      bypasses: bypasses.slice(count),
       opened: opened.slice(first),
     })
   }
@@ -1169,6 +1174,7 @@ test("control: orb mini without mode flags settles nothing and selects nothing",
       exitCode: 0,
       stderr: "",
       settles: [false],
+      bypasses: [false],
       opened: [
         { sessionID, resume: true },
         { sessionID, resume: true },
@@ -1331,6 +1337,7 @@ test("orb mini stops on whatever stops its launch with one plain line and exit 1
       lines: stopped.stderr.split(/\r?\n/).filter(Boolean),
       raw: /\x1b\]|\x07|\x1b\[2J/.test(stopped.stderr),
       opened: opened.length - count,
+      bypass: bypasses.at(-1),
       mode: sessionID ? (await modeNow(t, sessionID))?.mode : undefined,
       selected: sessionID ? t.selections(sessionID).filter((selection) => selection.status === 200).length : 0,
       // A launch that stops before the create sends nothing; one stopped by the root guard after it made the session.
@@ -1344,6 +1351,8 @@ test("orb mini stops on whatever stops its launch with one plain line and exit 1
       lines: [expect.stringContaining(row.line)],
       raw: false,
       opened: 0,
+      // Every flag that asks for bypass makes it available, and only those tell the frontend that the launch asks for it.
+      bypass: row.flags.allowDangerouslySkipPermissions === true || row.flags.dangerouslySkipPermissions === true,
       mode: row.existing ? "default" : undefined,
       selected: 0,
       created:

@@ -2276,7 +2276,8 @@ for (const first of ["created", "opened"]) {
       await using setup = await createAppFixture({
         width: 120,
         height: 30,
-        config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+        // The warning before a bypass start was accepted: these rows are about the refusal.
+        config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide", bypass_accepted: true } },
         args: {
           sessionID: creating ? undefined : "ses_root",
           prompt: "hi",

@@ -1,5 +1,6 @@
 import { plain } from "@orbit/flow/plain"
 import type { OrbitClient } from "@orbit/client"
+import { untrustedMessage } from "@orbit/util/trust-advice"
 import { Trust } from "@orbit/schema/trust"
 import { Option, Schema } from "effect"
 
@@ -13,9 +14,11 @@ const decodeStatus = Schema.decodeUnknownOption(Trust.Status)
  * mini's own walks so that they never read above the server's project (class 3, the stricter root wins). A server that
  * cannot say (an older one, one that fails, or one that does not answer within two seconds) and an answer that is not a
  * trust status are refusals too (class 7). Every folder name goes through `plain`, because a clone picks its own (class 9).
+ * `session` marks the folder of the session the Mini opens, which need not be the one the person's shell is in, so its
+ * refusal names the folder in the command it gives (class 3).
  */
 export async function trustRefusal(
-  input: { sdk: OrbitClient; directory: string },
+  input: { sdk: OrbitClient; directory: string; session?: boolean },
 ): Promise<{ readonly refusal: string } | { readonly root: string }> {
   const answer = await input.sdk.location.trust
     .get({ location: { directory: input.directory } }, { signal: AbortSignal.timeout(2_000) })
@@ -26,6 +29,8 @@ export async function trustRefusal(
     }
   const status = answer.value
   if (status.trusted) return { root: status.directory }
+  if (input.session)
+    return { refusal: `The session works in a folder that is not trusted, so \`orb mini\` did not start. ${untrustedMessage(status)}` }
   const folder = plain(status.directory)
   if (!status.persistent)
     return {

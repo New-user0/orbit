@@ -2,7 +2,7 @@ import { isPermissionModeForbiddenError, isPermissionModeUnavailableError, type 
 import { plain } from "@orbit/flow/plain"
 import { Permission } from "@orbit/schema/permission"
 import { Schema } from "effect"
-import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { useConfig } from "../config"
 import { useToast } from "../ui/toast"
 import { useArgs } from "./args"
@@ -20,10 +20,19 @@ export function createModeState(input: {
   session: () => string | undefined
   home: () => boolean
   directory: string
+  /** Whether the person accepted the bypass warning before, in their own cli.json. */
+  accepted: boolean
 }) {
   const args = useArgs()
   const toast = useToast()
   const [state, change] = createSignal<ModeState>("unknown")
+  // The warning shown once per start before a start in bypass permissions mode (§2.8): "check" until the first session
+  // says whether it shows, "ask" until the person accepts it, and "clear" once it never shows in this run. A launch that
+  // asks for bypass asks at once (every flag that asks for it also makes it available, `allowBypass`); otherwise the
+  // first session the launch opens decides, and a launch that opens none (a start on home) has nothing to warn about.
+  const [warning, setWarning] = createSignal<"check" | "ask" | "clear">(
+    input.accepted ? "clear" : args.mode?.allowBypass ? "ask" : args.sessionID || args.continue ? "check" : "clear",
+  )
   const notify = (message: string) => toast.show({ message, variant: "warning" })
   const controller = createModeController({ api: () => input.client.api.session.permissionMode, change, notify })
   // The launch's request, applied once: to the first session created or opened, which takes it from here. A home keeps
@@ -52,8 +61,8 @@ export function createModeState(input: {
   const creating = new Map<string, Promise<unknown>>()
   const [promptBlocked, setPromptBlocked] = createSignal<string>()
 
-  createEffect(on(input.session, (id) => {
-    if (!id) return void controller.open()
+  // Opens the session in view and applies the launch's request to it, once.
+  function open(id: string) {
     const request = launch
     launch = undefined
     const pending = creating.get(id)
@@ -71,6 +80,20 @@ export function createModeState(input: {
         if (accepted) setPromptBlocked(undefined)
       })
     }
+  }
+  createEffect(on(input.session, (id) => {
+    if (!id) return void controller.open()
+    if (untrack(warning) === "clear") return open(id)
+    // Until the warning is settled the session is only read, so nothing the launch asks for is sent before it (§2a.4).
+    // The first session read while it is unsettled decides whether it shows, unless another came into view first.
+    void controller.open(id)?.then(() => {
+      if (id !== input.session() || untrack(warning) !== "check") return
+      const current = state()
+      if (current !== "unknown" && (current.mode === "bypass" || current.allow_bypass)) return setWarning("ask")
+      // The session was read without the launch's request, which it takes now, before the startup prompt may go.
+      if (launch) open(id)
+      setWarning("clear")
+    })
   }))
   function refresh() {
     if (input.home()) return home()?.refresh()
@@ -89,6 +112,14 @@ export function createModeState(input: {
       return current === "unknown" ? current : current.mode
     },
     promptBlocked,
+    /** Whether the bypass warning is yet to be settled ("check"), waits for its answer ("ask") or never shows ("clear"). */
+    warning,
+    /** The person accepted the bypass warning: the launch goes on, its request applied to the session in view. */
+    accept() {
+      const id = input.session()
+      if (id && launch) open(id)
+      setWarning("clear")
+    },
     cycle() {
       const view = home()
       if (view) return view.cycle()
@@ -269,6 +300,7 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
     const mode = createModeState({
       client,
       directory: props.directory,
+      accepted: config.data.session.bypass_accepted === true,
       home: () => route.data.type === "home",
       session: () => {
         if (route.data.type !== "session" || (args.continue && route.data.sessionID === "dummy")) return

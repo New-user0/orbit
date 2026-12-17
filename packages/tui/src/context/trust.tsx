@@ -221,7 +221,13 @@ export const { use: useTrust, provider: TrustProvider, context: TrustContext } =
     return {
       /** The status of the folder in view: the current session's, or Home's. */
       status: current.status,
-      held: createMemo(() => asksTrust(asked())),
+      /**
+       * What is known of the folder in view: its status, or a folder that is not trusted when the read failed with no
+       * answer before it. Unset until the first read settles. Whatever runs work there, such as a startup prompt, waits
+       * for this to say trusted.
+       */
+      asked,
+      held:createMemo(() => asksTrust(asked())),
       /** Whether the prompts take typing: the folder in view was read, and is trusted unless it is another folder. */
       typing,
       pending,

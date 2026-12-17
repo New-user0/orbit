@@ -153,6 +153,8 @@ export async function runMini(input: MiniCommandInput) {
         host: createMiniHost({ terminal, directory, paths: input.paths }),
         sdk,
         settle,
+        // Every flag that asks for bypass also makes it available (`requested`), so this one says whether the launch asks.
+        bypass: mode?.allowBypass === true,
         directory,
         target: resolveTarget,
         reconnect: connection.reconnect,

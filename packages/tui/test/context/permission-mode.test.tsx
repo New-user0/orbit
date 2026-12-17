@@ -79,7 +79,8 @@ async function open(input: {
       animations: false,
       mouse: false,
       tabs: { mode: "off" },
-      session: { sidebar: "hide" },
+      // These rows are about the ring: the warning before a bypass start was accepted (dialog-bypass.test.tsx pins it).
+      session: { sidebar: "hide", bypass_accepted: true },
       keybinds: { "session.new": "f6" },
       ...input.config,
     } as never,
@@ -314,7 +315,7 @@ test("an older server turns the ring off and answers nothing", async () => {
     permissions: () => pending,
     effective: { bypass: true },
     prompts,
-    config: { session: { permissions: "autoaccept" } },
+    config: { session: { permissions: "autoaccept", bypass_accepted: true } },
     args: {
       sessionID: "ses_root",
       prompt: "wait for bypass",
@@ -1571,3 +1572,43 @@ test("the indicator takes its width from the model and provider", async () => {
   const row = frame.split("\n").find((line) => line.includes(full("bypass"))) ?? ""
   expect(row).not.toContain("Provider")
 })
+
+// clients-ux-20-p2 (§2.8, §2a.3 and §2a.4), forced timing: with the bypass warning not yet accepted, a launch's request
+// waits for the first session's read, which decides whether the warning shows. When another session comes into view
+// before that read answers, the late answer decides nothing, and the launch goes to the session in view once its own
+// read answers. Both reads are held, and the first is answered while the second is still held, every time. Mutation:
+// let the late answer decide (it applies the launch to the session that left the view).
+test("a first session's read that answers after another came into view applies the launch to the one in view", async () => {
+  const server = modeServer({ sessions: ["ses_root", "ses_other"] })
+  const held = { ses_root: Promise.withResolvers<void>(), ses_other: Promise.withResolvers<void>() }
+  const reached = { ses_root: Promise.withResolvers<void>(), ses_other: Promise.withResolvers<void>() }
+  const used = new Set<string>()
+  await using app = await open({
+    server,
+    sessions: ["ses_root", "ses_other"],
+    args: { sessionID: "ses_root", mode: { candidates: ["plan"], allowBypass: false, auto: false } },
+    // The warning was not accepted, so the launch waits for the first read.
+    config: { session: { sidebar: "hide" }, keybinds: { "session.new": "f6", "session.list": "f7" } },
+    gate: (url, request) => {
+      const id = /^\/api\/session\/([^/]+)\/permission-mode$/.exec(url.pathname)?.[1]
+      if (request.method !== "GET" || (id !== "ses_root" && id !== "ses_other") || used.has(id)) return
+      used.add(id)
+      reached[id].resolve()
+      return held[id].promise
+    },
+  })
+  await reach(reached.ses_root.promise, "read the first session's mode")
+  app.setup.mockInput.pressKey("F7")
+  await app.until((frame) => frame.includes("Session ses_other"), "the session list")
+  app.setup.mockInput.pressArrow("down")
+  app.setup.mockInput.pressEnter()
+  await reach(reached.ses_other.promise, "read the other session's mode")
+  held.ses_root.resolve()
+  await Bun.sleep(300)
+  expect(server.sets()).toEqual([])
+  held.ses_other.resolve()
+  await app.until((frame) => frame.includes(full("plan")), "the launch on the session in view")
+  expect(server.requests.filter((request) => request.method === "POST")).toEqual([
+    { method: "POST", path: "/api/session/ses_other/permission-mode", body: { mode: "plan" } },
+  ])
+}, TUI_STALL_LIMIT)

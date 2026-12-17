@@ -44,11 +44,14 @@ type Launch = {
   bypass?: boolean
   /** The folders are not trusted until a person trusts them. */
   untrusted?: boolean
+  /** Holds the first selection the server gets until the row releases it. */
+  holdSet?: boolean
 }
 
 async function start(launch: Launch) {
   const state = await tmpdir()
   const server = modeServer({ mode: launch.mode, bypass: launch.bypass })
+  const held = launch.holdSet ? server.holdNextSet() : undefined
   const prompts: string[] = []
   const creates: Array<Record<string, unknown>> = []
   const routes = sessionRoutes({ server, prompts, creates })
@@ -100,6 +103,7 @@ async function start(launch: Launch) {
   }
   return {
     server,
+    held,
     prompts,
     creates,
     written,
@@ -155,6 +159,20 @@ const spellings: Array<{ name: string; launch: Launch }> = [
     launch: { args: { sessionID: "ses_root", prompt: "hi" }, bypass: true },
   },
   {
+    // Added by the build: the mode alone calls for the warning, as an answer that names bypass without `allow_bypass`.
+    name: "a first session whose mode alone is bypass",
+    launch: { args: { sessionID: "ses_root", prompt: "hi" }, mode: "bypass" },
+  },
+  {
+    // Added by the build: a first session in bypass holds back a launch's other mode too, until the warning is answered.
+    name: "a first session in bypass and a launch that asks for plan",
+    launch: {
+      args: { sessionID: "ses_root", prompt: "hi", mode: { candidates: ["plan"], allowBypass: false, auto: false } },
+      mode: "bypass",
+      bypass: true,
+    },
+  },
+  {
     // Row 26: a bad value costs only itself and reads as not accepted.
     name: 'a bypass launch with session.bypass_accepted "yes"',
     launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch }, session: { bypass_accepted: "yes" } },
@@ -208,6 +226,63 @@ test("Yes writes session.bypass_accepted, the launch goes on, and the next start
   expect(next.prompts).toEqual(["ses_root"])
   expect(next.written).toEqual([])
 }, TUI_STALL_LIMIT)
+
+// Added by the build: closing the warning (Escape) declines it as the reference does, with status 0, and sends nothing.
+// Mutation: treat a close as acceptance (the launch goes on); exit 1 for it.
+test("closing the bypass warning exits 0 and sends nothing", async () => {
+  await using run = await start({ args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch } })
+
+  await warned(run)
+  // A status other than the one a close leaves, so that the 0 below is the terminal UI's own.
+  process.exitCode = 1
+  run.setup.mockInput.pressEscape()
+  await run.setup.waitFor(() => run.setup.renderer.isDestroyed)
+  await run.setup.ended
+  expect(process.exitCode).toBe(0)
+  expect({ prompts: run.prompts, creates: run.creates, selections: run.server.sets(), written: run.written }).toEqual({
+    prompts: [],
+    creates: [],
+    selections: [],
+    written: [],
+  })
+}, TUI_STALL_LIMIT)
+
+// Added by the build, forced timing: the launch's selection is answered before the startup prompt goes, both once the
+// warning is accepted and, for a launch that does not ask for bypass, once the first session's read has settled that no
+// warning shows. The selection is held each time. Mutation: settle the warning before the selection is sent (the prompt
+// goes while the selection is held).
+for (const row of [
+  {
+    name: "after Yes",
+    launch: { args: { sessionID: "ses_root", prompt: "hi", mode: bypassLaunch }, bypass: true },
+    yes: true,
+    selection: { mode: "bypass", allow_bypass: true },
+  },
+  {
+    name: "after the first session's read",
+    launch: {
+      args: { sessionID: "ses_root", prompt: "hi", mode: { candidates: ["plan" as const], allowBypass: false, auto: false } },
+    },
+    yes: false,
+    selection: { mode: "plan" },
+  },
+])
+  test(`the launch's selection is answered before the startup prompt goes: ${row.name}`, async () => {
+    await using run = await start({ ...row.launch, holdSet: true })
+    if (row.yes) {
+      await warned(run)
+      run.setup.mockInput.pressArrow("down")
+      run.setup.mockInput.pressEnter()
+    }
+    await run.until(() => run.server.sets().length > 0, "the launch's selection")
+    await run.setup.flush()
+    await Bun.sleep(300)
+    expect(run.prompts).toEqual([])
+    run.held!.release()
+    await run.until(() => run.prompts.length > 0, "the prompt after the selection")
+    expect(run.server.sets()).toEqual([row.selection])
+    expect(run.prompts).toEqual(["ses_root"])
+  }, TUI_STALL_LIMIT)
 
 // Row 24 and §2a.4: the trust question first, then the warning, then the one prompt.
 test("a bypass launch in a folder that is not trusted asks about trust, then warns, then sends one prompt", async () => {
@@ -274,12 +349,15 @@ const miniRows = [
   { name: 'bypass, key "yes"', mode: "bypass" as Mode, accepted: "yes", starts: false },
   { name: "bypass, key set", mode: "bypass" as Mode, accepted: true, starts: true },
   { name: "default, key unset (control)", mode: "default" as Mode, accepted: undefined, starts: true },
+  // Added by the build: either half of the state calls for the warning on its own.
+  { name: "bypass mode alone, key unset", mode: "bypass" as Mode, allow: false, accepted: undefined, starts: false },
+  { name: "default mode that holds allow_bypass, key unset", mode: "default" as Mode, allow: true, accepted: undefined, starts: false },
 ]
 
 for (const row of miniRows)
   test(`a Mini start that would show the bypass warning ends with one line: ${row.name}`, async () => {
     const written = { stdout: [] as string[], stderr: [] as string[] }
-    const server = modeServer({ mode: row.mode, bypass: row.mode === "bypass" })
+    const server = modeServer({ mode: row.mode, bypass: "allow" in row ? row.allow : row.mode === "bypass" })
     const sdk = createApi(
       Object.assign(
         async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -374,4 +452,98 @@ for (const row of miniRows)
     expect(written.stderr[0]).toEndWith("\n")
     // Nothing was selected for the session on the way out.
     expect(server.sets()).toEqual([])
+  })
+
+// Added by the build: a Mini launch whose flags ask for bypass (`orb mini --dangerously-skip-permissions` and the allow
+// flag) is refused before its mode is settled, so nothing it asks for is sent and no session is looked up; with the key
+// set it settles and starts. Mutations: check the flags after `settle` (the refused row settles); drop the check (the
+// refused row starts).
+for (const accepted of [false, true])
+  test(`a Mini launch that asks for bypass ${accepted ? "starts once the warning was accepted" : "is refused before it settles"}`, async () => {
+    const written = { stdout: [] as string[], stderr: [] as string[] }
+    const server = modeServer({ mode: "default" })
+    const sdk = createApi(
+      Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input.toString(), init)
+          const url = new URL(request.url)
+          if (url.pathname === "/api/location/trust")
+            return json({ directory: "/projects/app", trusted: true, persistent: true, source: "saved", withheld: [] })
+          return (await server.handle(url, request)) ?? new Response("not found", { status: 404 })
+        },
+        { preconnect: () => {} },
+      ),
+    )
+    stubCatalogLists(sdk)
+    const api = createFooterApiFixture({ events: [] }).api
+    const order: string[] = []
+
+    const result = await runMiniFrontend(
+      {
+        host: host(written),
+        sdk,
+        directory: "/projects/app",
+        bypass: true,
+        settle: async () => void order.push("settle"),
+        target: async () => {
+          order.push("target")
+          return {
+            sessionID: "ses_root",
+            location: {
+              directory: "/projects/app",
+              project: { id: "pro-1", directory: "/projects/app", canonical: "/projects/app" },
+            },
+            agent: "build",
+            model: undefined,
+            variant: undefined,
+            resume: true,
+          }
+        },
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        files: [],
+        tuiConfig: resolve({ session: accepted ? { bypass_accepted: true } : {} } as never, { terminalSuspend: false }),
+      },
+      {
+        createRuntimeLifecycle: async () => {
+          order.push("lifecycle")
+          return {
+            footer: api,
+            onResize: () => () => {},
+            refreshTheme: () => {},
+            setTitle: () => {},
+            resetForReplay: () => Promise.resolve(),
+            close: () => Promise.resolve(),
+          }
+        },
+        streamTransport: Promise.resolve({
+          createSessionTransport: async () => {
+            api.close()
+            return {
+              runPromptTurn: async () => {},
+              admitPromptTurn: async () => {},
+              waitForIdle: async () => {},
+              interruptActiveTurn: async () => {},
+              selectSubagent: () => {},
+              replayOnResize: async () => false,
+              close: async () => {},
+            }
+          },
+          formatUnknownError: (error: unknown) => String(error),
+        }),
+      },
+    )
+
+    if (accepted) {
+      expect({ result, stderr: written.stderr, order }).toEqual({
+        result: { exitCode: 0 },
+        stderr: [],
+        order: ["settle", "target", "lifecycle"],
+      })
+      return
+    }
+    expect({ result, order, requests: server.requests }).toEqual({ result: { exitCode: 1 }, order: [], requests: [] })
+    expect(written.stderr).toHaveLength(1)
+    expect(written.stderr[0]).toContain("accept the bypass warning once in `orb` first")
   })

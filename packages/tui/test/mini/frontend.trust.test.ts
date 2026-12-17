@@ -387,3 +387,81 @@ test("a session whose folder is trusted starts the Mini, bounded by the root the
   expect(written.stderr).toEqual([])
   expect(bounds).toEqual(["/projects/other"])
 })
+
+// Added by the build: a target resolved after a reconnect brings the client it was resolved with, and the session's folder
+// is asked about through that client, as the Mini goes on with it. Mutation: ask the first client, whose server no longer
+// answers for the session's folder (the Mini refuses, unable to learn whether it is trusted).
+test("the session's folder is asked about through the client its target was resolved with", async () => {
+  const written = { stdout: [] as string[], stderr: [] as string[] }
+  const first = Orbit.make({ baseUrl: "https://orbit.test" })
+  const second = Orbit.make({ baseUrl: "https://orbit.test" })
+  stubCatalogLists(first)
+  stubCatalogLists(second)
+  const trusted = (directory: string) => ({ directory, trusted: true, persistent: true, source: "saved", withheld: [] })
+  spyOn(first.location.trust, "get").mockImplementation((async (input: { location: { directory: string } }) => {
+    if (input.location.directory === "/projects/app") return trusted("/projects/app")
+    throw new Error("the first server is gone")
+  }) as never)
+  spyOn(second.location.trust, "get").mockImplementation((async (input: { location: { directory: string } }) =>
+    trusted(input.location.directory)) as never)
+  const api = createFooterApiFixture({ events: [] }).api
+  const bounds: Array<string | undefined> = []
+
+  const result = await runMiniFrontend(
+    {
+      host: host(written),
+      sdk: first,
+      directory: "/projects/app",
+      target: async () => ({
+        sdk: second,
+        sessionID: "ses_elsewhere",
+        location: {
+          directory: "/projects/other",
+          project: { id: "pro-2", directory: "/projects/other", canonical: "/projects/other" },
+        },
+        agent: "build",
+        model: undefined,
+        variant: undefined,
+        resume: true,
+      }),
+      agent: "build",
+      model: undefined,
+      variant: undefined,
+      files: [],
+    },
+    {
+      createRuntimeLifecycle: async (input) => {
+        bounds.push(input.root)
+        return {
+          footer: api,
+          onResize: () => () => {},
+          refreshTheme: () => {},
+          setTitle: () => {},
+          resetForReplay: () => Promise.resolve(),
+          close: () => Promise.resolve(),
+        }
+      },
+      streamTransport: Promise.resolve({
+        createSessionTransport: async () => {
+          api.close()
+          return {
+            runPromptTurn: async () => {},
+            admitPromptTurn: async () => {},
+            waitForIdle: async () => {},
+            interruptActiveTurn: async () => {},
+            selectSubagent: () => {},
+            replayOnResize: async () => false,
+            close: async () => {},
+          }
+        },
+        formatUnknownError: (error: unknown) => String(error),
+      }),
+    },
+  )
+
+  expect({ result, stderr: written.stderr, bounds }).toEqual({
+    result: { exitCode: 0 },
+    stderr: [],
+    bounds: ["/projects/other"],
+  })
+})
