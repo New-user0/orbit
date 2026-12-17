@@ -27,6 +27,14 @@ import { LspClient } from "./client.js"
 
 export type Diagnostic = LspClient.Diagnostic
 
+/** Why language servers stay off for a file, in the words every answer about it uses. */
+export const REFUSED = {
+  untrusted: "Language servers stay off until this folder is trusted.",
+  outside: "Language servers stay off for a file whose folder is not trusted.",
+} as const
+
+export type Refusal = keyof typeof REFUSED
+
 /** `code` is the JSON-RPC error code when the server itself answered with an error. */
 export class Error extends Schema.TaggedError<Error>()("Lsp.Error", {
   message: Schema.String,
@@ -37,6 +45,8 @@ export class Error extends Schema.TaggedError<Error>()("Lsp.Error", {
 const CONTENT_MODIFIED = -32801
 // Up to three silent retries, 0.5 s, 1 s and 2 s apart.
 const retrySchedule = Schedule.max([Schedule.exponential("500 millis"), Schedule.recurs(3)])
+// The paths one `git check-ignore` is asked about.
+const IGNORE_BATCH = 50
 // A server is only sent files up to this size.
 const MAX_FILE_BYTES = 10_000_000
 
@@ -72,9 +82,16 @@ export interface Interface {
     options?: { readonly save?: boolean; readonly background?: boolean },
   ) => Effect.Effect<Record<string, Diagnostic[]>>
   /**
-   * The last diagnostics each of these files was published, from servers that are already running. It never starts a
-   * server, syncs a file or waits, and gives nothing while the folder is not trusted. The caller passes only files that
-   * were synced before, which already passed the trust check for their own folder.
+   * `diagnostics` for one file, waited for, or why language servers stay off for it: this folder is not trusted, or the
+   * folder that owns the file is not. `items` is unset when no language server handles the file.
+   */
+  readonly diagnose: (
+    file: string,
+  ) => Effect.Effect<{ readonly refused: Refusal } | { readonly items: Diagnostic[] | undefined }>
+  /**
+   * The last diagnostics each of these files was published, from servers that are still running, found by the file's
+   * real path. It never starts a server, syncs a file or waits, and gives nothing while the folder is not trusted. Each
+   * file's own folder is asked again, so a file whose folder was revoked since it was synced gives nothing.
    */
   readonly current: (files: readonly string[]) => Effect.Effect<Record<string, Diagnostic[]>>
   /** Sends a request about a file to its language server. The document is added to the params. */
@@ -86,7 +103,8 @@ export interface Interface {
   readonly send: (method: string, file: string, params: Record<string, unknown>) => Effect.Effect<unknown, Error>
   /**
    * The files among these absolute paths that git ignores in the Location's repository. A tracked file is never
-   * ignored. A Location outside a repository, and any failure, ignore nothing.
+   * ignored. git is asked about 50 paths at a time, and a check that fails ignores nothing of its own 50 only. A
+   * Location outside a repository, and any other failure, ignore nothing.
    */
   readonly ignored: (files: readonly string[]) => Effect.Effect<ReadonlySet<string>>
 }
@@ -103,7 +121,8 @@ const layer = Layer.effect(
     const spawner = yield* ChildProcessSpawner
     const git = yield* Git.Service
     const scope = yield* Effect.scope
-    // One start attempt per server; a server that fails to start stays off until the Location reloads.
+    // One start attempt per server; a server that fails to start stays off until the Location reloads. A server that
+    // exits after it started leaves both maps, so the next file that needs it starts a new one.
     const clients = new Map<string, Promise<LspClient.Client | undefined>>()
     // The servers that finished starting, so a read of what they published never starts or waits for one.
     // Each one keeps the extensions it was chosen for, so `current` answers without reading config or scanning PATH.
@@ -163,6 +182,10 @@ const layer = Layer.effect(
         })
           .then((started) => {
             running.set(server.id, { client: started, extensions: server.extensions })
+            void started.exited.then(() => {
+              if (running.get(server.id)?.client === started) running.delete(server.id)
+              if (clients.get(server.id) === pending) clients.delete(server.id)
+            })
             return started
           })
           .catch((error: unknown) => {
@@ -178,12 +201,35 @@ const layer = Layer.effect(
       return server ? yield* start(server) : undefined
     })
 
+    // Files that were refused, so that one the drain asks about at every step is reported once (class 7).
+    const skipped = new Set<string>()
+
     // A server reads the configuration near the file it is told about, and several of them run it, so a file outside the
-    // project needs its own folder to be trusted too. A refused file is skipped.
+    // project needs its own folder to be trusted too. A refused file is skipped. An allowed one gives its real long
+    // path, the key that what a server publishes for it is filed under, whichever spelling it was asked by. A file that
+    // is not there keeps its own spelling. One whose real path the system refuses (a folder it may not read) is skipped
+    // too, so it costs only itself and never the other files of a drain (class 7).
     const allowed = Effect.fnUntraced(function* (file: string) {
-      if (yield* trust.trustedAt(file)) return true
-      yield* Effect.logWarning("language server skipped a file whose folder is not trusted", { file })
-      return false
+      if (!(yield* trust.trustedAt(file)))
+        return yield* skip(file, "language server skipped a file whose folder is not trusted")
+      return yield* fs.real(file).pipe(
+        Effect.map((real) => real ?? path.resolve(file)),
+        Effect.catch((error) => skip(file, "language server skipped a file whose real path cannot be read", { error })),
+      )
+    })
+
+    const skip = Effect.fnUntraced(function* (file: string, message: string, detail: Record<string, unknown> = {}) {
+      if (skipped.has(file)) return undefined
+      skipped.add(file)
+      yield* Effect.logWarning(message, { file, ...detail })
+      return undefined
+    })
+
+    // Why language servers stay off for a file, or its real path when they may serve it.
+    const refusal = Effect.fnUntraced(function* (file: string) {
+      if (!(yield* trust.trusted())) return { refused: "untrusted" as const }
+      const real = yield* allowed(file)
+      return real === undefined ? { refused: "outside" as const } : { real }
     })
 
     // The one path every request takes, so `send` cannot drift from `request` on trust, size or retry.
@@ -193,10 +239,8 @@ const layer = Layer.effect(
       params: Record<string, unknown>,
       document: boolean,
     ) {
-      if (!(yield* trust.trusted()))
-        return yield* new Error({ message: "Language servers stay off until this folder is trusted." })
-      if (!(yield* allowed(file)))
-        return yield* new Error({ message: "Language servers stay off for a file whose folder is not trusted." })
+      const decided = yield* refusal(file)
+      if (decided.refused !== undefined) return yield* new Error({ message: REFUSED[decided.refused] })
       const server = yield* serverFor(file)
       if (!server)
         return yield* new Error({ message: `No language server is available for ${path.basename(file)}.` })
@@ -226,49 +270,72 @@ const layer = Layer.effect(
       }).pipe(Effect.retry({ schedule: retrySchedule, while: (error) => error.code === CONTENT_MODIFIED }))
     })
 
-    // Starts the file's server if needed, sends the file and waits briefly for what the server publishes.
-    const check = Effect.fnUntraced(function* (file: string, options?: { readonly save?: boolean }) {
+    // Starts the file's server if needed, sends the file and waits briefly for what the server publishes. Unset when no
+    // server handles the file or it cannot be read.
+    const check = Effect.fnUntraced(function* (file: string, real: string, options?: { readonly save?: boolean }) {
       const target = yield* client(file)
       const text = target ? yield* fs.readFileStringSafe(file).pipe(Effect.orElseSucceed(() => undefined)) : undefined
-      if (!target || text === undefined) return []
-      const items = yield* Effect.promise(() => target.diagnostics(file, text, options).catch(() => []))
-      return [[file, items] as const]
+      if (!target || text === undefined) return undefined
+      return yield* Effect.promise(() => target.diagnostics(file, text, { ...options, real }).catch(() => []))
+    })
+
+    // One file's diagnostics, or why language servers stay off for it.
+    const diagnose = Effect.fnUntraced(function* (
+      file: string,
+      options?: { readonly save?: boolean; readonly background?: boolean },
+    ) {
+      const decided = yield* refusal(file)
+      if (decided.refused !== undefined) return { refused: decided.refused }
+      const server = options?.background ? yield* serverFor(file) : undefined
+      if (server === undefined || running.has(server.id)) return { items: yield* check(file, decided.real, options) }
+      // A cold start can take many seconds. It goes on in the Location's scope, which stops it with the Location, and
+      // the caller reads the result later through `current`.
+      yield* check(file, decided.real, options).pipe(Effect.ignoreCause, Effect.forkIn(scope))
+      return { items: [] as Diagnostic[] }
     })
 
     return Service.of({
       diagnostics: Effect.fn("Lsp.diagnostics")(
         function* (files, options) {
-          if (!(yield* trust.trusted())) return {}
           const found = yield* Effect.forEach(
             files,
             (file) =>
-              Effect.gen(function* () {
-                if (!(yield* allowed(file))) return []
-                const server = options?.background ? yield* serverFor(file) : undefined
-                if (server === undefined || running.has(server.id)) return yield* check(file, options)
-                // A cold start can take many seconds. It goes on in the Location's scope, which stops it with the
-                // Location, and the caller reads the result later through `current`.
-                yield* check(file, options).pipe(Effect.ignoreCause, Effect.forkIn(scope))
-                return [[file, [] as Diagnostic[]] as const]
-              }),
+              diagnose(file, options).pipe(
+                Effect.map((answer) =>
+                  "items" in answer && answer.items !== undefined ? [[file, answer.items] as const] : [],
+                ),
+              ),
             { concurrency: "unbounded" },
           )
           return Object.fromEntries(found.flat())
         },
         Effect.orElseSucceed(() => ({})),
       ),
+      diagnose: Effect.fn("Lsp.diagnose")(
+        function* (file) {
+          return yield* diagnose(file)
+        },
+        Effect.orElseSucceed(() => ({ items: undefined })),
+      ),
       current: Effect.fn("Lsp.current")(
         function* (files) {
           if (!(yield* trust.trusted())) return {}
-          const found = files.flatMap((file) => {
-            const extension = path.extname(file).toLowerCase()
-            const items = [...running.values()]
-              .filter((entry) => entry.extensions.includes(extension))
-              .map((entry) => entry.client.current(file))
-              .find((published) => published !== undefined)
-            return items === undefined ? [] : [[file, items] as const]
-          })
-          return Object.fromEntries(found)
+          const found = yield* Effect.forEach(files, (file) =>
+            Effect.gen(function* () {
+              // Asked now, not when the file was synced, so a revoke in between takes effect at this read.
+              const real = yield* allowed(file)
+              if (real === undefined) return []
+              const extension = path.extname(file).toLowerCase()
+              const items = [...running.values()]
+                .filter((entry) => entry.extensions.includes(extension))
+                .map((entry) => entry.client.current(real))
+                .find((published) => published !== undefined)
+              return items === undefined ? [] : [[file, items] as const]
+            }),
+            // Each file waits on the file system for its own decision, so the files of one step are asked together.
+            { concurrency: "unbounded" },
+          )
+          return Object.fromEntries(found.flat())
         },
         Effect.orElseSucceed(() => ({})),
       ),
@@ -283,7 +350,7 @@ const layer = Layer.effect(
           // git runs in this folder's repository, so the folder has to be trusted first, and it is the repository in the
           // project's folder, which the decision covers, never one above it or one that its `.git` names elsewhere.
           if (!(yield* trust.git(location.project.directory))) return new Set<string>()
-          const repository = yield* git.repo.discover(location.project.directory)
+          const repository = yield* git.repo.discover(location.project.directory).pipe(Effect.timeout("5 seconds"))
           if (!repository || files.length === 0) return new Set<string>()
           // git reports the real worktree, while results use the Location's own spelling (a junction, a link or a
           // subst drive). The worktree is re-spelled the way the Location spells it, so a path anywhere in the
@@ -298,14 +365,25 @@ const layer = Layer.effect(
               ? []
               : [{ file, relative: RelativePath.make(relative.split(path.sep).join("/")) }]
           })
-          const hidden = yield* git.index.ignored({
-            repository,
-            paths: inside.map((item) => item.relative),
-            tracked: "keep",
-          })
-          return new Set(inside.filter((item) => hidden.has(item.relative)).map((item) => item.file))
+          // Each check gets `IGNORE_BATCH` paths and its own time limit. A check that fails or runs out of time hides
+          // nothing of its own batch, and the other batches still count: a path git refuses, such as one in a nested
+          // repository, fails its whole check.
+          const batches = Array.from({ length: Math.ceil(inside.length / IGNORE_BATCH) }, (_, index) =>
+            inside.slice(index * IGNORE_BATCH, (index + 1) * IGNORE_BATCH),
+          )
+          const hidden = yield* Effect.forEach(batches, (batch) =>
+            git.index.ignored({ repository, paths: batch.map((item) => item.relative), tracked: "keep" }).pipe(
+              Effect.timeout("5 seconds"),
+              Effect.map((answered) => batch.filter((item) => answered.has(item.relative)).map((item) => item.file)),
+              Effect.catch((error) =>
+                Effect.logDebug("git ignore check failed; showing every result of its batch", error).pipe(
+                  Effect.as([]),
+                ),
+              ),
+            ),
+          )
+          return new Set(hidden.flat())
         },
-        Effect.timeout("5 seconds"),
         // A check that fails shows every result. Defects and interruption still surface.
         Effect.catch((error) =>
           Effect.logDebug("git ignore check failed; showing every result", error).pipe(
