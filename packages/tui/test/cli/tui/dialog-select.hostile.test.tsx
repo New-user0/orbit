@@ -132,9 +132,16 @@ test("the Favorites and Recent sections of the model picker write out a hostile 
     models: [
       { ...model("one"), name: "F\u001b" },
       { ...model("two"), name: "R\u0007\u202e\u009b\u200b" },
+      // Its provider is not in the catalog, so its rows name the provider by id.
+      { ...model("three"), providerID: "ghost", name: "G" },
     ],
     preferences: {
-      favorite: [{ providerID: "provider", modelID: "one" }],
+      // The second favorite is no model of the catalog and has no row.
+      favorite: [
+        { providerID: "provider", modelID: "one" },
+        { providerID: "ghost", modelID: "three" },
+        { providerID: "provider", modelID: "gone" },
+      ],
       recent: [{ providerID: "provider", modelID: "two" }],
     },
     fetch: async (url) => {
@@ -160,6 +167,22 @@ test("the Favorites and Recent sections of the model picker write out a hostile 
   await app.waitForVisualIdle()
   const drawn = app.captureCharFrame()
   expect(drawn).toContain("Recent")
+  expect(drawn).toContain("G ghost")
   expect(drawn.split("\n").join("")).not.toMatch(/\p{C}/u)
   for (const written of ["F\\x1b", "R\\x07\\u{202e}\\x9b\\u{200b}", "P\\x1b\\x07"]) expect(drawn).toContain(written)
+})
+
+// parsed() names what the prompt and Home draw: a prompt before any model exists, and a model whose provider the catalog
+// does not list, which is named by its id.
+test("parsed() names the missing choice and the unlisted provider as plain text", async () => {
+  const { renderLocal, model } = await import("../../fixture/local")
+  await using empty = await renderLocal({ models: [] })
+  expect(empty.local.model.parsed()).toEqual({
+    provider: "Connect a provider",
+    model: "No provider selected",
+    reasoning: false,
+  })
+  await using unlisted = await renderLocal({ models: [{ ...model("three"), providerID: "ghost", name: "G" }] })
+  await unlisted.data.location.sync()
+  expect(unlisted.local.model.parsed()).toMatchObject({ provider: "ghost", model: "G" })
 })

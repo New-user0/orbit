@@ -3350,7 +3350,9 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   const renderer = useRenderer()
   const [expanded, setExpanded] = createSignal(false)
   const [hover, setHover] = createSignal(false)
-  const input = createMemo(() => Object.entries(props.call().input ?? {}))
+  const input = createMemo(() =>
+    Object.entries(props.call().input ?? {}).map(([key, value]) => [bodyText(key), value] as const),
+  )
   const expandable = createMemo(() => input().length > 0)
   const expandedColor = createMemo(() => theme.decrease(theme.text.muted))
   const color = createMemo(() => {
@@ -3383,7 +3385,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
             {([key, value]) => (
               <box flexDirection="row">
                 <text flexShrink={0} fg={theme.text.muted}>
-                  {bodyText(key)}:{" "}
+                  {key}:{" "}
                 </text>
                 <text flexGrow={1} wrapMode="word" fg={theme.text.base}>
                   {bodyText(typeof value === "string" ? value : JSON.stringify(value, null, 2))}
