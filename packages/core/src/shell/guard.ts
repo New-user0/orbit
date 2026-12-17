@@ -625,7 +625,8 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   // A wildcard word: its folder before the first wildcard part placed as a plain word is, then each wildcard part
   // matched against the listing of each folder reached so far (case ignored, dot names included, so it matches at least
   // what the shell does), each match that is not a plain file followed to its real place, and each run of literal parts
-  // placed from there.
+  // placed from there. A match and a run are followed as a plain word is (`leadsOf`), so one that leads to a share is
+  // never read (class 6).
   const walk = (reached: readonly string[], rest: readonly string[]): Effect.Effect<readonly string[]> =>
     Effect.gen(function* () {
       const part = rest[0]
@@ -634,8 +635,8 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
         const next = rest.findIndex(wild)
         const run = next === -1 ? rest : rest.slice(0, next)
         if (!pay(reached.length * run.length)) return []
-        const placed = yield* Effect.forEach(reached, (folder) => placeOf(path.join(folder, ...run)))
-        return yield* walk(distinct(placed.filter((place) => place !== undefined)), next === -1 ? [] : rest.slice(next))
+        const placed = yield* Effect.forEach(reached, (folder) => leadsOf(folder, run.join("/")))
+        return yield* walk(distinct(placed.flat()), next === -1 ? [] : rest.slice(next))
       }
       // A shell may match a part that starts with a dot against `.` and `..` (bash without `globskipdots`), which the
       // matcher never does, so such a part takes both.
@@ -649,17 +650,17 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
                   (rest.length === 1 || entry.type !== "file") &&
                   fs.globMatch(part.toLowerCase(), entry.name.toLowerCase()),
               )
-              .map((entry) => ({ at: path.join(folder, entry.name), file: entry.type === "file" })),
-            ...dots.map((name) => ({ at: path.join(folder, name), file: false })),
+              .map((entry) => ({ folder, name: entry.name, file: entry.type === "file" })),
+            ...dots.map((name) => ({ folder, name, file: false })),
           ]),
         ),
       )
       const matches = listed.flat()
       if (!pay(matches.filter((match) => !match.file).length)) return []
       const placed = yield* Effect.forEach(matches, (match) =>
-        match.file ? Effect.succeed(match.at) : placeOf(match.at),
+        match.file ? Effect.succeed([path.join(match.folder, match.name)]) : leadsOf(match.folder, match.name),
       )
-      return yield* walk(distinct(placed.filter((place) => place !== undefined)), rest.slice(1))
+      return yield* walk(distinct(placed.flat()), rest.slice(1))
     })
   const expand = (folder: string, word: string) =>
     Effect.gen(function* () {

@@ -5,9 +5,10 @@ import { Effect, Layer } from "effect"
 /**
  * The real `FSUtil` that remembers every path it is called with, so that a test pins what was touched rather than how
  * long it took: a stat or a connection to a share cannot hide behind a fast answer. `touched` is cleared by the test
- * before the call it watches.
+ * before the call it watches. A folder in `unlistable` cannot be listed, as one the account may not read: it is there,
+ * but its listing fails.
  */
-export const recordedFileSystem = () => {
+export const recordedFileSystem = (unlistable: readonly string[] = []) => {
   const touched: string[] = []
   // Each call as `method path`, for a test that pins which folders were listed: a link's own path is a drive path, so a
   // listing of the share it leads to shows in `touched` only under that path.
@@ -21,6 +22,8 @@ export const recordedFileSystem = () => {
           const value: unknown = (target as unknown as Record<string | symbol, unknown>)[key]
           if (typeof value !== "function") return value
           return (...args: unknown[]) => {
+            if (key === "readDirectoryEntries" && unlistable.includes(String(args[0])))
+              return Effect.fail(new Error(`EACCES: permission denied, scandir '${String(args[0])}'`))
             calls.push(
               ...args.filter((arg): arg is string => typeof arg === "string").map((arg) => `${String(key)} ${arg}`),
             )
