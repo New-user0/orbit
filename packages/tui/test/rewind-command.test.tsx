@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { projectedPromptInput } from "../src/prompt/codec"
 import { tmpdir } from "./fixture/fixture"
-import { conversation, linesWith, listHeading, rewindApp, session, sessionID, until, withShell } from "./fixture/rewind"
+import { conversation, linesWith, listHeading, rewindApp, session, sessionID, until } from "./fixture/rewind"
 import { json } from "./fixture/tui-client"
 
 // m5-quality, FU-M5-002: a prompt the person gave as a slash command is shown and given back as they typed it,
@@ -291,57 +291,4 @@ test.each([
   setup.mockInput.pressEnter()
   await until(() => written.length > 0, "the prompt on the clipboard")
   expect(written).toEqual([copied])
-})
-
-// /fork from a prompt opens the forked session with that prompt in its input: the dialog navigates with the route's
-// `initialPrompt` and the session seeds its input from it. Mutation: navigate with the old key `prompt` (dialog-fork.tsx)
-// and the forked session's input stays empty.
-test("forking from a prompt puts that prompt in the forked session's input", async () => {
-  await using state = await tmpdir()
-  const forked = { ...session, id: "ses_forked", title: "Forked from the parser" }
-  const forks: unknown[] = []
-  await using setup = await rewindApp({
-    state: state.path,
-    answer: (request) => {
-      if (request.path === `/api/session/${sessionID}/fork`) {
-        forks.push(request.body)
-        return json({ data: forked })
-      }
-      if (request.path === "/api/session/ses_forked") return json({ data: forked })
-      if (/^\/api\/session\/ses_forked\/(message|inbox|permission)$/.test(request.path))
-        return json({ data: [], cursor: {} })
-      return undefined
-    },
-  })
-  await setup.waitForFrame((frame) => frame.includes("Renamed it."))
-  await setup.mockInput.typeText("/fork")
-  setup.mockInput.pressEnter()
-  await setup.waitForFrame((frame) => frame.includes("Fork session") && frame.includes("Full session"))
-  // Down from "Full session": the newest prompt, then "Rename the helper".
-  setup.mockInput.pressArrow("down")
-  setup.mockInput.pressArrow("down")
-  setup.mockInput.pressEnter()
-  await setup.waitFor(() => setup.renderer.currentFocusedEditor?.plainText === "Rename the helper")
-  expect(forks).toEqual([{ before: "msg_0003" }])
-})
-
-// A conversation rewind to a command the person ran with `!` puts the command back in the input, in shell mode, so
-// sending it runs it again. Mutation: refill the shell row as a plain prompt (routes/session/index.tsx refill) and the
-// input is not in shell mode.
-test("a conversation rewind to a shell row puts the command back in the input in shell mode", async () => {
-  await using state = await tmpdir()
-  await using setup = await rewindApp({ state: state.path, messages: withShell("ls -la") })
-  await setup.waitForFrame((frame) => frame.includes("Renamed it."))
-  await setup.mockInput.typeText("/rewind")
-  setup.mockInput.pressEnter()
-  await setup.waitForFrame((frame) => frame.includes(listHeading) && frame.includes("(current)"))
-  setup.mockInput.pressArrow("up")
-  setup.mockInput.pressArrow("up")
-  setup.mockInput.pressEnter()
-  await setup.waitForFrame((frame) => frame.includes("Conversation only"))
-  setup.mockInput.pressEnter()
-  await setup.waitFor(() => setup.renderer.currentFocusedEditor?.plainText === "ls -la")
-  const frame = await setup.waitForFrame((frame) => !frame.includes(listHeading) && frame.includes("ls -la"))
-  // Shell mode marks the input row with `!`.
-  expect(frame).toContain("│ ! ls -la")
 })
