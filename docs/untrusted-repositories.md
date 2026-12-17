@@ -4224,8 +4224,11 @@ kind in turn.
   SQLite client offers and nothing calls, the native libraries that the binary embeds, OpenTUI's worker, library and
   `getBuiltinModule` loaders and its runtime plugin (`Bun.plugin`), the `Bun.Transpiler` that scans the source of a
   plugin Orbit loads on purpose just before it imports it, the `getBuiltinModule` of drizzle and of
-  provider-utils, the uses of `bun:ffi` by Orbit's pty, OpenTUI, fff and bun-pty for the libraries that the binary
-  embeds, the inspector `Session` of Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
+  provider-utils, the uses of `bun:ffi` by Orbit's pty and `packages/util/src/runtime/process-handle.bun.ts` (both open
+  `kernel32.dll` on Windows by absolute path from the `System32` folder of a validated `SystemRoot`, and the status
+  line and the spawner use the latter through `ProcessTree.stopWindows`),
+  the uses by OpenTUI, fff and bun-pty for the libraries that the binary embeds, the inspector `Session` of
+  Orbit's CPU profile, which posts only `Profiler` commands, the WebAssembly of
   web-tree-sitter (the tree-sitter runtime and OpenTUI's built-in grammars, which the binary embeds) and of photon (its
   embedded wasm), the modules that a replacement takes the place of, the Babel and browserslist lookups (among them the
   `_compile` and the `require.extensions` handlers of a TypeScript config file) that Orbit's one call of Babel does not reach, and the branches for another target that a
@@ -4973,12 +4976,13 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   `require.resolve` or `import()` whose name the metafile lists pass ("passes %s"), an input that does not parse fails
   ("fails an input that does not parse"), and only inputs that the JavaScript loader reads are parsed ("reads each input
   the JavaScript loader reads, and only those"). Each entry of `lookupsInDependencies` passes only its own text in its
-  own input ("passes a lookup that lookupsInDependencies names, in its input only"), and "a lookup that
-  lookupsInDependencies holds loads nothing from the folder the binary starts in" pins the two reasons that are about
-  the runtime: Orbit opens `kernel32.dll` only on Windows, which loads it from System32 whatever the folder holds, while
-  on Linux Bun's `dlopen` opens a bare name from the folder; and a compiled binary that loads OpenTUI never asks for its
-  `node:ffi`, while on Linux Bun finds a `node:` name that it does not know in the folder's `node_modules`. The row's
-  controls show both. "a native library that lookupsInDependencies holds for being embedded loads from inside the
+  own input ("passes a lookup that lookupsInDependencies names, in its input only"). The held `dlopen` tests reject
+  literal first arguments and check Orbit's two calls against their source. The source scan also checks files outside
+  the CLI graph for `dlopen`, `process.dlopen` and `LoadLibrary` variants. In "a lookup that lookupsInDependencies
+  holds loads nothing from the folder the binary starts in", the compiled fixture opens `kernel32.dll` by bare name.
+  Windows loads it from System32, while on Linux Bun opens the folder's file. The fixture also loads OpenTUI, which
+  never asks Bun for `node:ffi`, while on Linux Bun finds a `node:` name that it does not know in the folder's
+  `node_modules`. "a native library that lookupsInDependencies holds for being embedded loads from inside the
   binary" pins the reason of the fff and bun-pty entries: a build that compiles as `build.ts` does folds the platform,
   the architecture and `FFF_LIBC` and embeds each library, so the binary opens its own copy while the folder holds a
   file of each name that the lookups would find there. The other reasons describe the code of a dependency at its
