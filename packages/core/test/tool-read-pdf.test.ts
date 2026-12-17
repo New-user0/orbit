@@ -2175,12 +2175,16 @@ describe("counting pages raises peak memory by less than 1.2 times the increase 
 //                600,000   1.0000 1.0567 1.0700 1.1421 1.0412 0.8491 1.0746 1.0354 1.3097 1.1853
 // Loaded       1,000,000   1.1457 1.0981 1.0914 1.0854 1.1789 1.0423 0.9858 1.0220 1.0724 1.0542
 //                600,000   1.0792 1.1975 1.1525 1.0734 1.0283 1.0783 1.0225 0.9683 0.9889 1.0486
-// Search       1,000,000   3.4144 3.7613 3.1801
-//                600,000   3.1515 2.9535 3.0683
-// Searching the open ancestors at each leaf (round 8's walk) took 13,391 and 7,419 ms on Windows, idle, and 11,845 and
-// 7,062 ms of CPU in the original row. Read then timed out on the 1,000,000-leaf file. The bound is twice the worst
-// loaded ratio (1,328 / 1,109), rounded up to the next 0.5.
-const DEEP_COUNT_RATIO = 2.5
+// Loaded       1,000,000   1.1373 0.9741 1.0294 1.0210 1.0703 1.1398 1.1683 1.0431 1.0484 1.2040
+//                600,000   1.1955 1.0243 1.1624 1.2182 1.0535 1.1087 1.0413 1.1203 1.0900 1.0128
+// The reviewer measured 1.3155 under load, the worst ratio across all idle and loaded runs. The bound is twice
+// that ratio (2.631), rounded up to the next multiple of 0.5.
+// Round 8's walk, which searched the open ancestors at each leaf, ran one child at a time without busy loops:
+// Round 8      1,000,000   10.7220 7.1227 7.1432
+//                600,000   7.9286 8.2880 8.0116
+// It took 13,391 and 7,419 ms on Windows, idle, and 11,845 and 7,062 ms of CPU in the original fixed-time row, and Read
+// timed out on the 1,000,000-leaf file.
+const DEEP_COUNT_RATIO = 3
 describe("a valid deep, wide page tree is counted in time linear in its pages", () => {
   test.each([1_000_000, 600_000])("%d leaves under 999 levels cost about as much as under one", async (leaves) => {
     const result = await runProgram([process.execPath, fixtureFile("pdf-wide.ts"), "depth", String(leaves)], {
