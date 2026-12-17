@@ -2057,6 +2057,40 @@ test("fails an input that does not parse", async () => {
   await expect(verifyRuntimeLookups(meta)).rejects.toThrow("a file that does not parse (")
 })
 
+const repo = path.resolve(import.meta.dir, "../../..")
+const heldDlopen = lookupsInDependencies.filter((entry) => /\bdlopen\s*\(/.test(entry.lookup))
+const dlopenInputs = new Set(["packages/core/src/pty/pty.bun.ts", "packages/util/src/runtime/process-handle.bun.ts"])
+const systemDlopen = /^dlopen\((?:ProgramLookup\.)?systemFolder\(\) \+ "\\\\/
+
+test("every held dlopen has a non-literal first argument", () => {
+  for (const entry of heldDlopen) expect(entry.lookup, entry.input).not.toMatch(/dlopen\s*\(\s*["'`]/)
+})
+
+test("Orbit's held dlopen calls open a System32 library by absolute path", async () => {
+  const held = heldDlopen.filter((entry) => entry.input.startsWith("packages/"))
+  expect(new Set(held.map((entry) => entry.input))).toEqual(dlopenInputs)
+  for (const entry of held) {
+    expect(entry.lookup, entry.input).toMatch(systemDlopen)
+    const source = await Bun.file(path.join(repo, entry.input)).text()
+    expect(source.replace(/\s+/g, " "), entry.input).toContain(entry.lookup)
+  }
+})
+
+test("Orbit source opens native libraries only through absolute System32 dlopen calls", async () => {
+  const inputs = new Set<string>()
+  const glob = new Bun.Glob("packages/*/src/**/*.{ts,tsx}")
+  for await (const file of glob.scan({ cwd: repo, dot: true })) {
+    if (file.endsWith(".d.ts")) continue
+    const source = await Bun.file(path.join(repo, file)).text()
+    expect(source, file).not.toMatch(/\bLoadLibrary\w*\b|\bprocess\s*\.\s*dlopen\b/)
+    for (const match of source.matchAll(/\bdlopen\s*\(/g)) {
+      expect(source.slice(match.index, match.index + 120), file).toMatch(systemDlopen)
+      inputs.add(file.replaceAll("\\", "/"))
+    }
+  }
+  expect(inputs).toEqual(dlopenInputs)
+})
+
 // Each entry passes only its own lookup in its own input: another lookup in that input, and the same lookup in another
 // input, even one whose path ends with the entry's text inside a longer folder name, fail.
 test("passes a lookup that lookupsInDependencies names, in its input only", async () => {
@@ -2191,12 +2225,9 @@ test("the entries hold OpenTUI's import of the native package of each target, wh
   expect(entries.filter((entry) => !held.has(entry))).toEqual([])
 })
 
-// Two reasons of lookupsInDependencies are about the runtime: OpenTUI asks for `node:ffi` only when the runtime is not
-// Bun, and Orbit opens kernel32.dll only on Windows, which maps it from System32. A compiled binary that loads the real
-// OpenTUI and opens kernel32.dll runs in a folder that holds a file of each name (a `node:` folder only where the file
-// system allows the name). Its controls show why each reason is about when the lookup runs and not about its name: a
-// `node:` name that Bun does not know, asked for the same way, runs the folder's package on Linux, and elsewhere the
-// dlopen opens the folder's kernel32.dll, which fails otherwise than a dlopen of a name that no folder holds.
+// The compiled fixture loads OpenTUI and deliberately opens kernel32.dll by its bare name. Windows maps that name
+// from System32. On Linux Bun opens the folder's file, so the error differs from the one for a missing library.
+// OpenTUI never asks Bun for node:ffi, even where Bun would load an unknown node: name from the folder.
 test("a lookup that lookupsInDependencies holds loads nothing from the folder the binary starts in", async () => {
   const directory = await fs.mkdtemp(path.join(root, "held-"))
   await Bun.write(
@@ -2243,7 +2274,7 @@ test("a lookup that lookupsInDependencies holds loads nothing from the folder th
   if (process.platform !== "win32") expect(held).not.toBe(missing)
   const pty = await Bun.file(path.join(import.meta.dir, "../../core/src/pty/pty.bun.ts")).text()
   expect(pty.replaceAll("\r\n", "\n")).toContain(
-    `if (process.platform === "win32") {\n  const library = dlopen("kernel32.dll", {`,
+    `if (process.platform === "win32") {\n  const library = dlopen(ProgramLookup.systemFolder() + "\\\\kernel32.dll", {`,
   )
 }, CLI_STALL_LIMIT)
 
