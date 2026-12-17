@@ -2,7 +2,9 @@ import { describe, expect, setDefaultTimeout } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer } from "effect"
-import { stallLimit } from "../fixture/runner-stall"
+import { FileAccess } from "@orbit/core/file-access"
+import { CORE_STALL_LIMIT, stallLimit } from "../fixture/runner-stall"
+import { runProgram } from "../fixture/run-program"
 import { fillListing, misses } from "../fixture/shell-facts"
 import { shortName } from "../fixture/short-name"
 import { testEffect } from "../lib/effect"
@@ -1212,7 +1214,7 @@ const both = ["default", "bypass"] as const
 // a place that is not there yet dropped (`placeOf` without its walk up: the `lnk/n` write rows run); past the budget
 // unplaced again (no `crowded` probes: the padded row runs in bypass); every word of one part charged as before (the long
 // `echo` asks). Run on the head before this round (91efc2c6) on Windows, the glob rows, the `lnk` write rows and the padded
-// row ran in bypass, and the long `echo` asked.
+// row ran in bypass, and the long `echo` asked. Removing the narrower-pattern advice fails "bash past the budget".
 describe("permissions-3a-p2: links resolve on every path, and the budget never opens the floor (round 22)", () => {
   const links = { "repo/lnk": "repo/plain", "repo/dlnk": "repo/deep" }
   for (const shell of ["bash", ...(windows ? ["powershell"] : []), "pwsh"]) {
@@ -1285,7 +1287,9 @@ describe("permissions-3a-p2: links resolve on every path, and the budget never o
       ])
       expect(yield* outcomes(s, "bash", [deny], padded, both, "padded")).toEqual(expected(padded, both, "refused"))
       const reason = "the command names more paths than Orbit can check against the Read deny rule"
-      expect(resultOf((yield* s.requests).at(-1), "padded-bypass-0")).toContain(reason)
+      const result = resultOf((yield* s.requests).at(-1), "padded-bypass-0")
+      expect(result).toContain(reason)
+      expect(result).toContain("or use a narrower pattern")
     }),
   )
 
@@ -1371,6 +1375,68 @@ describe("permissions-3a-p2: expansion walks the disk one part at a time (round 
       const rules = [rule("Read", ".env", "deny")]
       expect(yield* outcomes(s, "bash", rules, rows, both, "list")).toEqual(expected(rows, both, "refused"))
       expect(resultOf((yield* s.requests).at(-1), "list-bypass-1")).toContain("more paths than Orbit can check")
+    }),
+  )
+})
+
+// Round 24 (classes 4, 6 and 13). Dropping a share lead fails all three columns for both wildcard spellings and
+// the literal link. Refusing any listing that contains a link fails "bash runs cat other.txt in bypass".
+describe("permissions-3a-p2: a link to a loopback share refuses the command (round 24)", () => {
+  const liveWindows = windows ? it.live : it.live.skip
+  const linked = (shell: string) =>
+    Effect.gen(function* () {
+      const s = yield* lifting(shell)
+      const root = yield* Effect.promise(() => fs.realpath(s.root))
+      expect(root).toMatch(/^[A-Za-z]:\\/)
+      const plain = path.join(root, "repo/plain")
+      const target = `\\\\localhost\\${root[0]}$${plain.slice(2)}`
+      yield* Effect.promise(async () => {
+        // Check that the drive is shared locally. Opening the share itself can require a different account.
+        const net = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "net.exe")
+        const shares = await runProgram([net, "share"], { deadline: CORE_STALL_LIMIT })
+        expect(shares.success).toBe(true)
+        expect(shares.stdout.toString().toUpperCase().split(/\s+/)).toContain(`${root[0]!.toUpperCase()}$`)
+        await fs.symlink(target, path.join(s.repo, "lnk"), "dir")
+      })
+      return { s, deny: rule("Read", slashed(plain) + "/**", "deny") }
+    })
+
+  for (const shell of ["bash", "powershell", "pwsh"]) {
+    const live = shell === "pwsh" && !pwshHost ? it.live.skip : liveWindows
+    const read = shell === "bash" ? "cat" : "Get-Content"
+    for (const column of ["prefix", "bypass", "tool"] as const)
+      live(`${shell} refuses wildcard and literal share links (${column})`, () =>
+        Effect.gen(function* () {
+          const site = yield* linked(shell)
+          const rules = {
+            prefix: [rule("Bash", `${read} *`, "allow"), site.deny],
+            bypass: [site.deny],
+            tool: [rule("*", "*", "allow"), site.deny],
+          }
+          const mode = column === "bypass" ? "bypass" : "default"
+          const words = ["l*/s.txt", "l?k/s.txt", "lnk/s.txt"]
+          const seen = []
+          for (const [index, word] of words.entries()) {
+            const id = `share-${index}`
+            const row: Row = { command: `${read} ${word}`, opens: "repo/plain/s.txt", expect: ["refused", "refused"] }
+            const outcome = yield* under(site.s, shell, row, rules[column], mode, id)
+            const result = resultOf((yield* site.s.requests).at(-1), id)
+            // `step` recognizes permission.rejected. A refusal from prepare carries file.spelling instead.
+            const refused = outcome?.includes('"type":"file.spelling"') ? "refused" : outcome
+            seen.push([word, refused, result])
+          }
+          expect(seen).toEqual(
+            words.map((word) => [word, "refused", expect.stringContaining(FileAccess.shareFailure(word).message)]),
+          )
+        }),
+      )
+  }
+
+  liveWindows("bash runs cat other.txt in bypass beside the link", () =>
+    Effect.gen(function* () {
+      const site = yield* linked("bash")
+      const row: Row = { command: "cat other.txt", opens: "repo/other.txt", expect: ["ran", "ran"] }
+      expect(yield* under(site.s, "bash", row, [site.deny], "bypass", "control")).toBe("ran")
     }),
   )
 })

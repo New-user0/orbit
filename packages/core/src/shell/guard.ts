@@ -537,7 +537,7 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     }),
   )
   // The text probes cannot see aliases. Walk every spelling from each possible base, keeping the fragment
-  // alongside its real places so a deny can say which word led there (classes 3 and 4, rounds 21–23).
+  // alongside its real places so a refusal can name the original word (classes 3, 4 and 6, rounds 21–24).
   const win = input.ctx.platform === "win32"
   const local = fragments.map((fragment) => ({
     word: win ? fragment.replace(DEVICE_DRIVE, "") : native({ ps })(fragment),
@@ -573,9 +573,9 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
   const trim = (name: string) => (win ? name.replace(/[. ]+$/, "") || name : name)
   type Step = { place: string; missing: boolean }
   // Opening the spelling itself can connect to a share. ProjectTrust reads the links first (class 6).
-  const resolve = Effect.fnUntraced(function* (file: string) {
+  const resolve = Effect.fnUntraced(function* (file: string, spelled: string) {
     const lead = yield* trust.leads(file)
-    if (LinkShare.isUnresolved(lead) || (win && LinkShare.isShare(lead))) return
+    if (LinkShare.isUnresolved(lead) || (win && LinkShare.isShare(lead))) return yield* FileAccess.shareFailure(spelled)
     return yield* fs.real(lead).pipe(
       Effect.matchEffect({
         // An ancestor can refuse realpath while its children are accessible. Only a missing part ends the walk.
@@ -587,15 +587,19 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       }),
     )
   })
-  const starts = new Map<string, Step | undefined>()
-  const start = Effect.fnUntraced(function* (folder: string) {
-    if (!starts.has(folder)) starts.set(folder, share(folder) ? undefined : yield* resolve(folder))
-    return starts.get(folder)
+  const starts = new Map<string, Step>()
+  const start = Effect.fnUntraced(function* (folder: string, spelled: string) {
+    const cached = starts.get(folder)
+    if (cached) return cached
+    if (share(folder)) return
+    const base = yield* resolve(folder, spelled)
+    starts.set(folder, base)
+    return base
   })
-  const steps = new Map<string, Step | undefined>()
-  const step = Effect.fnUntraced(function* (real: string, name: string, kind: "single" | "part" | "match") {
+  const steps = new Map<string, Step>()
+  const step = Effect.fnUntraced(function* (real: string, name: string, kind: "single" | "part" | "match", spelled: string) {
     if (!name || name === ".") return { place: real, missing: false }
-    if (name === "..") return { place: path.dirname(real), missing: false }
+    if (name === "..") return yield* start(path.dirname(real), spelled)
     const key = `${real}\0${name}`
     if (steps.has(key)) return steps.get(key)
     // An absent single word can be ordinary text. A separated spelling pays for its first missing part
@@ -607,18 +611,21 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     if (kind === "single" && absent) return
     if (!pay()) return
     const file = path.join(real, kind === "match" ? name : trim(name))
-    const next = absent ? { place: file, missing: true } : yield* resolve(file)
+    const next = absent ? { place: file, missing: true } : yield* resolve(file, spelled)
     steps.set(key, next)
     return next
   })
   const spelledBy = new Map<string, string>()
-  const walk = Effect.fnUntraced(function* (folder: string, names: string[], spelled: string, single = false) {
-    const base = yield* start(folder)
+  const walk = Effect.fnUntraced(function* (folder: string, names: string[], spelled: string, fromFolder = false) {
+    const base = yield* start(folder, spelled)
     if (!base) return
     if (base.missing) {
       spelledBy.set(path.join(base.place, ...names.map(trim)), spelled)
       return
     }
+    // Wait for a relative word before listing its base so even a refusal at the start names that word.
+    if (fromFolder) yield* listing(base.place)
+    const single = fromFolder && names.length === 1
     let current = new Set([base.place])
     for (const [index, name] of names.entries()) {
       if (!current.size || meter.crowded) return
@@ -635,24 +642,24 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
       for (const real of current) {
         if (meter.crowded) return
         if (!matches) {
-          advance(yield* step(real, name, single ? "single" : "part"))
+          advance(yield* step(real, name, single ? "single" : "part", spelled))
           continue
         }
         // Bash without globskipdots can include both even though the directory listing omits them.
         if (name.startsWith(".")) {
           next.add(real)
-          next.add(path.dirname(real))
+          advance(yield* start(path.dirname(real), spelled))
         }
         const entries = yield* listing(real)
         for (const entry of entries ?? []) {
-          if (entry.type === "file" && index + 1 < names.length) continue
           if (!pay()) return
+          if (entry.type === "file" && index + 1 < names.length) continue
           if (!matches(entry.name)) continue
           if (entry.type === "file") {
             next.add(path.join(real, entry.name))
             continue
           }
-          advance(yield* step(real, entry.name, "match"))
+          advance(yield* step(real, entry.name, "match", spelled))
           if (meter.crowded) return
         }
       }
@@ -665,16 +672,11 @@ export const facts = Effect.fn("ShellGuard.facts")(function* (input: Input) {
     return walk(root, [...parts(file.slice(root.length)), ...tail], spelled)
   }
   const physical = (folder: string, word: string, names: string[], spelled: string) => {
-    if (relative(word)) return walk(folder, names, spelled, names.length === 1)
+    if (relative(word)) return walk(folder, names, spelled, true)
     // Preserve the separator of a root such as /c/ and leave every climb for the physical walk.
     const first = names.findIndex((name) => name === ".." || wild(name))
     const head = first === -1 ? word : names.slice(0, first).map((name) => `${name}/`).join("")
     return absolute(FileAccess.resolvePath(folder, head), first === -1 ? [] : names.slice(first), spelled)
-  }
-  for (const folder of reachable) {
-    if (meter.crowded) break
-    const base = yield* start(folder)
-    if (base && !base.missing) yield* listing(base.place)
   }
   for (const spot of lookupsOf(local, (word) => (relative(word) ? reachable : [input.cwd.absolute]), relative)) {
     if (meter.crowded) break

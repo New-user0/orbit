@@ -71,8 +71,8 @@ const placesOf = (found: ShellGuard.Facts) =>
 // a share is never looked up, and a device prefix before a drive path is looked up as that path. Mutations: no budget
 // (1,025 checks, placed); charging the entire missing tail (the 600-part word is unplaced); a word of one
 // part charged whether or not a listing names it (the 2,000 missing words are unplaced); no device prefix taken off (the
-// drive path is not looked up). A place a link leads to on a share is not looked up either ("leaves a share unresolved
-// without touching it" below).
+// drive path is not looked up). Round 24 mutations for "never looks up a place a link leads to on a share" include
+// dropping the share lead (the command succeeds) and resolving the link first (the recorder sees a call through it).
 describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
   it.live("at most 1,024 checks, past which the command is unplaced and the text is still scanned", () =>
     Effect.gen(function* () {
@@ -156,32 +156,24 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
     }),
   )
 
-  // A place a link leads to on a share is never looked up (class 6): the link's lead is the share, which is left out, so
-  // nothing asks the disk for the link's path, which would connect to the share. Making the link needs the right to make
-  // one on Windows. Mutation: links not followed (`trust.leads` dropped) makes the lookup ask for `lnk\s.txt`. The same
-  // holds for a link a wildcard matches and for one in a literal run after a wildcard (test gate on 3fdac214: the
-  // expansion of round 22 asked the disk for the real place of `lnk` and `sub\shl`, which waited about 20 seconds on the
-  // share). Mutation: a match or a run placed by `placeOf` without `leadsOf` (`real …lnk` is called).
   windows("never looks up a place a link leads to on a share", () =>
     Effect.gen(function* () {
       const site = yield* layout
       const recorded = recordedFileSystem()
-      const made = yield* Effect.promise(() =>
-        Promise.all([
-          fs.symlink("\\\\192.0.2.201\\share\\x", path.join(site.project, "lnk"), "dir"),
-          fs.symlink("\\\\192.0.2.201\\share\\y", path.join(site.project, "sub", "shl"), "dir"),
-        ]).then(
-          () => true,
-          () => false,
-        ),
-      )
-      if (!made) return
-      for (const command of ["echo lnk/s.txt", "echo 'l*/s.txt'", "echo 'l?k'", "echo 's?b/shl/x'"])
-        yield* facts(command, { cwd: site.project }).pipe(provide(site.project, true, recorded))
       const links = [path.join(site.project, "lnk"), path.join(site.project, "sub", "shl")]
-      expect(
-        recorded.calls.filter((call) => call.startsWith("real ") && links.some((link) => call.includes(link))),
-      ).toEqual([])
+      const target = "\\\\192.0.2.201\\share\\x"
+      yield* Effect.promise(() => Promise.all(links.map((file) => fs.symlink(target, file, "dir"))))
+      expect(yield* Effect.promise(() => Promise.all(links.map((file) => fs.readlink(file))))).toEqual([target, target])
+      for (const word of ["lnk/s.txt", "l*/s.txt", "l?k", "s?b/shl/x", "a/../lnk/s.txt"]) {
+        const command = word === "lnk/s.txt" ? `echo ${word}` : `echo '${word}'`
+        const failure = yield* facts(command, { cwd: site.project }).pipe(
+          provide(site.project, true, recorded),
+          Effect.flip,
+        )
+        expect(failure).toMatchObject({ code: "file.spelling", message: FileAccess.shareFailure(word).message })
+      }
+      const opened = recorded.calls.filter((call) => /^(real|stat|readDirectoryEntries) /.test(call))
+      expect(opened.filter((call) => links.some((link) => call.includes(link)))).toEqual([])
       expect(sharesTouched(recorded.touched)).toEqual([])
     }),
     CORE_STALL_LIMIT,
@@ -193,7 +185,7 @@ describe("ShellGuard.facts: fragments looked up on the disk (round 21)", () => {
 // (`SUB` is not looked up); no other spelling looked up on Windows whatever the listing says (`x~1`, `y.`, `z.txt:s`); a
 // wildcard's plain file match followed on the disk (`real …sub/x` is called); no `.` and `..` for a dotted wildcard part
 // (`.*/sub/x` from `a` gives no place); a place that is not there yet dropped (`lnk/new/n.txt`), or kept with Windows'
-// trailing dots (`l?k/n.txt..`).
+// trailing dots (`l?k/n.txt..`). Skipping files before charging fails "pays each listing" at 1,008 words and `s*/x`.
 describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
   it.live("a word of one part is looked up only when a listing names it, or may be another spelling on Windows", () =>
     Effect.gen(function* () {
@@ -337,13 +329,8 @@ describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
     }),
   )
 
-  // The budget to its last check, as round 23 charges it (the coordinator's decision of 17 Dec after review round 23): the
-  // working folder's listing is one check, a separated word whose first part is not there one, each entry a wildcard part
-  // is compared with one (a plain file is not compared when parts follow it), each match that may be a link one, and each
-  // literal part walked after a wildcard one; a listing read once is not read or paid again. `many` holds the folders
-  // `sa` and `sb` and ten files. Mutations, each failing the case named: a check that leaves exactly nothing counted as
-  // past the budget (1,009 words and `s*`); comparisons not paid (1,010 words and `s*`); a literal part after a wildcard
-  // not paid, or files compared when parts follow (`s*/x`); a folder listed past the budget (`sa/*`).
+  // The budget includes the listing of `many`, each missing first part, all twelve entries (ten files and two
+  // folders), each match that could be a link and each literal step after it. A cached listing is free.
   it.live("pays each listing, each comparison, each match that may be a link and each literal part, to the budget's last check", () =>
     Effect.gen(function* () {
       const site = yield* layout
@@ -365,10 +352,9 @@ describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
         // 1 listing, 1,009 missing first parts, 12 comparisons and 2 matches spend the 1,024 checks exactly.
         expect(crowded(yield* facts(`echo ${missing(1009)} 's*'`, { cwd: many }))).toEqual([false, false])
         expect(crowded(yield* facts(`echo ${missing(1010)} 's*'`, { cwd: many }))).toEqual([true, true])
-        // With a part after it, `s*` is compared with the two folders only: 1, 1,017, 2 comparisons, 2 matches and `x`
-        // from each of them.
-        expect(crowded(yield* facts(`echo ${missing(1017)} 's*/x'`, { cwd: many }))).toEqual([false, false])
-        expect(crowded(yield* facts(`echo ${missing(1018)} 's*/x'`, { cwd: many }))).toEqual([true, true])
+        // The same 12 comparisons and 2 matches, plus one step for `x` from each folder.
+        expect(crowded(yield* facts(`echo ${missing(1007)} 's*/x'`, { cwd: many }))).toEqual([false, false])
+        expect(crowded(yield* facts(`echo ${missing(1008)} 's*/x'`, { cwd: many }))).toEqual([true, true])
         // Within the budget `sa/*` lists `sa`; once `s*` has spent the last check, it does not.
         recorded.calls.length = 0
         expect(crowded(yield* facts("echo 's*' 'sa/*'", { cwd: many }))).toEqual([false, false])
@@ -385,29 +371,26 @@ describe("ShellGuard.facts: links resolve on every path (round 22)", () => {
 // a link to a share". Enabling comments or negation fails the #* or !* matcher row. Joining the literal tail
 // loses plain/s.txt in "a climb after a wildcard". Charging separators up front fails "a missing first part".
 // Free comparisons leave "1,000 wildcard misses" without either crowded probe.
+// Round 24 adds two refusal checks. Dropping a share fails "a wildcard never opens a link to a share".
+// Dropping an unresolved lead loses the refusal of `loop1/x` in "a missing part is not asked of the disk".
 describe("ShellGuard.facts: expansion walks the disk one part at a time (round 23)", () => {
   const windows = win ? it.live : it.live.skip
   windows("a wildcard never opens a link to a share", () =>
     Effect.gen(function* () {
       const site = yield* layout
       const lnk = path.join(site.project, "lnk")
-      const made = yield* Effect.promise(() =>
-        fs.symlink("\\\\192.0.2.201\\share\\x", lnk, "dir").then(
-          () => true,
-          () => false,
-        ),
-      )
-      if (!made) return
+      const target = "\\\\192.0.2.201\\share\\x"
+      yield* Effect.promise(() => fs.symlink(target, lnk, "dir"))
+      expect(yield* Effect.promise(() => fs.readlink(lnk))).toBe(target)
       const recorded = recordedFileSystem()
       yield* Effect.gen(function* () {
         for (const word of ["l*/s.txt", "lnk/*", "l?k/s.txt"]) {
-          const found = yield* facts(`echo ${word}`, { cwd: site.project })
+          const failure = yield* facts(`echo ${word}`, { cwd: site.project }).pipe(Effect.flip)
           // Nothing under the link is opened, so nothing waits on the host: the reviewer's 21 s came from those calls.
           const opened = recorded.calls.filter((call) => /^(real|stat|readDirectoryEntries) /.test(call))
           expect(opened.filter((call) => call.includes(lnk))).toEqual([])
           expect(sharesTouched(recorded.touched)).toEqual([])
-          const resources = found.probes.flatMap((probe) => probe.resources.map(slash))
-          expect(resources.filter((place) => place.startsWith(slash(lnk)) || place.startsWith("//"))).toEqual([])
+          expect(failure).toMatchObject({ code: "file.spelling", message: FileAccess.shareFailure(word).message })
         }
       }).pipe(provide(site.project, true, recorded))
     }),
@@ -447,8 +430,8 @@ describe("ShellGuard.facts: expansion walks the disk one part at a time (round 2
   // Test gate on 3a8405c9: the round-23 rules a mutation left unpinned. Mutations, each failing the row named: a part a
   // listing does not name asked of the disk (`real …nothere` is called); a step whose `realpath` is refused ending the
   // walk (`sub/x` gives no place); a missing place kept with the trailing dot Windows drops (`dl` gives `sub/new.`); an
-  // absolute word's climb read lexically only (`…/jl/../s.txt` misses `plain/s.txt`); a chain of links that ProjectTrust
-  // cannot follow asked of the disk (a `too-many-links` place, on Linux).
+  // absolute word's climb read lexically only (`…/jl/../s.txt` misses `plain/s.txt`). A loop now refuses the command
+  // before the walk can open the loop or pass the unresolved `too-many-links` path to the disk, including on Linux.
   it.live("a missing part is not asked of the disk, a refused realpath does not end the walk, and an absolute climb is physical", () =>
     Effect.gen(function* () {
       const site = yield* layout
@@ -469,8 +452,10 @@ describe("ShellGuard.facts: expansion walks the disk one part at a time (round 2
         expect(placesOf(yield* facts("echo sub/x", { cwd: site.project }))).toContain(slash(path.join(sub, "x")))
         const climb = placesOf(yield* facts(`echo '${slash(path.join(site.project, "jl"))}/../s.txt'`, { cwd: site.project }))
         expect(climb).toContain(slash(path.join(site.project, "plain", "s.txt")))
-        const loop = placesOf(yield* facts("echo loop1/x", { cwd: site.project }))
-        expect(loop.filter((place) => place.includes("too-many-links"))).toEqual([])
+        const failure = yield* facts("echo loop1/x", { cwd: site.project }).pipe(Effect.flip)
+        expect(failure).toMatchObject({ code: "file.spelling", message: FileAccess.shareFailure("loop1/x").message })
+        expect(recorded.calls.filter((call) => /^(real|stat|readDirectoryEntries) .*too-many-links/.test(call))).toEqual([])
+        expect(recorded.calls.filter((call) => /^(real|readDirectoryEntries) .*[/\\]loop[12]/.test(call))).toEqual([])
         if (win) expect(placesOf(yield* facts("echo dl", { cwd: site.project }))).toContain(slash(path.join(sub, "new")))
       }).pipe(provide(site.project, true, recorded))
     }),
@@ -492,7 +477,7 @@ describe("ShellGuard.facts: expansion walks the disk one part at a time (round 2
     }),
   )
 
-  it.live("1,000 wildcard misses in 10,000 entries reach the budget within the deadline", () =>
+  it.live("1,000 wildcard misses in 10,000 entries reach the budget", () =>
     Effect.gen(function* () {
       const folder = (yield* tmpdirScoped()).path
       yield* Effect.promise(async () => {
@@ -522,6 +507,38 @@ console.log(JSON.stringify(found.probes.filter((probe) => probe.crowded).map((pr
       })
     }),
     CORE_STALL_LIMIT,
+  )
+})
+
+// Dropping a share at the starting folder loses the refusal of `./run`. Skipping plain files before charging
+// leaves "charges plain files even when another part follows" without either crowded probe.
+describe("ShellGuard.facts: share links and wildcard comparisons (round 24)", () => {
+  const windows = win ? it.live : it.live.skip
+  windows("refuses a word whose starting folder links to a share before listing it", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const cwd = path.join(site.project, "lnk")
+      yield* Effect.promise(() => fs.symlink("\\\\localhost\\C$\\orbit-no-such-folder", cwd, "dir"))
+      const recorded = recordedFileSystem()
+      const failure = yield* facts("./run", { cwd }).pipe(provide(site.project, true, recorded), Effect.flip)
+      expect(failure).toMatchObject({ code: "file.spelling", message: FileAccess.shareFailure("./run").message })
+      const opened = recorded.calls.filter((call) => /^(real|stat|readDirectoryEntries) /.test(call))
+      expect(opened.filter((call) => call.includes(cwd))).toEqual([])
+      expect(sharesTouched(recorded.touched)).toEqual([])
+    }),
+  )
+
+  it.live("charges plain files even when another part follows", () =>
+    Effect.gen(function* () {
+      const site = yield* layout
+      const folder = path.join(site.project, "many")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(folder, "sub"), { recursive: true })
+        await Promise.all(Array.from({ length: 1100 }, (_, i) => fs.writeFile(path.join(folder, `f${i}`), "")))
+      })
+      const found = yield* facts("echo '*/x'", { cwd: folder }).pipe(provide(site.project, true))
+      expect(found.probes.filter((probe) => probe.crowded).map((probe) => probe.action)).toEqual(["Read", "Edit"])
+    }),
   )
 })
 
@@ -783,41 +800,24 @@ describe("ShellGuard.facts: every word and folder is placed both ways", () => {
   )
 })
 
-// A place FileAccess refuses is reported as unresolved, not looked up and not counted inside the sandbox's writable roots
-// (class 6): a link of the project that leads to a share is refused by name, and the writable root must not make it
-// internal. Only such a link reaches the guard's check, so the row needs a privileged account on Windows.
+// Dropping a share lead lets all four commands finish placement under both trust settings, even with a writable root.
 describe("ShellGuard.facts: a place FileAccess refuses", () => {
+  const windows = win ? it.live : it.live.skip
   for (const trusted of [true, false])
     for (const command of ["touch lnk/x", "cat lnk/x", "rm lnk/x", "printf x > lnk/x"])
-      it.live(
-        `${command} through a link to a share stays unresolved inside a writable root (${trusted ? "trusted" : "untrusted"})`,
+      windows(
+        `${command} through a link to a share is refused inside a writable root (${trusted ? "trusted" : "untrusted"})`,
         () =>
           Effect.gen(function* () {
-            if (!win) return
-            const { project } = yield* layout
-            const made = yield* Effect.promise(() =>
-              fs.symlink("\\\\localhost\\C$\\orbit-no-such-folder", path.join(project, "lnk"), "dir").then(
-                () => true,
-                () => false,
-              ),
+            const site = yield* layout
+            yield* Effect.promise(() =>
+              fs.symlink("\\\\localhost\\C$\\orbit-no-such-folder", path.join(site.project, "lnk"), "dir"),
             )
-            if (!made) return
-            yield* Effect.gen(function* () {
-              const found = yield* facts(command, { cwd: project, writable: [project] })
-              // A trusted project's link to a share is asked about, as a folder outside the project is, and not read to
-              // draw the question; an untrusted one is refused before anything is asked.
-              if (trusted) {
-                expect(found.places.map((place) => place.status)).toEqual(["external"])
-                expect(
-                  found.external.map((target) => target.externalDirectory?.directory.startsWith("\\\\")),
-                ).toEqual([true])
-                return
-              }
-              expect(found.places.map((place) => place.status)).toEqual(["unresolved"])
-              // Reported as written: the early return skips the lookup that would name the share the link leads to.
-              expect(found.places[0]?.real).toEqual([path.join(project, "lnk", "x")])
-              expect(found.external).toEqual([])
-            }).pipe(provide(project, trusted))
+            const failure = yield* facts(command, { cwd: site.project, writable: [site.project] }).pipe(
+              provide(site.project, trusted),
+              Effect.flip,
+            )
+            expect(failure).toMatchObject({ code: "file.spelling", message: FileAccess.shareFailure("lnk/x").message })
           }),
       )
 })
@@ -2625,6 +2625,7 @@ describe("ShellGuard.facts: the bare-repository probe and links to shares", () =
 // root of a drive, which FileAccess leaves out of the project's folders too. Mutations: take the guard's status for
 // containment (the sandbox row then reads true), keep a root worktree as a working directory (the root row does), or
 // take one place inside for all of them (the row with one place inside and one outside does).
+// Dropping an unresolved lead gives `false` for "through a loop of links" instead of refusing the command.
 describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
   const prepare = (command: string, options: { cwd: string; project?: string; writable?: string[] }) =>
     Effect.gen(function* () {
@@ -2696,12 +2697,11 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
         ...(win
           ? {
               "through a loop of links in the project": yield* Effect.gen(function* () {
-                // Windows follows links part by part and gives up on a loop, so the place is unresolved, never placed.
                 yield* Effect.promise(async () => {
                   await link(path.join(project, "loop-b"), path.join(project, "loop-a"))
                   await link(path.join(project, "loop-a"), path.join(project, "loop-b"))
                 })
-                return yield* prepare("touch loop-a/x", { cwd: project })
+                return yield* prepare("touch loop-a/x", { cwd: project }).pipe(Effect.flip)
               }),
             }
           : {}),
@@ -2714,7 +2714,14 @@ describe("ShellGuard.prepare: the shell request accept-edits may allow", () => {
         "outside, under a worktree at the root of the drive": false,
         "a command that is not one of them": false,
         "reading a file outside by a redirect": false,
-        ...(win ? { "through a loop of links in the project": false } : {}),
+        ...(win
+          ? {
+              "through a loop of links in the project": expect.objectContaining({
+                code: "file.spelling",
+                message: FileAccess.shareFailure("loop-a/x").message,
+              }),
+            }
+          : {}),
       })
     }),
   )

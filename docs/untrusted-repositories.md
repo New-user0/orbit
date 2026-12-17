@@ -5322,7 +5322,7 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     ordinary words keeps its prefix allows"), and "links resolve on every path (round 22)", "at most 1,024 checks" and
     "never looks up a place a link leads to on a share" in `packages/core/test/shell-guard.test.ts`.
   - Round 23 (classes 4 and 6). Literal and wildcard fragments share one walk. Before opening a match that could
-    be a link, `ShellGuard` asks `ProjectTrust.leads` and drops share and unresolved targets. The Windows row
+    be a link, `ShellGuard` asks `ProjectTrust.leads` where it leads. The Windows row
     "a wildcard never opens a link to a share" in `packages/core/test/shell-guard.test.ts` records the calls for
     `l*/s.txt`, `lnk/*` and `l?k/s.txt`. `Glob.name` treats leading `#` and `!` literally. After expanding `de*`,
     the walk follows `jl` before applying `..` and also checks the path with `jl/..` removed. The round 23 rows
@@ -5330,8 +5330,18 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
     Each folder listing and each distinct disk step costs one check. A separated spelling stops spending at the
     first missing part. The guard checks the boundary with 1,023 and 1,024 missing first parts, and the runner
     checks a Git dry run with 120 existing files. Each entry compared against a wildcard costs one check, even
-    when it misses. The 1,000 misses in 10,000 entries exhaust the budget in a child process with a deadline.
+    when it misses. The 1,000 misses in 10,000 entries exhaust the budget in a child process.
     The runner checks refusal under a Read deny for that input and for a single wildcard, in default and bypass.
+  - Round 24 (classes 4, 6 and 13). If a link leads to a share or `ProjectTrust.leads` cannot resolve a chain,
+    the walk refuses the whole command with `FileAccess.shareFailure` for the original fragment. The round 24
+    table in `packages/core/test/permission/shell-climb.test.ts` checks `l*/s.txt`, `l?k/s.txt` and `lnk/s.txt`
+    through a loopback share under a Read deny, with a prefix allow, in bypass and with every tool allowed.
+    The control reads `other.txt`. In `packages/core/test/shell-guard.test.ts`, the round 21 and 23 share rows
+    and the round 24 starting-folder row record that the walk never opens the link. The round 23 `loop1/x`
+    case checks the unresolved chain. Every entry costs a check at every wildcard part, even a plain file
+    skipped before the last part. The guard rows "pays each listing" and "charges plain files even when another
+    part follows" check the exact boundary for `s*/x` and the crowded probes for `*/x`, respectively.
+    The runner's "bash past the budget" row checks the advice to use a narrower pattern.
 - **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
   reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
   Read deny and ask rules.

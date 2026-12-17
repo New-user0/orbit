@@ -1018,7 +1018,7 @@ const layer = Layer.effect(
           message:
             `Permission denied: the command names more paths than Orbit can check against the ${given.action} deny rule ` +
             `"${plain(held.resource)}". Orbit refuses such a command in every mode while a Read or Edit deny is in force. ` +
-            "Split it into shorter commands.",
+            "Split it into shorter commands or use a narrower pattern.",
           rules,
         }
       }

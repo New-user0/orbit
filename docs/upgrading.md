@@ -4770,8 +4770,12 @@ spelling of a denied file or folder is refused too: a link or junction into a de
 ends in after a separator (`$PWD\plain\SECRET~1.TXT`), and an option's value glued to its letters
 (`xargs -aplain/SECRET~1.TXT`). Names on a network share are never looked up.
 
-Orbit expands wildcard arguments one part at a time. A link to a network share is never followed during expansion.
-A leading `#` or `!` in a pattern is literal, so `./#*/s.txt` and `./!*/s.txt` can name a denied file through a link.
+When Orbit checks a shell word and encounters a link to a network share or a chain of links it cannot follow,
+it refuses the whole command in every mode, including bypass and even when all tools are allowed. The refusal
+names the word as written and gives the same message the file tools give for a share. Use a local drive path.
+
+Orbit expands wildcard arguments one part at a time. A leading `#` or `!` in a pattern is literal. Orbit refuses
+`./#*/s.txt` and `./!*/s.txt` when they match a link into a denied folder.
 For `de*/jl/../s.txt`, Orbit checks both where `..` leads after following the link `jl` and where it leads by
 dropping `jl` from the spelling. A deny on either path wins. A new file written through a link into an Edit-denied
 folder is still refused, including `perl -e 'open(F, ">", "lnk/n.txt")'`, `python -c "open('lnk/n.txt','w')"`
@@ -4783,13 +4787,15 @@ Orbit also checks suffixes after separators. A one-part word costs a check only 
 might recognize another spelling, such as an 8.3 name, a trailing dot or space, or a data stream. A list of 120
 paths like `src/feature/module/f0.ts` in `git add --dry-run` can now stay within the budget.
 
-Each entry compared with a wildcard costs one check, even for a miss. Following a matching directory or link
-also costs a step. A wildcard compared with more than about 1,000 entries can therefore exhaust the budget on
-its own. With a Read or Edit deny that names a place, Orbit refuses a command over budget in every mode,
-including bypass. The message explains that Orbit could not check that many paths. Split the command or use
-more specific paths. With no such deny, Orbit treats the command as one it cannot place. It asks with no
-"always" option, a prefix allow like `Bash(echo *)` no longer applies, and bypass or an allow of the whole shell
-tool lifts the question. Input longer than 10,000 characters is not parsed at all.
+Every entry compared at every wildcard part costs one check, including misses and plain files skipped because
+more parts follow. For example, `*/x` spends a check on each file in the folder even if only one directory
+could contain `x`. Following a matching directory or link also costs a step. A single wildcard can therefore
+exhaust the budget. With a Read or Edit deny that names a place, Orbit refuses a command over budget in every
+mode, including bypass. The message explains that Orbit could not check that many paths and advises you to
+split the command into shorter commands or use a narrower pattern. With no such deny, Orbit treats the command
+as one it cannot place. It asks with no "always" option, a prefix allow like `Bash(echo *)` no longer applies,
+and bypass or an allow of the whole shell tool lifts the question. Input longer than 10,000 characters is not
+parsed at all.
 
 Wildcard arguments also meet a relative deny written in the older wildcard form, read from the session folder as the
 file tools read it: with `Read(plain/**)`, `cat p*/s.txt`, `cat */s.txt` and `cat pl?in/s.txt` are refused.
