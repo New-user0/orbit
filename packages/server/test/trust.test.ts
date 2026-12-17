@@ -180,7 +180,7 @@ it.live("trusts a repository for this server process alone when the grant is not
   }),
 )
 
-it.live("lists grants without loading a location", () =>
+it.live("lists grants, and answers a trust question, without loading a location", () =>
   Effect.gen(function* () {
     const folders = yield* layout
     const server = yield* startServer(folders.config, untrusted)
@@ -188,8 +188,11 @@ it.live("lists grants without loading a location", () =>
     yield* Effect.promise(async () => {
       expect(await api.location.trust.list()).toEqual([])
       expect(await api.debug.location.list()).toEqual([])
-      // The same listing does show a location once a request that needs one has booted it.
+      // A trust question about a folder boots no location there either (the coordinator's decision of 18 Dec: a trust
+      // question has no side effects). The same listing shows one once a request that needs it has booted it.
       await api.location.trust.get({ location: { directory: folders.repo } })
+      expect(await api.debug.location.list()).toEqual([])
+      await api.location.get({ location: { directory: folders.repo } })
       expect(await api.debug.location.list()).toHaveLength(1)
     })
   }),

@@ -128,6 +128,8 @@ it.live(
       const location = { directory: folders.repo }
       yield* Effect.promise(async () => {
         const models = async () => lists((await api.model.list({ location })).data)
+        // A client opens the folder and then trusts it: a grant of a folder nobody opened starts nothing there.
+        await api.location.get({ location })
         expect(await api.location.trust.update({ location, trust: true })).toMatchObject({ trusted: true })
         await registry.requested(name)
         expect(registry.seen(name)).toEqual({ requests: 1, open: 1 })
@@ -182,6 +184,8 @@ it.live(
       const api = Orbit.make({ baseUrl: started.base, headers: started.headers })
       const location = { directory: folders.repo }
       yield* Effect.promise(async () => {
+        // A client opens the folder and then trusts it: a grant of a folder nobody opened starts nothing there.
+        await api.location.get({ location })
         const granted = await api.location.trust.update({ location, trust: true })
         await registry.requested(name)
         expect(registry.seen(name)).toEqual({ requests: 1, open: 1 })
