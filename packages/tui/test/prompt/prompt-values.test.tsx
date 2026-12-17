@@ -129,8 +129,8 @@ type App = Awaited<ReturnType<typeof mount>>
 // What the prompt holds now: the text Enter sends.
 const held = (app: App) => app.setup.renderer.currentFocusedEditor?.plainText
 
-// The prompt's own row: the composer draws the text after `›`.
-const promptRow = (frame: string) => frame.split("\n").find((row) => row.includes("› ")) ?? ""
+// The prompt's own row: the composer draws the text after `›`, below any message of the person's, which draws one too.
+const promptRow = (frame: string) => frame.split("\n").findLast((row) => row.includes("› ")) ?? ""
 
 async function send(app: App) {
   const count = app.sent.length
@@ -156,6 +156,7 @@ const ownRows: {
   stash?: string[]
   refuse?: number
   inbox?: unknown[]
+  fetch?: FetchHandler
   before?: (sessionID: string) => void
   put: (app: App) => Promise<void>
   /** The text the row puts back, and its mention when it has one. */
@@ -274,6 +275,26 @@ const ownRows: {
       await app.setup.waitForFrame((frame) => frame.includes("Queued prompts"))
       app.setup.mockInput.pressKey("u", { ctrl: true })
       await app.setup.waitForFrame((frame) => !frame.includes("Queued prompts") && promptRow(frame).includes("zero"))
+    },
+    text: own,
+  },
+  {
+    // A prompt the person sent, taken back by /undo once the server has staged the revert (`target?.replacePrompt`,
+    // routes/session/index.tsx). Round 7: the census had missed this call.
+    path: "undoing the last message (/undo)",
+    fetch: async (url) => {
+      if (url.pathname.endsWith("/message"))
+        return json({ data: [{ id: "msg_undo", type: "user", text: own, time: { created: 5 } }], cursor: {} })
+      if (url.pathname.endsWith("/interrupt")) return json({ interrupted: false })
+      if (url.pathname.endsWith("/wait")) return new Response(null, { status: 204 })
+      if (url.pathname.endsWith("/revert/stage")) return json({ data: { messageID: "msg_undo", files: [] } })
+      return undefined
+    },
+    put: async (app) => {
+      // The message is drawn in the transcript first, written out; the prompt below it is empty.
+      await app.setup.waitForFrame((frame) => frame.includes("world\\u{200b}zero") && !promptRow(frame).includes("zero"))
+      await palette(app, "Undo previous message")
+      await app.setup.waitForFrame((frame) => !frame.includes("Commands") && promptRow(frame).includes("zero"))
     },
     text: own,
   },

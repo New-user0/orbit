@@ -1005,3 +1005,59 @@ test.each([
   expect(held).toBe(shown)
   expect(await Bun.file(`${plugin}/given.txt`).text()).toBe(shown)
 })
+
+// sweep-m6-a-tui-frames, round 7 (class 9): a route's prompt is put in the prompt as it is, so only Orbit makes one (the
+// person's --prompt, a fork, an investigated error written out). A plugin's route is the plugin's object, and the plugin
+// API has no prompt field, so a prompt a plugin adds to its route is dropped, hostile or plain: the prompt on Home stays
+// empty. The plugin names the field both ways it has been spelled (`prompt` before round 7, `initialPrompt` since).
+// Mutation: hand a plugin's route on as it is (plugin/api.tsx navigate) and both rows fail.
+test.each([framed, "plainroute"])("a plugin's route to Home with a prompt %j leaves the prompt empty", async (value) => {
+  await using folder = await tmpdir()
+  const plugin = `${folder.path.replaceAll("\\", "/")}/routes`
+  const prompt = JSON.stringify({ text: value, files: [], agents: [], pasted: [] })
+  await Bun.write(
+    `${plugin}/tui.ts`,
+    [
+      "export default {",
+      '  id: "test.routes",',
+      "  setup(context) {",
+      "    context.ui.slot({",
+      '      append: "app",',
+      "      render() {",
+      "        context.keymap.layer(() => ({",
+      "          commands: [",
+      `            { bind: "f9", title: "Plugin route", run: () => context.ui.router.navigate({ type: "home", prompt: ${prompt}, initialPrompt: ${prompt} }) },`,
+      "          ],",
+      "        }))",
+      "        return null",
+      "      },",
+      "    })",
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  let held: string | undefined
+  const frame = await screen(
+    [user],
+    [],
+    async (app) => {
+      // The plugin loads after the session is drawn, so its key is pressed until Home is drawn in its place.
+      const deadline = Date.now() + TUI_STALL_LIMIT / 2
+      while (app.captureCharFrame().includes("Run it") && Date.now() < deadline) {
+        app.mockInput.pressKey("F9")
+        await Bun.sleep(100)
+      }
+      await app.waitForFrame((frame) => !frame.includes("Run it"))
+      await app.waitForVisualIdle()
+      held = app.renderer.currentFocusedEditor?.plainText
+    },
+    value,
+    undefined,
+    { guard: true, config: { plugins: [plugin] } },
+  )
+  expect(frame).not.toContain("Run it")
+  expect(held).toBe("")
+  expect(frame).not.toContain("plainroute")
+  expect(frame).not.toContain("pwn")
+})

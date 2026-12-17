@@ -208,7 +208,7 @@ export function Session(props: {
     if (sent || !current || !synced() || !trust.typing() || !local.model.ready || !local.model.catalogReady) return
     if (local.permission.modeState.promptBlocked() === route.sessionID) return
     if (!local.agent.current() || !local.model.current()) return
-    if (!args.prompt || route.prompt?.text !== args.prompt || current.current.text !== args.prompt) return
+    if (!args.prompt || route.initialPrompt?.text !== args.prompt || current.current.text !== args.prompt) return
     sent = true
     current.submit()
   })
@@ -398,9 +398,9 @@ export function Session(props: {
   const bind = (r: PromptRef | undefined) => {
     setPrompt(r)
     promptRef.set(r)
-    if (seeded || !route.prompt || !r) return
+    if (seeded || !route.initialPrompt || !r) return
     seeded = true
-    r.set(route.prompt)
+    r.replacePrompt(route.initialPrompt)
   }
 
   /** Runs after layout has settled (two frames), unless the transcript was torn down. */
@@ -677,7 +677,7 @@ export function Session(props: {
               void mutatePending("cancel", queued.id, "undo").then((undone) => {
                 if (!undone) return
                 target.setMode("normal")
-                target.set(appendPrompt(target.current, { ...projectedPromptInput(queued.payload), pasted: [] }))
+                target.replacePrompt(appendPrompt(target.current, { ...projectedPromptInput(queued.payload), pasted: [] }))
                 dialog.clear()
                 target.focus()
               })
@@ -718,17 +718,17 @@ export function Session(props: {
   const refill = (messageID: string) => {
     const message = data.session.message.get(route.sessionID, messageID)
     if (message?.type === "shell") {
-      prompt()?.set({ text: message.command, pasted: [] })
+      prompt()?.replacePrompt({ text: message.command, pasted: [] })
       prompt()?.setMode("shell")
       return
     }
     // A skill goes back as the command that activates it, as a slash command's prompt does.
     if (message?.type === "skill") {
-      prompt()?.set({ text: `/${plain(message.name)} `, pasted: [] })
+      prompt()?.replacePrompt({ text: `/${plain(message.name)} `, pasted: [] })
       return
     }
     if (message?.type !== "user") return
-    prompt()?.set({ ...projectedPromptInput(message), pasted: [] })
+    prompt()?.replacePrompt({ ...projectedPromptInput(message), pasted: [] })
     return message
   }
   const rewind = async (option: RewindOption, messageID: string) => {
@@ -1127,7 +1127,7 @@ export function Session(props: {
             await client.api.session.wait({ sessionID })
             await client.api.session.revert.stage({ sessionID, messageID: message.id })
           }
-          target?.set({
+          target?.replacePrompt({
             ...projectedPromptInput(message),
             pasted: [],
           })

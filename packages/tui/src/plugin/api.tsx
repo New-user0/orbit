@@ -195,7 +195,9 @@ export function createPluginContext(input: {
             host.route.navigate({ ...destination, id: "id" in destination ? destination.id : input.id })
             return
           }
-          host.route.navigate(destination)
+          // A plugin's route never puts text in the prompt: the plugin API has no such field, and what the prompt holds is
+          // the person's own text or text written out where it is put there (class 9).
+          host.route.navigate({ ...destination, initialPrompt: undefined })
         },
         current() {
           return host.route.data

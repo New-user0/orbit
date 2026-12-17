@@ -117,7 +117,7 @@ export type PromptRef = {
   current: PromptInfo
   mode: "normal" | "shell"
   setMode(mode: "normal" | "shell"): void
-  set(prompt: PromptInfo): void
+  replacePrompt(prompt: PromptInfo): void
   reset(): void
   blur(): void
   focus(): void
@@ -807,7 +807,7 @@ export function Prompt(props: PromptProps) {
     setMode(mode) {
       setStore("mode", mode)
     },
-    set(prompt) {
+    replacePrompt(prompt) {
       input.setText(prompt.text)
       setStore("prompt", prompt)
       restoreExtmarksFromPrompt(prompt)

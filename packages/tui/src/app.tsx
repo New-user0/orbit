@@ -703,7 +703,7 @@ function App() {
         route.navigate({
           type: "session",
           sessionID: args.sessionID,
-          prompt: startupPrompt,
+          initialPrompt: startupPrompt,
         })
       }
       if (args.resume !== undefined) dialog.replace(() => <DialogSessionList initialSearch={args.resume} />)
@@ -726,12 +726,12 @@ function App() {
         const match = response.data[0]?.id
         if (!match) return
         if (!args.fork) {
-          route.navigate({ type: "session", sessionID: match, prompt: startupPrompt })
+          route.navigate({ type: "session", sessionID: match, initialPrompt: startupPrompt })
           return
         }
         void client.api.session
           .fork({ sessionID: match })
-          .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
+          .then((result) => route.navigate({ type: "session", sessionID: result.id, initialPrompt: startupPrompt }))
           .catch(toast.error)
       })
       .catch(toast.error)
@@ -744,7 +744,7 @@ function App() {
     forked = true
     void client.api.session
       .fork({ sessionID: args.sessionID })
-      .then((result) => route.navigate({ type: "session", sessionID: result.id, prompt: startupPrompt }))
+      .then((result) => route.navigate({ type: "session", sessionID: result.id, initialPrompt: startupPrompt }))
       .catch(toast.error)
   })
 

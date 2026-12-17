@@ -8,7 +8,14 @@ import { RunFooterView } from "../../src/mini/footer.view"
 import { RejectField } from "../../src/mini/footer.permission"
 import { resolveMiniSettings } from "../../src/mini/runtime.boot"
 import { RUN_THEME_FALLBACK } from "../../src/mini/theme"
-import type { FooterState, FooterView, MiniFormRequest, RunCommand, RunPrompt } from "../../src/mini/types"
+import type {
+  FooterQueuedPrompt,
+  FooterState,
+  FooterView,
+  MiniFormRequest,
+  RunCommand,
+  RunPrompt,
+} from "../../src/mini/types"
 import { guardRendererText } from "../../src/util/renderer"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
@@ -36,6 +43,8 @@ async function footer(input: {
   answers?: boolean[]
   editor?: string
   view?: FooterView
+  /** The session's pending prompts; undoing or deleting one takes it out of the list. */
+  queued?: FooterQueuedPrompt[]
 }) {
   const sent: RunPrompt[] = []
   const replies: unknown[] = []
@@ -51,6 +60,7 @@ async function footer(input: {
     exit: 0,
   })
   const [view, setView] = createSignal<FooterView>(input.view ?? { type: "prompt" })
+  const [queued, setQueued] = createSignal(input.queued ?? [])
   const [miniSettings] = createSignal(resolveMiniSettings())
   const app = await createTestRendererTimed({ width: 100, height: 16, kittyKeyboard: true })
   guardRendererText(app.renderer)
@@ -72,7 +82,10 @@ async function footer(input: {
           state={state}
           view={view}
           subagent={() => ({ tabs: [], details: {}, permissions: [], forms: [] })}
-          queuedPrompts={() => []}
+          queuedPrompts={queued}
+          onQueuedPromptAction={async (action, inboxID) => {
+            if (action === "cancel") setQueued((list) => list.filter((item) => item.messageID !== inboxID))
+          }}
           theme={() => RUN_THEME_FALLBACK}
           tuiConfig={config}
           mono={false}
@@ -146,6 +159,19 @@ const ownRows: {
       await mini.app.waitFor(() => mini.held() === own)
       const first = await mini.send()
       expect(first.text).toBe(own)
+    },
+  },
+  {
+    // The person's queued prompt, taken back out of the queue (`composer.replacePrompt`, which is `restore`, in
+    // footer.view.tsx). Round 7: the census had missed this call.
+    path: "a queued prompt, undone",
+    setup: { queued: [{ messageID: "msg_queued", prompt: { messageID: "msg_queued", text: own, parts: [] }, delivery: "queue" }] },
+    put: async (mini) => {
+      mini.app.mockInput.pressKey("x", { ctrl: true })
+      mini.app.mockInput.pressKey("q")
+      await mini.app.waitForFrame((frame) => frame.includes("Pending prompts"))
+      mini.app.mockInput.pressKey("u", { ctrl: true })
+      await mini.app.waitForFrame((frame) => !frame.includes("Pending prompts"))
     },
   },
   {

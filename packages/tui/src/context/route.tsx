@@ -6,7 +6,7 @@ import { useTuiStartup } from "./runtime"
 
 export type HomeRoute = {
   type: "home"
-  prompt?: PromptInfo
+  initialPrompt?: PromptInfo
   // Location carried over from the previous session or project picker so a new session lands there.
   location?: LocationRef
 }
@@ -14,7 +14,7 @@ export type HomeRoute = {
 export type SessionRoute = {
   type: "session"
   sessionID: string
-  prompt?: PromptInfo
+  initialPrompt?: PromptInfo
 }
 
 export type PluginRoute = {
