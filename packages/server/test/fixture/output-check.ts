@@ -263,9 +263,17 @@ export const anyOfChain = (levels: number) => ({
   ]),
 })
 
-/** A pattern whose check backtracks: `^(a+)+$` against `a`s and a `!` doubles its cost with each `a`. */
+/**
+ * A pattern whose check backtracks: `^(a+)+$` against `a`s and a `!` doubles its cost with each `a`. Bun's regular
+ * expressions give up one such match after a fixed amount of work and answer no match (about 0.4 s on a developer machine
+ * whatever the length; a fast Windows runner finished one inside a 300 ms deadline in run 49820391309), so the answer
+ * holds many such strings, and the check reads every item.
+ */
 export const backtracking = {
   type: "object",
-  properties: { text: { type: "string", pattern: "^(a+)+$" } },
+  properties: { text: { type: "array", items: { type: "string", pattern: "^(a+)+$" } } },
   required: ["text"],
 }
+
+/** An answer to `backtracking` whose check costs about a hundred capped matches. */
+export const backtrackingAnswer = { text: Array.from({ length: 100 }, () => `${"a".repeat(40)}!`) }

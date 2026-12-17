@@ -12,6 +12,7 @@ import { SessionMessage } from "@orbit/schema/session-message"
 import type { LocationRef } from "@orbit/client/promise"
 import type { Config } from "../config"
 import { newSessionLocation } from "../config/new-session-location"
+import { createModeController, labels } from "../util/permission-mode"
 import { errorMessage } from "../util/error"
 import { loadRunAgents, loadRunCommands, loadRunReferences } from "./catalog.shared"
 import {
@@ -390,6 +391,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
       ).catch(() => {})
       return true
     },
+    onCycleMode: () => mode.cycle(),
     onBackground: () => {
       if (!state.sessionID) {
         return
@@ -425,6 +427,14 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
   await tuiConfigTask
   const thinking = () => input.thinking ?? configState.current.thinking === "show"
   const footer = shell.footer
+  const mode = createModeController({
+    api: () => state.sdk.session.permissionMode,
+    change: (answer) => {
+      const permissionMode = answer === "unknown" || answer.mode === "default" ? "" : `${labels[answer.mode].label} on`
+      footer.event({ type: "stream.patch", patch: { permissionMode } })
+    },
+    notify: (message) => footer.event({ type: "notice", message }),
+  })
   const firstPaint = footer.idle().catch(() => {})
   const offRuntimeClose = footer.onClose(() => {
     state.demo?.interrupt()
@@ -475,6 +485,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
         if (next.sdk) updateClient(next.sdk)
         if (footer.isClosed || runtimeController.signal.aborted) return
         state.sessionID = next.sessionID
+        void mode.open(state.sessionID)
         state.sessionTitle = next.sessionTitle ?? state.sessionTitle
         shell.setTitle(state.sessionTitle)
         state.agent = next.agent
@@ -815,7 +826,17 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
         replayLimit: input.replayLimit,
         footer,
         onCommit: rememberLocal,
-        onEvent: (event) => shell.observe?.(event),
+        onModeRefresh: (id) => {
+          if (id) return mode.selected(id)
+          void mode.refresh()
+        },
+        onEvent: (event) => {
+          shell.observe?.(event)
+          if (event.type === "session.agent.selected" && event.data.sessionID === state.sessionID) {
+            state.agent = event.data.agent
+            footer.event({ type: "agent", agent: state.agent })
+          }
+        },
         onActive: (active) => shell.setRunning?.(active),
         onSessionTitle: (title) => {
           state.sessionTitle = title
@@ -969,6 +990,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
               state.selectSubagent = undefined
               state.shown = false
               state.sessionID = created.sessionID
+              void mode.open(state.sessionID)
               state.sessionTitle = created.sessionTitle
               shell.setTitle(state.sessionTitle)
               state.agent = created.agent ?? state.agent
@@ -1093,6 +1115,7 @@ async function runInteractiveRuntime(input: RunRuntimeInput, deps: RunRuntimeDep
     }
   } finally {
     runtimeController.abort()
+    mode.close()
     offRuntimeClose()
 
     await shell.close({

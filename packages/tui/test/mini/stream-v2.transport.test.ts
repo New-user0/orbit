@@ -1936,6 +1936,36 @@ describe("V2 mini transport", () => {
     await transport.close()
   })
 
+  // clients-ux-20 (§2a.2 steps 1 and 2, §2.9, a test gate row): the transport hands Mini each connect, each config
+  // change and each mode event, the last with its session; Mini decides which of them to read (runtime.test.ts).
+  // Mutations: drop any of the three.
+  test("hands Mini each connect, config change and mode event", async () => {
+    const events = feed()
+    events.push(connected())
+    const client = sdk({ streams: [events] })
+    const ui = footer()
+    const refreshes: Array<string | undefined> = []
+    const transport = await createSessionTransport({
+      sdk: client,
+      sessionID: "ses_1",
+      thinking: false,
+      footer: ui.api,
+      onModeRefresh: (sessionID) => refreshes.push(sessionID),
+    })
+    events.push({ id: "evt_config", created: 0, type: "config.updated", data: {} } as never)
+    events.push({
+      id: "evt_mode",
+      created: 0,
+      type: "session.permission.mode.selected",
+      durable: durable("ses_other"),
+      data: { sessionID: "ses_other", mode: "plan", source: "api" },
+    } as never)
+    const started = Date.now()
+    while (refreshes.length < 3 && Date.now() - started < 10_000) await Bun.sleep(5)
+    expect(refreshes).toEqual([undefined, undefined, "ses_other"])
+    await transport.close()
+  })
+
   test("hands a global form at the same location to the attention observer, and one elsewhere not", async () => {
     const events = feed()
     events.push(connected())

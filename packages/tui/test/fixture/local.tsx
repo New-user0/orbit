@@ -78,7 +78,7 @@ export async function renderLocal(
                     <ClientProvider api={createApi(calls.fetch)} url={input.url}>
                       <DataProvider directory={input.directory ?? directory}>
                         <LocationProvider>
-                          <PermissionProvider directory={directory}>
+                          <PermissionProvider directory={input.directory ?? directory}>
                             <LocalProvider>
                               <DialogProvider>
                                 <Probe />

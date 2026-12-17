@@ -12,9 +12,10 @@ import { Env } from "../../env"
 import { ConfigOverlay } from "../../config-overlay"
 import { Service } from "@orbit/client/effect/service"
 import { Orbit } from "@orbit/client/promise"
+import { plain } from "@orbit/flow/plain"
 import { findSession } from "../../session-target"
 import { errorMessage } from "../../util/error"
-import { bypassDecision, printModeNotice } from "../../util/managed-bypass"
+import { requested } from "../../permission-flags"
 import { mcpConfigRefusal } from "../../util/managed-mcp"
 
 export default Runtime.handler(Commands, (input) =>
@@ -33,14 +34,6 @@ export default Runtime.handler(Commands, (input) =>
     })
     if (printOnly.length > 0)
       return yield* Effect.fail(new Error(`${printOnly.join(", ")} can only be used with -p, as in: orb -p <message>`))
-    // The interface applies a launch's mode to its first session in a later change (clients-ux-20); until then these
-    // two flags stop the launch rather than be ignored.
-    if (Option.isSome(input.permissionMode) || input.allowDangerouslySkipPermissions)
-      return yield* Effect.fail(
-        new Error(
-          "--permission-mode and --allow-dangerously-skip-permissions are not applied by the interactive interface yet: use them with -p, orb run, orb loop or orb mini",
-        ),
-      )
     const resume = Option.getOrUndefined(input.resume)
     if (resume !== undefined && (input.continue || Option.isSome(input.session)))
       return yield* Effect.fail(new Error("--resume cannot be combined with --continue or --session"))
@@ -116,18 +109,23 @@ export default Runtime.handler(Commands, (input) =>
     // Home sends --prompt to a new session as soon as it shows, which is not the session that the person picks.
     if (resumePicks && Option.isSome(input.prompt))
       return yield* Effect.fail(new Error("--prompt cannot be combined with a --resume that opens the session list"))
-    const bypass = yield* bypassDecision(
-      Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }),
-      process.cwd(),
-      input.auto || input.yolo || input.dangerouslySkipPermissions,
-    )
-    printModeNotice(bypass.notice)
-    const mcpOnly = yield* mcpConfigRefusal(
-      Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) }),
-      process.cwd(),
-      applied.named,
-    )
+    const client = Orbit.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
+    const mcpOnly = yield* mcpConfigRefusal(client, process.cwd(), applied.named)
     if (mcpOnly !== undefined) return yield* Effect.fail(new Error(mcpOnly))
+    const mode = requested(input)
+    if (mode.allowBypass) {
+      const effective = yield* Effect.tryPromise({
+        try: () =>
+          client.config.effective({ location: { directory: process.cwd() } }, { signal: AbortSignal.timeout(10_000) }),
+        catch: (cause) => launchRefusal(`Could not check the server's permission settings. ${plain(errorMessage(cause))}`),
+      })
+      if (effective.permissions?.bypass_reason === "environment")
+        return yield* Effect.fail(
+          launchRefusal(
+            "This server runs as root and cannot skip permission prompts. Set ORBIT_SANDBOXED=1 on the server only when it runs in a sandbox.",
+          ),
+        )
+    }
     const config = yield* Config.Service
     const npm = yield* Npm.Service
     const fileSystem = yield* FileSystem.FileSystem
@@ -160,7 +158,7 @@ export default Runtime.handler(Commands, (input) =>
         fork: input.fork,
         resume: resumePicks ? resume : undefined,
         prompt: Option.getOrUndefined(input.prompt),
-        auto: bypass.auto,
+        mode,
       },
       config: {
         path: config.path,
@@ -185,3 +183,8 @@ export default Runtime.handler(Commands, (input) =>
     }).pipe(Effect.provide(LayerNode.compile(Global.node)))
   }),
 )
+
+// The CLI prints Cause.pretty, including the stack, for a failed handler. A launch refusal is one line.
+function launchRefusal(message: string) {
+  return Object.assign(new Error(message), { stack: undefined })
+}
