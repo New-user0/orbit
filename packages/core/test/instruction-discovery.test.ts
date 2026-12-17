@@ -2179,6 +2179,21 @@ describe("ConfigInstructionPlugin.Plugin keeps a project's imports inside the pr
     }),
   )
 
+  // The user's own file is not held to the project, so its import is followed to its real path at once (`leads`), which is
+  // the file listed and read, even where the link lies outside every folder a project file's import may be followed in.
+  ;(linked ? it.live : it.live.skip)("lists the user's own import through a link outside the project by its real path", () =>
+    Effect.gen(function* () {
+      const { where, secret } = yield* layout
+      const link = path.join(where.home, "link.md")
+      yield* Effect.promise(() => fs.symlink(secret, link))
+      yield* write(where.globalFile, import_(link))
+      yield* Effect.gen(function* () {
+        const discovery = yield* start()
+        expect(placesOf(yield* discovery.list())).toEqual([where.globalFile, secret])
+      }).pipe(scoped(where, false))
+    }),
+  )
+
   for (const scope of ["global", "project"] as const)
     it.live(`refuses a network path in the ${scope} file without reading or watching it`, () =>
       Effect.gen(function* () {
@@ -2214,6 +2229,44 @@ describe("ConfigInstructionPlugin.Plugin keeps a project's imports inside the pr
       )
     }),
   )
+
+  // The import is spelled through a link to its folder, so a pattern may name either the spelling or where it leads, and
+  // either keeps the file shut (`excluded` asks both). A pattern with a folder in it is matched by the folder's real path
+  // too (`prepare`), so the one that names only the spelling is a glob with no folder to resolve. No pattern is the
+  // control.
+  for (const row of [
+    { name: "no pattern names it", pattern: (_: string): string | undefined => undefined },
+    { name: "a pattern names where it leads", pattern: (inside: string) => slashed(inside) },
+    { name: "a pattern names only its spelling", pattern: () => "**/linked/**" },
+  ])
+    it.live(`reads an import through a link to its folder only when ${row.name}`, () =>
+      Effect.gen(function* () {
+        const { where, inside, back } = yield* layout
+        const reads: string[] = []
+        const link = path.join(where.repo, "linked")
+        // A link to a folder is a junction on Windows, which needs no privilege.
+        yield* Effect.promise(() => fs.symlink(path.dirname(inside), link, process.platform === "win32" ? "junction" : "dir"))
+        yield* write(where.rootFile, "@./linked/inside.md @./docs/back.md")
+        const pattern = row.pattern(inside)
+        yield* Effect.gen(function* () {
+          const discovery = yield* start()
+          if (pattern === undefined) {
+            expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, inside, back])
+            return
+          }
+          expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, back])
+          expect(reads).not.toContain(inside)
+          expect(reads.filter((item) => item.startsWith(link))).toEqual([])
+        }).pipe(
+          Effect.provide(
+            layerFor(where, {
+              filesystemLayer: recordingFS(reads),
+              configLayer: Config.testLayer([excluding(pattern === undefined ? [] : [pattern])]),
+            }),
+          ),
+        )
+      }),
+    )
 })
 
 // A repository at the home folder is the project of every folder below it, and the home folder is never trusted for good.
@@ -2973,6 +3026,41 @@ describe("ConfigInstructionPlugin.Plugin lets a trusted holder import from outsi
       )
     }),
   )
+
+  // An outside import is decided where it points without being followed (`reach`), and only once its holder lets it in is
+  // it followed to its real path, which is looked at again: a pattern that names only that path keeps it shut. The glob
+  // has no folder to resolve, so neither the spelling nor the place the link is matches it. No pattern is the control.
+  for (const pattern of [undefined, "**/absolute.md"])
+    (canLinkFile ? it.live : it.live.skip)(
+      `${pattern === undefined ? "reads" : "never opens"} an outside import through a link outside the project ${pattern === undefined ? "that no pattern names" : "whose real path a pattern names"}, in a trusted project`,
+      () =>
+        Effect.gen(function* () {
+          const { where, absolute } = yield* layout
+          const link = path.join(path.dirname(absolute), "absolute-link.md")
+          yield* Effect.promise(() => fs.symlink(absolute, link))
+          yield* write(where.rootFile, `root\n@${slashed(link)}`)
+          const reads: string[] = []
+          yield* Effect.gen(function* () {
+            yield* grantProject
+            const discovery = yield* start()
+            if (pattern === undefined) {
+              expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, absolute])
+              return
+            }
+            expect(placesOf(yield* discovery.list())).toEqual([where.rootFile])
+            expect(reads).not.toContain(absolute)
+            expect(reads).not.toContain(link)
+          }).pipe(
+            Effect.provide(
+              layerFor(where, {
+                trusted: false,
+                filesystemLayer: recordingFS(reads),
+                configLayer: Config.testLayer([excluding(pattern === undefined ? [] : [pattern])]),
+              }),
+            ),
+          )
+        }),
+    )
 
   it.live("loads an outside import over the size limit whole, with a size warning", () =>
     Effect.gen(function* () {
@@ -5052,6 +5140,31 @@ describe("sweep-m6-a-instructions: a refused import is decided before its target
           expect(warned).toEqual(rows.map((row) => [key(row.spelling), where.repo]))
           expect((yield* readBody(yield* discovery.load())).text).not.toContain("SECRET MARKER")
         }).pipe(Effect.provide(layerFor(where, { trusted: false, filesystemLayer: counting })))
+      }),
+  )
+
+  // Class 6: a link inside the project to a network share is answered as the share when the import is read as a link
+  // (`LinkShare.leadsTo`), and that path is refused as a network path, with no warning and nothing of it asked: the file
+  // system below answers a network path itself, so a regression contacts no host. Only Windows has shares, and the link
+  // needs the right to make one. The import inside the project is the control.
+  ;(process.platform === "win32" && canLinkFile ? it.live : it.live.skip)(
+    "refuses an import through a link to a network share, without asking anything of the share",
+    () =>
+      Effect.gen(function* () {
+        const where = yield* folders
+        const inside = path.join(where.repo, "docs", "inside.md")
+        yield* write(inside, "INSIDE MARKER")
+        yield* Effect.promise(() =>
+          fs.symlink("\\\\decoy-host.invalid\\share\\x.md", path.join(where.repo, "share.md"), "file"),
+        )
+        yield* write(where.rootFile, "root @./share.md @./docs/inside.md")
+        const reads: string[] = []
+        yield* Effect.gen(function* () {
+          const discovery = yield* start()
+          expect(placesOf(yield* discovery.list())).toEqual([where.rootFile, inside])
+          expect(reads.filter((item) => /^[\\/]{2}/.test(item) || item.endsWith("share.md"))).toEqual([])
+          expect((yield* discovery.warnings()).filter((item) => item.kind === "import")).toEqual([])
+        }).pipe(Effect.provide(layerFor(where, { trusted: false, filesystemLayer: recordingFS(reads) })))
       }),
   )
 })

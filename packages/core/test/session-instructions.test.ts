@@ -1196,6 +1196,38 @@ describe("SessionInstructions follows @imports in the files it injects", () => {
         expect(text).not.toContain("TOP SECRET MARKER")
       }),
     )
+
+    // An import that is a link to a link outside the project that leads back into it is refused where it leaves the
+    // project (`ProjectTrust.reach`), the stricter answer, in each loader a read reaches: a nested instruction file's
+    // imports (`SessionInstructions`) and a waiting rule's, which the read hands over (`InstructionTriggers`). The plain
+    // import inside, and the rule itself, are the controls.
+    ;(canLinkFile ? harness.live : harness.live.skip)(`skips an import that is a link out of the project and back in, in ${name}`, () =>
+      Effect.gen(function* () {
+        const dir = (yield* Location.Service).directory
+        const hop = path.join(path.dirname(dir), `hop-${path.basename(dir)}.md`)
+        yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(hop, { force: true })))
+        yield* nested(dir, "AGENTS.md", "sub @./back.md @./inside.md")
+        const rules = path.resolve(dir, "sub", ".orbit", "rules")
+        yield* mkdir(rules)
+        yield* writeAgents(path.resolve(rules, "waits.md"), "---\npaths: '*.txt'\n---\nRULE MARKER @../../rule-back.md")
+        yield* writeAgents(path.resolve(dir, "sub", "back-target.md"), "BACK SECRET MARKER")
+        yield* writeAgents(path.resolve(dir, "sub", "inside.md"), "INSIDE MARKER")
+        yield* Effect.promise(async () => {
+          await fs.symlink(path.resolve(dir, "sub", "back-target.md"), hop)
+          await fs.symlink(hop, path.resolve(dir, "sub", "back.md"))
+          await fs.symlink(hop, path.resolve(dir, "sub", "rule-back.md"))
+        })
+        const registry = yield* Tool.Service
+        const sessionID = yield* sessionIn(dir)
+
+        yield* executeTool(registry, readCall(sessionID, "call-sub", "sub/file.txt"))
+
+        const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
+        expect(text).toContain("INSIDE MARKER")
+        expect(text).toContain("RULE MARKER")
+        expect(text).not.toContain("BACK SECRET MARKER")
+      }),
+    )
   }
 
   watched.live("never opens an import that instructions_exclude names", () =>

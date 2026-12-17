@@ -482,6 +482,36 @@ describe("ProjectTrust.escapes", () => {
       }).pipe(Effect.provide(loader(folders)))
     }),
   )
+
+  // `reach` reads an instruction import as a link while it stays in the project. A chain of links that never ends is
+  // given up on after `LinkShare.LIMIT` of them and answered as unresolved, which every caller refuses.
+  it.live("reads no more than the limit of links of an import that loops inside the project, and answers it as unresolved", () =>
+    Effect.gen(function* () {
+      const folders = yield* bare
+      const first = path.join(folders.repo, "first")
+      const second = path.join(folders.repo, "second")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(folders.repo, { recursive: true })
+        await fs.symlink(second, first, "junction")
+        await fs.symlink(first, second, "junction")
+      })
+      const links: string[] = []
+      const counting = Layer.effect(
+        FSUtil.Service,
+        FSUtil.Service.pipe(
+          Effect.map((real) => FSUtil.Service.of({ ...real, readLink: (file) => (links.push(file), real.readLink(file)) })),
+        ),
+      ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+      yield* Effect.gen(function* () {
+        const project = yield* ProjectTrust.Service
+        expect(LinkShare.isUnresolved(yield* project.reach(first))).toBe(true)
+        // The folders on the way are read part by part for a share as well; only the reads of the loop count here.
+        const loop = links.filter((file) => file === first || file === second)
+        expect(loop.length).toBeGreaterThan(0)
+        expect(loop.length).toBeLessThanOrEqual(LinkShare.LIMIT + 1)
+      }).pipe(Effect.provide(loader(folders, undefined, undefined, counting)))
+    }),
+  )
 })
 
 // What the plugins that read agents, commands, skills and output styles ask: a repository's config directory holds

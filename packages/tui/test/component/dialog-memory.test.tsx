@@ -883,25 +883,27 @@ test("a held import's warning shows the server's refusal of the question, and gr
   expect(trust.posted).toEqual([])
 })
 
+// The folder is the server's, and a hostile name in it is written out in every toast.
 test("a grant from a held import's warning says whether it lasts, and shows the server's refusal of it", async () => {
+  const written = (folder: string) => folder.replaceAll("\u001b", "\\x1b")
   const rows = [
-    { name: "for good", post: undefined, variant: "success", message: (folder: string) => `Trusted ${folder}` },
+    { name: "for good", post: undefined, variant: "success", message: (folder: string) => `Trusted ${written(folder)}` },
     {
       name: "until a restart",
       post: (folder: string) => () => json({ directory: folder, trusted: true, persistent: false, withheld: [] }),
       variant: "success",
-      message: (folder: string) => `Trusted ${folder} until Orbit restarts`,
+      message: (folder: string) => `Trusted ${written(folder)} until Orbit restarts`,
     },
     {
       name: "refused",
       post: () => () => refusal("not now \u001b[31m"),
       variant: "error",
-      message: (folder: string) => `Could not trust ${folder}: not now \\x1b[31m`,
+      message: (folder: string) => `Could not trust ${written(folder)}: not now \\x1b[31m`,
     },
   ]
   for (const row of rows) {
     await using tmp = await project()
-    const team = path.join(path.parse(tmp.dir).root, "team")
+    const team = path.join(path.parse(tmp.dir).root, "team\u001b[31m")
     const recorded = server(tmp.dir, { listing: () => heldImport(tmp.dir, team) })
     const trust = answering(recorded, { post: row.post?.(team) })
     await using setup = await renderLocal({ directory: tmp.dir, url: "http://127.0.0.1:4096", fetch: trust.fetch })
