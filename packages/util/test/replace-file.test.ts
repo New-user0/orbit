@@ -148,7 +148,7 @@ describe("replacing a file by rename", () => {
 // reload. The extra entries name the exact moves that do not replace a file's contents.
 const writers: readonly [file: string, call: string, ...moves: string[]][] = [
   ["tui/src/util/persistence.ts", "replaceFile("],
-  ["cli/src/commands/handlers/mcp/add.ts", "replaceFile(temp, target)"],
+  ["cli/src/commands/handlers/mcp/add.ts", "replaceFile(temp, plan.target)"],
   ["cli/src/commands/handlers/plugin/add.ts", "replaceFile("],
   ["cli/src/commands/handlers/plugin/remove.ts", "replaceFile("],
   ["cli/src/config/config.ts", "replaceFileEffect("],
