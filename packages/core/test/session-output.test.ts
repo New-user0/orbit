@@ -1479,12 +1479,14 @@ describe("SessionOutput.progress", () => {
 // sweep-m6-a-tools T7 (FU-M3-218 d, classes 7 and 6, D3): a `$ref` that names the root's own `$id` before its fragment
 // points into the same schema, as Ajv reads it, so it is admitted and checked through a runner hand-in: a bad answer is
 // rejected with its pointer and a good one accepted. A `$ref` to any other URI is still refused when the prompt is
-// admitted, with the existing message, and nothing is fetched. A fragment `$ref` is the control. Mutations: drop the
-// `$id` prefix strip in the schema check (the own-$id row is refused at admission), then in the walk (the bad answer is
-// accepted, because the reference reads as pointing at nothing).
+// admitted, with the existing message, and nothing is fetched. A fragment `$ref` is the control. Ajv drops an empty
+// fragment that ends the root `$id`, so an `$id` written as `urn:ex:x#` or `http://e.com/s.json#` names the same schema
+// (fix round 1, class 7 spellings). Mutations: drop the `$id` prefix strip in the schema check (the own-$id rows are
+// refused at admission), then in the walk (the bad answer is accepted, because the reference reads as pointing at
+// nothing); drop the trailing `#` strip of the `$id` (the `#`-ended rows are refused at admission).
 describe("a reference to the schema's own $id", () => {
-  const schema = (ref: string) => ({
-    $id: "urn:x",
+  const schema = (id: string, ref: string) => ({
+    $id: id,
     type: "object",
     properties: { a: { $ref: ref } },
     required: ["a"],
@@ -1511,13 +1513,21 @@ describe("a reference to the schema's own $id", () => {
       ),
     )
 
-  for (const [name, ref] of [
-    ["the root's own $id", "urn:x#/$defs/a"],
-    ["a fragment (control)", "#/$defs/a"],
+  for (const [name, id, ref] of [
+    ["the root's own $id", "urn:x", "urn:x#/$defs/a"],
+    ["the root's own http $id", "http://e.com/s.json", "http://e.com/s.json#/$defs/a"],
+    ["the root's own $id written with an empty fragment", "urn:ex:x#", "urn:ex:x#/$defs/a"],
+    ["the root's own http $id written with an empty fragment", "http://e.com/s.json#", "http://e.com/s.json#/$defs/a"],
+    ["a fragment (control)", "urn:x", "#/$defs/a"],
   ] as const)
     scenario(`checks a hand-in through a reference by ${name}`, function* (s) {
       s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
-      yield* s.session.prompt({ sessionID, text: "Answer", turn: { output: { schema: schema(ref) } }, resume: false })
+      yield* s.session.prompt({
+        sessionID,
+        text: "Answer",
+        turn: { output: { schema: schema(id, ref) } },
+        resume: false,
+      })
       yield* s.llm.push(
         TestLLM.tool("own-id-bad", SessionOutput.NAME, { a: "x" }),
         TestLLM.tool("own-id-good", SessionOutput.NAME, { a: 1 }),
@@ -1532,14 +1542,16 @@ describe("a reference to the schema's own $id", () => {
       expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toEqual({ latest: "accepted", rejected: 1 })
     })
 
-  for (const [name, ref] of [
-    ["another URI", "urn:y#/$defs/a"],
-    ["a relative URI", "other.json#/$defs/a"],
-    ["the root's $id without a fragment mark", "urn:x/$defs/a"],
+  for (const [name, id, ref] of [
+    ["another URI", "urn:x", "urn:y#/$defs/a"],
+    ["a relative URI", "urn:x", "other.json#/$defs/a"],
+    ["the root's $id without a fragment mark", "urn:x", "urn:x/$defs/a"],
+    ["another URI under an $id written with an empty fragment", "urn:x#", "urn:y#/$defs/a"],
+    ["an $id written with an empty fragment, without a fragment mark", "urn:x#", "urn:x/$defs/a"],
   ] as const)
     scenario(`refuses a reference to ${name} when the prompt is admitted`, function* (s) {
       const error = yield* s.session
-        .prompt({ sessionID, text: "Answer", turn: { output: { schema: schema(ref) } }, resume: false })
+        .prompt({ sessionID, text: "Answer", turn: { output: { schema: schema(id, ref) } }, resume: false })
         .pipe(Effect.flip)
 
       expect(error).toMatchObject({ _tag: "Session.OutputSchemaError" })

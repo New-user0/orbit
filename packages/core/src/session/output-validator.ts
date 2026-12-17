@@ -391,10 +391,13 @@ function resolve(ref: string, root: Readonly<Record<string, unknown>>): unknown 
 }
 
 // A reference that names the root's own `$id` before its fragment points into this same schema, as Ajv reads it, so it
-// is read as that fragment alone. Any other reference is returned as it is: one that still does not start with `#`
-// points at another document, which is never fetched.
+// is read as that fragment alone. Ajv also drops an empty fragment that ends the `$id` itself (`"$id": "urn:x#"`, as
+// draft-07 meta-schemas write it), so `urn:x#/$defs/a` names the same schema under either spelling. Any other reference
+// is returned as it is: one that still does not start with `#` points at another document, which is never fetched.
 function localRef(ref: string, root: Readonly<Record<string, unknown>>) {
-  return typeof root.$id === "string" && ref.startsWith(`${root.$id}#`) ? ref.slice(root.$id.length) : ref
+  if (typeof root.$id !== "string") return ref
+  const id = root.$id.replace(/#$/, "")
+  return ref.startsWith(`${id}#`) ? ref.slice(id.length) : ref
 }
 
 // A malformed escape or expression is data from the person, not a defect, so it is caught here and refused with a message.
