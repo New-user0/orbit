@@ -13,7 +13,7 @@ import { SessionTurnEnd } from "@orbit/core/session/turn-end"
 import { SessionTurn } from "@orbit/schema/session-turn"
 import { Tool } from "@orbit/schema/tool"
 import { WorkerDeadline } from "@orbit/util/worker-deadline"
-import { scenario, sessionID } from "./lib/runner"
+import { scenario, sessionID, type Scenario } from "./lib/runner"
 import { CORE_STALL_LIMIT } from "./fixture/runner-stall"
 
 const compiled = (schema: unknown) => {
@@ -496,6 +496,15 @@ describe("SessionOutput.compile", () => {
     const second = compiled({ properties: { a: {} }, required: ["a"], type: "object" })
 
     expect(second).toBe(first)
+  })
+
+  // sweep-m6-a-tools T5 (FU-M3-218 b, class 10): the child rows of this file start the Bun that runs the tests
+  // (`process.execPath`), never a `bun` looked up on PATH, where Windows looks in the working folder first. The scan
+  // reads this file itself. Mutation: any child row spawns a bare "bun" again.
+  test("starts every child through process.execPath, never a bare bun", async () => {
+    const source = await Bun.file(import.meta.path).text()
+
+    expect(source.match(/Bun\.spawn\(\s*\[\s*["'`]bun["'`]/g) ?? []).toEqual([])
   })
 
   test("never builds code from a schema", async () => {
@@ -1468,6 +1477,78 @@ describe("SessionOutput.progress", () => {
       yield* s.db.delete(SessionMessageTable).where(eq(SessionMessageTable.id, id)).run().pipe(Effect.orDie)
     }
   })
+})
+
+// sweep-m6-a-tools T7 (FU-M3-218 d, classes 7 and 6, D3): a `$ref` that names the root's own `$id` before its fragment
+// points into the same schema, as Ajv reads it, so it is admitted and checked through a runner hand-in: a bad answer is
+// rejected with its pointer and a good one accepted. A `$ref` to any other URI is still refused when the prompt is
+// admitted, with the existing message, and nothing is fetched. A fragment `$ref` is the control. Mutations: drop the
+// `$id` prefix strip in the schema check (the own-$id row is refused at admission), then in the walk (the bad answer is
+// accepted, because the reference reads as pointing at nothing).
+describe("a reference to the schema's own $id", () => {
+  const schema = (ref: string) => ({
+    $id: "urn:x",
+    type: "object",
+    properties: { a: { $ref: ref } },
+    required: ["a"],
+    additionalProperties: false,
+    $defs: { a: { type: "integer" } },
+  })
+  const handIns = (s: Scenario) =>
+    s.context.pipe(
+      Effect.map((messages) =>
+        messages.flatMap((message) =>
+          message.type === "assistant"
+            ? message.content.flatMap((part) =>
+                part.type === "tool" && part.name === SessionOutput.NAME
+                  ? [
+                      {
+                        status: part.state.status,
+                        error: part.state.status === "error" ? part.state.error?.message : undefined,
+                      },
+                    ]
+                  : [],
+              )
+            : [],
+        ),
+      ),
+    )
+
+  for (const [name, ref] of [
+    ["the root's own $id", "urn:x#/$defs/a"],
+    ["a fragment (control)", "#/$defs/a"],
+  ] as const)
+    scenario(`checks a hand-in through a reference by ${name}`, function* (s) {
+      s.turnEnd = SessionTurnEnd.structuredOutput(s.db).run
+      yield* s.session.prompt({ sessionID, text: "Answer", turn: { output: { schema: schema(ref) } }, resume: false })
+      yield* s.llm.push(
+        TestLLM.tool("own-id-bad", SessionOutput.NAME, { a: "x" }),
+        TestLLM.tool("own-id-good", SessionOutput.NAME, { a: 1 }),
+        TestLLM.stop(),
+      )
+
+      yield* s.resume
+
+      const calls = yield* handIns(s)
+      expect(calls.map((call) => call.status)).toEqual(["error", "completed"])
+      expect(calls[0]?.error).toContain("/a: must be an integer")
+      expect(yield* SessionOutput.progress(s.db, sessionID, -1)).toEqual({ latest: "accepted", rejected: 1 })
+    })
+
+  for (const [name, ref] of [
+    ["another URI", "urn:y#/$defs/a"],
+    ["a relative URI", "other.json#/$defs/a"],
+    ["the root's $id without a fragment mark", "urn:x/$defs/a"],
+  ] as const)
+    scenario(`refuses a reference to ${name} when the prompt is admitted`, function* (s) {
+      const error = yield* s.session
+        .prompt({ sessionID, text: "Answer", turn: { output: { schema: schema(ref) } }, resume: false })
+        .pipe(Effect.flip)
+
+      expect(error).toMatchObject({ _tag: "Session.OutputSchemaError" })
+      expect(error.message).toContain(`is "${ref}", which points outside the schema.`)
+      expect(s.requests).toHaveLength(0)
+    })
 })
 
 describe("turn output options", () => {

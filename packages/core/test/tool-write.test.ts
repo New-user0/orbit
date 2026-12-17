@@ -616,6 +616,10 @@ describe("WriteTool", () => {
   )
 
   // An external write while the person decides. Whatever the other writer left must stay.
+  // sweep-m6-a-tools T1 (FU-M3-143, class 7): a change of line endings alone or of the BOM alone is a change, and a file
+  // that cannot be read at the re-check (a folder now stands where it was) refuses with the tool's typed error. The
+  // ledger digest folds CR LF into LF, so only the text comparison catches the line-ending rows; the digest catches
+  // the BOM rows. Mutation: `assertUnchanged` compares the digest only (the line-ending rows write).
   const stale: ReadonlyArray<{
     readonly name: string
     readonly before: string | undefined
@@ -625,6 +629,20 @@ describe("WriteTool", () => {
     { name: "an existing file changes", before: "old", during: (t) => fs.writeFile(t, "external"), bytes: "external" },
     { name: "a new file appears", before: undefined, during: (t) => fs.writeFile(t, "external"), bytes: "external" },
     { name: "an existing file is deleted", before: "old", during: (t) => fs.rm(t), bytes: undefined },
+    {
+      name: "the line endings flip from LF to CRLF",
+      before: "one\ntwo\n",
+      during: (t) => fs.writeFile(t, "one\r\ntwo\r\n"),
+      bytes: "one\r\ntwo\r\n",
+    },
+    {
+      name: "the line endings flip from CRLF to LF",
+      before: "one\r\ntwo\r\n",
+      during: (t) => fs.writeFile(t, "one\ntwo\n"),
+      bytes: "one\ntwo\n",
+    },
+    { name: "a BOM is added", before: "old", during: (t) => fs.writeFile(t, "﻿old"), bytes: "﻿old" },
+    { name: "a BOM is removed", before: "﻿old", during: (t) => fs.writeFile(t, "old"), bytes: "old" },
   ]
   for (const item of stale)
     it.live(`fails edit.stale and writes nothing when ${item.name} during approval`, () =>
@@ -648,6 +666,34 @@ describe("WriteTool", () => {
         )
       }),
     )
+
+  // T1 row 5: the re-check read fails because a folder now stands where the file was. The tool refuses with its typed
+  // error and nothing is written; the folder is left as it is.
+  it.live("fails edit.stale and writes nothing when a folder replaces the file during approval", () =>
+    withTempDir((tmp) => {
+      const fixture = makeWriteFixture()
+      const target = path.join(tmp.path, "target.txt")
+      fixture.afterApproval = () =>
+        Effect.promise(async () => {
+          await fs.rm(target)
+          await fs.mkdir(target)
+        })
+      return Effect.promise(() => fs.writeFile(target, "old")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, fixture, (registry) =>
+            executeTool(registry, call({ file_path: "target.txt", content: "mine" })),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.gen(function* () {
+            expect(result).toMatchObject({ status: "error", error: { type: "edit.stale" } })
+            expect(fixture.writes).toEqual([])
+            expect((yield* Effect.promise(() => fs.stat(target))).isDirectory()).toBe(true)
+          }),
+        ),
+      )
+    }),
+  )
 
   it.live("completes when the file is touched during approval", () =>
     withTempDir((tmp) => {

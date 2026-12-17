@@ -219,6 +219,70 @@ describe("NotebookEditTool", () => {
     }),
   )
 
+  // sweep-m6-a-tools T1 (FU-M3-143, class 7): the rest of the stale table. A change of line endings alone or of the BOM
+  // alone is a change, a notebook deleted during approval is one, and a re-check read that fails (a folder now stands
+  // where the notebook was) refuses with the tool's typed error. Each row leaves what the other writer left. Mutation:
+  // `assertUnchanged` compares the digest only (the line-ending rows write).
+  const original = `${JSON.stringify(notebook, null, 1)}\n`
+  const stale: ReadonlyArray<{
+    readonly name: string
+    readonly before: string
+    readonly during: (target: string) => Promise<unknown>
+    readonly after: string | "folder" | undefined
+  }> = [
+    {
+      name: "its line endings flip from LF to CRLF",
+      before: original,
+      during: (t) => fs.writeFile(t, original.replaceAll("\n", "\r\n")),
+      after: original.replaceAll("\n", "\r\n"),
+    },
+    {
+      name: "its line endings flip from CRLF to LF",
+      before: original.replaceAll("\n", "\r\n"),
+      during: (t) => fs.writeFile(t, original),
+      after: original,
+    },
+    { name: "a BOM is added", before: original, during: (t) => fs.writeFile(t, `﻿${original}`), after: `﻿${original}` },
+    { name: "a BOM is removed", before: `﻿${original}`, during: (t) => fs.writeFile(t, original), after: original },
+    { name: "it is deleted", before: original, during: (t) => fs.rm(t), after: undefined },
+    {
+      name: "a folder replaces it",
+      before: original,
+      during: async (t) => {
+        await fs.rm(t)
+        await fs.mkdir(t)
+      },
+      after: "folder",
+    },
+  ]
+  for (const item of stale)
+    it.live(`fails edit.stale and writes nothing when ${item.name} during approval`, () =>
+      withTempDir((tmp) => {
+        const target = path.join(tmp.path, "analysis.ipynb")
+        afterApproval = () => Effect.promise(() => item.during(target))
+        return Effect.promise(() => fs.writeFile(target, item.before)).pipe(
+          Effect.andThen(
+            withTool(tmp.path, (registry) =>
+              executeTool(
+                registry,
+                call({ notebook_path: "analysis.ipynb", mode: "replace", cellId: "calc", source: "print(2)" }),
+              ),
+            ),
+          ),
+          Effect.andThen((result) =>
+            Effect.gen(function* () {
+              expect(result).toMatchObject({ status: "error", error: { type: "edit.stale" } })
+              if (item.after === "folder")
+                expect((yield* Effect.promise(() => fs.stat(target))).isDirectory()).toBe(true)
+              else
+                expect(yield* Effect.promise(() => fs.readFile(target, "utf8").catch(() => undefined))).toBe(item.after)
+            }),
+          ),
+          Effect.ensuring(Effect.sync(() => void (afterApproval = () => Effect.void))),
+        )
+      }),
+    )
+
   it.live("completes when the notebook is touched during approval", () =>
     withTempDir((tmp) => {
       const target = path.join(tmp.path, "analysis.ipynb")
