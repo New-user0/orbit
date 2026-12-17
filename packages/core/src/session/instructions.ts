@@ -174,14 +174,13 @@ const layer = Layer.effect(
             rules: entry.rule === true || entry.patterns !== undefined,
             allow: (real, spelling) => trust.importable(spelling, real),
             // What an administrator's file imports from outside the project waits for the project, under the rule a
-            // project file's import meets (`ProjectTrust.bounded`), as it does at the start of the session.
+            // project file's import meets (`ProjectTrust.bounded`), as it does at the start of the session. What a read
+            // leaves out is only logged, so no folder to trust is named.
             ...(entry.scope === "managed"
               ? {
                   outward: () =>
                     Effect.all([trust.trusted(), trust.bounded()]).pipe(
-                      Effect.map(([open, bounded]) =>
-                        bounded ? { open, directory: location.project.canonical } : { open: false },
-                      ),
+                      Effect.map(([open, bounded]) => ({ open: open && bounded })),
                     ),
                 }
               : {}),

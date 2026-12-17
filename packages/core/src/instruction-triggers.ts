@@ -224,12 +224,10 @@ const layer = Layer.effect(
         folders.has(dirname(item.file)),
       )
       // Each folder gives the first of its shared names and the first of its local names, as it does when the session
-      // starts, and a local file loads beside a shared one or alone. The file being read is dropped after that choice, not
-      // before it: reading a folder's first file must not bring the second. The model reads the outermost folder's files
-      // first, and in a folder the shared file before the local one.
-      const picked = ConfigInstructionFile.pick(candidates, { compat, file: (item) => item.file }).filter(
-        (item) => !same(item.real, real),
-      )
+      // starts, and a local file loads beside a shared one or alone. The file being read is dropped after that choice, with
+      // the entries below, not before it: reading a folder's first file must not bring the second. The model reads the
+      // outermost folder's files first, and in a folder the shared file before the local one.
+      const picked = ConfigInstructionFile.pick(candidates, { compat, file: (item) => item.file })
       // The rule files, and the folders under the rules folders, are counted over all the folders of the read, not folder by
       // folder.
       const budget = { spent: 0, warned: false, folders: ConfigInstructionRules.folderBudget() }

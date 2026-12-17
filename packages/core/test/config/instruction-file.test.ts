@@ -1123,6 +1123,23 @@ describe("ConfigInstructionFile.load", () => {
     }),
   )
 
+  // sweep-m6-a-instructions (FU-M4-117): a spelling refused once is not asked about again in the pass, so an import the file
+  // repeats is one warning and one question to the gate. Mutation: dropping the mark that the refused spelling leaves
+  // reports and asks for each repeat.
+  it.live("reports a refused import that the file repeats once, and asks the gate about it once", () =>
+    Effect.gen(function* () {
+      const root = yield* tree({ "p/a.md": "@../out.md again @../out.md and @./../out.md", "out.md": "OUT" })
+      const asked: string[] = []
+      const loaded = yield* run(path.join(root, "p"), "a.md", {
+        scope: "project",
+        allow: (real) => Effect.sync(() => (asked.push(real), false)),
+      })
+      expect(loaded?.files.map((item) => item.content)).toEqual(["@../out.md again @../out.md and @./../out.md"])
+      expect(loaded?.skipped).toEqual([{ importer: path.join(root, "p", "a.md"), target: path.join(root, "out.md") }])
+      expect(asked).toEqual([path.join(root, "out.md")])
+    }),
+  )
+
   it.live("does not ask the gate about a user-level file's import, so that it can leave every project", () =>
     Effect.gen(function* () {
       const root = yield* tree({ "p/a.md": "@../out.md", "out.md": "OUT" })

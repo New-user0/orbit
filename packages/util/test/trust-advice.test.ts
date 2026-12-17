@@ -38,8 +38,6 @@ const bare = {
   "packages/cli/src/util/trust.ts": 3,
   // The Mini refuses only the folder it starts in, which is its shell's.
   "packages/tui/src/mini/trust.shared.ts": 1,
-  // "run `orb trust` in it", after naming the folder.
-  "packages/core/src/instruction-discovery.ts": 1,
 }
 
 test("no source gives a bare orb trust for a folder a person's shell need not be in", async () => {

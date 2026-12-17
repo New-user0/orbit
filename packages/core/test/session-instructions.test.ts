@@ -1773,18 +1773,27 @@ describe("InstructionTriggers", () => {
 // sweep-m6-a-instructions (FU-M4-130, class 3), supporting: a read can hand the session an administrator's file as well
 // as the start of the session does, and what it imports from outside the project is held by the project's whole rule
 // there too: trusted, and bounded (`ProjectTrust.bounded`). A home project trusted for the session leaves it closed to a
-// session below it; a project trusted for good opens it (the control). Mutation: answering the managed file's `outward`
-// in `SessionInstructions` with `trusted()` alone sends the import in the first row.
+// session below it; a project trusted for good opens it (the control), and the same project not trusted yet leaves it
+// closed. Mutations: answering the managed file's `outward` in `SessionInstructions` with `trusted()` alone sends the
+// import in the first row; answering it with `bounded()` alone sends it in the last.
 describe("SessionInstructions holds an administrator's import from outside to the project's rule", () => {
   const rows = [
     {
       name: "with the session below a home project trusted for the session, leaves out",
       harness: placed((home) => path.join(home, "Downloads", "x"), false),
+      granted: true,
       persistent: false,
     },
     {
       name: "with a project trusted for good, sends",
       harness: placed((home) => path.join(home, "repo"), false, (home) => path.join(home, "repo")),
+      granted: true,
+      persistent: true,
+    },
+    {
+      name: "with a project that can be trusted for good and is not yet, leaves out",
+      harness: placed((home) => path.join(home, "repo"), false, (home) => path.join(home, "repo")),
+      granted: false,
       persistent: true,
     },
   ]
@@ -1792,8 +1801,11 @@ describe("SessionInstructions holds an administrator's import from outside to th
     row.harness.live(`${row.name} the import from outside of an administrator's file`, () =>
       Effect.gen(function* () {
         const trust = yield* ProjectTrust.Service
-        const status = yield* trust.grant({ persist: true, via: "test" })
-        expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({ trusted: true, persistent: row.persistent })
+        const status = row.granted ? yield* trust.grant({ persist: true, via: "test" }) : yield* trust.status()
+        expect({ trusted: status.trusted, persistent: status.persistent }).toEqual({
+          trusted: row.granted,
+          persistent: row.persistent,
+        })
         const dir = (yield* Location.Service).directory
         yield* mkdir(dir)
         const outside = (yield* tmpdirScoped()).path
@@ -1810,7 +1822,7 @@ describe("SessionInstructions holds an administrator's import from outside to th
         const text = (yield* synthetics(sessionID)).map((message) => message.text).join("\n")
         expect({ policy: text.includes("POLICY MARKER"), elsewhere: text.includes("ELSEWHERE MARKER") }).toEqual({
           policy: true,
-          elsewhere: row.persistent,
+          elsewhere: row.granted && row.persistent,
         })
       }),
     )
