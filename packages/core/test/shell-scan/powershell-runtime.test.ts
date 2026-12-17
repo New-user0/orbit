@@ -281,6 +281,14 @@ const fixtures = [
   "& { Invoke-ProbeB 2>&1# } ' \nInvoke-ProbeC\n} # '",
   "Invoke-ProbeA & Invoke-ProbeB",
   "Invoke-ProbeA 'safe`'; Invoke-ProbeB; '`'",
+  // A backtick before a CR and LF inside a word escapes the CR alone: the next line is a command (permissions-3a-p2, the
+  // decision of 16 Dec after review round 11).
+  "Invoke-ProbeA left`\r\nInvoke-ProbeB",
+  "Invoke-ProbeBlock { Invoke-ProbeA left`\r\nInvoke-ProbeB }",
+  "Invoke-ProbeA `\r\nleft; Invoke-ProbeB",
+  "Invoke-ProbeA 'left'`\r\nright; Invoke-ProbeB",
+  "Invoke-ProbeA `t#x; Invoke-ProbeB",
+  "Invoke-ProbeA $(Invoke-ProbeC `t#x); Invoke-ProbeB",
 ]
 
 // Runtime execution is restricted to probes and $null/stream redirections; other cases are parser-only.

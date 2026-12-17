@@ -9,6 +9,7 @@ import fs from "node:fs"
 import os from "node:os"
 import { which } from "@orbit/util/which"
 import { ShellSelect } from "./select.js"
+import { ShellWords } from "./words.js"
 
 // Orbit never tokenizes PowerShell itself to learn what a command does. It asks PowerShell's own parser, reads back a
 // summary of the syntax tree and decides everything in TypeScript from that summary. The parser resolves comments,
@@ -33,17 +34,18 @@ export type Redirect = {
   nullSink?: boolean
   text: string
 }
-export type Argument = {
-  // AST kind, for example StringConstantExpressionAst, VariableExpressionAst or CommandParameterAst.
+type Expression = {
   kind: string
   text: string
   // Set when the parser folded the argument to a constant: quotes removed and backtick escapes resolved.
   value?: string
-  // CommandParameterAst only: the parameter name without its dash, and the value bound with -Name:value.
-  parameter?: string
-  bound?: { kind: string; text: string; value?: string }
   // ArrayLiteralAst only: each element's AST kind and constant value, as the parser sees them.
   elements?: { kind: string; value?: string }[]
+}
+export type Argument = Expression & {
+  // CommandParameterAst only: the parameter name without its dash, and the value bound with -Name:value.
+  parameter?: string
+  bound?: Expression
 }
 export type CommandClass = "cmdlet" | "application" | "unknown"
 export type Command = {
@@ -118,6 +120,11 @@ $ProgressPreference = 'SilentlyContinue'
 function K($n) { $n.GetType().Name }
 function Under($n) { @($n.FindAll({ param($x) $true }, $true)) }
 function Value($n) { if ($n -is [System.Management.Automation.Language.ConstantExpressionAst]) { return [string]$n.Value }; return $null }
+function ArgumentValue($a) {
+  $arg = [ordered]@{ kind = K $a; text = $a.Extent.Text; value = Value $a }
+  if ($a -is [System.Management.Automation.Language.ArrayLiteralAst]) { $arg.elements = @($a.Elements | ForEach-Object { [ordered]@{ kind = K $_; text = $_.Extent.Text; value = Value $_ } }) }
+  $arg
+}
 function Redirect($n) {
   if ($n -is [System.Management.Automation.Language.FileRedirectionAst]) {
     $s = @{ Output = ''; All = '*'; Error = '2'; Warning = '3'; Verbose = '4'; Debug = '5'; Information = '6' }[[string]$n.FromStream]
@@ -182,12 +189,10 @@ for ($c = 0; $c -lt $cmds.Count; $c++) {
     if ($a -is [System.Management.Automation.Language.CommandParameterAst]) {
       $v = $a.Argument
       $bound = $null
-      if ($v) { $bound = [ordered]@{ kind = K $v; text = $v.Extent.Text; value = Value $v } }
+      if ($v) { $bound = ArgumentValue $v }
       $args1 += [ordered]@{ kind = 'CommandParameterAst'; text = $a.Extent.Text; parameter = $a.ParameterName; bound = $bound }
     } else {
-      $arg = [ordered]@{ kind = K $a; text = $a.Extent.Text; value = Value $a }
-      if ($a -is [System.Management.Automation.Language.ArrayLiteralAst]) { $arg.elements = @($a.Elements | ForEach-Object { [ordered]@{ kind = K $_; value = Value $_ } }) }
-      $args1 += $arg
+      $args1 += ArgumentValue $a
     }
   }
   $commands += [ordered]@{
@@ -642,14 +647,16 @@ const RawRedirect = Schema.Struct({
   nullSink: optional(Schema.Boolean),
   text: Schema.String,
 })
-const RawValue = Schema.Struct({ kind: Schema.String, text: Schema.String, value: optional(Schema.String) })
-const RawArgument = Schema.Struct({
+const RawValue = Schema.Struct({
   kind: Schema.String,
   text: Schema.String,
   value: optional(Schema.String),
+  elements: list(Schema.Struct({ kind: Schema.String, text: optional(Schema.String), value: optional(Schema.String) })),
+})
+const RawArgument = Schema.Struct({
+  ...RawValue.fields,
   parameter: optional(Schema.String),
   bound: optional(RawValue),
-  elements: list(Schema.Struct({ kind: Schema.String, value: optional(Schema.String) })),
 })
 const RawCommand = Schema.Struct({
   name: optional(Schema.String),
@@ -757,32 +764,43 @@ function command(raw: RawCommandType): Command {
     ...(raw.operator === "Ampersand" ? { operator: "&" as const } : raw.operator === "Dot" ? { operator: "." as const } : {}),
     nested: raw.nested,
     arguments: many(raw.arguments).map((argument) => ({
-      kind: argument.kind,
-      text: argument.text,
-      ...(argument.value !== null && argument.value !== undefined ? { value: argument.value } : {}),
-      // The parser keeps a backtick escape in a parameter name (-Rec`urse is -Recurse), so resolve it here.
+      ...constant(argument),
+      // The parser keeps a backtick escape in a parameter name (-Rec`urse is -Recurse), so resolve it here. Not the word
+      // reader (`ShellWords.powerShellEscape`): pwsh does not decode `` `u{} `` in a parameter name.
       ...(argument.parameter ? { parameter: argument.parameter.replace(/`(.)/gs, "$1") } : {}),
-      ...(argument.bound
-        ? {
-            bound: {
-              kind: argument.bound.kind,
-              text: argument.bound.text,
-              ...(argument.bound.value !== null && argument.bound.value !== undefined
-                ? { value: argument.bound.value }
-                : {}),
-            },
-          }
-        : {}),
-      ...(argument.kind === "ArrayLiteralAst"
-        ? {
-            elements: many(argument.elements).map((element) => ({
-              kind: element.kind,
-              ...(element.value !== null && element.value !== undefined ? { value: element.value } : {}),
-            })),
-          }
-        : {}),
+      ...(argument.bound ? { bound: constant(argument.bound) } : {}),
     })),
     redirects: many(raw.redirects).map(redirect),
+  }
+}
+
+// Preserve array shape for the read-only check, including a unary comma. Keep the kind of each unreduced
+// expression so ShellPaths can mark a path argument unplaced even when its siblings are literals.
+function constant(raw: Schema.Schema.Type<typeof RawValue>): Expression {
+  if (raw.kind === "ArrayLiteralAst")
+    return {
+      kind: raw.kind,
+      text: raw.text,
+      elements: many(raw.elements).flatMap((element) =>
+        quotedStrings(element.kind, element.text)?.elements ?? [
+          { kind: element.kind, value: element.value ?? undefined },
+        ],
+      ),
+    }
+  const list = quotedStrings(raw.kind, raw.text)
+  if (list) return list.array ? { kind: "ArrayLiteralAst", text: raw.text, elements: list.elements } : list.elements[0]
+  return { kind: raw.kind, text: raw.text, ...(raw.value !== null && raw.value !== undefined ? { value: raw.value } : {}) }
+}
+
+// Only one level of (...) or @() around a flat list of quoted literals reduces here. An expression
+// outside that grammar keeps its original kind, as does an element whose recording lacks text.
+function quotedStrings(kind: string, text: string | null | undefined) {
+  if (!text || (kind !== "ParenExpressionAst" && kind !== "ArrayExpressionAst")) return
+  const list = ShellWords.parenthesisedList(text)
+  if (!list) return
+  return {
+    array: list.array,
+    elements: list.words.map((word) => ({ kind: "StringConstantExpressionAst", text: word.raw, value: word.value })),
   }
 }
 

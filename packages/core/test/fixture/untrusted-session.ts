@@ -30,6 +30,7 @@ type Input = {
   readonly agent?: Agent.ID
   readonly model?: Model.Ref
   readonly permissions?: Permission.Ruleset
+  readonly allowBypass?: boolean
 }
 
 const written = Effect.fnUntraced(function* (sessions: Session.Interface, input: Input) {

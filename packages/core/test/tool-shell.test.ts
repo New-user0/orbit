@@ -4452,8 +4452,12 @@ describe("ShellTool guard", () => {
             const saved = yield* PermissionSaved.Service
             const location = yield* Location.Service
             yield* saved.add({ projectID: location.project.id, action: "Bash", resources: ["printf *", "echo *"] })
+            // The words of input that cannot be analysed are placed (permissions-3a re-plan round 3), so `~` may ask about
+            // the home folder first; folders are allowed here, so the shell question is the one judged.
+            yield* permissions([{ action: "external_directory", resource: "*", effect: "allow" }])
             const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["reject"])
             expect(result.requests).toHaveLength(1)
+            expect(result.requests[0]?.action).toBe("Bash")
             expect(result.requests[0]?.save).toBeUndefined()
             expectDeclined(result.exit)
           }),
@@ -4514,9 +4518,6 @@ describe("ShellTool guard (PowerShell)", () => {
     ["git", undefined],
     ["git.exe status", undefined],
     ["git 'push origin'", undefined],
-    ["& $c x", undefined],
-    ["Invoke-Expression 'x'", undefined],
-    ["iex 'x'", undefined],
     ["pwsh -c x", undefined],
     ["node x.js", undefined],
     ["ForEach-Object { }", undefined],
@@ -4579,6 +4580,23 @@ describe("ShellTool guard (PowerShell)", () => {
             const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["reject"])
             expect(result.requests).toHaveLength(1)
             expect(result.requests[0]?.save).toEqual(save)
+          }),
+        ),
+      options,
+    )
+
+  // Code run in the shell itself that Orbit does not read leaves the folders its words are opened from untold, so the
+  // root of the drive is asked about first (permissions-3a-p2, the decision after review round 7: "bounded" is an
+  // allowlist); the command's own question then offers nothing to save.
+  for (const command of ["& $c x", "Invoke-Expression 'x'", "iex 'x'"])
+    test(
+      `asks about the root, then offers nothing to save, for ${command}`,
+      () =>
+        ask((registry, fixture) =>
+          Effect.gen(function* () {
+            const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["once", "reject"])
+            expect(result.requests.map((request) => request.action)).toEqual(["external_directory", "Bash"])
+            expect(result.requests[1]?.save).toBeUndefined()
           }),
         ),
       options,
@@ -4760,10 +4778,11 @@ describe("ShellTool guard (PowerShell)", () => {
       ask((registry, fixture) =>
         Effect.gen(function* () {
           const command = "Write-Output \"unterminated; iex 'calc'"
-          const asked = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["reject"])
-          expect(asked.requests).toHaveLength(1)
-          expect(asked.requests[0]?.resources[0]).toBe(command)
-          expect(asked.requests[0]?.save).toBeUndefined()
+          // `iex` runs code in the shell itself that Orbit does not read, so the root of the drive is asked about first.
+          const asked = yield* runPermissionCommand(registry, command, path.join(fixture.active, "marker"), ["once", "reject"])
+          expect(asked.requests).toHaveLength(2)
+          expect(asked.requests[1]?.resources[0]).toBe(command)
+          expect(asked.requests[1]?.save).toBeUndefined()
 
           yield* permissions([
             { action: "Bash", resource: "*", effect: "allow" },
@@ -4782,6 +4801,10 @@ describe("ShellTool guard (PowerShell)", () => {
 
   // A folder change that the shell's parser cannot analyse (the pad makes the input too long) is asked about as its short
   // form is, and a rejected question keeps the file. Each spelling is one that PowerShell accepts for the same folder.
+  // Unplaced input whose folder change is not one plain folder leaves the folders it reaches untold, so the root of the
+  // drive is asked about too (the coordinator's decision of 13 Dec after review round 8 of permissions-3a-p2: positive
+  // accounting). A variable is a word the evaluator cannot reduce, so short input with one is unplaced as well (the
+  // decision of 16 Dec after review round 18).
   for (const spelling of [
     "Set-Location ../out\"side\"",
     "Set-Location -Path:../outside",
@@ -4809,8 +4832,12 @@ describe("ShellTool guard (PowerShell)", () => {
               yield* permissions([{ action: "Bash", resource: "*", effect: "allow" }])
               const command = `${spelling}; Remove-Item s${padded ? ` #${"x".repeat(10_050)}` : ""}`
               const result = yield* runPermissionCommand(registry, command, path.join(fixture.active, "k"), ["reject"])
+              const untold = spelling.includes("$env:") ? [path.parse(fixture.active).root] : []
               expect(result.requests).toHaveLength(1)
-              expect(result.requests[0]).toMatchObject({ action: "external_directory", resources: [path.join(fixture.outside, "*").replaceAll("\\", "/")] })
+              expect(result.requests[0]).toMatchObject({
+                action: "external_directory",
+                resources: [fixture.outside, ...untold].map((item) => path.join(item, "*").replaceAll("\\", "/")),
+              })
               expectDeclined(result.exit)
               expect(yield* absent(path.join(fixture.outside, "s"))).toBe(false)
             }),
@@ -4819,6 +4846,8 @@ describe("ShellTool guard (PowerShell)", () => {
       )
 
   // PowerShell 7 goes home for a location change with no path: an empty one, or only parameters that take none (class 8).
+  // In unplaced input a change with no target is not one plain folder, so the root of the drive is asked about too (the
+  // coordinator's decision of 13 Dec after review round 8).
   for (const spelling of ["Set-Location", "cd", "Set-Location ''", 'cd ""', "sl -Path ''", "cd -Path:''", "cd -PassThru", "cd -ErrorAction Stop", "cd --", "cd -PassThru --", "cd -Verbose --", "cd -ea Stop <#p#>", "Write-Output '<#'; cd -PassThru"])
     for (const padded of [false, true])
       test(
@@ -4832,8 +4861,13 @@ describe("ShellTool guard (PowerShell)", () => {
               expect(result.requests).toHaveLength(1)
               expect(result.requests[0]).toMatchObject({
                 action: "external_directory",
-                resources: [path.join(os.homedir(), "*").replaceAll("\\", "/")],
+                resources: [os.homedir(), ...(padded ? [path.parse(fixture.active).root] : [])].map((item) =>
+                  path.join(item, "*").replaceAll("\\", "/"),
+                ),
               })
+              // The question about the root stands for every folder, so it offers no "always", which would save the whole
+              // drive; the home folder alone keeps its save (permissions-3a-p2, review round 10, class 8).
+              expect(result.requests[0]?.save ?? []).toHaveLength(padded ? 0 : 1)
               expectDeclined(result.exit)
             }),
           ),
@@ -4842,13 +4876,25 @@ describe("ShellTool guard (PowerShell)", () => {
 
   // A misread that drops the folder must not drop the one after it (class 3/4/8): the raw reading is the text as written,
   // so a trailing backslash does not join the next line, and a block comment between the cmdlet and its folder is blanks.
+  // The words of unreadable input are placed from every folder it changes to (permissions-3a re-plan round 3), so
+  // `outside\s`, which `Remove-Item` takes from `..\`, asks about `outside` beside the folder above. Its changes are
+  // closed under repetition (the coordinator's decision of 12 Dec after review round 6 of permissions-3a-p2), so `..\`
+  // reaches the root of the drive, which is asked about too.
   for (const opener of ["Write-Output x<#", "$h = @'\nit's <#\n'@"])
     for (const [name, line, folder] of [
-      ["a trailing backslash", "Set-Location ..\\\nRemove-Item outside\\s", (fixture: { active: string }) => path.dirname(fixture.active)],
+      [
+        "a trailing backslash",
+        "Set-Location ..\\\nRemove-Item outside\\s",
+        (fixture: { active: string; outside: string }) => [
+          path.dirname(fixture.active),
+          fixture.outside,
+          path.parse(fixture.active).root,
+        ],
+      ],
       [
         "a block comment before the folder",
         "Set-Location <# c #> ../outside\nRemove-Item s",
-        (fixture: { outside: string }) => fixture.outside,
+        (fixture: { active: string; outside: string }) => [fixture.outside],
       ],
     ] as const)
       test(
@@ -4863,7 +4909,9 @@ describe("ShellTool guard (PowerShell)", () => {
               expect(result.requests).toHaveLength(1)
               expect(result.requests[0]).toMatchObject({
                 action: "external_directory",
-                resources: [path.join(folder(fixture as { active: string; outside: string }), "*").replaceAll("\\", "/")],
+                resources: folder(fixture as { active: string; outside: string }).map((item) =>
+                  path.join(item, "*").replaceAll("\\", "/"),
+                ),
               })
               expectDeclined(result.exit)
               expect(yield* absent(path.join(fixture.outside, "s"))).toBe(false)
@@ -4873,10 +4921,12 @@ describe("ShellTool guard (PowerShell)", () => {
       )
 
   // A `<#` inside a word or quotes is not a comment opener (class 3/4/8): the raw reading keeps the text as written too.
-  for (const [name, line, home] of [
-    ["a word that ends in the opener", "Set-Location -ErrorVariable e<# ../outside #>\nRemove-Item s", true],
-    ["a stack name that ends in the opener", "Push-Location -StackName a<# ../outside #>\nRemove-Item s", false],
-    ["quoted openers", "Write-Output x<#\nSet-Location -ErrorVariable '<#' ../outside -OutVariable '#>'\nRemove-Item s", false],
+  // A change with a parameter that takes no folder (`-ErrorVariable`) is not one plain folder, so the root of the drive is
+  // asked about too (the coordinator's decision of 13 Dec after review round 8).
+  for (const [name, line, home, untold] of [
+    ["a word that ends in the opener", "Set-Location -ErrorVariable e<# ../outside #>\nRemove-Item s", true, true],
+    ["a stack name that ends in the opener", "Push-Location -StackName a<# ../outside #>\nRemove-Item s", false, false],
+    ["quoted openers", "Write-Output x<#\nSet-Location -ErrorVariable '<#' ../outside -OutVariable '#>'\nRemove-Item s", false, true],
   ] as const)
     test(
       `a removal after ${name} asks for the folder, and a reject keeps the file`,
@@ -4895,7 +4945,11 @@ describe("ShellTool guard (PowerShell)", () => {
             expect(result.requests[0]).toMatchObject({
               action: "external_directory",
               // The comment-blanked reading of the first row is a parameter-only Set-Location, which asks for home first.
-              resources: [...(home ? [path.join(os.homedir(), "*")] : []), path.join(fixture.outside, "*")].map((item) => item.replaceAll("\\", "/")),
+              resources: [
+                ...(home ? [os.homedir()] : []),
+                fixture.outside,
+                ...(untold ? [path.parse(fixture.active).root] : []),
+              ].map((item) => path.join(item, "*").replaceAll("\\", "/")),
             })
             expectDeclined(result.exit)
             expect(yield* absent(path.join(fixture.outside, "s"))).toBe(false)
@@ -5225,4 +5279,42 @@ describe("ShellGuard: a policy for the path a command names", () => {
         ),
       { timeout: 120_000 },
     )
+})
+
+// permissions-3a-p2, review round 10 (class 8: an approval never saves more than the person was shown). Where the folder a
+// command opens a file from cannot be told, the command is asked about as the root of the working folder's drive, which
+// stands for every folder. An "always" to that question would save an allow of the whole drive (`/*` on POSIX) that lifts
+// every later folder question, so the question saves nothing and no client offers "always" for it; a folder that is told
+// keeps its save. `ShellGuard.prepare` builds the requests the tool asks without running the command, so the row runs on
+// every platform. Mutation: the root's question saving as any other (`prepare` without the `anywhere` check): the untold
+// row offers the outside folder and the root.
+describe("ShellGuard: the question about the root of the drive", () => {
+  permissionIt.live("saves nothing, while a told folder keeps its save", () =>
+    Effect.gen(function* () {
+      const tmp = realpathSync((yield* tmpdirScoped()).path)
+      const active = path.join(tmp, "active")
+      const outside = path.join(tmp, "outside")
+      yield* Effect.promise(() => Promise.all([fs.mkdir(active), fs.mkdir(outside)]))
+      const spelled = outside.replaceAll("\\", "/")
+      const asked = yield* withSession(active, () =>
+        Effect.gen(function* () {
+          const access = yield* FileAccess.Service
+          const cwd = yield* access.resolve({ path: active, kind: "directory" })
+          const external = (command: string) =>
+            ShellGuard.prepare({ command, shell: "sh", cwd, env: {}, portable: true, base: { sessionID } }).pipe(
+              Effect.provideService(PowerShellParse.Service, noHost),
+              Effect.map((prepared) => ({ resources: prepared.external?.resources, save: prepared.external?.save })),
+            )
+          return {
+            untold: yield* external(`cd '${spelled}'; cd "$X"; cat k`),
+            told: yield* external(`cd '${spelled}'; cat k`),
+          }
+        }),
+      )
+      expect(asked).toEqual({
+        untold: { resources: [`${spelled}/*`, `${path.parse(tmp).root.replaceAll("\\", "/")}*`], save: [] },
+        told: { resources: [`${spelled}/*`], save: [`${spelled}/*`] },
+      })
+    }),
+  )
 })
