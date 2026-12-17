@@ -5,6 +5,7 @@ import { aliasTarget, LOCATION, samePath, type Analysis, type Command } from "./
 import { DASHES, ShellLaunch } from "./launch.js"
 import type { ShellPaths } from "./paths.js"
 import { base, checks, type Reason as PowerShellReason } from "./safety-powershell.js"
+import { ShellWords } from "./words.js"
 import { ShellWrappers } from "./wrappers.js"
 
 // The hard safety checks: facts about a shell command that no rule can lift. This module only describes. Given an analysis
@@ -58,6 +59,7 @@ export type Reason =
   | "internal-write"
   | "archive"
   | "unresolved-path"
+  | "unplaced"
   | "unvalidatable"
   | "glob-write"
   | "multiple-cd"
@@ -131,6 +133,7 @@ const MESSAGES: Record<Reason, string> = {
   "git-dir": "This command names a git directory on the command line, and that directory's hooks could run.",
   "internal-write": "This command creates git's own files (HEAD, objects, refs or hooks) and then runs git, which could run a planted hook.",
   "unresolved-path": `${COMPLEX}: a file it writes or removes is a network share, a device, a data stream, or a name that could not be resolved.`,
+  unplaced: `${COMPLEX}: it changes folder inside a loop, a condition, a subshell or a script block, or runs code it hands on unread (eval, source, trap, xargs, find -exec, a shell fed from input), so the folder its paths are opened from cannot be told.`,
   unvalidatable: `${COMPLEX}: it takes options or input that hide which files it touches.`,
   "glob-write": `${COMPLEX}: it writes or removes through a wildcard, so the files it reaches are not known.`,
   "multiple-cd": "This command changes folder more than once, so its relative paths cannot be placed.",
@@ -242,7 +245,8 @@ function visit(level: Level, world: World, options: Options, add: Add) {
     // PowerShell 5.1 drops an empty argument when it starts a program, so `sudo '' bash` runs bash.
     if (ps && command.inner[0] === "") add("too-complex", "empty-head", here)
     if (analysis.dialect === "bash") semantic(command, (reason) => add("too-complex", reason, here))
-    if (command.source ? !command.source.placeholder && command.source.dynamic : command.dynamicHead)
+    // A PowerShell name the one escape reader cannot read as a literal (a malformed `` `u{ ``) is dynamic too.
+    if (command.source?.placeholder !== true && command.dynamicHead)
       // In PowerShell this is a security ask, which beats every allow rule, an exact one included.
       add("too-complex", "dynamic-head", here, ps ? { exact: false } : {})
     if (ShellLaunch.launch(command, options.platform)?.kind === "opaque") add("too-complex", "nested-shell", here)
@@ -535,14 +539,14 @@ function removals(level: Level, index: number, world: World, options: Options, a
 // PowerShell parse failure: the fragment scan
 
 /**
- * Splits PowerShell text into the fragments a deny rule or the removal scan looks at: backtick continuations joined and
- * remaining backticks dropped, then split at `;`, `|`, line breaks, braces, parentheses and `&`. In each fragment, leading
+ * Splits PowerShell text into the fragments a deny rule or the removal scan looks at: the lines a backtick continues joined
+ * as pwsh joins them (`ShellWords.continued`, so a backtick before a CR and LF inside a word still ends the statement) and
+ * remaining backticks read by the one escape reader (`ShellWords.unescapedPowerShell`, so `` Get-Conten`u{74} `` is
+ * `Get-Content`), then split at `;`, `|`, line breaks, braces, parentheses and `&`. In each fragment, leading
  * variable assignments are removed repeatedly, then a leading `& ` or `. `.
  */
 export function fragments(text: string) {
-  return text
-    .replace(/`\r?\n/g, "")
-    .replaceAll("`", "")
+  return ShellWords.unescapedPowerShell(ShellWords.continued(text))
     .split(/[;|\r\n{}()&]/)
     .map((piece) => {
       let rest = piece.trim()

@@ -621,6 +621,46 @@ describe("a directory watch that is told the system dropped its changes", () => 
     ),
   )
 
+  // Windows answers EPERM, not "not there", for a path that is being deleted while a handle on it is still open (CI run
+  // 48886470889: `config/reload.test.ts` "hears an edit in .orbit after it was removed and made again" failed on the
+  // EPERM that the watch's event read of `.orbit\orbit.json` threw). Such a path is going: its event is a delete, and a
+  // change of it is nothing, as a walk takes a read that fails. The read fails here on every run. Mutation: let the
+  // read's error out of the event (the first `tell` throws EPERM).
+  it.live("takes a path whose read fails while it is deleted as not there", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const going = path.join(tmp.path, "going.txt")
+        yield* Effect.promise(() => Bun.write(going, "g"))
+        let listener: (event: string, name: string | null) => void = () => {}
+        const seen: string[] = []
+        const subscription = DirectoryWatch.make(
+          tmp.path,
+          [],
+          (update) => seen.push(`${update.type} ${path.relative(tmp.path, update.path)}`),
+          undefined,
+          {
+            watch: (_directory, _options, next) => {
+              listener = next
+              return { close: () => {}, on: () => {} }
+            },
+            reads: {
+              ...DirectoryWatch.systemReads,
+              lstatSync: (file) => {
+                if (file === going)
+                  throw Object.assign(new Error(`EPERM: operation not permitted, lstat '${file}'`), { code: "EPERM" })
+                return DirectoryWatch.systemReads.lstatSync(file)
+              },
+            },
+          },
+        )
+        listener("change", "going.txt")
+        listener("rename", "going.txt")
+        expect(seen).toEqual(["delete going.txt"])
+        yield* Effect.promise(() => subscription.unsubscribe())
+      }),
+    ),
+  )
+
   // A stat follows a link to what it points to, which is not there; the watch looks at the link's own entry, which is.
   it.live("tells a link to nothing as an entry that is there, from its event and from a walk", () =>
     withTempDir((tmp) =>

@@ -1,5 +1,5 @@
 import { glob, globSync, type GlobOptions } from "glob"
-import { minimatch } from "minimatch"
+import { minimatch, Minimatch } from "minimatch"
 
 export namespace Glob {
   export interface Options {
@@ -26,6 +26,11 @@ export namespace Glob {
 
   export function scanSync(pattern: string, options: Options = {}): string[] {
     return globSync(pattern, toGlobOptions(options)) as string[]
+  }
+
+  export function name(pattern: string) {
+    const matcher = new Minimatch(pattern, { dot: true, nocomment: true, nonegate: true, nocase: true })
+    return (name: string) => matcher.match(name)
   }
 
   export function match(pattern: string, filepath: string): boolean {

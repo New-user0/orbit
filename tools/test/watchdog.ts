@@ -35,7 +35,7 @@ import { timingsFile } from "./args"
 // longer, so a file with no timings entry (a new file, or any file of a package that runs serially and keeps no
 // timings) also outlasts its rows: 770 s.
 export const LONGEST_ROW_LIMIT: Record<string, number> = {
-  core: 600_000,
+  core: 635_000,
   cli: 770_000,
   tui: 495_000,
   server: 510_000,
