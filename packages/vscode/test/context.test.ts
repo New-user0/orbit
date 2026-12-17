@@ -60,7 +60,7 @@ describe("context prompts", () => {
   })
 })
 
-const open = { file: "src/app.ts", path: "/work/src/app.ts", language: "typescript" }
+const open = { path: "/work/src/app.ts", language: "typescript" }
 
 describe("editor context", () => {
   test("positions in lines: a selection that ends at column 0 leaves that line out", () => {
@@ -91,56 +91,42 @@ describe("editor context", () => {
     const file = { ...open, selection: { startLine: 3, endLine: 5, text: "SELECTED-TEXT" } }
     const diagnostic = { line: 1, column: 2, severity: "error" as const, message: "m", code: "2322", source: "ts" }
     const problems = { file: "src/app.ts", diagnostics: [diagnostic] }
-    const both = outgoing({ file: true, problems: true }, { file, problems })
-    expect(both.editor).toEqual({
+    expect(outgoing({ file: true, problems: true }, { file, problems })).toEqual({
       path: "/work/src/app.ts",
       selection: { start: 3, end: 5, text: "SELECTED-TEXT" },
       problems: [diagnostic],
     })
-    expect(both.shown).toBe("3 lines selected in src/app.ts \u00b7 1 problem in src/app.ts")
     // The problems are the open file's, so they go under its path, without its selection.
-    const noFile = outgoing({ file: false, problems: true }, { file, problems })
-    expect(noFile.editor).toEqual({ path: "/work/src/app.ts", problems: [diagnostic] })
-    expect(noFile.shown).toBe("1 problem in src/app.ts")
-    const noProblems = outgoing({ file: true, problems: false }, { file, problems })
-    expect(noProblems.editor).toEqual({ path: "/work/src/app.ts", selection: { start: 3, end: 5, text: "SELECTED-TEXT" } })
-    expect(noProblems.shown).toBe("3 lines selected in src/app.ts")
-    expect(outgoing({ file: false, problems: false }, { file, problems })).toEqual({ editor: undefined, shown: undefined })
-    // A file with no selection goes as its path alone, and shows nothing to the person.
-    const bare = outgoing({ file: true, problems: false }, { file: open })
-    expect(bare.editor).toEqual({ path: "/work/src/app.ts" })
-    expect(bare.shown).toBeUndefined()
+    expect(outgoing({ file: false, problems: true }, { file, problems })).toEqual({ path: "/work/src/app.ts", problems: [diagnostic] })
+    expect(outgoing({ file: true, problems: false }, { file, problems })).toEqual({
+      path: "/work/src/app.ts",
+      selection: { start: 3, end: 5, text: "SELECTED-TEXT" },
+    })
+    expect(outgoing({ file: false, problems: false }, { file, problems })).toBeUndefined()
+    // A file with no selection goes as its path alone.
+    expect(outgoing({ file: true, problems: false }, { file: open })).toEqual({ path: "/work/src/app.ts" })
     // An empty list is nothing to send for the problems chip.
-    const none = outgoing({ file: false, problems: true }, { file: open, problems: { file: "src/app.ts", diagnostics: [] } })
-    expect(none).toEqual({ editor: undefined, shown: undefined })
+    expect(outgoing({ file: false, problems: true }, { file: open, problems: { file: "src/app.ts", diagnostics: [] } })).toBeUndefined()
     // With no file open there is no path to send anything under.
-    expect(outgoing({ file: true, problems: true }, { problems })).toEqual({ editor: undefined, shown: undefined })
+    expect(outgoing({ file: true, problems: true }, { problems })).toBeUndefined()
   })
 
-  // FU-M4-081: a reopened session draws the line from the stored field, so it is the line the live chat drew.
-  test("the line under a message is the same from the field as when it was sent", () => {
-    const file = { ...open, selection: { startLine: 2, endLine: 2, text: "x" } }
-    const problems = { file: "src/app.ts", diagnostics: [{ line: 1, column: 1, severity: "warning" as const, message: "m" }] }
-    const sent = outgoing({ file: true, problems: true }, { file, problems })
-    expect(sent.editor && contextLine("src/app.ts", sent.editor)).toBe(sent.shown)
+  // FU-M4-081: the line under a message is drawn from its editor field, the one the server admitted when it is sent and
+  // the one it stored when the session is opened again, so both draw the same line. Mutation: count the problems as
+  // lines, or leave out either part.
+  test("the line under a message is drawn from its editor field", () => {
+    const problems = [{ line: 1, column: 1, severity: "warning" as const, message: "m" }]
+    expect(contextLine("src/app.ts", { selection: { start: 3, end: 5 }, problems })).toBe(
+      "3 lines selected in src/app.ts \u00b7 1 problem in src/app.ts",
+    )
+    expect(contextLine("src/app.ts", { problems })).toBe("1 problem in src/app.ts")
+    expect(contextLine("src/app.ts", { selection: { start: 2, end: 2 } })).toBe("1 line selected in src/app.ts")
     expect(contextLine("src/app.ts", {})).toBeUndefined()
     expect(contextLine(evil, { problems: [{}] })).not.toMatch(/[\n\u202e]/)
   })
 
   test("names from the repository reach the person through plain", () => {
-    const sent = outgoing(
-      { file: true, problems: true },
-      {
-        file: {
-          file: `${evil}.ts`,
-          path: `/w/${evil}.ts`,
-          language: "ts",
-          selection: { startLine: 1, endLine: 1, text: "t" },
-        },
-        problems: { file: `${evil}.ts`, diagnostics: [{ line: 1, column: 1, severity: "error", message: "m" }] },
-      },
-    )
-    expect(sent.shown).not.toMatch(/[\n\u202e]/)
+    expect(contextLine(`${evil}.ts`, { selection: { start: 1, end: 1 }, problems: [{}] })).not.toMatch(/[\n\u202e]/)
     const view = workspaceView({
       folder: evil,
       file: evil,

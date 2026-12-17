@@ -83,8 +83,6 @@ export function place(directory: string, file: string) {
 const severities = ["error", "warning", "information", "hint"]
 
 export interface EditorFile {
-  /** The file as the agent resolves it from the chat's folder, for the line the person reads under their message. */
-  readonly file: string
   /** The file's absolute path on disk, which the server decides by the person's read rules before the model sees it. */
   readonly path: string
   readonly language: string
@@ -100,8 +98,7 @@ function fence(language: string, text: string) {
 
 /**
  * What goes with a message from the editor's current state and the chips: the prompt's editor field, which holds the
- * open file with its selection and the problems the editor reports in it, and the one muted line the person sees under
- * their message. A chip that is off sends nothing for its part. The server reads the field only once the person's read
+ * open file with its selection and the problems the editor reports in it. A chip that is off sends nothing for its part. The server reads the field only once the person's read
  * rules and policies let the file's path through, and leaves all of it out otherwise, the problems included, as it does
  * for the terminal UI's (classes 3 and 8). The problems are the open file's, so they go under its path even when the
  * file chip is off; the server then names the file only as the one the problems are in. The server refuses a field with
@@ -122,19 +119,20 @@ export function outgoing(
           .toSorted((left, right) => severities.indexOf(left.severity) - severities.indexOf(right.severity))
           .slice(0, EDITOR_PROBLEMS_MAX)
       : undefined
-  if (!file || !(chips.file || problems)) return { editor: undefined, shown: undefined }
+  if (!file || !(chips.file || problems)) return undefined
   const selection = chips.file ? file.selection : undefined
   const field: PromptEditorContext = {
     path: file.path,
     ...(selection && { selection: { start: selection.startLine, end: selection.endLine, text: selection.text } }),
     ...(problems && { problems }),
   }
-  return { editor: field, shown: contextLine(file.file, field) }
+  return field
 }
 
 /**
- * The muted line under a message about the editor context its editor field carries, live and when a session is opened
- * again. `file` is the file as the chat names it; it came from the repository, so it passes through `plain`.
+ * The muted line under a message about the editor context its editor field carries, drawn from the field the server
+ * admitted when the message is sent and from the field it stored when a session is opened again. `file` is the file as
+ * the chat names it; it came from the repository, so it passes through `plain`.
  */
 export function contextLine(
   file: string,

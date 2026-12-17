@@ -471,11 +471,9 @@ export class Controller {
 
   /**
    * Sends a prompt. Every command, starter and button that starts work in the chat ends here, so the question about
-   * trusting the folder is asked here, before a session exists and before the model is asked anything. `_shown` is the
-   * extension's own line about the editor context, which the chat no longer draws: it draws the line of the context the
-   * server admitted, as a reopened session does.
+   * trusting the folder is asked here, before a session exists and before the model is asked anything.
    */
-  async send(text: string, _shown?: string, editor?: PromptEditorContext) {
+  async send(text: string, editor?: PromptEditorContext) {
     // A session whose history did not load could not draw the reply, so nothing is sent to it until a retry loads it.
     if (this.session !== undefined && this.unloaded === this.session)
       return this.update({

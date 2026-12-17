@@ -546,7 +546,7 @@ test.each([
     const first = steps.length
     const { controller, busy } = await chat(client)
 
-    await controller.send("What is selected?", "1 line selected", {
+    await controller.send("What is selected?", {
       path: path.join(workspace, file),
       selection: { start: 1, end: 1, text: "SELECTED-MARKER" },
     })
@@ -572,7 +572,6 @@ function fromEditor(controller: Controller, text: string, file: string, marker: 
     { file: true, problems: true },
     {
       file: {
-        file: place(workspace, file),
         path: file,
         language: "plaintext",
         selection: { startLine: 1, endLine: 1, text: `${marker}-SELECTION` },
@@ -583,7 +582,7 @@ function fromEditor(controller: Controller, text: string, file: string, marker: 
       },
     },
   )
-  return controller.send(text, sent.shown, sent.editor)
+  return controller.send(text, sent)
 }
 
 // A client on the server above that writes down every synthetic admission the chat asks for.

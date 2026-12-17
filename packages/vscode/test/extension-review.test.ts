@@ -301,7 +301,7 @@ type Extension = typeof import("../src/extension")
 let extension: Extension
 const replies: unknown[][] = []
 const sent: string[] = []
-// Every argument the chat sends a prompt with: its text, the line drawn under it, and its editor field.
+// Every argument the chat sends a prompt with: its text and its editor field.
 const sends: unknown[][] = []
 const marked: string[] = []
 const unmarked: string[] = []
@@ -555,14 +555,10 @@ test("a prompt from the chat carries the open file's path on disk and its select
     listener({ document, selection: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } } })
 
   await chat().receive({ type: "send", text: "explain this", file: true, problems: false })
-  expect(sends.at(-1)).toEqual([
-    "explain this",
-    "1 line selected in glue.txt",
-    { path: file, selection: { start: 1, end: 1, text: "one\n" } },
-  ])
+  expect(sends.at(-1)).toEqual(["explain this", { path: file, selection: { start: 1, end: 1, text: "one\n" } }])
   // With the file chip off the prompt goes without one.
   await chat().receive({ type: "send", text: "just this", file: false, problems: false })
-  expect(sends.at(-1)).toEqual(["just this", undefined, undefined])
+  expect(sends.at(-1)).toEqual(["just this", undefined])
 })
 
 test("New Session and a session picked from history close every Orbit tab without answering", async () => {
@@ -1341,7 +1337,6 @@ test("the problems go as rows of the editor field, for the server to put outside
   expect(calls).toEqual([
     [
       "look",
-      "2 problems in glue.txt",
       {
         path: glue,
         problems: [
