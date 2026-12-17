@@ -3401,11 +3401,29 @@ and the launch goes on; later starts do not ask again. Only `true` counts as acc
 own, and the rest of `session` still applies (`packages/tui/test/component/dialog-bypass.test.tsx`;
 `packages/cli/test/config.test.ts`, "one bad value drops only its own setting: session.bypass_accepted").
 
-Where the server's settings or its organization's policy turn bypass off, no warning shows: the launch cannot take
-bypass, so its request is refused with the notice and the launch goes on ("a bypass launch where the server turns
-bypass off shows no warning and goes on"). When `-s` names a session that is not found, or its fork fails, the warning
-shows on the home screen the launch lands on, before anything can be sent there ("a bypass launch whose session never
-opens warns on home").
+Every start decides this once, in one place, for the view it works in first: a session created from the home screen, the
+session `-s`, `--continue` or `--resume`'s list opens, or the session `--fork` forks (a fork starts in default, so only
+the flags decide for it). It decides before anything is created, forked, selected or sent, and its answer is one of
+three: warn, then go on; go on without asking, because nothing grants bypass; or, when a read it needs fails, send
+nothing. Whether a flag can grant bypass is asked of both the folder `orb` started in and the folder that session works
+in, and the stricter answer wins. Where the session's folder turns bypass off (the server's settings or its
+organization's policy), the server there refuses the flag's request with its notice and no warning shows for it ("a
+bypass launch where the server turns bypass off shows no warning and goes on"). Where only the folder `orb` started in
+turns it off, the launch drops its request for bypass with a notice that it is turned off where Orbit started, and goes
+on with the rest, even when you accepted the warning before. The session's own state still counts there: a session that
+is in bypass or holds `allow_bypass` shows the warning. When `-s` names a session that is not found, its fork fails, or
+the session cannot be read and its view leaves for the home screen, the launch is decided for the home screen it lands
+on. Each door, flag, session state, pair of folder answers and failed read is a cell of
+`packages/tui/test/component/dialog-bypass-matrix.test.tsx`, which runs the terminal UI and Mini through the same cells.
+
+While the start is being decided, or the warning waits for its answer, the prompt keeps what you type but Enter does not
+send it, and Shift+Tab in a session selects nothing ("Enter is held while the mode read of the session -s opens is out",
+"Shift+Tab in a session sends nothing while the warning is unsettled"). After "Yes" the held text is sent once the
+launch's mode is selected ("held text goes only once the launch's selection is answered"). Text held on the home screen
+that a fork passes through is put in the fork's input instead, where Enter sends it, and it takes the place of a
+`--prompt` given with the fork ("Enter is held on the home of a bypass fork while the server is asked about bypass").
+"No, exit" ends with it unsent. A fork waits for the read of the session it forks, whatever home screen it passes
+through ("a --continue --fork launch waits for the read of the session it forks, whatever home it passes through").
 
 When the read that decides whether the warning shows fails or does not answer within 10 seconds, the start sends nothing
 and shows "could not read the permission mode" with Retry and Exit; it goes on once a read succeeds and any warning has
@@ -3416,13 +3434,13 @@ not know" and "a first session whose mode state does not decode"). A "Yes" whose
 failure and the launch goes on, and the next start asks again ("a Yes whose write fails shows the failure once and the
 launch goes on").
 
-Mini cannot show the warning. Without the key it does not start where the warning would show and prints one line
-asking you to accept the warning once in `orb`, with status 1: for a session `-s` or `--continue` names that is in
-bypass or may enter it, a new session whose configured mode is bypass, or a launch whose flags ask for bypass, unless
-the server's settings turn bypass off. A fork starts in default, so only the flags decide for `--fork`. Mini checks
-these, and the folder of the session it opens, before it selects a mode, forks or creates anything, and a read that
-fails or does not answer within 2 seconds ends it with one line saying it could not read the permission mode
-(`packages/tui/test/component/dialog-bypass.test.tsx`, the Mini rows).
+Mini makes the same decision, cell for cell, but cannot show the warning. Without the key it does not start where the
+terminal UI would warn and prints one line asking you to accept the warning once in `orb`, with status 1. Where a read
+fails or does not answer within 2 seconds, it ends with one line saying it could not read the permission mode. Where
+the terminal UI goes on, Mini starts too: where only the folder Mini started in turns bypass off, it now drops the
+request for bypass with the same notice and starts, where it used to refuse. Mini checks all of this, and the folder of
+the session it opens, before it selects a mode, forks or creates anything (the Mini rows of
+`packages/tui/test/component/dialog-bypass-matrix.test.tsx` and `dialog-bypass.test.tsx`).
 
 A `--prompt` given with `-s`, `--continue` or `--fork` used to be sent as soon as the session opened, even when the
 session works in a folder that is not trusted and is not the folder `orb` started in, while its trust question was
