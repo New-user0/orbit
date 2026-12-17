@@ -342,6 +342,28 @@ describe("AzurePlugin discovery", () => {
     }),
   )
 
+  // Class 10 (FU-M4-001): the plugin starts the az that `which` found on PATH, and with none found it starts no program
+  // at all, not the bare name.
+  it.live("starts no Azure CLI when az is on no PATH, and falls back to the resource's own list", () =>
+    Effect.gen(function* () {
+      const cli = yield* fakeAzureCli()
+      yield* setEnv({ PATH: "/nonexistent" })
+      const azure = yield* fakeAzure({
+        resource: (request) =>
+          request.authorization === "Bearer stored-token"
+            ? resourceList(listed("gpt-5-mini", "gpt-5-mini"))
+            : unauthorized(),
+      })
+      yield* seedCatalog
+      yield* connect(cliCredential())
+      yield* addPlugin(azure.endpoints).pipe(cli.provide)
+
+      yield* eventually(azureModelIDs, (ids) => ids.length === 1)
+      expect(yield* azureModelIDs).toEqual(["gpt-5-mini"])
+      expect(cli.commands).toEqual([])
+    }),
+  )
+
   it.live("keeps the catalog for a custom endpoint without listing deployments", () =>
     Effect.gen(function* () {
       const azure = yield* fakeAzure({ resource: () => resourceList(listed("gpt-5-mini", "gpt-5-mini")) })

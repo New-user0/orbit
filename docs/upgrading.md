@@ -1183,6 +1183,30 @@ Orbit finishes replacing the file or cleaning up before it stops. The next skill
 
 **What to do:** Keep a shared project config inside the project folder and use a symlink if another path needs to see updates.
 
+### A program started by name is found on PATH only
+
+A program that Orbit starts by its name alone, such as `hg`, `az`, the pager of `orb session list`, or the first word
+of a formatter, language server, MCP server or integration command in your config, is now found on `PATH` only. A file
+of the same name in the working folder is never used, even on Windows, where the folder used to win over `PATH` when it
+held a `.cmd` or an extensionless file with a `#!` line. A program that is on no `PATH` now fails to start as missing.
+A relative `PATH` entry, or an empty one, is skipped. Off Windows the status line command runs in `/bin/sh` by its path
+rather than the first `sh` on `PATH`.
+
+**Affects:** people whose formatter, language server, MCP server or integration command names a program that lives
+only in the project folder or in a relative `PATH` entry.
+
+**What to do:** Write the program's full path in the command, or put its folder on `PATH` as an absolute path.
+
+### A provider package path on Windows must name its drive
+
+On Windows a `providers.<id>.package` path that starts with a single `\` or `/`, such as `\pkg\provider.js`, used to load
+from the root of whatever drive the server was working on. It now fails to load, with an error that names the path.
+A path with a drive letter and a `file://` URL load as before. Other systems are unchanged.
+
+**Affects:** Windows users whose config names a provider package by a path with no drive letter.
+
+**What to do:** Add the drive letter, for example `C:\pkg\provider.js`.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.

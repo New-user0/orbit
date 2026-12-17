@@ -4142,6 +4142,15 @@ worktree listing). A `git.exe` beside it hides the file, because the first looku
 bare name then fails, which is why the decoys of the other kinds never showed it. The fallback is no longer a bare name.
 The same lookup serves every other bare name that is on no `PATH` (Known gaps).
 
+**In M6:** a probe of that lookup (`sweep-m6-a-spawn`, FU-M4-001) showed it was wider than a program missing from
+`PATH`: because cross-spawn tries the working folder first, a `whoami.cmd` with a `#!/usr/bin/env bun` line in the folder
+ran ahead of the `whoami.exe` that `PATH` holds. Every caller that passed a bare name reached it: `hg` (project
+resolution and the Mercurial provider), `az` (the Azure provider), the pager of `orb session list`, and the command head
+of a formatter, a language server, an MCP server and an integration that a config chose. The old decoy rows planted
+`.exe` files and `@echo off` batch files, which a `#!` line never reaches. The spawner now finds every bare name with
+`which` on the child's `PATH` before cross-spawn sees it, and a name found on no `PATH` fails as missing. The status line
+off Windows starts `/bin/sh` by its path, since a bare `sh` was looked up on a `PATH` that may hold a relative entry.
+
 **Ask early:** when the single binary was first compiled (M0), and when `orb trust --standalone` and `serve --stdio`
 first started the server inside the repository, audit what the process resolves from its start folder before any trust
 check: modules, packages, native libraries, executables, and what each lookup that finds a program does (a library's,
@@ -4358,9 +4367,11 @@ kind in turn.
   `env: ProgramLookup.environment(undefined)` or goes through the spawner.
 - One member of the class stays partly open: a child that is handed a `PATH` with a relative entry still searches it (see
   Known gaps). The terminal UI's external editor used to rest on `ProgramLookup.install()` alone and now has a test of its
-  own (Known gaps, "The external editor"). Another is open for a bare name that is on no `PATH`: cross-spawn resolves it in the working folder, with and without an
-  extension, and starts the interpreter that the `#!` line of the file it finds names (Known gaps). Known gaps lists each
-  with its task. A change must not widen one.
+  own (Known gaps, "The external editor"). Known gaps lists each with its task. A change must not widen one.
+- The spawner finds a bare name (no separator, not absolute) with `which` on the child's `PATH` (its `env`, else
+  `process.env`) and hands cross-spawn the path it found; a name that `which` does not find fails with `PlatformError`
+  `NotFound` and starts nothing, so cross-spawn's own lookup, which tries the working folder first, never runs. A command
+  run with the `shell` option is the shell's to parse.
 - Do not hand the spawner a bare name that `which` could not find. `gitExecutable` does not: on Windows a git that is on
   no `PATH` becomes a path that is not there, and the call fails as it fails for a git that is not installed.
 - When a dependency or a dynamic import changes, look in the unminified bundle for what the build check does not
@@ -4416,8 +4427,17 @@ kind in turn.
   `.exe` files (`cross-spawn-spawner.test.ts`, `project.test.ts`, `mcp.test.ts`, the CLI's `program-lookup.test.ts`) and
   `.bat` files (`cross-spawn-spawner.test.ts`, `project.test.ts`), and the lookup tests plant `.cmd` and `.exe` files and
   check which file is returned (`packages/util/test/which.test.ts`, `git-executable.test.ts`, `ripgrep-binary.test.ts`).
-- Mutation: go back to the npm package's own lookup in `which`, take `ProgramLookup.install()` out of an entry or the
-  spawner, take the variable out of the spawner's child environment, or run `taskkill` by name through `exec` again, and
+- Plant each kind of `decoyKinds` (`packages/core/test/fixture/decoy.ts`: `exe`, `bat`, `cmd`, a `.cmd` with a `#!`
+  line and an extensionless file with one) alone, once with the real program on `PATH` and once with it on none, and
+  drive the door a person uses: `GET /api/vcs` for `hg`, `GET /api/model` for `az`, a Write tool call for a formatter, an
+  LSP tool call for a language server, `GET /api/mcp`, the command connect route of an integration
+  (`packages/server/test/program-decoys.test.ts`), and `orb session list` with stdout on a terminal for the pager
+  (`packages/cli/test/session-list-pager.test.ts`). Each door has an oracle row with no decoy. The spawner's own table is
+  "a program started by a bare name" in `packages/core/test/effect/cross-spawn-spawner.test.ts`, with a by-path control for
+  each kind. The formatter and language server rows also run with `exe: false`, so the `.bat` and `.cmd` decoys stand
+  alone and the path through `cmd.exe` is the one tested.
+- Mutation: go back to the npm package's own lookup in `which`, hand cross-spawn the bare name again, take
+  `ProgramLookup.install()` out of an entry or the spawner, take the variable out of the spawner's child environment, or run `taskkill` by name through `exec` again, and
   watch the tests fail on Windows.
 - The build fails if a replacement matched nothing (`packages/cli/test/compile-autoload.test.ts`,
   `packages/cli/test/compile-runtime-requires.test.ts`, `packages/core/test/provider-compiled.test.ts`).
@@ -4893,14 +4913,6 @@ The program-wide register of every follow-up, these gaps included, with each one
 - **A typed refusal that a public error flattens.** `ConfigCommandPlugin.UntrustedError` reaches a client only as what
   `Command.execute` makes of every failure, because a Protocol change was declined as out of scope (#15). A client
   cannot tell a trust refusal from any other failure of a command.
-- **A bare name that is on no `PATH`.** On Windows cross-spawn resolves a bare name itself, in the working folder of the
-  child first, with the extensions of `PATHEXT` and then with none, and starts the interpreter that the `#!` line of a file
-  it finds names. `NoDefaultCurrentDirectoryInExePath` does not reach that lookup. `gitExecutable` no longer hands it a
-  bare name (class 10; the control row of `test/util/git-executable.test.ts` shows cross-spawn running such a file),
-  but `hg` does (only for a trusted folder, since `Project.resolve` and the Mercurial provider start none otherwise) and
-  so does `az` (the token command of the Azure provider, started in the folder that the server runs in). The fix is in the
-  spawner: find the program with `which` and fail for a name that is not found. It changes what a relative `PATH` entry
-  of a child does, which is the owner's question above. Register row FU-M4-001, task `sweep`.
 - **`@orbit/client` starts a bare `orb` on Windows.** With no `options.command` the client starts `["orb", "serve",
 "--service"]` through `node:child_process`, so a host on Windows whose working folder holds an `orb.exe` can start that
   one. The client may depend only on Schema and Protocol, so it cannot use `which`. Documented, not enforced

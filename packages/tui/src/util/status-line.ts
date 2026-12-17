@@ -140,7 +140,8 @@ async function spawn(command: string, stdin: string, cwd: string | undefined, si
     // quote as \" and cmd.exe does not read that, so a quoted path or argument would fail.
     windows
       ? [path.join(ProgramLookup.systemFolder(), "cmd.exe"), "/d", "/s", "/c", `"${command}"`]
-      : ["sh", "-c", command],
+      : // Off Windows by its path too: a bare "sh" is looked up on PATH, whose relative entries resolve against the folder.
+        ["/bin/sh", "-c", command],
     {
       cwd,
       windowsVerbatimArguments: windows,

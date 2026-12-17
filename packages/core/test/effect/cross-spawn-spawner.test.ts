@@ -822,6 +822,29 @@ describe("cross-spawn spawner", () => {
       )
     }
 
+    // The lookup reads the PATH that the child is given, which a caller can set apart from this process's own.
+    fx.effect(
+      "a bare name is found on the PATH that the child is given",
+      Effect.gen(function* () {
+        const bin = yield* folder
+        const name = "orbit-child-path-prog"
+        const ran = yield* decoy(bin, name, process.platform === "win32" ? "exe" : "shebang")
+
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+          svc.exitCode(
+            ChildProcess.make(name, [], {
+              env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+              extendEnv: true,
+              stdin: "ignore",
+            }),
+          ),
+        )
+
+        expect(yield* Effect.promise(ran)).toHaveLength(1)
+      }),
+      CORE_STALL_LIMIT,
+    )
+
     // The pager of `orb session list` on Windows is a bare `cmd` with `/c more`, started in the folder `orb` was typed in.
     // It only starts when the output is a terminal, which a test process does not have, so this row starts the same
     // command through the spawner: a `cmd.cmd` with a `#!` line in the folder ran ahead of the cmd.exe of PATH.

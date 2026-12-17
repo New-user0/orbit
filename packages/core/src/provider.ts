@@ -9,6 +9,7 @@ import { isRecord } from "@orbit/ai/utils/record"
 import { Npm } from "@orbit/util/npm"
 import type { DeepMutable } from "./schema.js"
 import { importModule, resolveModule } from "@orbit/util/runtime-import"
+import { plain } from "@orbit/util/plain"
 import { Bus } from "./bus.js"
 import { Integration } from "./integration.js"
 import { State } from "./state.js"
@@ -109,6 +110,14 @@ export const loadPackage = Effect.fn("Provider.loadPackage")(function* (input: s
   const builtin = builtins.get(specifier)
   if (builtin) return yield* importPackage(specifier, specifier, builtin)
   if (specifier.startsWith("file://")) return yield* importPackage(specifier, specifier)
+  // On Windows `\pkg\x.js` and `/pkg/x.js` count as absolute but name no drive, so the file they load would depend on the
+  // drive of the working folder (class 4). Only a path with a drive letter or a UNC path loads.
+  if (process.platform === "win32" && /^[\\/](?![\\/])/.test(specifier)) {
+    return yield* new LoadError({
+      package: specifier,
+      cause: new Error(`Provider package ${plain(specifier)} names no drive; write its path with the drive letter`),
+    })
+  }
   // A plain absolute file path loads as the file: URL it stands for. A relative one is refused: it would resolve against
   // this module's folder, not the one that wrote it.
   if (path.isAbsolute(specifier)) return yield* importPackage(specifier, pathToFileURL(specifier).href)

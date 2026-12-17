@@ -102,6 +102,13 @@ describe("Provider", () => {
         (await Effect.runPromise(Provider.loadPackage(path.join(directory.path, "control.mjs")))).model,
       ).toBeFunction()
       expect(await Bun.file(marker).text()).toBe("control\n")
+
+      // A path that starts with two slashes is not rooted on the current drive: a device path naming the drive loads.
+      await Bun.write(path.join(directory.path, "device.mjs"), source("device"))
+      expect(
+        (await Effect.runPromise(Provider.loadPackage(`\\\\?\\${path.join(directory.path, "device.mjs")}`))).model,
+      ).toBeFunction()
+      expect(await Bun.file(marker).text()).toBe("control\ndevice\n")
     } finally {
       process.chdir(before)
     }
