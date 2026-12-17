@@ -1057,6 +1057,17 @@ describe("ConfigInstructionFile.load", () => {
     }),
   )
 
+  // `instructions_exclude` is asked of where an import leads as well as of its spelling, in either scope. Mutation: no
+  // exclusion of where it leads loads the excluded file.
+  for (const scope of ["user", "project"] as const)
+    linked(`leaves out a ${scope} file's import whose spelling is not excluded but whose target is`, () =>
+      Effect.gen(function* () {
+        const root = yield* tree({ "a.md": "@./l.md", "private/b.md": "B" })
+        yield* Effect.promise(() => fs.symlink(path.join(root, "private", "b.md"), path.join(root, "l.md")))
+        expect(names(root, yield* run(root, "a.md", { scope, patterns: ["**/private/**"] }))).toEqual(["a.md"])
+      }),
+    )
+
   it.live("folds case and slash direction when it keeps the files it has handled on Windows only", () =>
     Effect.gen(function* () {
       const root = yield* tree({ "a.md": "@./B.md", "b.md": "B" })
