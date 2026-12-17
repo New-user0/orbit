@@ -377,8 +377,10 @@ const layer = Layer.effect(
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
         const stopped = yield* runStep(next.context, next.selection, step, breaker, next.title)
-        // A turn that stops at the agent's step allowance never reaches the turn-end checks, so it is checked here.
-        if (stopped === "limited") yield* requireOutput(sessionID, yield* SessionTurn.current(db, sessionID))
+        // A turn that stops at the agent's step allowance never reaches the turn-end checks, so it is checked here,
+        // unless steered input waits: it is promoted at the next boundary and owes the answer from there.
+        if (stopped === "limited" && !(yield* steerWaits(sessionID)))
+          yield* requireOutput(sessionID, yield* SessionTurn.current(db, sessionID))
         continuing = stopped === "continue" || (stopped === "ended" && (yield* endTurn(sessionID)))
         step++
         force = false
@@ -390,12 +392,7 @@ const layer = Layer.effect(
     // that would continue the turn itself. A queued prompt starts the next turn, so it does not skip them. A
     // continuation adds its notice and the drain takes another step, so the busy period still ends in one terminal.
     const endTurn = Effect.fn("SessionRunner.endTurn")(function* (sessionID: SessionSchema.ID) {
-      if (
-        (yield* SessionInbox.list(db, sessionID)).some(
-          (item) => item.delivery === "steer" && item.type !== "compaction" && item.type !== "move",
-        )
-      )
-        return false
+      if (yield* steerWaits(sessionID)) return false
       const current = yield* SessionTurn.current(db, sessionID)
       // No step can follow a spent turn limit, and a notice left behind would reach the next prompt's request. A turn
       // that still owes its structured answer fails with the limit instead of ending as if it had finished.
@@ -419,6 +416,15 @@ const layer = Layer.effect(
       )
       return true
     })
+
+    // Whether input waits to be steered into the turn. A compaction or a move is a control, which the turn does not
+    // continue into.
+    const steerWaits = (sessionID: SessionSchema.ID) =>
+      SessionInbox.list(db, sessionID).pipe(
+        Effect.map((items) =>
+          items.some((item) => item.delivery === "steer" && item.type !== "compaction" && item.type !== "move"),
+        ),
+      )
 
     /**
      * Fails a turn that asked for a structured answer and ends without an accepted one: with the limit that ended it, or
