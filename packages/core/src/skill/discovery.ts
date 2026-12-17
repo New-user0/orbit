@@ -5,6 +5,7 @@ import { Context, Effect, Layer, Schedule, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/unstable/http"
 import { FSUtil } from "@orbit/util/fs-util"
 import { Global } from "@orbit/util/global"
+import { replaceFileEffect } from "@orbit/util/replace-file"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { httpClient } from "@orbit/util/effect/app-node-platform"
 import { AbsolutePath } from "../schema.js"
@@ -80,7 +81,14 @@ const layer = Layer.effect(
       return yield* HttpClientRequest.get(url).pipe(
         http.execute,
         Effect.flatMap((response) => response.arrayBuffer),
-        Effect.flatMap((body) => fs.writeWithDirs(destination, new Uint8Array(body))),
+        Effect.flatMap((body) => {
+          const temp = `${destination}.tmp-${crypto.randomUUID()}`
+          return fs.ensureDir(path.dirname(destination)).pipe(
+            Effect.andThen(fs.writeFile(temp, new Uint8Array(body))),
+            Effect.andThen(replaceFileEffect(fs, temp, destination)),
+            Effect.onError(() => fs.remove(temp, { force: true }).pipe(Effect.ignore)),
+          )
+        }),
         Effect.as(true),
         Effect.catch((error) =>
           Effect.logError("failed to download skill file", { url, error }).pipe(Effect.as(false)),

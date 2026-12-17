@@ -1,6 +1,7 @@
 import { EOL } from "node:os"
 import path from "node:path"
-import { readFile, stat, writeFile } from "node:fs/promises"
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises"
+import { replaceFile } from "@orbit/util/replace-file-plain"
 import { Effect, Option } from "effect"
 import { applyEdits, modify } from "jsonc-parser"
 import { Global } from "@orbit/util/global"
@@ -42,7 +43,7 @@ export default Runtime.handler(
 
     const global = yield* Global.Service
     const configPath = yield* Effect.promise(() => resolveConfigPath(input.global ? global.config : process.cwd()))
-    yield* Effect.promise(() => write(configPath, input.name, server))
+    yield* Effect.promise(() => writeMcpConfig(configPath, input.name, server))
     process.stdout.write(`MCP server "${input.name}" added to ${configPath}` + EOL)
   }),
 )
@@ -66,13 +67,23 @@ export async function resolveConfigPath(directory: string) {
   return candidates[0]
 }
 
-async function write(configPath: string, name: string, server: unknown) {
+export async function writeMcpConfig(
+  configPath: string,
+  name: string,
+  server: unknown,
+  write: (file: string, text: string, options: { mode: number }) => Promise<void> = writeFile,
+) {
   const text = await readFile(configPath, "utf8").catch((error) => {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return "{}"
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return
     throw error
   })
-  const edits = modify(text, ["mcp", "servers", name], server, {
+  const target = text === undefined ? configPath : await realpath(configPath)
+  const source = text ?? "{}"
+  const edits = modify(source, ["mcp", "servers", name], server, {
     formattingOptions: { tabSize: 2, insertSpaces: true },
   })
-  await writeFile(configPath, applyEdits(text, edits))
+  await mkdir(path.dirname(target), { recursive: true })
+  const temp = `${target}.tmp-${crypto.randomUUID()}`
+  await write(temp, applyEdits(source, edits), { mode: 0o600 })
+  await replaceFile(temp, target)
 }

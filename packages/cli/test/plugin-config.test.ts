@@ -3,6 +3,9 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { writePluginConfig } from "../src/commands/handlers/plugin/add"
 import { removePluginConfig } from "../src/commands/handlers/plugin/remove"
+import { writeMcpConfig } from "../src/commands/handlers/mcp/add"
+import { heldWrite } from "../../core/test/fixture/held-write"
+import { canLinkFile } from "../../core/test/fixture/symlink"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { CLI_STALL_LIMIT } from "../../core/test/fixture/runner-stall"
 
@@ -30,3 +33,47 @@ test("plugin add and remove write the config whole while a reader still has it o
   expect(await removePluginConfig(file, "orbit-plugin-demo")).toBe(false)
   expect(await fs.readdir(path.dirname(file))).toEqual(["orbit.jsonc"])
 }, CLI_STALL_LIMIT)
+
+// `orb mcp add` writes the project or global config the same way, so a reload never reads half of it.
+const server = { type: "local", command: ["serve"] }
+
+test("MCP add keeps the old config whole during the write", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "orbit.json")
+  const old = '{\n  "shell": "bash"\n}\n'
+  await fs.writeFile(file, old)
+  const original = path.join(tmp.path, "original.json")
+  await fs.link(file, original)
+  const held = heldWrite()
+  const writing = writeMcpConfig(file, "demo", server, async (target, text, options) => {
+    const half = Math.floor(text.length / 2)
+    await fs.writeFile(target, text.slice(0, half), options)
+    await held.pause()
+    await fs.appendFile(target, text.slice(half))
+  })
+  const during = await Promise.all([held.read(file), writing])
+  expect(during[0]).toBe(old)
+  expect(await Bun.file(file).json()).toEqual({ shell: "bash", mcp: { servers: { demo: server } } })
+  expect(await fs.readFile(original, "utf8")).toBe(old)
+  if (process.platform !== "win32") expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
+})
+
+test.skipIf(!canLinkFile)("MCP add keeps the config symlink and updates its target", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, "orbit.json")
+  const target = path.join(tmp.path, "dotfiles", "settings.json")
+  await Bun.write(target, '{"shell":"bash"}\n')
+  await fs.symlink(target, file)
+  await writeMcpConfig(file, "demo", server)
+  expect(await fs.readlink(file)).toBe(target)
+  expect(await Bun.file(target).json()).toEqual({ shell: "bash", mcp: { servers: { demo: server } } })
+})
+
+test("MCP add creates a missing config directory", async () => {
+  await using tmp = await tmpdir()
+  const file = path.join(tmp.path, ".orbit", "orbit.json")
+  await writeMcpConfig(file, "demo", server)
+  expect(await Bun.file(file).json()).toEqual({ mcp: { servers: { demo: server } } })
+  expect(await fs.readdir(path.dirname(file))).toEqual(["orbit.json"])
+  if (process.platform !== "win32") expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
+})

@@ -599,12 +599,15 @@ describe("memory written before v2", () => {
         const index = path.join(l.memory, "MEMORY.md")
         const entries = "- [test-commands](test-commands.md): Run tests with bun test from packages/core\n"
         yield* write(index, OLD_HEADER + entries)
+        const original = path.join(l.root, "original.md")
+        yield* Effect.promise(() => fs.link(index, original))
         const out = yield* Effect.gen(function* () {
           yield* sessions(l)
           return yield* readInitial(yield* load(first, { guide: false }))
         }).pipe(provide(l))
         const text = yield* Effect.promise(() => fs.readFile(index, "utf8"))
         expect(text).toBe(`# Project memory\n\n${entries}`)
+        expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe(OLD_HEADER + entries)
         expect(out.text).toContain("- [test-commands](test-commands.md)")
         expect(out.text).not.toContain("Memory tool")
       }),
@@ -623,6 +626,23 @@ describe("memory written before v2", () => {
       expect(yield* Effect.promise(() => fs.readFile(index, "utf8"))).toBe(edited)
     }),
   )
+
+  if (canLinkFile)
+    it.live("replaces the in-folder file behind MEMORY.md and keeps the link", () =>
+      Effect.gen(function* () {
+        const l = yield* layout
+        const index = path.join(l.memory, "MEMORY.md")
+        const real = path.join(l.memory, "notes", "index.md")
+        const original = path.join(l.root, "original.md")
+        yield* write(real, OLD_HEADER + "kept\n")
+        yield* Effect.promise(() => fs.link(real, original))
+        yield* Effect.promise(() => fs.symlink(real, index))
+        yield* MemoryInstructions.Service.pipe(provide(l))
+        expect(yield* Effect.promise(() => fs.readlink(index))).toBe(real)
+        expect(yield* Effect.promise(() => fs.readFile(real, "utf8"))).toBe("# Project memory\n\nkept\n")
+        expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe(OLD_HEADER + "kept\n")
+      }),
+    )
 
   // Class 4: the header comes out only of a MEMORY.md whose real place is in the folder, so a MEMORY.md that links to a
   // file outside it is not written through, whatever that file starts with. A plain index with the header, in a second
@@ -670,7 +690,9 @@ describe("memory written before v2", () => {
         const target = path.join(l.data, "memory", trustedID)
         yield* write(path.join(l.data, "memory", row.from(), "before-trust.md"), "# Saved before trust\n")
         yield* write(path.join(target, "kept.md"), "# Already here\n")
+        const original = path.join(l.root, "original.md")
         yield* write(path.join(target, "MEMORY.md"), "- [kept](kept.md): Already here\n")
+        yield* Effect.promise(() => fs.link(path.join(target, "MEMORY.md"), original))
         const out = yield* Effect.gen(function* () {
           yield* sessions(l)
           return yield* readInitial(yield* load(first, { guide: false }))
@@ -682,6 +704,7 @@ describe("memory written before v2", () => {
           }),
         )
         expect(yield* exists(path.join(target, "before-trust.md"))).toBe(true)
+        expect(yield* Effect.promise(() => fs.readFile(original, "utf8"))).toBe("- [kept](kept.md): Already here\n")
         expect(out.text).toContain("- [kept](kept.md): Already here")
         expect(out.text).toContain("(before-trust.md)")
         expect(out.text).toContain("Saved before trust")

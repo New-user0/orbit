@@ -1159,6 +1159,20 @@ next request uses it (`packages/server/test/git-trust-change.test.ts`, `packages
 
 **What to do:** Nothing.
 
+### Config updates, skill downloads and memory index upgrades write whole files
+
+Settings changes and `orb mcp add` leave the old config visible until the new file is ready. On POSIX, both
+create or replace `orbit.jsonc` and `orbit.json` with mode `0600` (only the owner can read and write). In-place
+updates used to keep the file's mode.
+
+Hard links to either config file or to `MEMORY.md` keep the old contents. Config symlinks still see updates
+because Orbit replaces the file they name. The memory header upgrade also follows symlinks within the memory
+folder. After an interrupted skill download, the next pull fetches the missing file again.
+
+**Affects:** people who share config, downloaded skills or project memory across running sessions.
+
+**What to do:** Use a symlink if another config path needs to see updates.
+
 ## Clients
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
