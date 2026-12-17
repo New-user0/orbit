@@ -67,10 +67,13 @@ const stubborn = [
 const mute = [process.execPath, "-e", `for await (const line of console) {}`]
 
 // A child that leaves a marker as it reads its first line and then answers nothing.
-const markingMute = (marker: string) => [
+const markingMute = (marker: string, gate?: string) => [
   process.execPath,
   "-e",
-  `for await (const line of console) require("node:fs").writeFileSync(${JSON.stringify(marker)}, "asked")`,
+  `for await (const line of console) {
+    ${waitForGate(gate)}
+    require("node:fs").writeFileSync(${JSON.stringify(marker)}, "asked")
+  }`,
 ]
 
 // A child that leaves a marker as it starts and exits.
@@ -80,24 +83,39 @@ const marking = (marker: string) => [
   `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "started")`,
 ]
 
-// What a wait came to within `LATE`: "answered", the error it rejected with, or "still waiting". A wait that is bound
-// to the abort ends within milliseconds of it; one that is not waits its own request limit, or for ever. 10 s leaves
-// the first room on a loaded runner and still tells it from the second. A wait with its own bound gets `LATE` after that bound.
-// `LATE` counts from the call, so a cell that waits for a child to start calls it after the abort: a start that a busy
-// runner slows is not the wait the cell measures.
+// Handle rejections from the start. When a child must reach a marker first, the clock starts just before the abort.
+// Other waits start their clock at the call and get LATE beyond any bound of their own.
+// In 30 runs each on Windows alongside the core suite, abort to answer took at most 21 ms (W4) and 1.8 ms (W13).
+// Twice the worst rounds up to 5 s, within the existing 10 s.
 const LATE = 10_000
-const settle = (work: Promise<unknown>, bound = 0) =>
-  Promise.race([
-    work.then(
-      () => "answered",
-      (error: Error) => error.message,
-    ),
-    Bun.sleep(bound + LATE).then(() => "still waiting"),
-  ])
+const answer = (work: Promise<unknown>) =>
+  work.then(
+    () => "answered",
+    (error: Error) => error.message,
+  )
+const within = (result: Promise<string>, bound = 0) =>
+  Promise.race([result, Bun.sleep(bound + LATE).then(() => "still waiting")])
+const settle = (work: Promise<unknown>, bound = 0) => within(answer(work), bound)
 
+const START_LIMIT = CLI_STALL_LIMIT - 10_000
+
+function waitForGate(gate?: string) {
+  if (!gate) return ""
+  return `const deadline = Date.now() + ${START_LIMIT}
+    while (!require("node:fs").existsSync(${JSON.stringify(gate)})) {
+      if (Date.now() >= deadline) throw new Error("start gate never opened")
+      await Bun.sleep(50)
+    }`
+}
+
+// W4a and W13a hold the marker past LATE. Starting settle at launch makes both answer "still waiting".
 /** Waits, up to 10 s under the stall limit, for `file` to appear: the moment a child has reached the point a row aborts at. */
-async function appears(file: string) {
-  const deadline = Date.now() + CLI_STALL_LIMIT - 10_000
+async function appears(file: string, gate?: string) {
+  const deadline = Date.now() + START_LIMIT
+  if (gate) {
+    await Bun.sleep(LATE + 1_000)
+    await Bun.write(gate, "open")
+  }
   while (!existsSync(file) && Date.now() < deadline) await Bun.sleep(50)
   expect(existsSync(file)).toBe(true)
 }
@@ -233,16 +251,10 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
   ],
   // The limit passes while `initialize` waits. Mutation: drop `end` on the abort in `startAcp` (the start still ends
   // when the killed child's output ends, so this cell holds on its own; W7 is the one that decides).
+  ["W4: `initialize` waiting when the row's limit passes", abortInitialize, "ACP exited before it answered request 1"],
   [
-    "W4: `initialize` waiting when the row's limit passes",
-    async (root) => {
-      const marker = path.join(root, "asked")
-      const abort = new AbortController()
-      const started = startAcp({ root, signal: abort.signal, command: markingMute(marker) })
-      await appears(marker)
-      abort.abort(new Error(abortReason))
-      return settle(started)
-    },
+    "W4a: `initialize` after a start held past LATE",
+    (root) => abortInitialize(root, path.join(root, "gate")),
     "ACP exited before it answered request 1",
   ],
   // The limit passes while a request waits; killing the child ends its output.
@@ -357,33 +369,55 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
   // An `orb` run whose child is running when the limit passes: a preload stands in for a command that hangs. The run
   // ends and its child is stopped. Mutations: drop the kill on the abort in `runOrb` (the child keeps running), or the
   // race with the abort (the run waits for the child's pipes).
+  ["W13: an `orb` run whose child is running", abortRunningOrb, `${abortReason}; child stopped`],
   [
-    "W13: an `orb` run whose child is running",
-    async (root) => {
-      const pidFile = path.join(root, "hanging")
-      const preload = path.join(root, "hang.ts")
-      await Bun.write(
-        preload,
-        `import { writeFileSync } from "node:fs"\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid))\nsetInterval(() => {}, 60_000)\nawait new Promise(() => {})\n`,
-      )
-      // The package's bunfig.toml names its own preload, which a `--preload` flag does not add to: a config file does.
-      const config = path.join(root, "bunfig.toml")
-      await Bun.write(config, `preload = [${JSON.stringify(preload)}]\n`)
-      const abort = new AbortController()
-      const ran = runOrb(["--version"], { home: root, bun: [`--config=${config}`], signal: abort.signal })
-      await appears(pidFile)
-      abort.abort(new Error(abortReason))
-      const outcome = await settle(ran)
-      const pid = Number(await Bun.file(pidFile).text())
-      const deadline = Date.now() + LATE
-      while (running(pid) && Date.now() < deadline) await Bun.sleep(50)
-      const child = running(pid) ? "running" : "stopped"
-      if (child === "running") process.kill(pid, "SIGKILL")
-      return `${outcome}; child ${child}`
-    },
+    "W13a: an `orb` run after a start held past LATE",
+    (root) => abortRunningOrb(root, path.join(root, "gate")),
     `${abortReason}; child stopped`,
   ],
 ]
+
+async function abortInitialize(root: string, gate?: string) {
+  const marker = path.join(root, "asked")
+  const abort = new AbortController()
+  const started = answer(startAcp({ root, signal: abort.signal, command: markingMute(marker, gate) }))
+  let outcome!: Promise<string>
+  await appears(marker, gate).finally(() => {
+    outcome = within(started)
+    abort.abort(new Error(abortReason))
+  })
+  return outcome
+}
+
+async function abortRunningOrb(root: string, gate?: string) {
+  const pidFile = path.join(root, "hanging")
+  const preload = path.join(root, "hang.ts")
+  await Bun.write(
+    preload,
+    `import { writeFileSync } from "node:fs"
+    ${waitForGate(gate)}
+    writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+    setInterval(() => {}, 60_000)
+    await new Promise(() => {})`,
+  )
+  // The package's bunfig.toml names its own preload, which a `--preload` flag does not add to: a config file does.
+  const config = path.join(root, "bunfig.toml")
+  await Bun.write(config, `preload = [${JSON.stringify(preload)}]\n`)
+  const abort = new AbortController()
+  const ran = answer(runOrb(["--version"], { home: root, bun: [`--config=${config}`], signal: abort.signal }))
+  let outcome!: Promise<string>
+  await appears(pidFile, gate).finally(() => {
+    outcome = within(ran)
+    abort.abort(new Error(abortReason))
+  })
+  const result = await outcome
+  const pid = Number(await Bun.file(pidFile).text())
+  const deadline = Date.now() + LATE
+  while (running(pid) && Date.now() < deadline) await Bun.sleep(50)
+  const child = running(pid) ? "running" : "stopped"
+  if (child === "running") process.kill(pid, "SIGKILL")
+  return `${result}; child ${child}`
+}
 
 describe("a subprocess row of additional directories", () => {
   test("R1: a row that ends in time passes and aborts nothing", async () => {
