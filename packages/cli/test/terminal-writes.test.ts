@@ -837,8 +837,12 @@ const handedOn: ReadonlyArray<readonly [file: string, place: string, reason: str
     'import "@orbit/tui"',
     "the terminal UI, which draws its own frames (the terminal UI's class 9 rows in docs/untrusted-repositories.md, tui/test/body-sinks.test.tsx)",
   ],
+  [
+    "commands/handlers/mcp/add.ts",
+    "writeFile()",
+    "writeMcpConfig's default writer, which it calls with the temporary file beside the config file that resolveConfigPath returns, not a terminal",
+  ],
   ...[
-    ["commands/handlers/mcp/add.ts", "writeFile(configPath)"],
     ["commands/handlers/plugin/add.ts", "writeFile(temporary)"],
     ["commands/handlers/plugin/remove.ts", "writeFile(temporary)"],
   ].map(
