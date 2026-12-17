@@ -33,8 +33,8 @@ export function createTrustStatus(input: {
   const directory = createMemo(input.directory)
   const [status, setStatus] = createSignal<TrustStatus>()
   const [settled, setSettled] = createSignal(false)
-  // The folder `status` and `settled` were read for. What was read for another folder says nothing about this one, even
-  // before the effect below has started this one's read.
+  // The folder `status` was read for. What was read for another folder says nothing about this one, even before the
+  // effect below has started this one's read.
   const [readFor, setReadFor] = createSignal<string>()
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -66,11 +66,7 @@ export function createTrustStatus(input: {
         },
         (error) => {
           input.log.warn("failed to read workspace trust", { error })
-          if (attempt === generation)
-            batch(() => {
-              setSettled(true)
-              setReadFor(folder)
-            })
+          if (attempt === generation) setSettled(true)
           return undefined
         },
       )
@@ -101,7 +97,7 @@ export function createTrustStatus(input: {
   const accept = (granted: TrustStatus) => void setStatus(granted)
   return {
     status: () => (readFor() === directory() ? status() : undefined),
-    settled: () => readFor() === directory() && settled(),
+    settled,
     refresh,
     accept,
   }

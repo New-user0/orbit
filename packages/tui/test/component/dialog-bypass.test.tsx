@@ -117,6 +117,8 @@ async function start(launch: Launch) {
   const written: Array<Record<string, any>> = []
   const write = launch.holdWrite ? Promise.withResolvers<void>() : undefined
   const trust = { granted: launch.untrusted !== true }
+  // Each trust status the server answered, in order.
+  const answered: TrustStatus[] = []
   const setup = await createAppFixture({
     state: state.path,
     width: 120,
@@ -138,6 +140,7 @@ async function start(launch: Launch) {
         const status: TrustStatus = trust.granted
           ? { directory: folder, trusted: true, persistent: true, source: "saved", withheld: [] }
           : { directory: folder, trusted: false, persistent: true, withheld: [] }
+        answered.push(status)
         return json(status)
       }
       if (url.pathname === "/api/config/effective" && launch.down?.effective)
@@ -202,6 +205,8 @@ async function start(launch: Launch) {
     forks,
     rootReads,
     root,
+    trust,
+    answered,
     written,
     setup,
     until,
@@ -837,6 +842,37 @@ for (const row of [
     const bottom = lines.findLastIndex((line) => line.includes(row.last))
     expect(Math.abs((top + bottom) / 2 - lines.length / 2)).toBeLessThanOrEqual(3)
   }, TUI_STALL_LIMIT)
+
+// Added by the test gate (FU-M2-091): home's `--prompt` waits for the folder in view to be trusted now, not for the
+// prompt to have taken typing once. Under `--resume`'s list the start folder is read as trusted, then `orb trust
+// --revoke` turns it off, and the list is closed: the question opens and the prompt stays unsent. Mutation: wait for
+// `typing()` (the prompt goes, as the prompt took typing while the folder was trusted).
+test("a --prompt from home waits when its folder stops being trusted before it goes", async () => {
+  await using run = await start({ args: { prompt: "hi", resume: "" } })
+
+  await run.until((frame) => frame.includes("Sessions") && frame.includes("Session ses_root"), "the session list")
+  await run.setup.flush()
+  await Bun.sleep(300)
+  run.trust.granted = false
+  const before = run.answered.length
+  run.setup.events.emit({
+    id: "evt_trust_revoked",
+    created: 1,
+    type: "trust.updated",
+    data: { directory: "/work", trusted: false },
+  } as never)
+  await run.until(
+    () => run.answered.slice(before).some((status) => status.directory === "/work" && !status.trusted),
+    "the read after the revoke",
+  )
+  await run.setup.flush()
+  await Bun.sleep(300)
+  run.setup.mockInput.pressEscape()
+  await run.until((frame) => frame.includes(trustTitle), "the question about the folder")
+  await run.setup.flush()
+  await Bun.sleep(500)
+  expect({ prompts: run.prompts, creates: run.creates }).toEqual({ prompts: [], creates: [] })
+}, TUI_STALL_LIMIT)
 
 // Added by the gate (§2a.4, FU-M2-091): a `--prompt` from home in a folder that is not trusted waits for the question,
 // and goes once the folder is trusted. Mutation: drop the wait for trust (the prompt fires while the question is open,

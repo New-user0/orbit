@@ -1209,8 +1209,10 @@ test("orb mini gives the frontend the session it names before anything changes i
   const sessionID = await finished(t)
   await Bun.write(path.join(t.server.repo, "sub", ".keep"), "")
   const elsewhere = await createSession(t.server, { location: { directory: path.join(t.server.repo, "sub") } })
-  const folderOf = async (id: string) =>
-    (await t.server.request("GET", `/api/session/${id}`)).body.data?.location?.directory as string
+  const folderOf = async (id: string) => {
+    const location = (await t.server.request("GET", `/api/session/${id}`)).body.data?.location
+    return (location as { directory: string }).directory
+  }
   const folders = { [sessionID]: await folderOf(sessionID), [elsewhere]: await folderOf(elsewhere) }
   expect(folders[elsewhere]).not.toBe(process.cwd())
   changes.count = () =>
