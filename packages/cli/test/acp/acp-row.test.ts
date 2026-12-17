@@ -83,6 +83,8 @@ const marking = (marker: string) => [
 // What a wait came to within `LATE`: "answered", the error it rejected with, or "still waiting". A wait that is bound
 // to the abort ends within milliseconds of it; one that is not waits its own request limit, or for ever. 10 s leaves
 // the first room on a loaded runner and still tells it from the second. A wait with its own bound gets `LATE` after that bound.
+// `LATE` counts from the call, so a cell that waits for a child to start calls it after the abort: a start that a busy
+// runner slows is not the wait the cell measures.
 const LATE = 10_000
 const settle = (work: Promise<unknown>, bound = 0) =>
   Promise.race([
@@ -236,10 +238,10 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
     async (root) => {
       const marker = path.join(root, "asked")
       const abort = new AbortController()
-      const started = settle(startAcp({ root, signal: abort.signal, command: markingMute(marker) }))
+      const started = startAcp({ root, signal: abort.signal, command: markingMute(marker) })
       await appears(marker)
       abort.abort(new Error(abortReason))
-      return started
+      return settle(started)
     },
     "ACP exited before it answered request 1",
   ],
@@ -368,10 +370,10 @@ const waits: ReadonlyArray<readonly [string, (root: string) => Promise<string>, 
       const config = path.join(root, "bunfig.toml")
       await Bun.write(config, `preload = [${JSON.stringify(preload)}]\n`)
       const abort = new AbortController()
-      const ran = settle(runOrb(["--version"], { home: root, bun: [`--config=${config}`], signal: abort.signal }))
+      const ran = runOrb(["--version"], { home: root, bun: [`--config=${config}`], signal: abort.signal })
       await appears(pidFile)
       abort.abort(new Error(abortReason))
-      const outcome = await ran
+      const outcome = await settle(ran)
       const pid = Number(await Bun.file(pidFile).text())
       const deadline = Date.now() + LATE
       while (running(pid) && Date.now() < deadline) await Bun.sleep(50)

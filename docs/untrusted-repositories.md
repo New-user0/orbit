@@ -4812,18 +4812,21 @@ decision that is still open. Do not claim otherwise in docs or in a PR, and do n
 is carried by it, and one that names none has no task yet: give it one. An entry reads `Accepted by the owner until
 <task>` once the owner has said so in writing. The owner's rules of 2026-10-14 ("What ever reference is doing") and
 2026-10-18 ("same as free-code-main repo does", "reference decides") count as that writing for the gaps the reference
-decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080 and FU-M1-088. The first two have an entry below that says
-so; the other three have no entry, and their register rows record the acceptance. Any other entry is not accepted, so a
+decided to accept: FU-M1-013, FU-M1-026, FU-M1-050, FU-M1-080, FU-M1-088 and FU-M6-025. FU-M1-013, FU-M1-026 and
+FU-M6-025 have an entry below that says so; the other three have no entry, and their register rows record the
+acceptance. Any other entry is not accepted, so a
 change that touches that surface fixes it or asks.
 
 The program-wide register of every follow-up, these gaps included, with each one's carrier and status, is [follow-ups.md](follow-ups.md).
 
-- **A drive letter mapped to a share is not told from a local drive by an import.** A trusted project's `@Z:/x.md` on a
-  mapped network drive is read, where it was always refused before the outside rule, and an untrusted repository's one is
-  still resolved and statted before `allow` refuses it (9b order). Unmapped `\\server` and `//server` spellings are
-  refused before any disk access. Carried by `permissions-3a` as FU-M3-003; see "A share named before anyone is asked" below.
-  Accepted by the owner until `permissions-3a` (FU-M1-026): the reference treats a drive letter as an ordinary path. A
-  word that a shell builds as it runs stays with `shell-safety-12`.
+- **Decided: a drive letter mapped to a share is an ordinary path.** A trusted project's `@Z:/x.md` on a mapped network
+  drive is read, where it was always refused before the outside rule, and an untrusted repository's one is still resolved
+  and statted before `allow` refuses it (9b order). Unmapped `\\server` and `//server` spellings are refused before any
+  disk access. `permissions-3a` closed FU-M3-003 by decision D9, which follows the reference: a mapped drive, a macOS
+  firmlink and a Linux bind mount are paths of their own, so a deny written for the drive's spelling refuses a read
+  through it and a deny written only for the share does not reach it (`permission/spellings.test.ts`, "permissions-3a
+  test 15"; its bind-mount row needs `mount --bind`, see `docs/known-failures.md`). A word that a shell builds as it runs
+  stays with `shell-safety-12`.
 - **Decided: `model`, a provider and a budget are withheld.** The owner decided on 2026-10-08, choosing "Withhold
   all, now": "Every field that picks a model, provider or budget (top-level model, agent model and steps, side/title
   models, fallback_model, output_token_cap) is withheld in untrusted folders; Orbit uses your own settings until you
@@ -5222,6 +5225,230 @@ resume`, `orb eval --resume` and `orb flow replay` refuse such a folder before t
   that is made from the project's folder (`subst Q: <project>`) is anchored too, because the root is the first part
   asked about. An 8.3 short name of the project's folder, or of a folder above it, is expanded to the long name first, and the anchor, not a difference from the long name, says the path is in the project (the review found that the first version decided such a spelling as outside it, because the expansion gave the project's own name). The core table and the `orb acp` table have these rows, and fail on a Windows volume that makes no 8.3 names rather than pass without them. What remains: a path that goes through a link that is not in the project and that leads into it by a
   route this walk cannot read (a mapped network drive); a word of a command that a shell builds as it runs.
+  `permissions-3a` part 2 closed three more spellings, pinned by `permission/spellings.test.ts` (and the slices of its
+  spelling table, `spellings-part2.test.ts` to `spellings-part4.test.ts`) through the runner:
+  a session started in a folder reached through a junction, a link, an 8.3 short name or a drive made with `subst` has
+  each file tool's place also decided under the folder's real spelling, as a lead that a deny or an ask meets and an
+  allow does not ("permissions-3a test 12", FU-M3-058; `FSUtil.Service.resolve` now gives long names, FU-M3-125); a
+  shell word that climbs with `..` after a link is placed both by its name and where the system opens it, the link
+  followed first, on every platform and in every shell (`FileAccess.opens`, "a link followed by ..", FU-M3-325;
+  `permission/shell-climb.test.ts`). Orbit places words only in code it models, a list: straight-line code (commands
+  joined by `;`, `&&`, `||`, `|` and `&`), whose folder changes it follows in order and both ways, by every spelling of a
+  change (`builtin cd`, `command cd`, FU-M3-237), with a literal script a shell is given (`bash -c`, `sh -c`,
+  `powershell -Command`) starting in the folders of the command that starts it; and a loop, `if`, subshell, substitution
+  or PowerShell block that changes no folder, whose words all run from where it starts. Anything else cannot be placed: a
+  folder change inside a loop, condition, `if`, subshell or substitution, a PowerShell block in input that changes
+  location, a change whose target cannot be told (`cd "$X"`, `popd`), code a command hands on unread (`eval`, `trap`,
+  `source`, `xargs`, `find -exec` and `-execdir`, `command bash -c`, a shell or interpreter fed from input, PowerShell's
+  dot-source, Invoke-Expression and script files), and input the analysis cannot walk that holds a folder change or such
+  code, or a command with its own folder option (`env -C`, `git -C`, `make -C`, `tar -C`, `npm --prefix`, `pnpm -C`,
+  `yarn --cwd`, `cargo --manifest-path`, `sudo -D`, `chroot`, `-WorkingDirectory`; one table, `FOLDER_OPTIONS`). Such a
+  command (`ShellGuard`'s `unplaced`; FU-M3-236) is decided in the owner's order of 14 Oct: a deny of its text or a
+  fragment, or a Read or Edit deny of a file one of its words names from any folder it can reach (the folder it starts
+  in closed under its plain folder changes and option folders, both ways, up to 64 folders), refuses it in every mode.
+  Each word, target and option value is read by the one reader the straight-line walk of bash shares (`ShellWords`),
+  which follows the shell only in the forms its rows list (`shell-words.test.ts`): quotes, backslash escapes, `$'...'`,
+  a literal brace list of up to 64 words and PowerShell's backtick escapes. For a PowerShell folder change,
+  `ShellWords.parenthesised` also accepts one quoted literal in `(...)` or `@(...)`. For file arguments the reader
+  also handles flat lists. An unreduced path argument makes the whole input unplaced, even without a folder change
+  (see "Shell reads and the deny floor" below). One reader decodes a PowerShell backtick
+  (`ShellWords.powerShellEscape`) for these words,
+  for a command's name (`ShellWords.powershellName`, the name the analysis and the PowerShell security checks know a
+  command by, so `` Get-Conten`u{74} `` is Get-Content and `` Set-Locatio`u{6e} `` a folder change), for the fragments
+  the guard's raw scan and `ShellSafety.fragments` cut (`ShellWords.unescapedPowerShell`), and for the portable scanner
+  (`ShellScan`), as pwsh 7
+  reads it, outside single quotes, in a bare word and inside double quotes alike: `` `u{hex} `` (one to six hex digits,
+  up to U+10FFFF) is that character, `` `0 `a `b `e `f `n `r `t `v `` are their control characters, and a backtick before
+  any other character is that character. Before a word starts, a backtick before a blank or a line break (a CR and LF
+  together) continues the line; inside a word a backtick before a CR escapes the CR alone, and the LF after it ends the
+  statement, so the next line is a command (pwsh 7.4 and Windows PowerShell 5.1 both run it). A malformed `` `u{ ``,
+  which pwsh will not parse, and a backtick that ends the text leave the word not a literal, and a command name that is
+  not a literal is a computed name, which asks; in the fragments such a backtick is dropped. Windows PowerShell 5.1
+  reads `` `u `` and `` `e `` as `u` and `e` (`shell-words.test.ts`, "PowerShell escape", "PowerShell continued",
+  "PowerShell command name" and "PowerShell unescaped"; `permission/shell-climb.test.ts`, "a PowerShell command name as
+  pwsh reads it (round 14)", which also covers a command started by `&` or `.`;
+  `shell-scan/powershell-syntax.test.ts`, "reads a backtick before a line break or a blank as pwsh does";
+  `shell-guard.test.ts`, "reads a PowerShell escape as pwsh does"; `shell-analysis/safety.test.ts`, "an unparsed
+  PowerShell text", "the escaped name", "a command name the escape reader cannot read" and "the fragments read a
+  backtick as pwsh does"). A word in any other form is not a literal, among them a
+  tilde prefix other than `~` and `~/` (`~+`, `~-`, `~2`, `~user`) and a brace list past 64 words, so a folder change to
+  it leaves the folders untold. The folders count as told only by positive accounting: every
+  command of the input is a keyword, builtin, program or cmdlet of a closed list that changes no folder (`STILL`,
+  `STILL_CMDLETS`), or a folder change to one plain folder once read, after any assignments and redirections, and no
+  code runs unread in the shell itself (a name off the lists, a wildcard or built target, a substitution anywhere, an
+  assignment to `HOME`, `OLDPWD`, `CDPATH` or `PWD`, `cdable_vars`, `source`, `.`, `eval`, a sourced or called
+  PowerShell script, a script block made from a string and a program named as it runs all leave them untold), and where
+  they cannot be told a deny meets each relative word as a trailing path (`Permission`'s `trailed`). This placement
+  check is separate from the scan of every command below. A word that is still a wildcard once read meets a deny of a
+  file it could match (`AssertInput.glob`, `PermissionWitness`), in placed code too (`shell-words.test.ts`;
+  `shell-climb.test.ts`, "words as the shell reads them" and "bounded only by positive accounting";
+  `shell-guard.test.ts`, "keeps the folders told only
+  for changes it knows"; `mode-working.test.ts`, "a wildcard word meets a deny"); then
+  a rule for its whole text decides; otherwise it asks with no "always", which bypass and an allow of the shell with no
+  specifier lift and a prefix allow does not. A folder outside the project it can change to is asked about, and the
+  root of the drive where its folders reach it or cannot be told (`shell-guard.test.ts`, "cannot place a word in a
+  construct whose order or folder it does not model" and "a generated program is placed rightly or not at all";
+  `shell-climb.test.ts`, "a script a command starts, and every folder change" and "what lifts a command Orbit cannot
+  place"; `permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed" and "a word whose
+  folder cannot be told meets a deny as a trailing path");
+  and a shell word that names a share, a device or a data stream is refused as a file tool's path in one is, before any
+  disk is read, while a `\\?\` or `\\.\` prefix before a drive path is placed as that path ("permissions-3a test 11",
+  S30, S36 and S42). Orbit's own folders are respelled from the absolute place, not from the server's working folder
+  ("permissions-3a test 14", FU-M3-335). FU-M6-025 below describes the limits of placement and fragment matching.
+- **Shell commands that name denied files (class 4, rounds 19 to 21).** `rawFragments` in `ShellGuard` scans every Bash and
+  PowerShell input, placed or unplaced. It cuts the raw text, unescaped text and words as `ShellWords` reads them.
+  Orbit refuses a command in every mode, including bypass, if a fragment names a file under a Read or Edit deny.
+  This includes commands that only print the name. The refusal identifies the fragment and the deciding rule.
+  - A rule must name a place. Empty parts and parts made only of stars do not count. A tool-wide `*` names no file.
+  - `Permission` tries every suffix of each fragment after the last `..`, splitting at either `/` or `\` on every
+    platform. Anything before the separator is ignored. A deny of `repo/plain/s.txt` therefore meets
+    `$PWD/plain/s.txt`, `~+/plain/s.txt`, `D:/other/s.txt` and `deep/s.txt`. Absolute paths and home paths
+    (`~`, `~/…` or `~\…`) also get a direct check. At least one part of an aligned suffix containing a character
+    other than `*` or `?` must overlap a nonempty rule part that is not all stars. A wildcard part is filled as for
+    a trailing word. The file deny meets `s*` and `[s].txt`, and a one-part pattern such as `*.env` meets `x.env`.
+  - For a leading dash, the scan also tries values glued to option letters (`-as.txt`, `-aplain/s.txt`) or
+    following `=` or `:` (`--file=s.txt`, `-Path:s.txt`). The same suffix rule applies to those values.
+  - A folder deny covers a mention of its own folder. For trailing `**` parts the scan also aligns the folder
+    itself and checks a sample path inside it against the original deny. Both native and legacy `repo/plain/**`
+    stop `tar -cf - plain | tar -xOf -`. Ancestors such as `repo`, `.` and `..` do not name `plain`. A deny of
+    `~/.ssh/**` meets `$HOME/.ssh/id_rsa` and `.ssh`. Neither `id_rsa` nor `ls` names that folder.
+  - Each candidate must be covered by the rule it came from before the usual lists decide it. A later allow in
+    that list still applies. The internal `named` probes only check denies. See "checks the fragment against its
+    own deny before deciding with the whole list" in `packages/core/test/permission/mode-working.test.ts` and
+    "path suffixes", "glued options", "native folder deny", "legacy folder deny" and "the isolated home and
+    its .ssh folder" in the round 20 table in `packages/core/test/permission/shell-climb.test.ts`.
+  - `ShellGuard` also probes every glob argument of every analysed command for Read denies, from that command's
+    possible working folders. This includes `cd plain && echo *` even though `echo` has no file role. These
+    probes only add denials. See "a glob without a file role" and "sed globs" in the same round 20 table.
+    `ShellPaths` records each `sed` input file as a read and also as a write for in-place edits. See
+    `sed -n p f g` and `sed -i s/a/b/ f` in `packages/core/test/shell-analysis/paths.test.ts`.
+  - Round 21: text cannot see another spelling of a place, so `ShellGuard` also looks up on the disk every fragment
+    that is not a wildcard and checks its real place. Links and junctions are followed through `ProjectTrust.leads`,
+    which names a share without reading it; then the system's real path and long names (`FSUtil` `real` and
+    `resolve`) take an 8.3 short name, and the trailing dots and spaces Windows drops, to the file itself. A fragment
+    is looked up from the working folder, from each folder a command of the input runs in and from every folder
+    unplaced input can reach. A relative one is also looked up by what it ends in after each separator
+    (`$PWD\plain\SECRET~1.TXT`), and an option by every value glued inside its letters and by the absolute path at
+    their end (`xargs -aplain/SECRET~1.TXT`, `xargs -a/c/x/elsewhere/s.txt`). A `\\?\` or `\\.\` prefix before a
+    drive path is looked up as that path. Each real place meets the denies as a `named` fragment, and the refusal
+    names the fragment as written (`lnk`). A fragment on a share, and a place a link leads to on one, is never looked
+    up (class 6). The scan has a budget of 1,024 checks per command (`CHECKS`). Rounds 22 and 23 below describe
+    the limit and its cost. See the round 21 table in
+    `packages/core/test/permission/shell-climb.test.ts`
+    ("8.3 names", "trailing dots and spaces", "links under a … deny", "an absolute value glued to an option" and, on
+    Linux and macOS, "link into the isolated home's .ssh folder") and "fragments looked up on the disk (round 21)" in
+    `packages/core/test/shell-guard.test.ts`.
+  - `Permission` tries only the suffixes of a fragment that a deny's place can line up with (as many parts as the
+    longest place), and glued option names no longer than a file name (255), so the scan is linear in the length of a
+    fragment ("round 21 checks a 20,000-separator fragment" in `permission/mode-working.test.ts`).
+  - A wildcard word meets every deny, legacy and native, absolute and relative: a relative legacy rule (`plain/**`)
+    is read from the session folder, as the file tools read it ("globs under a relative legacy … deny" in the round 21
+    table).
+  - Round 22: links resolve on every path, and the budget never opens the floor. A wildcard fragment is expanded on
+    the disk from each folder a fragment is looked up from: the part before its first wildcard part is placed as a
+    plain fragment, each wildcard part is matched (case ignored, dot names included, and `.` and `..` for a part that
+    starts with a dot) against the listing of each folder reached, and each match that is not a plain file is followed
+    to its real place. A place that is not there yet is the real place of its nearest folder that is, with the rest
+    appended without Windows' trailing dots and spaces, so `perl -e 'open(F, ">", "lnk/n.txt")'` meets an Edit deny
+    of the folder `lnk` leads to. A literal word of one part costs a check only when its folder lists it (case ignored) or, on
+    Windows, when it may be another spelling of a name (`~`, `:`, a trailing dot or space), so ordinary text costs
+    nothing. A folder or wildcard on a share is never listed, and neither is a working folder on one (class 6). A
+    match, and a run of literal parts after a wildcard part, is followed as a plain fragment is, through `ProjectTrust`,
+    so a link to a share that a wildcard reaches is never read (the test gate on 3fdac214 found the expansion asking the
+    disk for the real place of such a link, which waited about 20 seconds on the share). Past the budget `ShellGuard`
+    adds a `crowded` probe for Read and for Edit, which any deny of that action that names a place meets, in every mode,
+    with a message that the deny rules could not be checked for that many paths; with none, the command is unplaced as
+    before. See the round 22 table in `packages/core/test/permission/shell-climb.test.ts` ("a wildcard through a link
+    or junction into a denied folder" and "a new file written through a link into an Edit-denied folder" for bash,
+    Windows PowerShell and pwsh, "past the budget: refused under a deny, unplaced with none" and "a long message of
+    ordinary words keeps its prefix allows"), and "links resolve on every path (round 22)", "at most 1,024 checks" and
+    "never looks up a place a link leads to on a share" in `packages/core/test/shell-guard.test.ts`.
+  - Round 23 (classes 4 and 6). Literal and wildcard fragments share one walk. Before opening a match that could
+    be a link, `ShellGuard` asks `ProjectTrust.leads` where it leads. The Windows row
+    "a wildcard never opens a link to a share" in `packages/core/test/shell-guard.test.ts` records the calls for
+    `l*/s.txt`, `lnk/*` and `l?k/s.txt`. `Glob.name` treats leading `#` and `!` literally. After expanding `de*`,
+    the walk follows `jl` before applying `..` and also checks the path with `jl/..` removed. The round 23 rows
+    in that file and `packages/core/test/permission/shell-climb.test.ts` check the resulting places and refusals.
+    Each folder listing and each distinct disk step costs one check. A separated spelling stops spending at the
+    first missing part. The guard checks the boundary with 1,023 and 1,024 missing first parts, and the runner
+    checks a Git dry run with 120 existing files. Each entry compared against a wildcard costs one check, even
+    when it misses. The 1,000 misses in 10,000 entries exhaust the budget in a child process.
+    The runner checks refusal under a Read deny for that input and for a single wildcard, in default and bypass.
+  - Round 24 (classes 4, 6 and 13), with the coordinator's decision on the conflict with the owner's rule of
+    2026-10-13. A walk step whose link leads to a share or device spelling is decided by `FileAccess.resolve`, as
+    the file tools decide it: in a folder that is not trusted the command is refused with `FileAccess.shareFailure`
+    for the fragment as written (for a working folder reached through such a link, for that folder); in a trusted
+    folder the share folder is one `external_directory` question, the rest of the word is unplaced, and nothing on
+    the share is listed or opened before the answer. A chain `ProjectTrust.leads` cannot follow to its end refuses
+    in every mode. The round 24 table in `packages/core/test/permission/shell-climb.test.ts` checks `l*/s.txt`,
+    `l?k/s.txt` and `lnk/s.txt` through a loopback share under a Read deny, with a prefix allow, in bypass and
+    with every tool allowed: refused when not trusted; when trusted, one folder question naming the share with a
+    prefix allow (rejected, nothing printed), and in bypass and with every tool allowed the outcome a Read of
+    `lnk/s.txt` gets. The control reads `other.txt`. In `packages/core/test/shell-guard.test.ts`, the round 21 and
+    23 share rows, the starting-folder rows and the writable-root rows, each trusted and not, record that the walk
+    never opens the link. `link-chain.test.ts` (85 links) and the round 23 `loop1/x` case check the unresolved
+    chain. In a trusted folder bypass lifts the share folder question for every tool, so a Read deny of the real
+    place behind a loopback share is not applied there; that is the owner's rule of 2026-10-13 for all tools. Every entry costs a check at every wildcard part, even a plain file
+    skipped before the last part. The guard rows "pays each listing" and "charges plain files even when another
+    part follows" check the exact boundary for `s*/x` and the crowded probes for `*/x`, respectively.
+    The runner's "bash past the budget" row checks the advice to use a narrower pattern.
+- **Shell reads and the deny floor (class 4).** The read-only check decides automatic approval. Orbit keeps the exact
+  reads when it passes. When it refuses, `ShellPaths` uses the tables in `packages/core/src/shell/paths-table.ts` for
+  Read deny and ask rules.
+  - PowerShell looks up the resolved cmdlet in `READERS`, including aliases and module-qualified names. The native
+    forms of `cat`, `type` and `gc` use the `Get-Content` entry on all platforms. A named path is exact. Other constant
+    values are guesses, including the word after an unknown parameter. Orbit reduces bare words and quoted strings
+    that the parser reports as constants, one level of `(...)` or `@(...)` around a quoted literal or flat comma list
+    of quoted literals, and comma arrays whose elements all reduce. A leading comma keeps `(,'a')` and `@(,'a')`
+    as one-element arrays. Array paths still fail the read-only check.
+  - If any PowerShell argument used for a read or write candidate fails to reduce, the whole input is unplaced.
+    This includes array elements, colon-bound values and new names for creation or renaming. Orbit keeps literal
+    siblings. Nested parentheses, separate statements in `@(...)`, `$(...)`, variables and script blocks in path
+    positions can therefore leave the input unplaced. A block passed to `Where-Object` stays outside this placement
+    check. The fragment scan runs either way. After deny checks and any rule for the whole text, the plain ask has
+    no "always" option. Bypass and a tool-wide shell allow lift it. See "round 18 unreduced Get-Content expressions",
+    "round 18 unreduced cmdlet, alias and native reads", "round 18 unreduced write paths, leaves and siblings",
+    "round 18 literal paths stay reduced", "round 18 non-path expressions stay out of scope", "PowerShell fallback
+    keeps named paths distinct from guesses", "PowerShell keeps unary comma expressions as one-element arrays" and
+    "bound array paths reach the cmdlet binder without becoming auto-allowable" in
+    `packages/core/test/shell-analysis/paths.test.ts`.
+  - In both shells the native reader lookup drops the folder and a final `.exe`, `.com`, `.cmd` or `.bat`. PowerShell
+    checks `NATIVE_READERS` (`findstr`, `tree`, `file`) and the Bash table `READ_CLASS`. Constant words, including
+    options, are guesses. So are values after an option's first `:` or `=`, the directories in `findstr /D:` and the
+    remaining text after each leading letter in a short option cluster (`-rfa` gives `fa` and `a`).
+    See "PowerShell reader policy covers reading cmdlets and natives", "Linux pwsh reader",
+    "Windows PowerShell reader" and "native PowerShell guesses include words and option values" in `paths.test.ts`.
+  - Bash finds the reader behind `command` (optional `-p` then optional `--`), `builtin` (optional `--`),
+    `exec` (with `-c`, `-l`, `-a NAME` and `--`) and wrappers that `ShellWrappers.unwrap` recognizes, in any order.
+    The "round 18 reader" rows in `paths.test.ts` cover separate and clustered `exec` options, including
+    `command exec -c -a x -- cat` and `exec -la x cat`. The lookup forms `command -v`, `-V`, `-pv` and
+    `-pV` do not count as reads. If an inner wrapper's options cannot be parsed, Orbit records the `wrapper` refusal
+    and treats every following non-option word as a guessed read. See "round 18 lookup" and
+    "round 18 unknown wrapper" in `paths.test.ts`. Programs in `READ_CLASS` keep their operands even with unknown
+    options. A declared path flag takes the next word, even one starting with a dash. Orbit also guesses the text
+    after a declared short path flag anywhere in a cluster (`-xFfile`) and after the first `=` in any `--name=value`
+    option, including abbreviations (`--pidf=file`). A known output still counts as a write. See "bash reader policy
+    keeps operands and path flags with an unknown option", "bash guesses paths in clusters and long option values",
+    "long output flags keep the write and add a guessed read", "bash reader head and flags", "Windows bash reader
+    head" and "bash path flags keep a following word that starts with a dash" in `paths.test.ts`.
+  - `packages/core/test/permission/shell-climb.test.ts` rounds 16 through 18 check the deny in default and bypass and
+    run controls on another file. Round 18 covers "unreduced paths" and "bash: readers behind builtins and wrappers".
+    "what lifts a command Orbit cannot place" checks the order of the ask and the deny.
+    Round 19 includes pipelines, wrappers, `perl -pe 1 plain/s.txt`, Windows `certutil -dump plain\s.txt` and
+    `[IO.File]::ReadAllText('plain/s.txt')`. A program can still open a denied file whose name it builds at runtime
+    when the text does not name it and bypass or a tool-wide shell allow lifts the ask (FU-M6-024, `shell-safety-12`, M7).
+- **A spelling that the best-effort deny checks of a shell command Orbit cannot place miss (FU-M6-025).** For such a
+  command the reference meets deny rules with its whole text and its fragments, then asks with no "always", and bypass
+  and an allow of the shell with no specifier lift that ask. Orbit also checks each word from every folder the input
+  can reach and scans raw fragments of every command, including placed commands. Both checks are best-effort.
+  They cover only the forms that `ShellWords` and the placement code recognize. A spelling that evades both runs
+  when bypass, a tool-wide shell allow or an allow of the command's whole text lifts the ask. A prefix allow still
+  leaves the command asking. A deny of its whole text or of one of its fragments still refuses it in every mode
+  (`permission/mode-working.test.ts`, "what lifts a shell command whose words cannot be placed";
+  `shell-climb.test.ts`, "what lifts a command Orbit cannot place"). Accepted by the owner until `shell-safety-12` (the
+  rule of 2026-10-14, "What ever reference is doing"), next to FU-M3-314. Not accepted, and fixed where found: a
+  spelling that makes input Orbit cannot place count as placed, or one that defeats the deny match of the whole text or
+  of its fragments.
 - **A rule of the person's with the value of one of Orbit's own allows (closed by `permissions-23` and
   `permissions-3`).** A place a link leads to is decided without Orbit's own allows (`Agent.folders`). They are marked
   where they are made, and `Permission` leaves out the marked rules instead of comparing values, so a rule of the

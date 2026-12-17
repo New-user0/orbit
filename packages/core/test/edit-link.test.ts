@@ -1652,9 +1652,11 @@ describe("a rule for the ../ spelling of a path a link leads out of decides the 
                   .filter((evaluation) => evaluation.action === "Edit")
                   .flatMap((evaluation) => Object.values(evaluation.leads ?? {}).flat(2))
                   .filter((lead) => !path.isAbsolute(lead))
-                // A trusted folder asks with the `../` spelling itself, and its lead is the real place outside the
-                // project, which no project spells relative to the session folder.
-                expect([...new Set(relatives)]).toEqual(trusted ? [] : ["../out/b.txt"])
+                // A trusted folder asks with the `../` spelling itself, and its lead from the disk is the real place
+                // outside the project, which no project spells relative to the session folder. A session folder reached
+                // through a link has one more lead, the place under the folder's real path (permissions-3a, D4), which
+                // the project spells as the request does.
+                expect([...new Set(relatives)]).toEqual(trusted && session === "direct" ? [] : ["../out/b.txt"])
               }),
             (root) => Effect.promise(() => root[Symbol.asyncDispose]()),
           ),
