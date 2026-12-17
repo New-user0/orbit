@@ -213,7 +213,14 @@ export type PromptFileSource = { type: "inline" } | { type: "uri"; uri: string }
 
 export type PromptMention = { start: number; end: number; text: string }
 
-export type PromptEditorContext = { path: string; selection?: { start: number; end: number; text: string } }
+export type PromptEditorProblem = {
+  line: number
+  column: number
+  severity: "error" | "warning" | "information" | "hint"
+  message: string
+  code?: string
+  source?: string
+}
 
 export type PromptCommand = { name: string; arguments: string }
 
@@ -801,6 +808,12 @@ export type PromptFileAttachment = {
 export type PromptAgentAttachment = { name: string; mention?: PromptMention }
 
 export type PromptSkillAttachment = { id: string; name: string; text?: string; mention?: PromptMention }
+
+export type PromptEditorContext = {
+  path: string
+  selection?: { start: number; end: number; text: string }
+  problems?: Array<PromptEditorProblem>
+}
 
 export type SessionTurnOptions = {
   maxSteps?: number
@@ -4330,6 +4343,14 @@ export type SessionImportInput = {
           readonly editor?: {
             readonly path: string
             readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly problems?: ReadonlyArray<{
+              readonly line: number
+              readonly column: number
+              readonly severity: "error" | "warning" | "information" | "hint"
+              readonly message: string
+              readonly code?: string
+              readonly source?: string
+            }>
           }
           readonly command?: { readonly name: string; readonly arguments: string }
           readonly turn?: {
@@ -4724,6 +4745,14 @@ export type SessionImportInput = {
           readonly editor?: {
             readonly path: string
             readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly problems?: ReadonlyArray<{
+              readonly line: number
+              readonly column: number
+              readonly severity: "error" | "warning" | "information" | "hint"
+              readonly message: string
+              readonly code?: string
+              readonly source?: string
+            }>
           }
           readonly command?: { readonly name: string; readonly arguments: string }
           readonly turn?: {
@@ -5118,6 +5147,14 @@ export type SessionImportInput = {
           readonly editor?: {
             readonly path: string
             readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+            readonly problems?: ReadonlyArray<{
+              readonly line: number
+              readonly column: number
+              readonly severity: "error" | "warning" | "information" | "hint"
+              readonly message: string
+              readonly code?: string
+              readonly source?: string
+            }>
           }
           readonly command?: { readonly name: string; readonly arguments: string }
           readonly turn?: {
@@ -5543,6 +5580,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5575,6 +5620,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5607,6 +5660,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5639,6 +5700,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5671,6 +5740,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5703,6 +5780,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5735,6 +5820,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5767,6 +5860,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5799,6 +5900,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5831,6 +5940,14 @@ export type SessionPromptInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly metadata?: { readonly [x: string]: JsonValue }
     readonly turn?: {
@@ -5869,6 +5986,14 @@ export type SessionCommandInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly delivery?: ("steer" | "queue") | null
   }["name"]
@@ -5892,6 +6017,14 @@ export type SessionCommandInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly delivery?: ("steer" | "queue") | null
   }["text"]
@@ -5915,6 +6048,14 @@ export type SessionCommandInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly delivery?: ("steer" | "queue") | null
   }["files"]
@@ -5938,6 +6079,14 @@ export type SessionCommandInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly delivery?: ("steer" | "queue") | null
   }["agents"]
@@ -5961,6 +6110,14 @@ export type SessionCommandInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly delivery?: ("steer" | "queue") | null
   }["skills"]
@@ -5984,6 +6141,14 @@ export type SessionCommandInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly delivery?: ("steer" | "queue") | null
   }["editor"]
@@ -6007,6 +6172,14 @@ export type SessionCommandInput = {
     readonly editor?: {
       readonly path: string
       readonly selection?: { readonly start: number; readonly end: number; readonly text: string }
+      readonly problems?: ReadonlyArray<{
+        readonly line: number
+        readonly column: number
+        readonly severity: "error" | "warning" | "information" | "hint"
+        readonly message: string
+        readonly code?: string
+        readonly source?: string
+      }>
     }
     readonly delivery?: ("steer" | "queue") | null
   }["delivery"]

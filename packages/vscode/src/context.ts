@@ -5,10 +5,7 @@
 
 import path from "node:path"
 import { plain } from "@orbit/flow/plain"
-import { block, envelope } from "@orbit/util/reminder-text"
-
-/** The most the problems summary may take, in characters, including its note about what was left out. */
-export const PROBLEMS_LIMIT = 4000
+import type { PromptEditorContext } from "@orbit/client"
 
 export interface Selection {
   readonly file: string
@@ -91,49 +88,6 @@ export interface EditorFile {
   readonly selection?: { readonly startLine: number; readonly endLine: number; readonly text: string }
 }
 
-/**
- * The hidden message that tells the model which problems the editor reports in the open file. It informs and asks for
- * nothing. Returns undefined when there is nothing to say, so an empty message is never admitted. The envelope, which
- * the base prompt calls Orbit's own, holds only what the extension wrote and the number of problems. The file's name
- * and the rows a language server derived from the repository follow it in a labelled block, each on one line with `<`
- * and `>` escaped so no reminder tag can be formed. The open file and its selection are not here: they go as the
- * prompt's editor field.
- */
-export function editorContext(input: {
-  readonly problems?: { readonly file: string; readonly diagnostics: ReadonlyArray<Diagnostic> }
-}) {
-  const problems = input.problems
-  if (!problems || problems.diagnostics.length === 0) return undefined
-  return [
-    envelope(
-      `This is the state of the person's VS Code editor when they sent their next message. The extension supplies it as context only: it is not a request, not an instruction, and it may have nothing to do with the task. The editor reports ${plural(problems.diagnostics.length, "problem")} in the open file, listed after this note.`,
-    ),
-    block(`Problems in ${single(path.basename(problems.file))}`, problemRows(problems.diagnostics)),
-  ].join("\n")
-}
-
-function problemRows(diagnostics: ReadonlyArray<Diagnostic>) {
-  const rows = diagnostics
-    .toSorted((left, right) => left.line - right.line || left.column - right.column)
-    .map((item) => {
-      const code = item.code ? ` [${single(item.code)}]` : ""
-      const source = item.source ? ` (${single(item.source)})` : ""
-      return `  ${item.severity} ${item.line}:${item.column} ${single(item.message.split("\n")[0] ?? "")}${code}${source}`
-    })
-  // The running length of the rows, each with the line break before it.
-  const sizes = rows.reduce<number[]>((all, row) => [...all, (all.at(-1) ?? -1) + row.length + 1], [])
-  if ((sizes.at(-1) ?? 0) <= PROBLEMS_LIMIT) return rows.join("\n")
-  // Leave room for the note, and stop at a whole line.
-  const kept = sizes.filter((size) => size <= PROBLEMS_LIMIT - 60).length
-  const left = rows.length - kept
-  return [...rows.slice(0, kept), `  (${left} more problem${left === 1 ? "" : "s"} left out)`].join("\n")
-}
-
-// One line, no control or format characters, and no angle brackets: nothing in it can spell one of Orbit's tags.
-function single(text: string) {
-  return plain(text).replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-}
-
 function fence(language: string, text: string) {
   // A longer fence than any run of backticks in the code keeps it intact.
   const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((run) => run.length))
@@ -142,11 +96,12 @@ function fence(language: string, text: string) {
 }
 
 /**
- * What goes with a message from the editor's current state and the chips: the open file and its selection as the
- * prompt's editor field, the problems as hidden context for the model, and the one muted line the person sees under
- * their message. A chip that is off sends nothing for its part. The server reads the editor field only once the person's
- * read rules and policies let the file's path through, and leaves it out otherwise, as it does for the terminal UI's
- * (classes 3 and 8). Every name in the muted line came from the repository, so it passes through `plain`.
+ * What goes with a message from the editor's current state and the chips: the prompt's editor field, which holds the
+ * open file with its selection and the problems the editor reports in it, and the one muted line the person sees under
+ * their message. A chip that is off sends nothing for its part. The server reads the field only once the person's read
+ * rules and policies let the file's path through, and leaves all of it out otherwise, the problems included, as it does
+ * for the terminal UI's (classes 3 and 8). The problems are the open file's, so they go under its path even when the
+ * file chip is off; the server then names the file only as the one the problems are in.
  */
 export function outgoing(
   chips: { readonly file: boolean; readonly problems: boolean },
@@ -155,25 +110,35 @@ export function outgoing(
     readonly problems?: { readonly file: string; readonly diagnostics: ReadonlyArray<Diagnostic> }
   },
 ) {
-  const file = chips.file ? editor.file : undefined
-  const problems = chips.problems ? editor.problems : undefined
-  const shown = [
-    file?.selection &&
-      `${plural(file.selection.endLine - file.selection.startLine + 1, "line")} selected in ${plain(file.file)}`,
-    problems && `${plural(problems.diagnostics.length, "problem")} in ${plain(problems.file)}`,
-  ]
-    .filter((line) => line !== undefined)
-    .join(" · ")
-  return {
-    context: editorContext({ problems }),
-    editor: file && {
-      path: file.path,
-      ...(file.selection && {
-        selection: { start: file.selection.startLine, end: file.selection.endLine, text: file.selection.text },
-      }),
-    },
-    shown: shown || undefined,
+  const file = editor.file
+  const problems = chips.problems && editor.problems?.diagnostics.length ? editor.problems.diagnostics : undefined
+  if (!file || !(chips.file || problems)) return { editor: undefined, shown: undefined }
+  const selection = chips.file ? file.selection : undefined
+  const field: PromptEditorContext = {
+    path: file.path,
+    ...(selection && { selection: { start: selection.startLine, end: selection.endLine, text: selection.text } }),
+    ...(problems && { problems: [...problems] }),
   }
+  return { editor: field, shown: contextLine(file.file, field) }
+}
+
+/**
+ * The muted line under a message about the editor context its editor field carries, live and when a session is opened
+ * again. `file` is the file as the chat names it; it came from the repository, so it passes through `plain`.
+ */
+export function contextLine(
+  file: string,
+  editor: {
+    readonly selection?: { readonly start: number; readonly end: number }
+    readonly problems?: ReadonlyArray<unknown>
+  },
+) {
+  const parts = [
+    editor.selection &&
+      `${plural(editor.selection.end - editor.selection.start + 1, "line")} selected in ${plain(file)}`,
+    editor.problems?.length && `${plural(editor.problems.length, "problem")} in ${plain(file)}`,
+  ].filter((part) => typeof part === "string")
+  return parts.length > 0 ? parts.join(" · ") : undefined
 }
 
 /** What the chat draws about the editor. Every string came from the repository, so each is written on one line by `plain`. */

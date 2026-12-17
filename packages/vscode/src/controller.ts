@@ -12,8 +12,10 @@ import {
 } from "@orbit/client"
 import { body, plain } from "@orbit/flow/plain"
 import { PermissionView } from "@orbit/schema/permission-view"
+import { SessionMessage } from "@orbit/schema/session-message"
 import { trustCommand, untrustedMessage } from "@orbit/util/trust-advice"
 import path from "node:path"
+import { contextLine, place } from "./context.js"
 import {
   formInlineLimit,
   modeNames,
@@ -59,8 +61,12 @@ export type Update =
 /** What the person answered when asked whether to trust the folder: "later" is "Not now", and so is closing the question. */
 export type TrustAnswer = "trust" | "later"
 
-/** How long the extension waits on the server for trust before it carries on without an answer. */
-export const limits = { read: 2_000, grant: 10_000 }
+/**
+ * How long the extension waits on the server: `read` for a read, `trust` for a read of the folder's trust, before it
+ * carries on without an answer, `grant` for a change, and `prompt` for a prompt's admission, which is sent once more
+ * when it gives up.
+ */
+export const limits = { read: 2_000, trust: 2_000, grant: 10_000, prompt: 10_000 }
 
 /**
  * How many live events of a session wait for its history to load, or to load again after it failed. Past it the oldest
@@ -320,6 +326,8 @@ export class Controller {
           type: "user",
           id: `user:${message.id}`,
           text: message.command ? `/${message.command.name} ${message.command.arguments}`.trimEnd() : message.text,
+          // The line about the editor context, drawn from the field the server stored, as it was drawn when sent.
+          context: message.editor && contextLine(place(this.directory, message.editor.path), message.editor),
           messageID: message.id,
         })
       if (message.type === "synthetic") {
@@ -463,7 +471,7 @@ export class Controller {
    * Sends a prompt. Every command, starter and button that starts work in the chat ends here, so the question about
    * trusting the folder is asked here, before a session exists and before the model is asked anything.
    */
-  async send(text: string, context?: string, shown?: string, editor?: PromptEditorContext) {
+  async send(text: string, shown?: string, editor?: PromptEditorContext) {
     // A session whose history did not load could not draw the reply, so nothing is sent to it until a retry loads it.
     if (this.session !== undefined && this.unloaded === this.session)
       return this.update({
@@ -502,30 +510,33 @@ export class Controller {
     }
     const sessionID = this.session ?? (await this.create(text))
     if (!sessionID) return
-    // The editor context goes first, with no description so no client draws it, and without resuming so the prompt
-    // below starts the work. One that cannot be admitted, or not soon enough, costs only itself.
-    if (context !== undefined)
-      await this.client.session
-        .synthetic(
-          { sessionID, text: context, resume: false, delivery: "steer", metadata: { context: "editor" } },
-          { signal: AbortSignal.timeout(this.wait.read) },
-        )
-        .catch((error: unknown) =>
-          this.emit({ type: "log", text: `Editor context was not sent: ${message(error)}` }),
-        )
     const user = { type: "user" as const, id: `user:${crypto.randomUUID()}`, text, context: shown }
     this.update(user)
     this.busy(true)
-    // The delivered message keeps the ID of the inbox item, so the prompt's changes can be asked for by it. The open file
-    // and its selection go as the prompt's editor field, which the server leaves out when the person's read rules or
-    // policies refuse the file (classes 3 and 8).
-    await this.client.session.prompt({ sessionID, text, delivery: "steer", ...(editor && { editor }) }).then(
-      (admitted) => this.update({ ...user, messageID: admitted.id }),
-      (error: unknown) => {
-        this.busy(false)
-        this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: plain(message(error)), tone: "error" })
-      },
-    )
+    // The editor's context is the prompt's own field, so the server's read rules decide all of it, and a prompt that is
+    // not admitted leaves none of it behind (classes 3 and 8). The ID is the chat's: a prompt whose answer is too late is
+    // sent once more under it, and the server keeps the first admission, so it runs once (FU-M4-079, FU-M4-080).
+    const request = { sessionID, id: SessionMessage.ID.create(), text, delivery: "steer" as const, ...(editor && { editor }) }
+    const admit = () => this.client.session.prompt(request, this.limit("prompt"))
+    const answer = await admit()
+      .catch((error: unknown) => (late(error) ? admit() : Promise.reject(error)))
+      .then(
+        (admitted) => ({ admitted }),
+        (error: unknown) => ({ error }),
+      )
+    // The delivered message keeps the ID of the inbox item, so the prompt's changes can be asked for by it.
+    if ("admitted" in answer) return this.update({ ...user, messageID: answer.admitted.id })
+    this.busy(false)
+    // Only an answer that is an error says the prompt was not admitted. No answer in time says nothing either way.
+    if (late(answer.error))
+      return this.update({
+        type: "note",
+        id: `error:${crypto.randomUUID()}`,
+        text: "The Orbit service did not answer in time, so the message may or may not have been sent. Open the session from history to see whether it arrived before you send it again.",
+        tone: "error",
+      })
+    this.emit({ type: "log", text: `The message was not sent: ${plain(message(answer.error))}` })
+    this.update({ type: "note", id: `error:${crypto.randomUUID()}`, text: plain(message(answer.error)), tone: "error" })
   }
 
   async stop() {
@@ -579,13 +590,12 @@ export class Controller {
   async folders(sessionID: string): Promise<Folders> {
     const status = await this.read(true)
     if (status?.trusted !== true) return { refused: status ? "untrusted" : "unavailable" }
-    const limit = () => ({ signal: AbortSignal.timeout(this.wait.read) })
-    const session = await this.client.session.get({ sessionID }, limit()).catch(() => undefined)
+    const session = await this.client.session.get({ sessionID }, this.limit("read")).catch(() => undefined)
     if (!session) return { refused: "unavailable" }
     const location = { directory: session.location.directory }
-    const own = await this.client.location.trust.get({ location }, limit()).then(readStatus, () => undefined)
+    const own = await this.client.location.trust.get({ location }, this.limit("trust")).then(readStatus, () => undefined)
     if (own?.trusted !== true) return { refused: own ? "untrusted" : "unavailable" }
-    const found = await this.client.location.get({ location }, limit()).catch(() => undefined)
+    const found = await this.client.location.get({ location }, this.limit("read")).catch(() => undefined)
     if (!found) return { refused: "unavailable" }
     // The file tools leave out a project folder that is a filesystem root (`FileAccess`), and so does the review.
     const project = found.project.directory
@@ -813,7 +823,7 @@ export class Controller {
   private async read(confirm = false) {
     const attempt = ++this.reads
     const answer = await this.client.location.trust
-      .get({ location: { directory: this.directory } }, { signal: AbortSignal.timeout(this.wait.read) })
+      .get({ location: { directory: this.directory } }, this.limit("trust"))
       .then(
         (status: unknown) => ({ status }),
         (error: unknown) => ({ error }),
@@ -1700,7 +1710,7 @@ function refusal(error: unknown) {
 
 // The call gave up because the server did not answer within its time limit.
 function late(error: unknown) {
-  const cause = error instanceof ClientError ? error.cause : undefined
+  const cause = error instanceof ClientError ? error.cause : error
   return typeof cause === "object" && cause !== null && "name" in cause && cause.name === "TimeoutError"
 }
 

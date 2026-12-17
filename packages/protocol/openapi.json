@@ -21258,9 +21258,43 @@
             },
             "required": ["start", "end", "text"],
             "additionalProperties": false
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prompt.EditorProblem"
+            }
           }
         },
         "required": ["path"],
+        "additionalProperties": false
+      },
+      "Prompt.EditorProblem": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["error", "warning", "information", "hint"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": ["line", "column", "severity", "message"],
         "additionalProperties": false
       },
       "Prompt.FileAttachment": {

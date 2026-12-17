@@ -255,8 +255,6 @@ test("a chat shows the reply, surfaces the edit with its patch, and applies it o
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
-const editor = "<system-reminder>\nThe person has this file open: src/app.ts\n</system-reminder>"
-
 function connect() {
   return Orbit.make({ baseUrl: server.url ?? "", headers: { authorization: `Basic ${btoa("orbit:secret")}` } })
 }
@@ -279,77 +277,6 @@ async function chat(client: ReturnType<typeof connect>) {
   await Bun.sleep(500)
   return { controller, items, logs, busy }
 }
-
-test("editor context is admitted as a hidden message before the prompt, and replays as nothing", async () => {
-  const client = connect()
-  const first = steps.length
-  const { controller, items, busy } = await chat(client)
-
-  await controller.send("What does this do?", editor, "2 lines selected in src/app.ts")
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
-
-  const sessionID = (await controller.sessions())[0]?.id ?? ""
-  const history = (await client.message.list({ sessionID, limit: 50, order: "asc" })).data
-  const kinds = history.map((message) => message.type)
-  // The context is a durable synthetic message with no description, and it comes first.
-  expect(kinds.indexOf("synthetic")).toBeGreaterThanOrEqual(0)
-  expect(kinds.indexOf("synthetic")).toBeLessThan(kinds.indexOf("user"))
-  const synthetic = history.find((message) => message.type === "synthetic")
-  expect(synthetic).toMatchObject({ text: editor, metadata: { context: "editor" } })
-  expect(synthetic).not.toHaveProperty("description")
-  // The person's message is exactly what they typed, with the line about what went with it.
-  expect([...items.values()].find((item) => item.type === "user")).toMatchObject({
-    text: "What does this do?",
-    context: "2 lines selected in src/app.ts",
-  })
-
-  // The model reads the context in the user turn right before the prompt.
-  const messages = (steps[first] as { messages: Array<{ role: string; content: unknown }> }).messages
-  const prompt = messages.findLastIndex((message) => JSON.stringify(message.content).includes("What does this do?"))
-  expect(prompt).toBeGreaterThan(0)
-  const before = messages.slice(0, prompt).findLast((message) => message.role === "user")
-  expect(JSON.stringify(before?.content ?? messages[prompt]?.content)).toContain("The person has this file open")
-
-  // Opening the session in another chat shows the user message and the reply, and nothing for the context.
-  const replayed = new Map<string, Item>()
-  const other = new Controller(
-    client,
-    workspace,
-    (update) => {
-      if (update.type === "item") replayed.set(update.item.id, update.item)
-    },
-    neverAsked,
-  )
-  await other.open(sessionID)
-  expect([...replayed.values()].map((item) => item.type)).toEqual(["user", "text"])
-  other.dispose()
-  controller.dispose()
-}, VSCODE_STALL_LIMIT)
-
-test("the context does not start a step by itself: no step begins before the prompt is admitted", async () => {
-  const real = connect()
-  const first = steps.length
-  let before = -1
-  // The prompt is held back; a context admitted with resume would start a step in the meantime.
-  const client: typeof real = {
-    ...real,
-    session: {
-      ...real.session,
-      prompt: async (...args: Parameters<typeof real.session.prompt>) => {
-        await Bun.sleep(2_000)
-        before = steps.length
-        return real.session.prompt(...args)
-      },
-    },
-  }
-  const { controller, busy } = await chat(client)
-
-  await controller.send("Wait for me", editor)
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
-
-  expect(before).toBe(first)
-  controller.dispose()
-}, VSCODE_STALL_LIMIT)
 
 // clients-ux-21 P3-T4, matrix row 24, FU-M4-083 (class 14): the stalled-route row. Trust reads have a wait of their own,
 // `wait.trust`, beside `wait.read`, so a trust read that is slow under load does not refuse the send before the row
@@ -403,6 +330,87 @@ test("a trust read slower than the read wait still reaches the stalled route, th
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
 
+// FU-M4-083, the review's folder read: the review of a session's changes reads the trust of the chat's folder and of the
+// session's folder, and both reads take `wait.trust` too. Forced as P3-T4: every trust read is held 1 s while
+// `wait.read` is 300 ms. Mutation: read either folder's trust with `wait.read`, and the folders are refused as
+// unavailable.
+test("the folders of a review read trust through wait.trust", async () => {
+  const real = connect()
+  const client: typeof real = {
+    ...real,
+    location: {
+      ...real.location,
+      trust: {
+        ...real.location.trust,
+        get: async (...args: Parameters<typeof real.location.trust.get>) => {
+          await held(1_000, args[1]?.signal)
+          return real.location.trust.get(...args)
+        },
+      },
+    } as typeof real.location,
+  }
+  const session = await real.session.create({ location: { directory: workspace } })
+  const controller = new Controller(client, workspace, () => undefined, neverAsked, {
+    ...limits,
+    read: 300,
+    trust: 10_000,
+  })
+
+  const folders = await controller.folders(session.id)
+
+  expect(folders).not.toHaveProperty("refused")
+  expect(folders).toHaveProperty("folders")
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
+// FU-M4-080 (class 7), forced: a prompt whose answer never comes is sent once more under the same ID, and when that
+// answer is late too the chat says it cannot tell whether the message arrived. It never says the message was not
+// sent, since the server refused nothing. Mutations: no retry (one request), a new ID on the retry, or the "not sent"
+// line on a late answer.
+test("a prompt with no answer twice is sent once more with the same ID, and its outcome is said to be unknown", async () => {
+  const real = connect()
+  const prompts: Array<Parameters<typeof real.session.prompt>[0]> = []
+  const client: typeof real = {
+    ...real,
+    session: {
+      ...real.session,
+      prompt: (...args: Parameters<typeof real.session.prompt>) => {
+        prompts.push(args[0])
+        const signal = args[1]?.signal
+        return new Promise<never>((_, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        )
+      },
+    },
+  }
+  const items = new Map<string, Item>()
+  const logs: string[] = []
+  const busy: boolean[] = []
+  const controller = new Controller(
+    client,
+    workspace,
+    (update) => {
+      if (update.type === "busy") return void busy.push(update.busy)
+      if (update.type === "log") return void logs.push(update.text)
+      if (update.type === "item") items.set(update.item.id, update.item)
+    },
+    neverAsked,
+    { ...limits, read: 5_000, trust: 10_000, prompt: 300 },
+  )
+
+  await controller.send("No answer")
+
+  const ids = prompts.map((prompt) => prompt.id)
+  expect(ids).toHaveLength(2)
+  expect(ids[0]).toBeString()
+  expect(ids[1]).toBe(ids[0])
+  const notes = [...items.values()].flatMap((item) => (item.type === "note" ? [item.text] : []))
+  expect(notes).toEqual([expect.stringContaining("may or may not have been sent")])
+  expect(logs.filter((line) => line.includes("not sent"))).toEqual([])
+  expect(busy.at(-1)).toBe(false)
+  controller.dispose()
+}, VSCODE_STALL_LIMIT)
+
 test("a message with no editor context admits no synthetic message", async () => {
   const client = connect()
   const first = steps.length
@@ -413,28 +421,6 @@ test("a message with no editor context admits no synthetic message", async () =>
 
   const sessionID = (await controller.sessions())[0]?.id ?? ""
   const history = (await client.message.list({ sessionID, limit: 50, order: "asc" })).data
-  expect(history.map((message) => message.type)).not.toContain("synthetic")
-  controller.dispose()
-}, VSCODE_STALL_LIMIT)
-
-test("a context the server will not admit costs only itself: one log line, and the prompt still goes", async () => {
-  const real = connect()
-  const first = steps.length
-  // A client whose synthetic route rejects.
-  const client: typeof real = {
-    ...real,
-    session: { ...real.session, synthetic: () => Promise.reject(new Error("no synthetic")) },
-  }
-  const { controller, items, logs, busy } = await chat(client)
-
-  await controller.send("Still sent", editor)
-  await until(() => (busy.at(-1) === false && steps.length > first ? true : undefined))
-
-  expect(logs).toEqual([expect.stringContaining("Editor context was not sent")])
-  expect([...items.values()].find((item) => item.type === "user")).toMatchObject({ text: "Still sent" })
-  const sessionID = (await controller.sessions())[0]?.id ?? ""
-  const history = (await real.message.list({ sessionID, limit: 50, order: "asc" })).data
-  expect(history.map((message) => message.type)).toContain("user")
   expect(history.map((message) => message.type)).not.toContain("synthetic")
   controller.dispose()
 }, VSCODE_STALL_LIMIT)
@@ -453,7 +439,7 @@ test.each([
     const first = steps.length
     const { controller, busy } = await chat(client)
 
-    await controller.send("What is selected?", undefined, "1 line selected", {
+    await controller.send("What is selected?", "1 line selected", {
       path: path.join(workspace, file),
       selection: { start: 1, end: 1, text: "SELECTED-MARKER" },
     })
@@ -490,7 +476,7 @@ function fromEditor(controller: Controller, text: string, file: string, marker: 
       },
     },
   )
-  return controller.send(text, sent.context, sent.shown, sent.editor)
+  return controller.send(text, sent.shown, sent.editor)
 }
 
 // A client on the server above that writes down every synthetic admission the chat asks for.

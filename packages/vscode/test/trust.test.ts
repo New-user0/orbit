@@ -87,7 +87,7 @@ type Answer = TrustAnswer | ((trust: TrustView) => TrustAnswer | Promise<TrustAn
 
 // The real servers of this file answer slowly when the machine is busy, so their chats wait longer than a person would.
 setDefaultTimeout(VSCODE_STALL_LIMIT)
-const patient = { read: 20_000, grant: 20_000 }
+const patient = { ...limits, read: 20_000, trust: 20_000, grant: 20_000 }
 
 // A chat in `directory`: what it told the window, and every question it asked the person, answered as `answer` says.
 function chat(client: ReturnType<typeof Orbit.make>, directory: string, answer: Answer = "later", wait = patient) {
@@ -409,7 +409,7 @@ const project = path.join(root, "stub-project")
 const held = [{ path: path.join(project, "orbit.json"), kinds: ["hooks"] }]
 const answer = (extra: Record<string, unknown> = {}) =>
   Response.json({ directory: project, trusted: false, persistent: true, withheld: held, ...extra })
-const quick = { read: 300, grant: 300 }
+const quick = { ...limits, read: 300, trust: 300, grant: 300 }
 
 test("sends nothing, and says so, while the server has not answered the trust read in time", async () => {
   const server = stub({ get: () => new Promise<Response>(() => {}) })

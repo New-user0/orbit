@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Orbit } from "@orbit/client"
 import type { OrbitEvent, PermissionMode } from "@orbit/client"
 import { plain } from "@orbit/flow/plain"
-import { Controller, heldEvents, type Update } from "../src/controller"
+import { Controller, heldEvents, limits, type Update } from "../src/controller"
 import type { FormRequest, Item, ModeView, Todo } from "../src/protocol"
 import { formDescriptionRows } from "./fixture/form-description"
 
@@ -634,7 +634,7 @@ test.each(["GET", "POST", "agent read", "agent switch"] as const)(
   async (held) => {
     const release = Promise.withResolvers<void>()
     const answered = Promise.withResolvers<void>()
-    const wait = { read: 10_000, grant: 10_000 }
+    const wait = { ...limits, read: 10_000, trust: 10_000, grant: 10_000 }
     const older = held === "agent read" || held === "agent switch"
     const reads = { session: 0 }
     const server = Bun.serve({
@@ -1890,7 +1890,7 @@ test.each([
   const releaseCreate = Promise.withResolvers<void>()
   const releaseSet = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
-  const wait = { read: 10_000, grant: 10_000 }
+  const wait = { ...limits, read: 10_000, trust: 10_000, grant: 10_000 }
   const posted: string[] = []
   const prompts: string[] = []
   const server = Bun.serve({
@@ -2061,7 +2061,7 @@ test.each([
   async (_name, answer, allow, shown) => {
     const reads = { count: 0 }
     const release = Promise.withResolvers<void>()
-    const wait = { read: 10_000, grant: 10_000 }
+    const wait = { ...limits, read: 10_000, trust: 10_000, grant: 10_000 }
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -3660,7 +3660,7 @@ test.each(loadRows)("events during a history load: $name", async (row) => {
       },
       () => Promise.resolve("later"),
       // The history read is held while the row's events reach the chat, which its read limit must outlast.
-      { read: 30_000, grant: 30_000 },
+      { ...limits, read: 30_000, trust: 30_000, grant: 30_000 },
     )
     opened.push(controller)
     const drawn = () =>
@@ -3741,7 +3741,7 @@ async function asking(options: {
   readonly final?: ReadonlyArray<unknown>
   readonly requests?: () => Response | Promise<Response>
   readonly forms?: () => Response | Promise<Response>
-  readonly wait?: { read: number; grant: number }
+  readonly wait?: typeof limits
   // A server older than workspace trust: its trust route answers 404.
   readonly trust?: "old"
   // The read of `ses_child` waits until `child.release` is resolved, and `child.reached` says it came.
@@ -3822,7 +3822,7 @@ async function asking(options: {
       if (update.type === "mode") views.push(update.view)
     },
     () => Promise.resolve("later"),
-    options.wait ?? { read: 30_000, grant: 30_000 },
+    options.wait ?? { ...limits, read: 30_000, trust: 30_000, grant: 30_000 },
   )
   opened.push(controller)
   const until = async (done: () => boolean) => {
@@ -4296,7 +4296,7 @@ test.each([
   { name: "history", history: "stalls" as const },
   { name: "session", history: [reply("msg_1", spoken(""))], session: "stalls" as const },
 ])("a $name read that stalls times out to the error, and the retry folds the events that waited", async (row) => {
-  const wait = { read: 300, grant: 30_000 }
+  const wait = { ...limits, read: 300, trust: 300, grant: 30_000 }
   await using chat = await asking({ ...row, final: [reply("msg_1", spoken(""))], wait })
   const opening = chat.controller.open("ses_old").then(
     () => "opened",
