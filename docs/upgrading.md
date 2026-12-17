@@ -1163,6 +1163,95 @@ next request uses it (`packages/server/test/git-trust-change.test.ts`, `packages
 
 Changes to the terminal UI, the `orb` command line, the client libraries and SDK, and the VS Code extension.
 
+### Shift+Tab cycles the session’s permission mode
+
+In the terminal UI and Mini, Shift+Tab steps from `default` to `accept-edits`, then `plan`, then `bypass` and
+`auto` when the server lists them as available, and back to `default`. From `dont-ask` it returns to `default`.
+Cycling never enables bypass. While a permission question is open, Shift+Tab leaves the mode alone.
+
+The terminal UI shows the confirmed mode beside the prompt unless it is `default` or unknown. On a narrow screen
+the shortcut hint disappears first, then the label shortens. Mini keeps the full label in its status line. When
+a request names a non-default mode, the approval shows which mode it was asked in.
+
+With interactive `orb`, `--permission-mode` requests a starting mode for the first session.
+`--allow-dangerously-skip-permissions` makes bypass available to it. The allow flag alone keeps an existing session’s
+mode. `--auto`, `--yolo` and `--dangerously-skip-permissions` now ask the server to put that first session in bypass.
+The terminal UI no longer approves requests automatically. If policy blocks bypass, Orbit shows a notice and tries
+the next requested mode. With no other mode requested, a new session uses the server’s default and an open session
+keeps its current mode. Other refusals leave your startup prompt in the input and show the reason.
+
+Shift+Tab works on the home screen before you start a session. The ring starts at the first usable mode the launch
+requests, otherwise at the `permission_mode` in the effective settings the server reports for the start folder.
+It never offers `auto`. It offers `bypass` when the server allows it and a launch flag makes it available.
+If the ring cannot offer a configured `bypass` or `auto`,
+it starts at `default` (`packages/tui/test/context/permission-mode.test.tsx`, "the indicator before the session follows
+the launch", "the indicator before the session follows the configured mode", "home reads the permission settings of
+the folder it runs in", "home skips an auto launch candidate and shows the configured mode", the rows for
+"an unavailable mode is not offered at home" and "home starts the ring at default for a configured … it cannot
+offer", and "home refreshes on reconnect and when returning from a session").
+
+At home, the indicator shows your choice. A press sends nothing to the server. The first prompt sends your choice as
+`permission_mode` when it creates the session, with `allow_bypass` only if a launch flag made bypass available.
+If you start another session in the same run without choosing again, the UI sends neither setting. If you open an
+existing session first, the launch request still applies and your presses at home have no effect
+(`packages/tui/test/context/permission-mode.test.tsx`, "Shift+Tab at home, then the first prompt, creates the session
+in that mode", "the ring follows availability: a launch with the allow flag sends it once, on the first create",
+"a press at home leaves an existing session opened next unchanged" and "home skips a blocked launch candidate and
+applies the launch when opening an existing session").
+
+While the terminal UI reads the settings, the indicator stays neutral. The UI saves your presses and applies them
+when the answer arrives. If the read fails or the server gives no usable permission settings, the UI drops those
+presses. With no mode requested at launch, the first prompt then creates the session without naming a mode, so the
+configured mode applies (`packages/tui/test/context/permission-mode.test.tsx`, the "a neutral state while the read
+is pending at home" and "home drops presses when permissions are …" rows, and "a press held for a read that ends
+without an answer creates the session in the configured mode").
+
+If you press Shift+Tab while that read is open and then send your first prompt, the UI creates the session once the
+read answers. Your presses count from the mode the launch requested, as if the read had answered first. If that read
+is the first to refuse a requested bypass, its notice appears once, at that moment. If you send the first prompt
+without pressing, or open an existing session, while the read is open, that create or open applies the launch
+request itself. The read's later answer then adds no notice of its own (`packages/tui/test/context/permission-mode.test.tsx`,
+the "a home read held across a create or an open decides from the launch the home opened with" rows).
+
+If policy forbids the mode you chose at home (403) or the mode is unavailable (400), the terminal UI shows the
+server’s reason once, with control characters written out. It creates the session in `default` and sends your prompt
+to it. If creation fails for another reason, the UI shows the failure and neither retries nor sends the prompt
+(`packages/tui/test/context/permission-mode.test.tsx`, the "a refused create starts the session in default" and
+"a create that fails for another reason is not retried in default" rows).
+
+A newer server might send a refusal whose message is not text. The terminal UI then shows "The server refused this
+permission mode." for a mode you chose at home, a Shift+Tab selection in a session and a launch request applied when
+a session opens. Mini shows the same line for a Shift+Tab selection. A failed create whose message is not text names
+the error instead.
+A home notice whose bypass reason is not text gives no reason, and the ring still works
+(`packages/tui/test/context/permission-mode.test.tsx`, the rows of "a refused create starts the session in default",
+"two fast presses end two slots on, and a refusal is shown", "a managed refusal of the launch's bypass on open sends
+the next candidate", "a create that fails for another reason is not retried in default" and "a bypass launch refused
+without a readable reason names none at home"; `packages/tui/test/mini/runtime.test.ts`, the rows of "shows a refused
+selection as one status line").
+
+If the server runs as root outside a sandbox, interactive `orb` stops before the interface opens whenever a flag makes
+bypass available. This includes `--allow-dangerously-skip-permissions`, `--auto`, `--yolo`,
+`--dangerously-skip-permissions` and `--permission-mode bypass`. Orbit creates no session, prints one line naming
+`ORBIT_SANDBOXED=1` and exits with status 1. The interface opens with `ORBIT_SANDBOXED=1` on the sandboxed server
+or with a request that leaves bypass off, such as `--permission-mode plan`
+(`packages/cli/test/permission-mode-in-process.test.ts`, the "orb … stops before opening the interface as root
+outside a sandbox" and "orb … opens the interface as root with a permitted request" rows).
+
+If `orb` cannot read the effective settings to check bypass, it exits with status 1 before the interface opens.
+It prints the server’s message on one line with control characters written out, or names the error when that
+message is not text. If an older server returns settings without permissions, `orb` leaves the decision to the
+interface. When managed policy blocks bypass, the terminal UI now shows the notice that `orb` used to print at launch
+(`packages/cli/test/permission-mode-in-process.test.ts`, the "orb stops before opening the interface when the bypass
+check fails" rows, "orb leaves the bypass decision to an older server without permission settings" and "orb hands the
+interface its request and leaves the managed bypass notice to it").
+
+Remove `session.permissions` from `cli.json`. Orbit ignores it and warns once at startup.
+`autoaccept` does not carry over to bypass. To set your global `permission_mode`, open `/config` and choose
+**Default permission mode**. The choices are `default`, `plan`, `accept-edits` and `dont-ask`.
+To keep a shortcut for changing agents, bind `agent.cycle`, which now has no default key. The mode shortcut is
+`permission.mode.cycle`.
+
 ### `orb doctor` prints a `sandbox` line, and the TUI says a stalled command waits for input
 
 `orb doctor` now has a `sandbox` line. It asks the same code the shell runner uses, so it names the program a sandboxed
@@ -4561,8 +4650,9 @@ server that runs as root without `ORBIT_SANDBOXED=1` names that variable in its 
 whenever the launch makes bypass available, `--allow-dangerously-skip-permissions` alone included (`orb run` and
 `orb loop` start a launch as `orb -p` does). On a session that exists, the launch stops before anything is selected. On
 a new session the server can say so only once the session exists, so the session is created without bypass and stays,
-and the launch stops after that. A server that has no permission mode routes ends the launch with a line saying that the
-mode cannot be confirmed. When the configured mode could not start, the run that creates the session prints the
+and the launch stops after that. Interactive `orb` stops before the interface opens (see Clients).
+A server that has no permission mode routes ends the launch with a line saying that the mode cannot be confirmed.
+When the configured mode could not start, the run that creates the session prints the
 server's notice once. `orb mini` with a mode flag opens its first session and applies the mode before it draws anything,
 so whatever stops it is one line on stderr, with any control character in the server's reason written out, and exit
 status 1.
@@ -4586,9 +4676,6 @@ the session's events.
 ACP sessions have a `permission_mode` option, "Permissions", beside the agent, model and effort options. It lists the
 mode in force and the modes the server would take now, and follows the server's changes. ACP never makes bypass
 available, so choosing bypass on a session that was not given it is answered with the server's refusal.
-
-The terminal UI (`orb` without `-p`) does not apply `--permission-mode` and `--allow-dangerously-skip-permissions` yet:
-it stops with a line that says so. Its `--auto`, `--yolo` and `--dangerously-skip-permissions` work as before.
 
 **Affects:** scripts and CI jobs that run `orb -p`, `orb run` or `orb loop` with `--auto`, `--yolo` or
 `--dangerously-skip-permissions`, programs that read the `stream-json` lines, and ACP editors.

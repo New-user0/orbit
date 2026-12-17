@@ -7,6 +7,8 @@ import { ConfigProvider, resolve, type Info, type Interface } from "../../../src
 import { CommandPaletteDialog } from "../../../src/component/command-palette"
 import { Keymap } from "../../../src/context/keymap"
 import { ThemeProvider } from "../../../src/context/theme"
+import { ClientProvider } from "../../../src/context/client"
+import { createApi, createFetch } from "../../fixture/tui-client"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
 import { ToastProvider } from "../../../src/ui/toast"
 import { TestTuiContexts } from "../../fixture/tui-environment"
@@ -57,9 +59,11 @@ async function palette(linked?: () => boolean) {
           <Keymap.Provider>
             <ThemeProvider mode="dark" source={emptyThemeSource}>
               <ToastProvider>
-                <DialogProvider>
-                  <Fixture />
-                </DialogProvider>
+                <ClientProvider api={createApi(createFetch().fetch)}>
+                  <DialogProvider>
+                    <Fixture />
+                  </DialogProvider>
+                </ClientProvider>
               </ToastProvider>
             </ThemeProvider>
           </Keymap.Provider>

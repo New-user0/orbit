@@ -33,6 +33,7 @@ async function mount(
     /** Opens a subagent's session of the root, on this folder, rather than the root itself. */
     child?: { directory: string }
     width?: number
+    cycleAgent?: boolean
     /** cli.json's plugins. */
     plugins?: string[]
   } = {},
@@ -69,7 +70,10 @@ async function mount(
     width: input.width ?? 100,
     config: {
       animations: false,
-      keybinds: { "terminal.suspend": "none" },
+      keybinds: {
+        "terminal.suspend": "none",
+        ...(input.cycleAgent ? { "agent.cycle": "shift+tab", "permission.mode.cycle": "none" } : {}),
+      },
       ...(input.suggestions === undefined ? {} : { prompt: { suggestions: input.suggestions } }),
       ...(input.plugins ? { plugins: input.plugins } : {}),
     },
@@ -900,9 +904,9 @@ test("the autocomplete, Shift+Tab and an attached image keep their keys", async 
     await app.press("TAB")
     expect(app.textarea().plainText).toBe("/rename ")
   }
-  // Shift+Tab cycles the agent while the ghost is drawn, and leaves the input empty.
+  // A rebound Shift+Tab cycles the agent while the ghost is drawn and leaves the input empty.
   {
-    await using app = await mount({ suggestions: true })
+    await using app = await mount({ suggestions: true, cycleAgent: true })
     await ghost(app)
     expect(app.frame()).toContain("Build")
     await app.press("TAB", { shift: true })

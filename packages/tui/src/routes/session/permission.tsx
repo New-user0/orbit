@@ -14,6 +14,7 @@ import { TrustContext } from "../../context/trust"
 import { isRecord } from "../../util/record"
 import { filetype } from "../../util/filetype"
 import { canonicalToolName } from "../../util/tool-display"
+import { askedIn } from "../../util/permission-mode"
 import { permissionAlwaysLines, permissionLinks, permissionOptionLabel, permissionPresentation } from "../../util/permission"
 import { getScrollAcceleration } from "../../util/scroll"
 import { Locale } from "../../util/locale"
@@ -50,6 +51,7 @@ export const DIALOG_ROWS = 15
 const NARROW = 60
 
 function EditBody(props: {
+  mode?: PermissionRequest["mode"]
   file?: string
   diff?: string
   diffs?: { file: string; diff: string }[]
@@ -80,7 +82,7 @@ function EditBody(props: {
   })
 
   return (
-    <BodyScroll space={props.space} fill={diffs().length > 0 || Boolean(props.patch)}>
+    <BodyScroll space={props.space} mode={props.mode} fill={diffs().length > 0 || Boolean(props.patch)}>
       {/* One box for all that scrolls, so the rows it can have are not split between two. */}
       <box flexDirection="column" flexShrink={0} gap={1}>
         <Show when={props.warnings.length > 0}>
@@ -154,7 +156,7 @@ function EditBody(props: {
  * which the bar beside it shows (class 8). It is as high as what it holds, so a short question keeps a short dialog,
  * unless it fills the dialog, as a diff's does.
  */
-function BodyScroll(props: { children: JSX.Element; space: Space; fill?: boolean }) {
+function BodyScroll(props: { mode?: PermissionRequest["mode"]; children: JSX.Element; space: Space; fill?: boolean }) {
   const theme = useTheme()
   const config = useConfig().data
   let scroll: ScrollBoxRenderable | undefined
@@ -238,6 +240,9 @@ function BodyScroll(props: { children: JSX.Element; space: Space; fill?: boolean
           setHeld(this.height)
         }}
       >
+        <Show when={askedIn(props.mode)}>
+          {(line) => <text fg={theme.text.muted} flexShrink={0}>{line()}</text>}
+        </Show>
         {props.children}
       </box>
     </scrollbox>
@@ -399,7 +404,7 @@ export function PermissionPrompt(props: {
             const lead = current.names ? "Path: " : `${current.icon} `
             if (granting)
               return (
-                <BodyScroll space={space}>
+                <BodyScroll space={space} mode={props.request.mode}>
                   {/* The grant leads, and what is summed up or cut above follows it in the same scroll. */}
                   <box paddingLeft={1} gap={fitted().gap} flexShrink={0}>
                     <For each={permissionAlwaysLines(props.request)}>
@@ -419,6 +424,7 @@ export function PermissionPrompt(props: {
             if (view() === "edit")
               return (
                 <EditBody
+                  mode={props.request.mode}
                   file={current.file}
                   diff={current.diff}
                   diffs={current.diffs}
@@ -429,7 +435,7 @@ export function PermissionPrompt(props: {
                 />
               )
             return (
-              <BodyScroll space={space}>
+              <BodyScroll space={space} mode={props.request.mode}>
                 <Listed warnings={warnings()} />
                 {view() === "external_directory" ? (
                   <Show when={current.lines.length > 0}>
@@ -817,7 +823,7 @@ export function EditorDiffPrompt(props: {
                 )}
               </Show>
             </box>
-            <BodyScroll space={space}>
+            <BodyScroll space={space} mode={props.request.mode}>
               <Show when={option === "always"}>
                 <box paddingLeft={1} flexDirection="column" flexShrink={0}>
                   <For each={permissionAlwaysLines(props.request)}>

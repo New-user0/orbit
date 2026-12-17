@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { mkdir } from "node:fs/promises"
+import path from "node:path"
 import { agent, model, renderLocal, session } from "../fixture/local"
 import { json } from "../fixture/tui-client"
 
@@ -187,3 +189,23 @@ function selectionMessage(url: URL) {
     },
   })
 }
+
+// A pin list that cannot be written costs only the pins: one warning is logged and no rejection is left unhandled. Here
+// session.json is a folder, so the rename over it fails; in CI run 49820391309 a pin write that met its test's removed
+// state folder failed the next test with an unhandled ENOENT. Mutation: leave the write's rejection unhandled.
+test("a pin list that cannot be saved is logged, not left unhandled", async () => {
+  const logged: string[] = []
+  await using setup = await renderLocal({ log: (level, message) => void logged.push(`${level} ${message}`) })
+  const started = Date.now()
+  while (!setup.local.session.ready) {
+    if (Date.now() - started > 10_000) throw new Error("the pins were never read")
+    await Bun.sleep(5)
+  }
+  await mkdir(path.join(setup.state, "session.json"), { recursive: true })
+  setup.local.session.togglePin("ses_pinned")
+  while (!logged.includes("warn failed to save the pinned sessions")) {
+    if (Date.now() - started > 10_000) throw new Error(`the failed save was not logged: ${JSON.stringify(logged)}`)
+    await Bun.sleep(5)
+  }
+  expect(setup.local.session.isPinned("ses_pinned")).toBe(true)
+})

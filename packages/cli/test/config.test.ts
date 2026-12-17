@@ -690,6 +690,32 @@ test("one bad value drops only its own setting", async () => {
   }
 })
 
+// clients-ux-20 (§2.7, §5.0 row 12, row 81 of the M6 ownership table): `session.permissions` is retired and its value is
+// ignored, so a bad value of it costs only itself: the other `session` settings and the rest of cli.json apply, from the
+// file and from ORBIT_CLI_CONFIG_CONTENT. Mutation: keep the old literal schema for the retired key, and the whole
+// `session` key is dropped with it.
+test("one bad value drops only its own setting: a retired session.permissions of the wrong type", async () => {
+  const config = { theme: { name: "kept" }, session: { permissions: 42, thinking: "hide" } }
+  for (const source of ["file", "ORBIT_CLI_CONFIG_CONTENT"] as const) {
+    await using directory = await tmpdir()
+    if (source === "file") await Bun.write(path.join(directory.path, "cli.json"), JSON.stringify(config))
+    const read = await withContent(source === "file" ? undefined : JSON.stringify(config), () =>
+      runLogged(
+        directory.path,
+        Effect.gen(function* () {
+          const service = yield* Config.Service
+          return yield* service.get()
+        }),
+      ),
+    )
+    expect({ source, theme: read.value.theme, thinking: read.value.session?.thinking }).toEqual({
+      source,
+      theme: { name: "kept" },
+      thinking: "hide",
+    })
+  }
+})
+
 test("one bad value drops only its own setting: a valid file decodes whole, and one that is not JSON gives the defaults", async () => {
   await using valid = await tmpdir()
   const whole = { theme: { name: "kept" }, attention: { volume: 0.5 }, animations: false }

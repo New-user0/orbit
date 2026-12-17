@@ -64,6 +64,12 @@ describe("run footer width", () => {
     }
   })
 
+  test("a narrow status line keeps the full permission mode before optional groups", () => {
+    const layout = footerStatuslinePolicy({ ...screenshot, width: 22, permissionMode: "bypass permissions on" })
+    expect(layout.text).toBe("bypass permissions on")
+    expect(layout.groups.map((item) => item.id)).toEqual(["permissionMode"])
+  })
+
   test("identity admission cannot separate the selected variant from its model", () => {
     const input = { work: [], model: { name: "GPT-5", variant: "max" } }
     expect(footerStatuslinePolicy({ ...input, width: 10 }).groups).toEqual([])
