@@ -10,7 +10,7 @@ import { existsSync } from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
-import { mapDrive } from "../../../core/test/fixture/mapped-drive"
+import { mapDrive, mapsDrives } from "../../../core/test/fixture/mapped-drive"
 import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { runOrb } from "../fixture/orb"
 import { type Acp, acpEnv, limits, row, startAcp } from "./acp-row"
@@ -193,7 +193,7 @@ const legacyNames: ReadonlyArray<readonly [string, (root: string) => Promise<str
 // core/test/fixture/runner-stall.ts) before or after its limit.
 const temporary = await fs.realpath(os.tmpdir())
 const driveShare = `\\\\localhost\\${temporary.slice(0, 1)}$`
-const mapped = windows && existsSync(`${driveShare}${temporary.slice(2)}`) ? await mapDrive(driveShare) : undefined
+const mapped = mapsDrives && windows && existsSync(`${driveShare}${temporary.slice(2)}`) ? await mapDrive(driveShare) : undefined
 afterAll(() => mapped?.unmap(), CLI_STALL_LIMIT)
 
 // Every row runs through `row` (acp-row.ts), which takes its limit from what the row starts, measured under load, and

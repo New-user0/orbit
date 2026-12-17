@@ -11,7 +11,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import type { PermissionRule } from "@orbit/client/promise"
 import { countedPipe, folderSpellings } from "../../../core/test/fixture/folder-spellings"
-import { canMapDrive, mapDrive } from "../../../core/test/fixture/mapped-drive"
+import { canMapDrive, mapDrive, mapsDrives } from "../../../core/test/fixture/mapped-drive"
 import { canLinkFile } from "../../../core/test/fixture/symlink"
 import { tmpdir } from "../fixture/tmpdir"
 import { makeSession, rpcError, startWire, type Wire } from "./wire-fixture"
@@ -49,7 +49,7 @@ const methods = ["session/new", "session/load", "session/resume", "session/fork"
 // where the Server service runs and the account may open it, and decided at load so a row that cannot run is a skip.
 const driveShare = `\\\\localhost\\${root.slice(0, 1)}$`
 const hasMappedDrive =
-  process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
+  mapsDrives && process.platform === "win32" && existsSync(`${driveShare}${root.slice(2)}`) && (await canMapDrive(driveShare))
 
 /** The door `method` with `additionalDirectories`, on a new session or on `ses_saved`. */
 const call = (acp: Wire, method: (typeof methods)[number], additionalDirectories: readonly string[]) =>
