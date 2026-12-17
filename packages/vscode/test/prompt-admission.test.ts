@@ -237,6 +237,44 @@ test(
   VSCODE_STALL_LIMIT,
 )
 
+// Review round 3 (class 13). Another client (the TUI's Esc, a second chat, an SDK caller) interrupts the session while
+// the hook runs, so the admission ends with nothing admitted. The chat, which did not stop it, gets the server's typed
+// interruption and says so, where before it read "UnexpectedStatus: 503", the answer for a server going away. The same
+// ID sent again gets the same typed answer, and the hook ran once. Mutation: drop the prompt route's mapping of
+// `Session.PromptInterruptedError`, or the mark `Session.interrupt` sets (the note is not the sentence).
+test(
+  "an interrupt from another client during a slow admission gives the chat the typed interruption",
+  async () => {
+    const before = await hookRuns()
+    const { client, controller, prompts, busy, notes } = chat()
+
+    const sent = controller.send("SLOW hook PROBE-ROW")
+    for (const deadline = Date.now() + 30_000; (await hookRuns()) === before && Date.now() < deadline; )
+      await Bun.sleep(50)
+    await until(() => (notes().some((note) => note.tone === "muted") ? true : undefined))
+    const sessionID = (await controller.sessions())[0]?.id ?? ""
+    await client.session.interrupt({ sessionID })
+    await sent
+
+    const sentence = "The session was interrupted before the message was admitted, so it was not sent."
+    expect(
+      notes()
+        .filter((note) => note.tone === "error")
+        .map((note) => note.text),
+    ).toEqual([sentence])
+    const again = await client.session.prompt({ sessionID, id: prompts[0]?.id, text: "SLOW hook PROBE-ROW" }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(again).toMatchObject({ name: "PromptInterruptedError", _tag: "PromptInterruptedError", message: sentence })
+    expect(await users(client, sessionID)).toEqual([])
+    expect((await hookRuns()) - before).toBe(1)
+    expect(busy.at(-1)).toBe(false)
+    controller.dispose()
+  },
+  VSCODE_STALL_LIMIT,
+)
+
 function text(message: { readonly type: string } & ({ readonly text: string } | { readonly payload: unknown })) {
   if ("text" in message) return message.text
   const payload = message.payload

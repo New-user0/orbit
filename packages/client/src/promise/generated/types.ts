@@ -3389,6 +3389,15 @@ export type MessageNotFoundError = {
 export const isMessageNotFoundError = (value: unknown): value is MessageNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "MessageNotFoundError"
 
+export type PromptInterruptedError = {
+  readonly _tag: "PromptInterruptedError"
+  readonly sessionID: string
+  readonly messageID: string
+  readonly message: string
+}
+export const isPromptInterruptedError = (value: unknown): value is PromptInterruptedError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PromptInterruptedError"
+
 export type CommandNotFoundError = {
   readonly _tag: "CommandNotFoundError"
   readonly command: string

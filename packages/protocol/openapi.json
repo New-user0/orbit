@@ -3305,11 +3305,18 @@
             }
           },
           "409": {
-            "description": "ConflictError",
+            "description": "ConflictError | PromptInterruptedError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PromptInterruptedErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -21417,6 +21424,26 @@
           }
         },
         "required": ["id"],
+        "additionalProperties": false
+      },
+      "PromptInterruptedErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["PromptInterruptedError"]
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "messageID": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "sessionID", "messageID", "message"],
         "additionalProperties": false
       },
       "Provider.Compaction": {

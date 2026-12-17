@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Exit, Fiber, Layer, LayerMap, Scheduler } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, LayerMap, Scheduler } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { Database } from "@orbit/core/database/database"
@@ -35,13 +35,16 @@ import { permissionLayer } from "./lib/permission"
 
 // Every preparation of a prompt passes `activation` once, so its count is how many times a prompt's hooks ran. A row
 // holds preparation there until it releases it, to act while a prompt is being admitted. Preparation runs in the
-// admission's own fiber, so the gate also hands the row that fiber, whose end is the end of the admission.
+// admission's own fiber, so the gate also hands the row that fiber, whose end is the end of the admission. A gate that
+// `dies` holds without being interruptible and then fails preparation with a defect: preparation's own end, which an
+// interrupt that came meanwhile cannot replace.
 let activations = 0
 let held:
   | {
       entered: PromiseWithResolvers<void>
       release: PromiseWithResolvers<void>
       admission: PromiseWithResolvers<Fiber.Fiber<unknown, unknown>>
+      dies: boolean
     }
   | undefined
 const activation = Effect.withFiber((fiber) => {
@@ -50,13 +53,16 @@ const activation = Effect.withFiber((fiber) => {
   if (!gate) return Effect.void
   gate.admission.resolve(fiber)
   gate.entered.resolve()
-  return Effect.promise(() => gate.release.promise)
+  const wait = Effect.promise(() => gate.release.promise)
+  if (gate.dies) return Effect.uninterruptible(wait.pipe(Effect.andThen(Effect.die(new Error("activation failed")))))
+  return wait
 })
-const hold = () => {
+const hold = (options?: { dies: true }) => {
   const gate = {
     entered: Promise.withResolvers<void>(),
     release: Promise.withResolvers<void>(),
     admission: Promise.withResolvers<Fiber.Fiber<unknown, unknown>>(),
+    dies: options?.dies === true,
   }
   held = gate
   activations = 0
@@ -298,30 +304,42 @@ describe("Session.prompt admission", () => {
     }),
   )
 
-  // Mutation: `interrupt` leaves the admissions in flight alone (the held prompt is admitted once released).
-  it.effect("interrupting the Session while a prompt is admitted admits nothing", () =>
-    Effect.gen(function* () {
-      yield* setup
-      const session = yield* Session.Service
-      const gate = hold()
-      const id = SessionMessage.ID.create()
-      const caller = yield* session.prompt({ sessionID, id, text: "stopped" }).pipe(Effect.forkChild)
-      yield* gate.entered
+  // Review round 3 (class 13): the caller gets the typed interruption, which every route and client can show, not a bare
+  // interrupt, which the HTTP server answers with an empty 503. Mutations: `interrupt` leaves the admissions in flight
+  // alone (the held prompt is admitted once released); `interrupt` does not mark them (the caller is interrupted).
+  it.effect(
+    "interrupting the Session while a prompt is admitted admits nothing and answers with the interruption",
+    () =>
+      Effect.gen(function* () {
+        yield* setup
+        const session = yield* Session.Service
+        const gate = hold()
+        const id = SessionMessage.ID.create()
+        const caller = yield* session.prompt({ sessionID, id, text: "stopped" }).pipe(Effect.forkChild)
+        yield* gate.entered
 
-      yield* session.interrupt(sessionID)
-      // The interrupt has ended the admission by now; a release that came first would let a missed one finish.
-      yield* gate.release
-      const exit = yield* Fiber.await(caller)
+        yield* session.interrupt(sessionID)
+        // The interrupt has ended the admission by now; a release that came first would let a missed one finish.
+        yield* gate.release
+        const exit = yield* Fiber.await(caller)
 
-      expect(Exit.hasInterrupts(exit)).toBeTrue()
-      expect(yield* admitted(id)).toBeUndefined()
-      expect(activations).toBe(1)
-    }),
+        expect(Exit.hasInterrupts(exit)).toBeFalse()
+        expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+          _tag: "Session.PromptInterruptedError",
+          sessionID,
+          messageID: id,
+          message: "The session was interrupted before the message was admitted, so it was not sent.",
+        })
+        expect(yield* admitted(id)).toBeUndefined()
+        expect(activations).toBe(1)
+      }),
   )
 
   // A caller that names no item cannot ask for it again, so interrupting it still ends its preparation, as interrupting a
-  // subagent's parent always did. Mutation: drop the `onInterrupt` (the prompt is admitted after its caller stopped).
-  it.effect("interrupting a caller whose prompt names no item admits nothing", () =>
+  // subagent's parent always did, and its admission ends interrupted: only a Session interrupt ends one with
+  // `PromptInterruptedError`. Mutations: drop the `onInterrupt` (the prompt is admitted after its caller stopped); type
+  // every interruption of preparation, not only a Session interrupt's (the admission ends with the typed error).
+  it.effect("interrupting a caller whose prompt names no item admits nothing and stays an interruption", () =>
     Effect.gen(function* () {
       yield* setup
       const session = yield* Session.Service
@@ -332,6 +350,8 @@ describe("Session.prompt admission", () => {
 
       yield* Fiber.interrupt(caller)
       yield* gate.release
+      const ended = yield* gate.ended
+      expect(Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause)).toBeTrue()
       // A prompt released after the interrupt would be admitted by the time a later one is.
       yield* session.prompt({ sessionID, text: "after", resume: false })
 
@@ -357,7 +377,10 @@ describe("Session.prompt admission", () => {
       yield* session.interrupt(sessionID)
       yield* gate.release
 
-      expect(Exit.hasInterrupts(yield* Fiber.await(stopped))).toBeTrue()
+      expect(yield* Fiber.join(stopped).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.PromptInterruptedError",
+        messageID: mine,
+      })
       expect((yield* Fiber.join(kept)).id).toBe(theirs)
       expect(yield* admitted(mine)).toBeUndefined()
       expect(yield* admitted(theirs)).toMatchObject({ id: theirs, payload: { text: "kept" } })
@@ -389,6 +412,30 @@ describe("Session.prompt admission", () => {
       // The interrupt reached the execution after the admission woke it.
       expect(wakeCalls).toEqual([sessionID])
       expect(interruptCalls).toContain(sessionID)
+    }),
+  )
+
+  // A Session interrupt types only an interruption: a preparation that ends in its own failure while the interrupt waits
+  // for it (here a defect at the end of a part that cannot be interrupted) keeps that failure as its answer. Mutation:
+  // type any end of a preparation a Session interrupt marked (the defect is answered as the interruption).
+  it.effect("a preparation that fails on its own while a Session interrupt waits keeps its own failure", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const gate = hold({ dies: true })
+      const id = SessionMessage.ID.create()
+      const caller = yield* session.prompt({ sessionID, id, text: "fails", resume: false }).pipe(Effect.forkChild)
+      yield* gate.entered
+
+      // The interrupt starts at once and runs until it waits, so it has marked the admission before the release.
+      const stopping = yield* session.interrupt(sessionID).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* gate.release
+      yield* Fiber.join(stopping)
+
+      const exit = yield* Fiber.await(caller)
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBeTrue()
+      expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBeFalse()
+      expect(yield* admitted(id)).toBeUndefined()
     }),
   )
 
@@ -451,8 +498,9 @@ describe("Session.prompt admission", () => {
   )
 
   // The same decision: a Session interrupt ended the admission after its caller gave up, and the same-ID request that
-  // comes after gets the interruption, not a new admission. Mutation: keep no end (the item is prepared again and
-  // admitted, with two activations).
+  // comes after gets the interruption, not a new admission, as the typed error (review round 3, class 13). Mutations:
+  // keep no end (the item is prepared again and admitted, with two activations); `interrupt` does not mark the
+  // admission (the kept end is a bare interrupt).
   it.effect(
     "an item interrupted after its caller gave up answers the same ID with the interruption, with one hook run",
     () =>
@@ -470,8 +518,8 @@ describe("Session.prompt admission", () => {
         yield* session.interrupt(sessionID)
         yield* gate.release
 
-        const again = yield* session.prompt(request).pipe(Effect.exit)
-        expect(Exit.hasInterrupts(again)).toBeTrue()
+        const again = yield* session.prompt(request).pipe(Effect.flip)
+        expect(again).toMatchObject({ _tag: "Session.PromptInterruptedError", sessionID, messageID: id })
         expect(activations).toBe(1)
         expect(yield* admitted(id)).toBeUndefined()
       }),
