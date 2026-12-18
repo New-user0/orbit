@@ -36,6 +36,7 @@ import { transparent, type RunBlockTheme, type RunFooterTheme } from "./theme"
 import type { MiniPermissionRequest, PermissionReply } from "./types"
 import { Hanging } from "../component/hanging"
 import { PatchDiff } from "../component/patch-diff"
+import { putOwn } from "../util/put"
 
 function buttons(
   list: PermissionOption[],
@@ -95,7 +96,7 @@ export function RejectField(props: {
     }
 
     if (area.plainText !== props.text) {
-      area.setText(props.text)
+      putOwn(area, props.text)
       area.cursorOffset = props.text.length
     }
 

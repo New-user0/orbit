@@ -656,7 +656,13 @@ folder is untrusted. A change that adds a surface adds an entry here, and a line
   would make Orbit reach a host the file picks (classes 4 and 5). Every imported move is stored naming the folder the
   session is imported into, with that folder's project and subpath, on both sides, and the session's own place is the
   caller's folder, never the file's `info.location`: no stored row of an imported session names another folder, host or
-  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. Proof:
+  workspace. Assistant text and tool input reach the model in the assistant's role and are not escaped on import. A
+  prompt's text, its slash command's name and arguments and a shell row's command go back into the person's input
+  (`/rewind`, `/undo`, `/fork`, Mini's history), where Orbit puts them as the person's own, byte for byte, so the import
+  also stores them through `bodyText` (`@orbit/util/plain`), the set the terminal UI draws a body with (class 9). A
+  prompt whose text that escape moves keeps its file, agent and skill attachments without their mention places, which
+  count the cells of the prompt as it was typed; `core/test/session-transfer.test.ts` pins this (the row "a prompt, a
+  slash command and a shell command holding control and format characters", beside a plain control). Proof:
   `core/test/session-transfer.test.ts` "an import takes no rules, mode or model, and only a known agent", with the
   controls "an import keeps an agent the person has" and "an import keeps an agent the person's config defines", "an
   import drops a hidden agent", "an import drops the agent when its Location's services cannot start", "an import starts
@@ -2014,8 +2020,15 @@ mini` checked the folder it starts in, and a session it names in another folder 
   and the dialog body), `test/component/dialog-error-details.test.tsx` the error text of the details dialog, and
   `test/mini/footer.view.test.tsx` Mini's queued-prompt picker and its form rows. Also `test/util/renderer.test.ts`
   (the escaping), `test/cli/tui/form.test.tsx`, `test/mini/entry.body.test.ts` and
-  `test/util/permission-body.test.ts`. Sinks that are routed through `bodyText` but have no frame test, and the
-  places that are still open, are listed in Known gaps.
+  `test/util/permission-body.test.ts`. One drawn row per sink, each with a plain control in the same frame (task
+  `sweep-m6-a-tui-frames`): in `test/body-sinks.test.tsx`, the token-usage tool list, the `/btw` answer, attachment names,
+  the composer subagent and terminal rows (the terminal row runs on Linux and macOS, the tab does not exist on Windows),
+  the session-deleted, plugin and titled toasts, and the model-chosen input keys of a generic tool and a Code Mode call;
+  in `test/component/dialog-listings.test.tsx`, the execute details dialog (code, output, logs and error) and the
+  timeline and fork lists; in `test/mini/footer.view.test.tsx`, the Mini subagent picker and inspector, the width of a
+  form row, and the model picker's category header and footer. `body` also writes out U+200B (`packages/util/src/plain.test.ts`),
+  because the renderer draws it into a cell where text does not wrap and the next character is lost. The places that
+  are still open are listed in Known gaps.
 - The reply of a running compaction: the streamed `session.compaction.delta` event carries `characters`, a count of the text
   characters received in the current summary request, and never the text, so no client has reply text to draw while the
   compaction runs. The summary reaches clients only on `session.compaction.ended`, where the session screen draws it
@@ -2035,8 +2048,8 @@ mini` checked the folder it starts in, and a session it names in another folder 
   (`dialog-agent-map.tsx`) and the rename prompt (`dialog-session-rename.tsx`) pass it through `plain` too. Proof: one
   row each in `test/resume-title.test.tsx`, captured from the real app at 100 and 160 columns with a trusted control
   row. The tab rail's four title sites are pinned together, not one by one, because the rail is on screen in every row.
-  The session-deleted toast, the `plugin/api.tsx` toast and the notification title (`notifications.ts`) pass `plain`
-  and have no frame test (Known gaps).
+  The session-deleted toast and the `plugin/api.tsx` toast pass `plain` (rows in `test/body-sinks.test.tsx`), and the
+  notification title (`notifications.ts`) passes it too (`test/cli/cmd/tui/notifications.test.ts`).
 - Window titles, the exit summary and the Mini splash: `terminalTitle`, `sessionEpilogue` and the splash's own filter.
   Proof: `test/util/renderer.test.ts`, `test/util/presentation.test.ts`, `test/mini/splash.test.ts`.
 - The keybindings file: `Config.read` reads `keybindings.json` from the folder that holds `cli.json`, the person's own
@@ -3925,7 +3938,67 @@ no command to paste") and the `holderRefusal` rows of `packages/cli/test/trust.t
   Each value is written out once, at the place that draws it. Shell output goes through `stripAnsi` first, so whole
   sequences are removed, and `outputText` writes out what it leaves, such as a lone ESC, BEL and backspace. A new place
   that draws such text calls `bodyText` or `outputText`, and a new row goes into the test of the component that draws
-  it, with a trusted control row.
+  it, with a trusted control row. `bodyText` also writes out U+2028, U+2029, U+2060 and U+FEFF, which the renderer
+  draws as a space or into an empty cell that hides the next character.
+- Behind those escapes, the renderer's guard (`guardRendererText` in `packages/tui/src/util/renderer.ts`) writes out
+  what `bodyText` does wherever drawn text enters OpenTUI: `TextBuffer.setStyledText` (every `<text>` and `<span>`, and
+  the code, Markdown and table renderables, chunk by chunk, a CR LF split across two chunks kept as one line break),
+  `TextBuffer.setText` and `append`, `OptimizedBuffer.drawText` and the placeholder of an input
+  (`EditorView.setPlaceholderStyledText`). The TUI's `run` installs it on its renderer, whichever way it got one, before
+  anything is drawn, and Mini's `createRuntimeLifecycle` right after it creates its renderer; it holds until the last
+  renderer that installed it is destroyed, since the primitives are the process's. The guard is the guarantee for a sink
+  that forgot its escape, not a reason to drop one: a test that pins a sink's own escape draws with `textGuard: false`
+  (the default of `createAppFixture` and of `body-sinks.test.tsx`'s `screen`), so dropping that escape still fails its
+  row. Proof: `packages/tui/test/util/renderer-guard.test.tsx` (each primitive at the exact width it draws, the CR LF
+  rows, the guard ending with the last renderer), the "renderer's guard" rows of `packages/tui/test/body-sinks.test.tsx`
+  (the prompt's variant, the variant picker, a subagent row's model name, drawn through `run`, and the same variant drawn
+  as given without the guard) and of `packages/tui/test/mini/runtime.lifecycle.test.ts` (Mini's turn summary and 'Show
+  status' notice, drawn through `createRuntimeLifecycle`).
+- The value of an input or a text area is what Enter sends, so the guard does not touch it (no `EditBuffer` primitive is
+  wrapped) and the value is written out, when it needs to be, where code puts it in. What the person wrote is kept
+  byte for byte when Orbit puts it back: prompt history (up, down and ctrl+r), the stash, a tab's draft, a send the
+  server refused, the external editor's result, an undone queued prompt, a message taken back by `/undo`, a form answer
+  reopened, the prompt dialog's editor, and Mini's history, refused send, editor, undone queued prompt, form answer and
+  reject reason. A stored prompt that the person did not type here is written out before it is put back: an imported
+  session's prompts, slash commands and `!` commands are stored written out by the import (`SessionTransfer`), and a
+  child session's prompt (`origin: "agent"`, which a subagent's parent model, a workflow or a command's subtask wrote,
+  and which `/rewind`, `/undo` and `/fork` reach once the child is forked into a session of its own) is written out by
+  `projectedPromptInput` (`packages/tui/src/prompt/codec.ts`), the one function through which the full-screen UI and
+  Mini turn a stored prompt into input. Text from a source the person did not
+  write is written out before it is inserted: a file, folder, agent, skill or command name from the `@` and `/` lists
+  and `/cd` (`plain`; a file part keeps its real path, so what is sent names the file), a skill picked from `/skills` or
+  rewound, another client's `tui.prompt.append` text, an MCP error put in a draft by "investigate", an integration
+  field's default and an account label, a plugin's prompt value, and a form field's default (`formInitialValues`,
+  `bodyText`, for both the full-screen form and Mini's). A mention of a file whose name holds such characters is
+  inserted written out. A route's prompt is Orbit's alone: a plugin's route reaches the router without one, since the
+  plugin API has no prompt field. Every change to an input or a text area in the full-screen UI and Mini goes through
+  one of two functions in `packages/tui/src/util/put.ts`: `putOwn` puts the text byte for byte, and `putForeign` writes it
+  out with `bodyText` and then puts it. Each caller chooses which, and the forwarders (`fillPrompt`, `pasteInputText`,
+  Mini's `fill`, `restore` and `pastePrompt`, `replacePrompt`) take the function from their caller or call `putOwn`.
+  `packages/tui/test/value-sources.test.ts` closes the class by symbol: it asks the TypeScript checker for every call,
+  assignment, alias and destructuring in `packages/tui/src` that resolves to a member of OpenTUI's `EditBuffer`,
+  `EditBufferRenderable`, `TextareaRenderable` or `InputRenderable` that takes text in (`insertText`, `insertChar`,
+  `setText`, `setTextOwned`, `replaceText`, `replaceTextOwned`, `handlePaste`, `deleteRange`, an input's `value` and
+  `initialValue`), and fails for one outside `util/put.ts`. The members are read from those types' declarations, so a
+  member that a later OpenTUI adds and that takes a string or a paste event fails until it is classified there. The
+  same test lists every caller of `putOwn` and `putForeign`, every forwarder, every assignment to `value`, every
+  `<input>` and `<textarea>` and what each is drawn with, each with its source (the person's, foreign, Orbit's own, or
+  the forwarder it hands its value to), and fails for a row whose source disagrees with the function it calls. A
+  caller that is not listed fails, and so does one whose source disagrees with the function it calls; the spelling
+  rows pin each way of writing a call. The symbol census has two stated limits, and both ways of reaching a value are
+  allowed only inside `util/put.ts`: a synthetic key event (`handleKeyPress`, whose `KeyEvent` parameter the census does
+  not read as text) and an aliased or destructured write to an input's `value` (`({ v: input.value } = x)`,
+  `[input.value] = x`, `for (input.value of xs)`). It cannot resolve a key computed through a variable, `Reflect.get` by
+  a string or a structural type written by hand either. No site in `packages/tui/src` uses any of these. Proof: `packages/tui/test/prompt/prompt-values.test.tsx` (each put-back path sends the person's text
+  unchanged through `run` with the guard on, mention offsets included; each foreign insert holds and sends the
+  written-out text beside a plain control), `packages/tui/test/mini/footer.values.test.tsx` (the same for Mini),
+  `packages/tui/test/rewind-command.test.tsx` (a skill rewound), `packages/tui/test/prompt/stored-prompts.test.tsx`
+  (an imported prompt, slash command and `!` command, and a child session's prompt, put back by `/rewind`, `/undo` and
+  `/fork` written out and sent as held, beside the person's own prompt kept byte for byte), the resumed-session history
+  rows of `packages/tui/test/mini/footer.values.test.tsx`, `packages/tui/test/cli/tui/dialog-integration.test.tsx`
+  (a default and a label), `packages/tui/test/cli/tui/form.test.tsx` (a default, a custom default, an answer reopened),
+  `packages/tui/test/cli/tui/dialog-prompt.values.test.tsx` (the prompt dialog's editor), the "plugin's prompt value"
+  and "plugin's route to Home" rows of `packages/tui/test/body-sinks.test.tsx`, and the value rows of `packages/tui/test/util/renderer-guard.test.tsx`.
 - The VS Code chat writes text out where the controller builds an item (`packages/vscode/src/controller.ts`): model
   text and thinking, streamed, ended or reopened, and a tool's output pass `body`; a session's title, a tool's error,
   a refused prompt, a refused trust grant, a held step failure and the run's failure note pass `plain`. A streamed
@@ -4928,20 +5001,22 @@ The program-wide register of every follow-up, these gaps included, with each one
   `test/config/agent.test.ts`), and `fallback_model` and `output_token_cap` the same way (the
   `output_token_cap` row in `test/config/trust.test.ts`). No command-file test pins the `model` of a command: `sanitizeCommands` is tested
   on a command record only.
-- **Text that the person did not write: sinks without a frame test, and what is still open.** The terminal UI and
-  Mini write control characters out of message bodies with `bodyText` or `outputText` (task `clients-ux-60`), and the
-  inventory lists the rows that pin that. Routed through the sanitizer but pinned by no frame test: the tool list of the
-  token-usage view (`TurnTokenToolCalls`), the details dialog of `execute` (`dialog-execute.tsx`), the timeline and
-  fork lists (`dialog-timeline.tsx`, `dialog-fork.tsx`), the `/btw` answer (`btw.tsx`), the attachment names of a user
-  message, the terminal and subagent rows of the composer (`terminals-tab.tsx`, `subagents-tab.tsx`, whose titles are
-  session titles), the Mini subagent picker and footer (`footer.subagent.tsx`), and the width checks of Mini form
-  rows. Open, with no sanitizer: the text of
-  the desktop notification that `notifications.ts` sends through `context.attention.notify`, which carries the
-  "Session failed" message (its title passes `plain`, below); the markdown export of a session; the prompt history search and the
-  stash list, which draw text that the person typed or pasted. Session titles that pass `plain` but have no frame test:
-  the session-deleted toast (`app.tsx`), the toast of `plugin/api.tsx` and the notification title (`notifications.ts`).
-  The window title passes `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText`
-  when `clients-ux-27` lands.
+- **Text that the person did not write: what is still open.** The terminal UI and Mini write control characters out of
+  message bodies with `bodyText` or `outputText` (task `clients-ux-60`), and every sink of model, stored and provider text
+  now has a drawn frame row (task `sweep-m6-a-tui-frames`, listed in How to test). Open, with no sanitizer: the markdown
+  export of a session. The prompt history search and the stash list, which draw text that the person typed or pasted,
+  have no escape of their own and rely on the renderer's guard, with no row of their own.
+  The provider and model names, which `ConfigTrust` withholds from an untrusted folder (`providers`), pass `plain` in the
+  Mini menu, the Mini status line, the full-screen picker's category header and flattened footer, `DialogModel`'s title
+  and description (its Favorites and Recent sections too), and `local.model.parsed()`, which the prompt's model line and
+  the Home welcome line draw (drawn rows: `test/cli/tui/dialog-select.hostile.test.tsx` and the prompt row of
+  `test/body-sinks.test.tsx`; the Home line shares `parsed()` and has no frame row of its own). Five sinks draw a model or
+  variant name with no escape of their own and rely on the renderer's guard (class 9, How to comply): Mini's turn
+  summary and 'Show status' notice, the prompt's variant, `DialogVariant`'s titles and a subagent row's model name, each
+  with a drawn row through `run` or `createRuntimeLifecycle`. A plugin's toast message passes `bodyText` in `ui/toast.tsx` (the
+  "plugin's toast message" row of `test/body-sinks.test.tsx`). The window title passes
+  `terminalTitle` (`test/util/renderer.test.ts`). Recaps are not drawn anywhere yet; they pass `bodyText` when
+  `clients-ux-27` lands.
 - **The `webfetch` tool and a proxy (the owner's exception, 2026-10-19, FU-M1-008).** `webfetch` asks per hop and, for a
   request that goes direct, passes `AddressGuard.check` and connects to the checked address, as Code Mode `fetch` does.
   The proxy is the first of `https_proxy`, `HTTPS_PROXY`, `http_proxy` and `HTTP_PROXY` that holds an `http:` or `https:`
@@ -5713,6 +5788,10 @@ a default or demonstrated path, and anything else goes on a follow-up list with 
       check without being escaped (9).
 - [ ] JSON is printed with `json()` and not `JSON.stringify`, numeric columns from a store are read with `Number()`, and
       stored text is escaped at write time (9).
+- [ ] Every change to an input's or a text area's value in the terminal UI and Mini goes through `putOwn` or
+      `putForeign` (`packages/tui/src/util/put.ts`), and `putOwn` is used only for text the person typed here or Orbit
+      wrote. A synthetic key event (`handleKeyPress`) and an aliased or destructured write to `value`, which the symbol
+      census in `value-sources.test.ts` cannot see, appear only inside `util/put.ts` (9).
 - [ ] A refusal shows the file's text with its control characters written out (2, 9).
 
 **It changes the build** (dependencies, dynamic imports, compile options, bundler plugins)

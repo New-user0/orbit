@@ -38,14 +38,24 @@ export const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
  * and tabs stay, so the body keeps its shape, and a carriage return alone is written out, as it would overwrite the
  * line before it. The characters that act on a terminal are written out the way `plain` does it, so an approver can
  * see that they were there: C0 controls, DEL, C1 controls (U+009B and U+009D start escape sequences on a terminal that
- * takes 8-bit controls) and the bidi controls that reorder text, such as U+202E. Other format characters stay, since
- * a zero-width joiner holds an emoji sequence together.
+ * takes 8-bit controls) and the bidi controls that reorder text, such as U+202E, and the zero-width space U+200B, which a
+ * terminal draws into a cell of its own when the text does not wrap, so the character after it is lost. Other format
+ * characters stay, since a zero-width joiner holds an emoji sequence together.
  */
 export const body = (text: string) =>
   text
     .replace(/\r\n/g, "\n")
-    .replace(/[\0-\x08\x0b-\x1f\x7f-\x9f]/g, escapedCharacter)
+    .replace(/[\0-\x08\x0b-\x1f\x7f-\x9f\u200b]/g, escapedCharacter)
     .replace(BIDI_CONTROLS, escapedCharacter)
+
+/**
+ * A message body as a terminal draws it, and as a stored prompt goes back into an input: what `body` writes out, and
+ * also the line and paragraph separators, which the renderer draws as a space, and the word joiner and zero-width
+ * no-break space, which it draws into a cell of their own, so the character after them is lost. The terminal UI draws
+ * every body through it, and `SessionTransfer` stores an imported prompt and shell command through it, so the text
+ * that `/rewind`, `/undo`, `/fork` or Mini's history put back in the input is the text the transcript drew.
+ */
+export const bodyText = (text: string) => body(text).replace(/[\u2028\u2029\u2060\ufeff]/g, escapedCharacter)
 
 /**
  * `value` as the JSON that a command prints for programs, indented by two spaces. `JSON.stringify` escapes only U+0000 to

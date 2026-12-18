@@ -36,7 +36,7 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
     route.navigate({
       sessionID: result.id,
       type: "session",
-      prompt: prompt
+      initialPrompt: prompt
         ? {
             ...prompt,
             agents: prompt.agents ?? [],

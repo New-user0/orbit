@@ -182,6 +182,35 @@ test("a skill message is a row drawn by its name, whose conversation rewind puts
   expect(frame).not.toContain("SKILL-INSTRUCTIONS")
 })
 
+// sweep-m6-a-tui-frames, round 6 (class 9): a skill's name is the folder's to choose, so a conversation rewind to its
+// message puts the name back in the input written out, beside a plain name, the control. What the input holds is what
+// Enter runs. Mutation: put `/${message.name} ` back as it is (routes/session/index.tsx refill) and the hostile row fails.
+test.each([
+  ["dep\u001b]0;pwn\u0007lo\u202ey\u200bs", "dep\\x1b]0;pwn\\x07lo\\u{202e}y\\u{200b}s"],
+  ["deploys", "deploys"],
+])("a conversation rewind to a skill named %j puts the name back in the input written out", async (name, shown) => {
+  await using state = await tmpdir()
+  const messages = [
+    ...conversation.slice(0, 4),
+    { id: "msg_0004s", type: "skill", skill: "skl_deploy", name, text: "SKILL", time: { created: now - 30 * 60_000 } },
+    ...conversation.slice(4),
+  ]
+  await using setup = await rewindApp({ state: state.path, messages, guard: true })
+  await setup.waitForFrame((frame) => frame.includes("Renamed it."))
+  await setup.mockInput.typeText("/rewind")
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes(listHeading) && frame.includes("(current)"))
+  setup.mockInput.pressArrow("up")
+  setup.mockInput.pressArrow("up")
+  setup.mockInput.pressEnter()
+  await setup.waitForFrame((frame) => frame.includes("Conversation only"))
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => setup.renderer.currentFocusedEditor?.plainText.includes("lo") === true)
+  expect(setup.renderer.currentFocusedEditor?.plainText).toBe(`/${shown} `)
+  const frame = await setup.waitForFrame((frame) => !frame.includes(listHeading) && frame.includes("› /dep"))
+  expect(frame.split("\n").find((row) => row.includes("› /dep"))).not.toMatch(/\p{C}/u)
+})
+
 // m5-quality, item 9b (class 15): a list row is one line, so a prompt of several lines is drawn on its row with its
 // breaks as spaces.
 test("a prompt of several lines is one line on its row", async () => {

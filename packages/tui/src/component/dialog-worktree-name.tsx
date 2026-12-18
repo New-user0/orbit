@@ -5,6 +5,7 @@ import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
 import { useDialog, type DialogContext } from "../ui/dialog"
 import { useConfig } from "../config"
+import { putOwn } from "../util/put"
 
 export function DialogWorktreeName(props: { onConfirm: (name: string) => void }) {
   const dialog = useDialog()
@@ -15,7 +16,7 @@ export function DialogWorktreeName(props: { onConfirm: (name: string) => void })
   let input: InputRenderable
 
   function generate() {
-    input.value = Slug.create()
+    putOwn(input, Slug.create(), "value")
     input.gotoLineEnd()
   }
 

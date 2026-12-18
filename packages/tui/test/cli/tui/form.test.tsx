@@ -14,6 +14,7 @@ import { emptyThemeSource, tmpdir } from "../../fixture/fixture"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
+import { guardRendererText } from "../../../src/util/renderer"
 
 async function mountForm(
   root: string,
@@ -606,6 +607,22 @@ test("text fields retain default paste behavior", async () => {
   }
 })
 
+// The clipboard shortcut puts the clipboard's text in a text field at the cursor, as the person copied it (form.tsx
+// pasteClipboard). Mutation: drop the putOwn call there and the field stays as it was.
+test("the clipboard shortcut inserts the clipboard's text in a text field at the cursor", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [{ key: "notes", type: "string" }], 20, "from the clipboard")
+  try {
+    await prompt.app.mockInput.typeText("see: ")
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "see: ")
+    prompt.app.mockInput.pressKey("v", { ctrl: true })
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === "see: from the clipboard")
+    expect(prompt.replies).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
 test("ctrl+c clears a text field before cancelling its form", async () => {
   await using tmp = await tmpdir()
   const prompt = await mountForm(tmp.path, 80, [{ key: "notes", type: "string" }])
@@ -749,6 +766,88 @@ test("draws the control characters of an external URL and of a review row writte
     const review = prompt.app.captureCharFrame()
     expect(review).toContain("x\\x1b[2Ky")
     expect(review).not.toContain("\u001b")
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+// sweep-m6-a-tui-frames, round 6 (class 9). A field's default is the text of whoever asked, so the form's text box holds
+// it written out (`formInitialValues`), beside a plain default, the control, and the answer sent is what the box held.
+// Mutation: keep a string default as it came in `formInitialValues` and the hostile row fails.
+test.each([
+  ["a\u001b]0;pwn\u0007b‮c​d", "a\\x1b]0;pwn\\x07b\\u{202e}c\\u{200b}d"],
+  ["plaindefault", "plaindefault"],
+])("a text field's default %j is held written out and sent as held", async (value, shown) => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [{ key: "target", type: "string", default: value }])
+  guardRendererText(prompt.app.renderer)
+  try {
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText.includes("d") === true)
+    expect(prompt.app.renderer.currentFocusedEditor?.plainText).toBe(shown)
+    const frame = await prompt.app.waitForFrame((frame) => frame.includes(shown))
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("enter submit"))
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { target: shown } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+// A choice field's default that is none of its choices is its custom answer, put in the custom editor written out. Mutation:
+// keep that default as it came in `formInitialValues`' custom answers and the hostile row fails.
+test.each([
+  ["a\u001b]0;pwn\u0007b\u202ec\u200bd", "a\\x1b]0;pwn\\x07b\\u{202e}c\\u{200b}d"],
+  ["plaincustom", "plaincustom"],
+])("a choice field's custom default %j is held written out in its editor", async (value, shown) => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    { key: "target", type: "string", options: [{ value: "staging", label: "Staging" }], custom: true, default: value },
+  ])
+  guardRendererText(prompt.app.renderer)
+  try {
+    // The default is the custom answer, so its row is the one selected; Enter opens its editor.
+    await prompt.app.waitForFrame((frame) => frame.includes("2. "))
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText.includes("c") === true)
+    expect(prompt.app.renderer.currentFocusedEditor?.plainText).toBe(shown)
+    const frame = await prompt.app.waitForFrame((frame) => frame.includes(shown))
+    expect(frame.split("\n").join("")).not.toMatch(/\p{C}/u)
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+// The person's own custom answer, put back in its editor when they leave it and come back (`val.setText(input())`), is
+// kept as they wrote it, with the renderer's guard on as the product has it. Mutation: write out the value a text area is
+// given (the round 5 guard on `EditBuffer.setText`) and this row fails.
+test("a custom answer put back in its editor is kept as the person wrote it", async () => {
+  const own = "shalom‏world​zero"
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    { key: "target", type: "string", options: [{ value: "staging", label: "Staging" }], custom: true },
+  ])
+  guardRendererText(prompt.app.renderer)
+  try {
+    prompt.app.mockInput.pressArrow("down")
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor !== null)
+    await prompt.app.mockInput.pasteBracketedText(own)
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText === own)
+    // Up from the editor's only line leaves it; Enter on the custom row opens it again with the answer put back.
+    prompt.app.mockInput.pressArrow("up")
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor === null)
+    prompt.app.mockInput.pressArrow("down")
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.app.renderer.currentFocusedEditor?.plainText.includes("zero") === true)
+    expect(prompt.app.renderer.currentFocusedEditor?.plainText).toBe(own)
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("enter submit"))
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { target: own } }])
   } finally {
     prompt.app.renderer.destroy()
   }

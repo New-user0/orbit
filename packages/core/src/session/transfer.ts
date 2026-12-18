@@ -1,5 +1,6 @@
 export * as SessionTransfer from "./transfer.js"
 
+import type { PromptMention } from "@orbit/schema/prompt"
 import { SessionTransfer } from "@orbit/schema/session-transfer"
 import { Tool } from "@orbit/schema/tool"
 import { Skill } from "@orbit/schema/skill"
@@ -7,7 +8,7 @@ import { eq, inArray } from "drizzle-orm"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { map } from "effect/Array"
 import path from "path"
-import { body, plain } from "@orbit/util/plain"
+import { body, bodyText, plain } from "@orbit/util/plain"
 import { neutralize } from "@orbit/util/reminder-text"
 import { makeGlobalNode } from "@orbit/util/effect/app-node"
 import { FSUtil } from "@orbit/util/fs-util"
@@ -307,12 +308,19 @@ export const node = makeGlobalNode({
 // checkpoints are trees of that folder's repository as a file without moves already has them, and no stored row names
 // any other place, so neither a diff, a revert, lowering nor a client can reach one.
 //
+// A prompt's text, its slash command and a shell row's command go back into the person's input: `/rewind`, `/undo`,
+// `/fork` and Mini's history put them there as the person's own, byte for byte (class 9). The import writes them out
+// with `bodyText`, the set the terminal UI draws a body with, so what goes back is what the transcript drew and never
+// a control, bidi or format character that the file chose. A mention's place counts the cells of the prompt as it was
+// typed, so once the escape moves the text a mention no longer points at what it names: the attachment stays and loses
+// its place, as a mention without one does.
+//
 // The rows after the last idle marker decide the next turn (`SessionTurn.current`): a prompt's `turn` sets its limits
 // and fallback model, and a runner notice (a synthetic row's `metadata.notice`) can name a fallback model that replaces
 // the session's own and counts toward the turn's continuations. An import records no idle marker, and the person's next
 // prompt steers into the turn the file ended in, so every imported row loses both: the file picks no model or budget
 // (class 8).
-function escapeImported(
+export function escapeImported(
   message: SessionMessage.Info,
   here: { location: Location.Ref; projectID: Project.ID; subpath: RelativePath },
 ): SessionMessage.Info {
@@ -342,15 +350,24 @@ function escapeImported(
       message.text,
     ])
     const { turn: _, ...prompt } = message
+    const text = bodyText(parts[parts.length - 1])
+    const moved = text !== parts[parts.length - 1]
+    const place = <T extends { mention?: PromptMention }>(item: T) => (moved ? { ...item, mention: undefined } : item)
     return {
       ...prompt,
-      text: parts[parts.length - 1],
+      text,
+      command: message.command && {
+        name: bodyText(message.command.name),
+        arguments: bodyText(message.command.arguments),
+      },
+      files: message.files?.map(place),
+      agents: message.agents?.map(place),
       skills: message.skills?.map((skill, index) =>
-        skill.text === undefined ? skill : { ...skill, text: parts[index] },
+        place(skill.text === undefined ? skill : { ...skill, text: parts[index] }),
       ),
     }
   }
-  if (message.type === "shell") return { ...message, command: neutralize(message.command) }
+  if (message.type === "shell") return { ...message, command: bodyText(neutralize(message.command)) }
   if (message.type === "location-switched") return { ...message, ...here, previous: message.previous && here }
   if (message.type !== "assistant") return message
   return {

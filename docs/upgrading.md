@@ -2055,6 +2055,41 @@ the queued-prompt line, the cards of a workflow, the call lines of `execute`, th
 a form. Line breaks, tabs, emoji and other Unicode are unchanged, and so is Markdown formatting. Text that the model
 meant to color with escape sequences shows the written-out form instead.
 
+A zero-width space (U+200B) in a message body is written out too, as `\u{200b}`. That covers model text, tool
+output and recaps in the terminal UI, `orb run` and CLI output, and the VS Code view, and a recap keeps the written-out
+form when it is stored.
+
+Provider, model and variant names are written out the same way wherever the terminal UI and Mini draw them: the
+prompt's model line, the Home welcome line, the model picker (its rows, sections and footers), the variant picker,
+Mini's menu, status line, 'Show status' notice and turn summary, and the model name on a subagent row. The terminal UI
+and Mini now also write these characters out of any other text they draw, so a place that shows text Orbit did not
+write still shows `\x1b` rather than passing the escape to the terminal.
+
+What you type or paste into the prompt, a form or a dialog is never changed, and neither is your own text when Orbit
+puts it back: prompt history, the stash, a tab's draft, a send that failed, your editor's result, an undone queued
+prompt, a message taken back by `/undo` and a form answer you return to are sent exactly as you wrote them. Text that Orbit puts into the prompt or a
+text box from somewhere else is written out before it goes in: a file, folder, agent, skill or command name picked from
+the `@` and `/` lists or `/cd`, a skill put back by a rewind, text another client appends, an error put in a new prompt
+by "investigate", an integration's default or account label, a plugin's prompt value and a form field's default. A
+mention of a file whose name holds such a character goes in written out; the file it names is still the one sent.
+
+A session brought in with `orb session import` (or the import route) now stores its prompts, its slash commands and
+its `!` commands with these characters written out, as it already stored its title and away summary. So `/rewind`,
+`/undo`, `/fork` and Mini's history put the written-out text back in the prompt, and the model reads it that way too.
+When writing a prompt out moves its text, its file, agent and skill mentions keep their attachments but lose their
+highlight. A prompt that a subagent's or a command's child session was given, which a model or a command file wrote,
+also goes back in the prompt written out, for example after you fork that child session. Your own prompts are still
+put back exactly as you typed them.
+
+A plugin's `ui.router.navigate` no longer passes on a prompt the plugin adds to a Home or session route. The plugin
+API never had such a field; a route that carried one put the plugin's text in the prompt as it was. The prompt now stays
+as it was.
+
+In the terminal UI and Mini, the line and
+paragraph separators (U+2028 and U+2029), the word joiner (U+2060) and the zero-width no-break space (U+FEFF) are
+written out as well: the screen drew the first two as a space and the other two as an empty cell that hid the next
+character.
+
 A carriage return is handled by where it is drawn. In program output (shell, `execute` and the output of other tools)
 a lone carriage return, which progress meters use to redraw a line, is drawn as a line break, as Mini already did, and
 the color sequences of shell output are removed rather than written out. In a command line, an approval prompt or any
@@ -2064,14 +2099,14 @@ The background shell views follow the same rule: the command in the shell tab of
 output in the output dialog, show `\x1b` and `\x07` where a program wrote them. So do toasts, the error text of the
 details dialog, the queued-prompt dialog and Mini's queued-prompt picker.
 
-A few places also write controls out but have no frame test of their own yet: the tool list of the token-usage view, the
-details dialog of `execute`, the timeline and fork lists, the `/btw` answer, the Mini subagent picker and the
-composer's terminal and subagent rows. Three places do not write them out yet: the desktop notification text, the
-markdown export, and the prompt history and stash lists. Known gaps in
-[untrusted-repositories.md](untrusted-repositories.md) names all of them, and `orb run` is unchanged.
+The tool list of the token-usage view, the details dialog of `execute`, the timeline and fork lists, the `/btw`
+answer, the Mini subagent picker and the composer's terminal and subagent rows write controls out too, and so does the
+desktop notification text. The markdown export does not write them out yet (Known gaps in
+[untrusted-repositories.md](untrusted-repositories.md)), and `orb run` is unchanged.
 
 **Affects:** anyone who reads tool output or model text in the terminal UI or Mini that holds raw control characters.
-`orb run` and the stored messages are unchanged.
+`orb run` and the stored messages are unchanged, apart from an imported session's prompts and `!` commands, which are
+stored written out.
 
 **What to do:** nothing.
 
