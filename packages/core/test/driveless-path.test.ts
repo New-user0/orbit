@@ -270,6 +270,7 @@ describe.skipIf(process.platform !== "win32")("a config path with no fixed place
             await fs.mkdir(reference, { recursive: true })
             return {
               spelling,
+              folder: plugin,
               plugin: spellings(plugin, directory.path)[spelling],
               skills: spellings(skills, directory.path)[spelling],
               reference: spellings(reference, directory.path)[spelling],
@@ -357,10 +358,11 @@ describe.skipIf(process.platform !== "win32")("a config path with no fixed place
         ).toEqual(["plugin-drive"])
         expect(state.skills).toEqual(["skill-drive"])
         expect(state.references).toEqual(["ref-device", "ref-drive"])
-        // The plugin source scan watches each configured plugin folder it reads; only the drive spelling is one.
+        // The plugin source scan watches each configured plugin folder it reads, by its resolved path; of the planted
+        // folders, only the drive spelling's is one.
         const watcher = yield* Watcher.Test
         const watched = (yield* watcher.subscriptions()).map((item) => item.path)
-        expect(places.filter((place) => watched.includes(place.plugin)).map((place) => place.spelling)).toEqual(["drive"])
+        expect(places.filter((place) => watched.includes(place.folder)).map((place) => place.spelling)).toEqual(["drive"])
         for (const place of places.filter((place) => refused.some((spelling) => spelling === place.spelling))) {
           expect(warnings.some((line) => line.includes(JSON.stringify(place.skills).slice(1, -1)))).toBe(true)
           expect(warnings.some((line) => line.includes(JSON.stringify(place.reference).slice(1, -1)))).toBe(true)

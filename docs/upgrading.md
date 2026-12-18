@@ -1202,34 +1202,40 @@ that lives only in the project folder or in a relative `PATH` entry.
 
 **What to do:** Write the program's full path in the command, or put its folder on `PATH` as an absolute path.
 
-### A config path on Windows must name its drive
+### A config path on Windows must name its drive and its root
 
 On Windows a config path that starts with a single `\` or `/`, such as `/pkg/provider.js` or the same path written with
-backslashes, used to load or read from the root of whatever drive the server was working on. Each such path is now
-refused before anything is loaded or read, and the refusal names the path:
+backslashes, used to load or read from the root of whatever drive the server was working on, and one that names a
+drive with no root after it, such as `C:pkg\provider.js` or `C:`, from the server's own folder on that drive. Each such
+path is now refused before anything is loaded or read, and the refusal names the path:
 
 - A `providers.<id>.package` path fails to load, with an error.
-- A `plugins` path is listed as a failed plugin, with the error `Plugin path ... names no drive`.
+- A `plugins` path is listed as a failed plugin, with the error `Plugin path ... names no drive, or no root after its
+  drive`. Its folder is no longer read or watched.
 - A `skills` folder is not read, with a warning.
-- A local reference under `references` is left out, with a warning each time the config is read. A reference that names
-  a drive with no root after it, such as `C:docs`, is left out with the same warning, in the string form and in the
-  `{ "path": ... }` form: it was read against the config's folder, or against that drive's own working folder when the
-  config was on another drive. A string reference that starts with a single `\`, which was read as a git repository
+- A local reference under `references` is left out, with a warning each time the config is read, in the string form and
+  in the `{ "path": ... }` form. A string reference that starts with a single `\`, which was read as a git repository
   and loaded nothing, now gets the same warning.
-- A `{file:}` value fails the whole config with a config error that names the token.
+- A `worktree.directory` is not used, with a warning each time the config is read: new worktrees go to the folder an
+  earlier config names, or to the default.
+- A `system_prompt_file` is not used, with a warning, and the default system prompt stays.
+- A `{file:}` value fails the whole config with a config error that names the token. The `--agents`, `--mcp-config` and
+  `--settings` flags leave such a value as written, so the same error names it, where they used to resolve a
+  `{file:C:x}` against the folder `orb` was started in on that drive. They also leave an MCP `cwd` such as `C:work` as
+  written, and the server reads it from the project's folder when the project is on that drive.
 
-A path with a drive letter and, for a provider package, a `file://` URL load as before.
+A path with a drive letter and a root and, for a provider package, a `file://` URL load as before.
 
 A reference written as a string that starts with a drive letter, such as `"C:\\docs"` or `"c:/docs"`, is now a local
 folder on Windows, as git reads such a path, and loads like `{ "path": "C:\\docs" }`. It used to be read as a git
 repository, or left out with no warning. Other systems are unchanged.
 
-**Affects:** Windows users whose config names a provider package, a plugin, a skill folder, a local reference or a
-`{file:}` value by a path with no drive letter, or a reference by a drive with no root after it; and Windows users who
-wrote a drive-letter string reference meaning a git repository.
+**Affects:** Windows users whose config names a provider package, a plugin, a skill folder, a local reference, a
+worktree folder, a system prompt file or a `{file:}` value by a path with no drive letter, or with a drive and no root
+after it; and Windows users who wrote a drive-letter string reference meaning a git repository.
 
-**What to do:** Write the path in full with its drive letter, for example `C:\pkg\provider.js` or `C:\docs`, and write
-a git repository reference as a URL.
+**What to do:** Write the path in full with its drive letter and root, for example `C:\pkg\provider.js` or `C:\docs`,
+and write a git repository reference as a URL.
 
 ## Clients
 

@@ -2788,19 +2788,26 @@ The reader list in the `ConfigTrust` header arrived only after the third round.
 - Config references go through `ConfigVariable.substitute` with `within`, which expands no `{env:}`, refuses
   `{file://host/share}` before the disk is touched, and checks the real path of a file.
 - On Windows a config path that names no drive (`\x` or `/x`, which `path.isAbsolute` accepts) is read against the
-  working folder's drive, so the place it names depends on where the process starts. `ConfigVariable.driveless` is the
-  one check, and each config path that loads or reads something meets it before it is resolved: a provider package
-  (`Provider.loadPackage` fails), a plugin (the supervisor lists it as failed), a skill folder and a local reference
-  (left out with a warning each time the config is read), and a `{file:}` value (`ConfigInvalidError`). A local
-  reference that names a drive with no root after it (`C:docs`) is read against the config's folder, or that drive's own
-  working folder, and is left out with the same warning, as is a string reference that starts with a single `\`, which
-  would otherwise read as a git repository. A string reference that starts with a drive letter is a local path on
-  Windows, as git reads it, never scp-style `host:path`, and loads like the `{ path }` form. Proof:
-  `packages/core/test/driveless-path.test.ts`, a row per surface and spelling worked from the planted folder's drive,
-  with the drive spelling as the control (and the device spelling where the surface reads one); "a string reference with
-  a drive letter is local on Windows, and one relative to its drive is left out" (the same strings off Windows keep their
-  old reading); and "warns of a reference that names no drive when a reload brings it" in
-  `packages/core/test/config/reload.test.ts`.
+  working folder's drive, and one that names a drive with no root after it (`C:x`, `C:`) is read from the process's
+  own folder on that drive, so the place either names depends on where the process starts. `FSUtil.driveless`
+  (`@orbit/util/fs-util`) is the one check for both spellings, shared by core and the CLI, and each config path that
+  loads, reads, watches or creates something meets it before it is resolved: a provider package (`Provider.loadPackage`
+  fails), a plugin (the supervisor lists it as failed, and the plugin source scan passes it on without reading or
+  watching it), a skill folder, a local reference and `worktree.directory` (left out with a warning each time the config
+  is read), `system_prompt_file` (not used, with a warning), and a `{file:}` value (`ConfigInvalidError`). The CLI
+  leaves such a `{file:}`, and an MCP `cwd` relative to a drive, as written for core rather than resolving it against
+  its own folder (`ConfigOverlay.build`). A string reference that starts with a single `\`, which would otherwise read
+  as a git repository, gets the reference warning too. A string reference that starts with a drive and a root is a
+  local path on Windows, as git reads it, never scp-style `host:path`, and loads like the `{ path }` form. Outside the
+  check, by their own rules: `memory.directory` requires a drive and a root; `additional_directories` and a core MCP
+  `cwd` are read from the Location's folder (`FSUtil.resolveNamed`, which refuses a drive-relative path to another
+  drive); a program path is used as given (class 10). Proof: `packages/core/test/driveless-path.test.ts`, a row per
+  surface and spelling worked from the planted folder, with the drive spelling as the control (and the device spelling
+  where the surface reads one); "a string reference with a drive letter is local on Windows, and one relative to its
+  drive is left out" (the same strings off Windows keep their old reading); "a system_prompt_file with no drive, or no
+  root after its drive, is not read on Windows" in `packages/core/test/plugin/prompt-config.test.ts`; "a {file:} or MCP
+  cwd with no fixed place is left as written for core" in `packages/cli/test/config-overlay.test.ts`; and "warns of a
+  reference that names no drive when a reload brings it" in `packages/core/test/config/reload.test.ts`.
 - A working directory (`additional_directories`) is compared by real path: `WorkingDirectories` follows each entry with
   `ProjectTrust.leads` after refusing a share or device spelling, and the allow `Permission` places for it decides a place
   only when every lead of the place is in the real folder (`Agent.heldFolders` in `decide.contained`). So a link inside
