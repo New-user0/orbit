@@ -22,6 +22,17 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
     const locations = yield* LocationServiceMap.Service
     const workspaces = yield* WorkspaceTrust.Service
     const fs = yield* FSUtil.Service
+    // The folder a trust question or grant names. One that is not a folder on the disk, such as a session's folder that
+    // was removed, has no files to decide it by, and is refused, as opening a Location there fails (class 7).
+    const folderRef = Effect.fnUntraced(function* () {
+      const ref = yield* requestRef(fs, yield* HttpServerRequest.HttpServerRequest)
+      if (!(yield* fs.isDir(ref.directory)))
+        return yield* new InvalidRequestError({
+          message: "Invalid location.directory: not a folder",
+          field: "location.directory",
+        })
+      return ref
+    })
     // Whether each Location the server has started is trusted, asked before a grant or a revoke changes the store. One that
     // is still starting reads the store as it starts, and is not waited for: its start can be waiting on a read that the
     // caller holds.
@@ -141,14 +152,14 @@ export const LocationHandler = HttpApiBuilder.group(Api, "server.location", (han
       .handle(
         "location.trust.get",
         Effect.fn(function* () {
-          const ref = yield* requestRef(fs, yield* HttpServerRequest.HttpServerRequest)
+          const ref = yield* folderRef()
           return { ...(yield* workspaces.status(yield* ProjectTrust.decidedBy(fs, ref.directory))), withheld: [] }
         }),
       )
       .handle(
         "location.trust.update",
         Effect.fn(function* (ctx) {
-          const ref = yield* requestRef(fs, yield* HttpServerRequest.HttpServerRequest)
+          const ref = yield* folderRef()
           const before = yield* held()
           // Only the grant is recorded, for the folder the question names (`decidedBy`); a Location open there is brought
           // up to it with every other one. The API does not know which client asked, so a grant says only that it came

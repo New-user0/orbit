@@ -293,6 +293,19 @@ const rows: Row[] = [
     },
     answer: (w) => ({ asked: w.main, granted: w.main, stored: true }),
   },
+  {
+    name: "24. GET and POST /api/location/trust for a path that is not a folder are refused, as opening one fails",
+    ask: async (w) => {
+      const gone = path.join(w.home, "gone")
+      const asked = await w.request(`/api/location/trust?${w.at(gone)}`)
+      const granted = await w.request(`/api/location/trust?${w.at(gone)}`, { method: "POST", body: { trust: true } })
+      return [asked, granted].map((response) => ({ status: response.status, field: response.body.field }))
+    },
+    answer: () => [
+      { status: 400, field: "location.directory" },
+      { status: 400, field: "location.directory" },
+    ],
+  },
 ]
 
 for (const row of rows)
